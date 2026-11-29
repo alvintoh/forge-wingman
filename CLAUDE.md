@@ -80,7 +80,12 @@ this file as project memory, so the rules below reach the run.
   measured PRs, was `review-found`, and several were states the ticket never stated: a reply
   arriving after a run was withdrawn, an escape latch that must stay cleared, a switch re-read
   after a write (PRs 341, 346, 348). One AC per such state puts it in the build and in the
-  reviewer's rubric. *(Judgment call; classified from commit headlines, 2026-11-13.)*
+  reviewer's rubric. The shapes that recurred through 2026-11-18, by owner lines: a reply or
+  retry arriving late or out of order; an input at its edge (empty, zero, CRLF, a deleted record
+  in a batch, a percentage over 100); a budget or clock that runs out mid-step; a switch that is
+  off. List each one the feature touches. A keyword check on ticket text does not find them: it
+  flagged 19 of 26 reworked tickets and 4 of 9 clean ones (2026-11-30). *(Judgment call;
+  classified from commit headlines, 2026-11-13.)*
 
 - **Write each AC as a guard the build can break: a condition and its observable result.** 6 of
   22 `review-found` commits on those PRs were test-only, added after an independent review broke
@@ -210,6 +215,16 @@ On PRs 360-364 the comparable share (fix lines after an independent review, over
 about 16% for three runner PRs and 22% for one interactive build. To lower the rate, move the review
 before the PR opens, not the build to interactive. *(Judgment call from a measured sample of four PRs,
 2026-11-14.)*
+
+**What the rewrite is made of (measured 2026-11-30, PRs 340-382, 4,221 owner lines, all
+`review-found`).** 82% sits on PRs whose pre-PR loop stopped short and opened a draft the owner then
+fixed; 64% is test lines. By cause, each commit counted whole: a state or ordering the ticket never
+named 2,763 lines, a limit not enforced at the function itself 686, a guard no test breaks 487, a
+red mechanical gate 71. The AC-as-guard prose rule (2026-11-13) did not stop the third recurring in
+PRs created after it, so the levers are a loop that finishes inside its time, probe mutations for
+the shapes the survivors had, and a probe that requires an exported function's test at zero,
+negative and over-cap values, not more ticket prose. *(Judgment call; classification by commit
+headline and diff skim.)*
 
 ## Walk agent-built changes in auto mode
 
