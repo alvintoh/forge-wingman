@@ -1110,9 +1110,13 @@ func TestPollHoldsARetriedRunWhoseModelsCannotBeChecked(t *testing.T) {
 				candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Size: "S", Priority: 2, Attempt: 1}}}
 			deps := pollDeps(fakeSource{issues: []Issue{admitted("size:S", "repo:octo/scratch", "model:allowance/a")}}, q, &fakeWorkflow{})
 			deps.ModelPlans = &fakeModelPlans{plans: modelPlans, err: tc.err}
+			logs := captureLogs(&deps)
 			res, err := Poll(context.Background(), deps, planConfig())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := strings.Contains(logs.String(), "retriedModelsUnchecked"); got == tc.dispatched {
+				t.Fatalf("logs = %s, want retriedModelsUnchecked only when the read failed", logs.String())
 			}
 			if got := slices.Contains(res.Dispatched, "FRG-18"); got != tc.dispatched {
 				t.Fatalf("dispatched = %v, want %v", res.Dispatched, tc.dispatched)

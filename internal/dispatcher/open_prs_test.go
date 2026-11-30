@@ -30,6 +30,9 @@ func TestPollKeepsTheCountWholeWhenTheSupersededPRCannotBeRead(t *testing.T) {
 	if _, err := Poll(context.Background(), deps, Config{Repos: []string{"octo/a"}}); err != nil {
 		t.Fatal(err)
 	}
+	if len(q.tryClaims) != 1 {
+		t.Fatalf("tryClaims = %+v, want the one candidate considered", q.tryClaims)
+	}
 	if got := q.tryClaims[0].facts; !got.OpenPRsKnown || got.OpenPRs != 3 {
 		t.Fatalf("facts = %+v, want the whole count so the run is held", got)
 	}
