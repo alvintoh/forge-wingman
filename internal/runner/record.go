@@ -32,7 +32,11 @@ const (
 	// PhaseFix is a fix round the runner makes from a pull request review's
 	// findings after the pull request opened: the build's own session, given the
 	// findings, committed to the pull request's branch.
-	PhaseFix    Phase = "fix"
+	PhaseFix Phase = "fix"
+	// PhaseRebase is a rebase-repair round: the one agent call the
+	// rebase-repair subcommand makes to resolve a branch's rebase that
+	// conflicts with the base, before the branch is pushed.
+	PhaseRebase Phase = "rebase"
 	PhaseCommit Phase = "commit"
 	PhasePR     Phase = "pr"
 )
@@ -41,7 +45,7 @@ const (
 func KnownPhase(p Phase) bool {
 	switch p {
 	case PhaseProjection, PhaseWorktree, PhaseAgentStart, PhasePlan, PhaseBuild, PhaseReview, PhaseFixReview, PhaseFix,
-		PhaseCommit, PhasePR:
+		PhaseRebase, PhaseCommit, PhasePR:
 		return true
 	}
 	return false

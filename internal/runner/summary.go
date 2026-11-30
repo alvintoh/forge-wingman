@@ -293,7 +293,7 @@ const checksDuration = "checks"
 
 var buildPhases = map[Phase]bool{
 	PhaseProjection: true, PhaseWorktree: true, PhaseAgentStart: true, PhasePlan: true, PhaseBuild: true, PhaseReview: true,
-	PhaseFixReview: true, PhaseCommit: true,
+	PhaseFixReview: true, PhaseRebase: true, PhaseCommit: true,
 }
 
 // SetupSummary is the summary of a build that failed before it could start.

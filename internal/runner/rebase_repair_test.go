@@ -1,0 +1,1065 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The repair fixture: a module whose one line both sides change, a run's branch
+// that changed it, and an origin whose main changed the same line. The branch's
+// bundle is the artifact the job is handed.
+const (
+	repairRunID  = "1"
+	repairBranch = "wingman/x-1-1"
+)
+
+const repairGoMod = "module example.com/x\n\ngo 1.22\n"
+
+const repairGoSource = "package x\n\n// Line is the value both sides edit.\nvar Line = \"base\"\n\n" +
+	"// Add returns a plus b.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+
+const repairGoTest = "package x\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n" +
+	"\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"Add is wrong\")\n\t}\n}\n"
+
+const repairSecondSource = "package x\n\n// Other is a second value both sides edit.\nvar Other = \"base\"\n"
+
+// repairResolved is a resolution that keeps the line the branch wrote and leaves
+// Add alone, so every repair gate passes.
+const repairResolved = "package x\n\n// Line is the value both sides edit.\nvar Line = \"branch\"\n\n" +
+	"// Add returns a plus b.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+
+// repairBroken is a resolution that is gofmt-, vet- and build-clean but breaks
+// Add, so the package tests fail.
+const repairBroken = "package x\n\n// Line is the value both sides change.\nvar Line = \"branch\"\n\n" +
+	"// Add returns a plus b.\nfunc Add(a, b int) int {\n\treturn a - b\n}\n"
+
+// repairSecret is a resolution carrying a value the repair is told is a secret.
+const repairSecret = "package x\n\n// Line is the value both sides edit.\nvar Line = \"branch\"\n\n" +
+	"// Token is a leaked credential.\nvar Token = \"sk-live-1234\"\n\n" +
+	"// Add returns a plus b.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+
+// repairStepEvent is one agent step that changed no file, which a stalled round
+// is made of.
+const repairStepEvent = `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{"input":1}}}` + "\n"
+
+// repairBranchSource and repairMainSource are the two sides of the fixture's
+// conflict: the run's branch changed the line to "branch", the moved main to
+// "main".
+var (
+	repairBranchSource = strings.Replace(repairGoSource, `var Line = "base"`, `var Line = "branch"`, 1)
+	repairMainSource   = strings.Replace(repairGoSource, `var Line = "base"`, `var Line = "main"`, 1)
+)
+
+// repairSetup says which extra shape the fixture's history takes.
+type repairSetup struct {
+	// secondConflict adds a second branch commit that conflicts too, on
+	// second.go, so a round that resolves the first meets another.
+	secondConflict bool
+}
+
+// repairFixture is one repair job's setup: a checkout whose origin main moved
+// onto the line the run's branch changed, the run's bundle, and the input to run
+// with.
+type repairFixture struct {
+	repo string
+	deps BuildDeps
+	cfg  BuildConfig
+	in   RebaseRepairInput
+	now  time.Time
+}
+
+func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFixture {
+	t.Helper()
+	setup := repairSetup{}
+	if len(setups) > 0 {
+		setup = setups[0]
+	}
+	dir := t.TempDir()
+	git := repairGit(t)
+	origin, work := filepath.Join(dir, "origin"), filepath.Join(dir, "work")
+	repo, other := filepath.Join(dir, "repo"), filepath.Join(dir, "other")
+	git(dir, "init", "-q", "--bare", "-b", "main", origin)
+	git(dir, "clone", "-q", origin, work)
+	writeFile(t, filepath.Join(work, "go.mod"), repairGoMod)
+	writeFile(t, filepath.Join(work, "app.go"), repairGoSource)
+	writeFile(t, filepath.Join(work, "app_test.go"), repairGoTest)
+	writeFile(t, filepath.Join(work, "notes.txt"), "notes\n")
+	if setup.secondConflict {
+		writeFile(t, filepath.Join(work, "second.go"), repairSecondSource)
+	}
+	git(work, "add", ".")
+	git(work, "commit", "-q", "-m", "base")
+	git(work, "push", "-q", "origin", "HEAD:main")
+
+	git(work, "checkout", "-q", "-b", repairBranch)
+	writeFile(t, filepath.Join(work, "app.go"), repairBranchSource)
+	git(work, "commit", "-q", "-am", "the run's work")
+	if setup.secondConflict {
+		writeFile(t, filepath.Join(work, "second.go"), strings.Replace(repairSecondSource, `"base"`, `"branch"`, 1))
+		git(work, "commit", "-q", "-am", "the run's second work")
+	}
+	bundle := filepath.Join(dir, "run.bundle")
+	git(work, "bundle", "create", bundle, repairBranch)
+
+	git(dir, "clone", "-q", origin, repo)
+	git(dir, "clone", "-q", origin, other)
+	writeFile(t, filepath.Join(other, "app.go"), repairMainSource)
+	if setup.secondConflict {
+		writeFile(t, filepath.Join(other, "second.go"), strings.Replace(repairSecondSource, `"base"`, `"main"`, 1))
+	}
+	git(other, "commit", "-q", "-am", "main moved")
+	git(other, "push", "-q", "origin", "HEAD:main")
+
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+	deps.Agent = agent
+	deps.RepairGates = RunRepairGates
+	deps.Now = func() time.Time { return now }
+	out := t.TempDir()
+	f := repairFixture{repo: repo, deps: deps, cfg: testConfig(t, repo), now: now}
+	f.in = RebaseRepairInput{Bundle: bundle, Branch: repairBranch, RunID: repairRunID, Remote: "origin", Base: "main",
+		OutDir: out, StartedAt: now.Add(-20 * time.Minute)}
+	return f
+}
+
+func (f repairFixture) run() (RebaseRepairResult, error) {
+	return RebaseRepairJob(context.Background(), f.deps, f.cfg, f.in)
+}
+
+// bundlePath is where the repair writes its bundle.
+func (f repairFixture) bundlePath() string {
+	return filepath.Join(f.in.OutDir, repairBundleName)
+}
+
+// wantNoWorktree reports the repair's worktree still standing, which every path
+// that cut one must remove.
+func (f repairFixture) wantNoWorktree(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(f.cfg.TempDir, "rebase-wt")
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree at %s still exists: %v", dir, err)
+	}
+}
+
+// worktree fetches the fixture's refs and cuts the branch's worktree, as the job
+// does before it rebases.
+func (f repairFixture) worktree(t *testing.T) (Worktree, string) {
+	t.Helper()
+	base, head, err := fetchRepairRefs(context.Background(), f.repo, f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := CheckoutWorktree(context.Background(), f.repo, filepath.Join(f.cfg.TempDir, "repair-check"), f.in.Branch, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = removeWorktree(context.Background(), f.repo, wt.Dir) })
+	return wt, base
+}
+
+// repairGit is the fixture's own git, with an identity and no host configuration,
+// so a commit works on a machine with none.
+func repairGit(t *testing.T) func(dir string, args ...string) string {
+	t.Helper()
+	return func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=setup", "-c", "user.email=setup@example.com"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+}
+
+// TestRebaseRepairResolvesATwoEditConflictAndWritesTheBundle is AC1 and AC4's
+// passing case: the round is given both sides of the conflicted line, the gates
+// run on the resolved tree, and the bundle it writes carries the replayed commit
+// on top of main.
+func TestRebaseRepairResolvesATwoEditConflictAndWritesTheBundle(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent)
+	var gatesSawResolved bool
+	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+		raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gatesSawResolved = strings.Contains(string(raw), `var Line = "branch"`)
+		return RunRepairGates(ctx, dir)
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if res.Resolved != 1 {
+		t.Fatalf("resolved = %d, want the one conflicted file", res.Resolved)
+	}
+	if !gatesSawResolved {
+		t.Fatal("the gates ran before the resolution reached the worktree")
+	}
+	prompt := strings.Join(agent.prompts, "\n")
+	if !strings.Contains(prompt, "This branch's version:\n\n```\n"+repairBranchSource) ||
+		!strings.Contains(prompt, "The base's version:\n\n```\n"+repairMainSource) {
+		t.Fatalf("prompt = %q, want each side under its own label", prompt)
+	}
+	if !strings.Contains(prompt, "app.go") {
+		t.Fatalf("prompt = %q, want the conflicted path named", prompt)
+	}
+	if _, err := os.Stat(res.Bundle); err != nil {
+		t.Fatalf("bundle = %v, want it written", err)
+	}
+	fix.wantNoWorktree(t)
+
+	git := repairGit(t)
+	base := git(fix.repo, "rev-parse", "origin/main")
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	content := git(fix.repo, "show", "refs/heads/repaired:app.go")
+	if !strings.Contains(content, `var Line = "branch"`) || strings.Contains(content, "<<<<<<<") {
+		t.Fatalf("resolved file = %q, want the branch's line with no conflict marker", content)
+	}
+	if parent := git(fix.repo, "rev-parse", "refs/heads/repaired~1"); parent != base {
+		t.Fatalf("the replayed commit sits on %s, want the fetched main %s", parent, base)
+	}
+	if got := git(fix.repo, "rev-parse", "refs/heads/repaired"); got != res.Head {
+		t.Fatalf("head = %s, want the bundle's %s", res.Head, got)
+	}
+}
+
+// TestRebaseRepairLeavesRebaseConflictWhenTheResolutionFailsTheTests is AC2 and
+// AC4's failing case: a resolution that passes gofmt, vet and the build but fails
+// the package tests writes no bundle and stops the run on rebase-conflict.
+func TestRebaseRepairLeavesRebaseConflictWhenTheResolutionFailsTheTests(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairBroken)}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), checkTest) {
+		t.Fatalf("err = %v, want it to name the failing test gate", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want the one round", agent.calls)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairGateFailuresStopOnRebaseConflict is each repair gate's failure
+// as the run sees it: every one writes no bundle and keeps rebase-conflict.
+func TestRebaseRepairGateFailuresStopOnRebaseConflict(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		gate string
+		err  error
+		want string
+	}{
+		{"gofmt", checkGofmt, nil, checkGofmt},
+		{"vet", checkVet, nil, checkVet},
+		{"build", checkBuild, nil, checkBuild},
+		{"test", checkTest, nil, checkTest},
+		{"a gate that cannot run", "", errors.New("docker: not running"), "running the repair gates"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+			fix := newRepairFixture(t, agent)
+			fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+				return tt.gate, "the gate's output", tt.err
+			}
+			_, err := fix.run()
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+				t.Fatalf("err = %v, want the rebase-conflict stop", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tt.want)
+			}
+			if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("bundle stat = %v, want no bundle written", err)
+			}
+		})
+	}
+}
+
+// TestRebaseRepairLeavesRebaseConflictWhenTheRoundRunsOut is AC3: a run with too
+// little time left starts no round, and an agent call stopped by the round's own
+// limit leaves the run on rebase-conflict with no bundle.
+func TestRebaseRepairLeavesRebaseConflictWhenTheRoundRunsOut(t *testing.T) {
+	t.Run("no time left in the run", func(t *testing.T) {
+		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+		fix := newRepairFixture(t, agent)
+		fix.in.StartedAt = fix.now.Add(-(nfr1RunCap - time.Minute))
+
+		_, err := fix.run()
+		var stop *StopError
+		if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+			t.Fatalf("err = %v, want the rebase-conflict stop", err)
+		}
+		if agent.calls != 0 {
+			t.Fatalf("agent calls = %d, want no round started", agent.calls)
+		}
+		if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("bundle stat = %v, want no bundle written", err)
+		}
+	})
+	t.Run("the round's limit passes", func(t *testing.T) {
+		agent := &repairWaitAgent{}
+		fix := newRepairFixture(t, agent)
+		fix.cfg.AgentTimeout = time.Millisecond
+
+		_, err := fix.run()
+		var stop *StopError
+		if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+			t.Fatalf("err = %v, want the rebase-conflict stop", err)
+		}
+		if !strings.Contains(err.Error(), "agent exceeded") {
+			t.Fatalf("err = %v, want the round's own limit as the cause", err)
+		}
+		if agent.calls != 1 {
+			t.Fatalf("agent calls = %d, want the one round", agent.calls)
+		}
+		if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("bundle stat = %v, want no bundle written", err)
+		}
+		fix.wantNoWorktree(t)
+	})
+}
+
+// repairWaitAgent is an agent that ends only when the round's own deadline does,
+// which is how a round that passes its limit stops.
+type repairWaitAgent struct{ calls int }
+
+func (a *repairWaitAgent) Run(ctx context.Context, _, _, _, _ string, _, _ io.Writer) error {
+	a.calls++
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRebaseRepairTimeoutFitsTheRunsRemaining is AC3's bound: the round's limit
+// is named, never more than what the run's cap leaves, and no round starts with
+// less than it needs to finish.
+func TestRebaseRepairTimeoutFitsTheRunsRemaining(t *testing.T) {
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		now       time.Time
+		wantLimit time.Duration
+		wantStart bool
+	}{
+		{"nothing spent", start, rebaseRepairLimit, true},
+		{"most of the cap left", start.Add(10 * time.Minute), rebaseRepairLimit, true},
+		{"less of the cap than the limit", start.Add(nfr1RunCap - 5*time.Minute), 5 * time.Minute, true},
+		{"only the floor left", start.Add(nfr1RunCap - rebaseRepairFloor), rebaseRepairFloor, true},
+		{"under the floor", start.Add(nfr1RunCap - rebaseRepairFloor + time.Second), 0, false},
+		{"the cap spent", start.Add(nfr1RunCap), 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			limit, ok := rebaseRepairTimeout(0, start, tt.now)
+			if ok != tt.wantStart || limit != tt.wantLimit {
+				t.Fatalf("rebaseRepairTimeout = %s/%v, want %s/%v", limit, ok, tt.wantLimit, tt.wantStart)
+			}
+		})
+	}
+	if limit, ok := rebaseRepairTimeout(time.Minute, start, start); !ok || limit != time.Minute {
+		t.Fatalf("configured timeout = %s/%v, want the agent's own minute", limit, ok)
+	}
+}
+
+// TestRebaseRepairRefusesBeforeFetching is every precondition, checked before the
+// git repository is touched at all.
+func TestRebaseRepairRefusesBeforeFetching(t *testing.T) {
+	tests := []struct {
+		name       string
+		mutate     func(f *repairFixture)
+		wantReason StopReason
+		want       string
+	}{
+		{"a GitHub token", func(f *repairFixture) { f.cfg.Identity.GitHubToken = true },
+			StopIdentityMismatch, "GitHub token"},
+		{"no out directory", func(f *repairFixture) { f.in.OutDir = "" }, "", "directory to write its bundle"},
+		{"no bundle", func(f *repairFixture) { f.in.Bundle = "" }, "", "needs the run's bundle"},
+		{"no ticket", func(f *repairFixture) { f.cfg.Ticket = Ticket{} }, StopTicketMissing, "ticket"},
+		{"a malformed model", func(f *repairFixture) { f.cfg.Model = "big-pickle" }, StopModelInvalid, "provider/model"},
+		{"a model the harness cannot serve", func(f *repairFixture) {
+			f.deps.Agent = gatedAgent{fakeAgent: &fakeAgent{}, err: errors.New("harness lacks the key")}
+		}, StopModelInvalid, "harness lacks the key"},
+		{"no repair gates", func(f *repairFixture) { f.deps.RepairGates = nil }, StopRebaseConflict, "no repair gates"},
+		{"another run's branch", func(f *repairFixture) { f.in.RunID = "2" }, "", "not this run's"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{}
+			fix := newRepairFixture(t, agent)
+			tt.mutate(&fix)
+			_, err := fix.run()
+			if err == nil {
+				t.Fatal("the repair ran past a precondition")
+			}
+			var stop *StopError
+			if tt.wantReason == "" {
+				if errors.As(err, &stop) {
+					t.Fatalf("err = %v, want a plain error", err)
+				}
+			} else if !errors.As(err, &stop) || stop.Reason != tt.wantReason {
+				t.Fatalf("err = %v, want the %s stop", err, tt.wantReason)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tt.want)
+			}
+			if agent.calls != 0 {
+				t.Fatalf("agent calls = %d, want none", agent.calls)
+			}
+			if fix.in.OutDir == "" {
+				return
+			}
+			if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("bundle stat = %v, want no bundle written", err)
+			}
+		})
+	}
+}
+
+// TestRebaseRepairFailsWhenTheRefsCannotBeFetched is each fetch's failure as the
+// run sees it.
+func TestRebaseRepairFailsWhenTheRefsCannotBeFetched(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(f *repairFixture)
+		want   string
+	}{
+		{"a bundle that is not there", func(f *repairFixture) { f.in.Bundle = filepath.Join(f.repo, "missing.bundle") },
+			"fetching the run's bundle"},
+		{"a remote that is not configured", func(f *repairFixture) { f.in.Remote = "nosuchremote" },
+			"fetching nosuchremote main"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{}
+			fix := newRepairFixture(t, agent)
+			tt.mutate(&fix)
+			_, err := fix.run()
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+				t.Fatalf("err = %v, want the rebase-conflict stop", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tt.want)
+			}
+			if agent.calls != 0 {
+				t.Fatalf("agent calls = %d, want none", agent.calls)
+			}
+		})
+	}
+}
+
+// TestResolveFetchedRefsReadsBothCommits is the fetch's own read: both refs a
+// successful fetch wrote resolve together, and one that is not there is refused
+// rather than half-filled.
+func TestResolveFetchedRefsReadsBothCommits(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{})
+	fix.worktree(t)
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/heads/" + repairBranch
+	base, head, err := resolveFetchedRefs(context.Background(), bin, fix.repo, "FETCH_HEAD", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := repairGit(t)
+	if want := git(fix.repo, "rev-parse", "FETCH_HEAD"); base != want {
+		t.Fatalf("base = %s, want the fetched base %s", base, want)
+	}
+	if want := git(fix.repo, "rev-parse", ref); head != want {
+		t.Fatalf("head = %s, want the fetched branch head %s", head, want)
+	}
+	if _, _, err := resolveFetchedRefs(context.Background(), bin, fix.repo, "refs/heads/no-such-branch", ref); err == nil {
+		t.Fatal("resolveFetchedRefs resolved a ref that is not there")
+	}
+}
+
+// TestRebaseRepairFailsWhenTheWorktreeCannotBeCreated keeps the repair on
+// rebase-conflict when git refuses the worktree, as a leftover path makes it.
+func TestRebaseRepairFailsWhenTheWorktreeCannotBeCreated(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent)
+	writeFile(t, filepath.Join(fix.cfg.TempDir, "rebase-wt"), "in the way\n")
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "cutting the branch's worktree") {
+		t.Fatalf("err = %v, want the worktree named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want none", agent.calls)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheRebaseIsNotAConflict is the guard that keeps a
+// git failure from being read as a conflict: a rebase onto a blob cannot resolve
+// paths, so no unmerged file exists to give a round.
+func TestRebaseRepairFailsWhenTheRebaseIsNotAConflict(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{})
+	wt, _ := fix.worktree(t)
+	blob := repairGit(t)(fix.repo, "rev-parse", "origin/main:app.go")
+
+	_, err := rebaseOnto(context.Background(), fix.deps, fix.cfg, wt, blob, fix.now)
+	if err == nil || !strings.Contains(err.Error(), "without a conflict") {
+		t.Fatalf("err = %v, want the rebase failure reported as not a conflict", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(wt.GitDir, "rebase-merge")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("a rebase is still in progress: %v", statErr)
+	}
+}
+
+// TestReadConflictsReportsADeletedSide is the index read: a side that does not
+// hold the file says so rather than looking like an empty one, and the branch's
+// side is stage 3 while the base's is stage 2.
+func TestReadConflictsReportsADeletedSide(t *testing.T) {
+	git := repairGit(t)
+	dir := t.TempDir()
+	origin, work, repo, other := filepath.Join(dir, "origin"), filepath.Join(dir, "work"),
+		filepath.Join(dir, "repo"), filepath.Join(dir, "other")
+	git(dir, "init", "-q", "--bare", "-b", "main", origin)
+	git(dir, "clone", "-q", origin, work)
+	writeFile(t, filepath.Join(work, "gone.txt"), "base\n")
+	writeFile(t, filepath.Join(work, "kept.txt"), "base\n")
+	git(work, "add", ".")
+	git(work, "commit", "-q", "-m", "base")
+	git(work, "push", "-q", "origin", "HEAD:main")
+	git(work, "checkout", "-q", "-b", repairBranch)
+	git(work, "rm", "-q", "gone.txt")
+	writeFile(t, filepath.Join(work, "kept.txt"), "branch\n")
+	git(work, "commit", "-q", "-am", "the branch deletes one and changes the other")
+	git(work, "bundle", "create", filepath.Join(dir, "run.bundle"), repairBranch)
+
+	git(dir, "clone", "-q", origin, repo)
+	git(dir, "clone", "-q", origin, other)
+	writeFile(t, filepath.Join(other, "gone.txt"), "main\n")
+	writeFile(t, filepath.Join(other, "kept.txt"), "main\n")
+	git(other, "commit", "-q", "-am", "main changes both")
+	git(other, "push", "-q", "origin", "HEAD:main")
+
+	in := RebaseRepairInput{Bundle: filepath.Join(dir, "run.bundle"), Branch: repairBranch, RunID: repairRunID,
+		Remote: "origin", Base: "main", OutDir: t.TempDir(), StartedAt: time.Now()}
+	base, head, err := fetchRepairRefs(context.Background(), repo, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := CheckoutWorktree(context.Background(), repo, filepath.Join(dir, "wt"), repairBranch, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.git(context.Background(), "rebase", base); err == nil {
+		t.Fatal("the fixture's branch did not conflict")
+	}
+	conflicts, err := readConflicts(context.Background(), wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflicts) != 2 {
+		t.Fatalf("conflicts = %+v, want both files", conflicts)
+	}
+	byPath := map[string]rebaseConflict{}
+	for _, c := range conflicts {
+		byPath[c.Path] = c
+	}
+	if got := byPath["gone.txt"]; got.Branch != "(no file on this side)" || got.Base != "main\n" {
+		t.Fatalf("gone.txt = %+v, want the branch's deletion and main's side", got)
+	}
+	if got := byPath["kept.txt"]; got.Branch != "branch\n" || got.Base != "main\n" {
+		t.Fatalf("kept.txt = %+v, want stage 3 as the branch and stage 2 as the base", got)
+	}
+}
+
+// TestReadConflictsReportsAFailure keeps a broken index from reading as a conflict
+// with no files.
+func TestReadConflictsReportsAFailure(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{})
+	wt, _ := fix.worktree(t)
+	wt.GitDir = filepath.Join(t.TempDir(), "not-a-git-dir")
+	if _, err := readConflicts(context.Background(), wt); err == nil {
+		t.Fatal("readConflicts succeeded against a broken index")
+	}
+}
+
+// TestMergedStagesReadsTheIndexListing is the parser behind the conflict read: a
+// stage is kept by number, and a line it cannot read is refused rather than
+// dropped, since a dropped path is one the round is never shown.
+func TestMergedStagesReadsTheIndexListing(t *testing.T) {
+	out := []byte("100644 aaaa 1\ta.go\x00100644 bbbb 2\ta.go\x00100644 cccc 3\ta.go\x00")
+	stages, err := mergedStages(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stages["a.go"]; got[1] != "aaaa" || got[2] != "bbbb" || got[3] != "cccc" {
+		t.Fatalf("stages = %v, want each stage's blob by number", got)
+	}
+	if _, err := mergedStages([]byte("garbage\x00")); err == nil {
+		t.Fatal("mergedStages dropped a line it could not read")
+	}
+}
+
+// TestConflictSideMarksATruncatedSide is the guard against a silently dropped half
+// of a large conflict: truncate marks the cut, and an absent stage says so.
+func TestConflictSideMarksATruncatedSide(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{})
+	wt, _ := fix.worktree(t)
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", conflictSideLimit+10)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runGit(context.Background(), bin, fix.repo, nil, "hash-object", "-w", big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := conflictSide(context.Background(), wt, strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated side = %d bytes, want the cut marked", len(got))
+	}
+	absent, err := conflictSide(context.Background(), wt, "")
+	if err != nil || absent != "(no file on this side)" {
+		t.Fatalf("absent side = %q/%v, want it said so", absent, err)
+	}
+}
+
+// TestConflictSideReportsAMissingObject keeps a stage the object store does not
+// hold from reading as an absent side: only the index's absence may say that.
+func TestConflictSideReportsAMissingObject(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{})
+	wt, _ := fix.worktree(t)
+	if _, err := conflictSide(context.Background(), wt, strings.Repeat("0", 40)); err == nil {
+		t.Fatal("conflictSide read an object that is not there")
+	}
+}
+
+// TestRebaseRepairMeasuresAZeroStartFromItsOwnClock is the in-library default: a
+// caller that passes no start still gets a full round, measured from this job's
+// clock rather than refused.
+func TestRebaseRepairMeasuresAZeroStartFromItsOwnClock(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent)
+	fix.in.StartedAt = time.Time{}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if res.Resolved != 1 || agent.calls != 1 {
+		t.Fatalf("resolved = %d after %d calls, want the one round", res.Resolved, agent.calls)
+	}
+	if len(agent.deadlines) != 1 {
+		t.Fatalf("deadlines = %v, want the one round", agent.deadlines)
+	}
+	// The deadline is the real clock's, since the round's context is made now.
+	if left := time.Until(agent.deadlines[0]); left > rebaseRepairLimit || left < rebaseRepairLimit-time.Minute {
+		t.Fatalf("round deadline is %s away, want the %s limit", left, rebaseRepairLimit)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheResolvedHeadCannotBeRead is the read after the
+// gates: a worktree whose git directory is gone by then fails the step, and no
+// bundle is written from it.
+func TestRebaseRepairFailsWhenTheResolvedHeadCannotBeRead(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent)
+	fix.deps.RepairGates = func(_ context.Context, dir string) (string, string, error) {
+		raw, err := os.ReadFile(filepath.Join(dir, ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(strings.TrimSpace(strings.TrimPrefix(string(raw), "gitdir:"))); err != nil {
+			t.Fatal(err)
+		}
+		return "", "", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "reading the resolved head") {
+		t.Fatalf("err = %v, want the head read named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheAgentFails is a round that ends badly, whichever
+// way an agent can: each failure is the run's rebase-conflict, and no bundle is
+// written from it.
+func TestRebaseRepairFailsWhenTheAgentFails(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		stderr string
+		want   string
+	}{
+		{"an agent that exited", "", "agent-exit"},
+		{"an unavailable model", "model unavailable", "model-unavailable"},
+		{"an exhausted allowance", "quota exceeded", "allowance-exhausted"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{err: errors.New("boom"), stderr: tt.stderr}
+			fix := newRepairFixture(t, agent)
+
+			_, err := fix.run()
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+				t.Fatalf("err = %v, want the rebase-conflict stop", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want the agent's failure kept as %q", err, tt.want)
+			}
+			if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("bundle stat = %v, want no bundle written", err)
+			}
+			fix.wantNoWorktree(t)
+		})
+	}
+}
+
+// TestRebaseRepairFailsWhenTheRoundCannotStart is the work before the agent's
+// first call: a projection it cannot read and a container that will not start
+// both leave the run's reason and claim no round.
+func TestRebaseRepairFailsWhenTheRoundCannotStart(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(f *repairFixture)
+		want   string
+	}{
+		{"no projection", func(f *repairFixture) { f.deps.Projections = fakeObjects{} }, "projection"},
+		{"a container that will not start", func(f *repairFixture) {
+			f.deps.AgentProbe = func(context.Context, string) error { return errors.New("container did not start") }
+		}, "container did not start"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+			fix := newRepairFixture(t, agent)
+			tt.mutate(&fix)
+
+			_, err := fix.run()
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+				t.Fatalf("err = %v, want the rebase-conflict stop", err)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tt.want)
+			}
+			if agent.calls != 0 {
+				t.Fatalf("agent calls = %d, want none", agent.calls)
+			}
+		})
+	}
+}
+
+// TestRebaseRepairFailsWhenTheAgentStalls is the no-progress guard on the repair
+// phase: steps that change no file end the round.
+func TestRebaseRepairFailsWhenTheAgentStalls(t *testing.T) {
+	agent := &fakeAgent{events: strings.Repeat(repairStepEvent, DEFAULT_NO_PROGRESS_STEPS)}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "no file change") {
+		t.Fatalf("err = %v, want the stall as the cause", err)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheResolutionCannotBeContinued is a round whose edits
+// leave the tree uncommittable: git refuses to continue, and no unmerged path
+// explains it, so the rebase's own failure is named.
+func TestRebaseRepairFailsWhenTheResolutionCannotBeContinued(t *testing.T) {
+	agent := &fakeAgent{edit: func(dir string) error {
+		if err := edit("app.go", repairResolved)(dir); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("uncommitted\n"), 0o600)
+	}}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	if err == nil || !strings.Contains(err.Error(), "continuing the rebase") {
+		t.Fatalf("err = %v, want the rebase's own failure named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheRebaseConflictsAgain is the one-round bound: a
+// second commit's conflict is the owner's, never a second agent round.
+func TestRebaseRepairFailsWhenTheRebaseConflictsAgain(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{secondConflict: true})
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "conflicted again") {
+		t.Fatalf("err = %v, want the second conflict named", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want the one round", agent.calls)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheAgentTampersWithGit is the guard on what git runs:
+// a worktree whose configuration changed is never read for a bundle.
+func TestRebaseRepairFailsWhenTheAgentTampersWithGit(t *testing.T) {
+	agent := &fakeAgent{edit: func(dir string) error {
+		if err := edit("app.go", repairResolved)(dir); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ".git"))
+		if err != nil {
+			return err
+		}
+		gitDir := strings.TrimSpace(strings.TrimPrefix(string(raw), "gitdir:"))
+		return os.WriteFile(filepath.Join(gitDir, "config.worktree"), []byte("[tampered]\n\tx = y\n"), 0o600)
+	}}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !errors.Is(err, ErrGitTampered) {
+		t.Fatalf("err = %v, want the tamper kept as the cause", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairStopsOnASecretInTheResolution keeps a credential out of the
+// bundle, as the run's rebase-conflict stop rather than a different reason.
+func TestRebaseRepairStopsOnASecretInTheResolution(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairSecret)}
+	fix := newRepairFixture(t, agent)
+	fix.cfg.Secrets = []string{"sk-live-1234"}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "secret") {
+		t.Fatalf("err = %v, want the secret named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairFailsWhenTheOutputIsUnusable covers the two filesystem guards
+// around the output directory.
+func TestRebaseRepairFailsWhenTheOutputIsUnusable(t *testing.T) {
+	t.Run("a directory that cannot be made", func(t *testing.T) {
+		fix := newRepairFixture(t, &fakeAgent{})
+		blocker := filepath.Join(t.TempDir(), "blocked")
+		writeFile(t, blocker, "a file, not a directory\n")
+		fix.in.OutDir = filepath.Join(blocker, "out")
+
+		if _, err := fix.run(); err == nil || !strings.Contains(err.Error(), "creating") {
+			t.Fatalf("err = %v, want the directory named", err)
+		}
+	})
+	t.Run("a stale bundle that cannot be removed", func(t *testing.T) {
+		fix := newRepairFixture(t, &fakeAgent{})
+		stale := fix.bundlePath()
+		if err := os.Mkdir(stale, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(stale, "keep"), "x\n")
+
+		if _, err := fix.run(); err == nil || !strings.Contains(err.Error(), "stale bundle") {
+			t.Fatalf("err = %v, want the stale bundle named", err)
+		}
+	})
+}
+
+// TestRebaseRepairFailsWhenTheBundleCannotBeCreated is a resolution that leaves
+// the branch no commit of its own: git refuses an empty bundle, and the run stays
+// stopped rather than reported as repaired.
+func TestRebaseRepairFailsWhenTheBundleCannotBeCreated(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairMainSource)}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "bundling") {
+		t.Fatalf("err = %v, want the bundle named", err)
+	}
+}
+
+// TestRebaseRepairPromptFencesContentThatHoldsAFence is the prompt's structure: a
+// side that itself holds a backtick fence cannot close the block early.
+func TestRebaseRepairPromptFencesContentThatHoldsAFence(t *testing.T) {
+	prompt := rebaseRepairPrompt([]rebaseConflict{{Path: "a.go", Branch: "````\nbranch\n````\n", Base: "main\n"}})
+	if !strings.Contains(prompt, "`````\n````\nbranch\n````\n`````\n") {
+		t.Fatalf("prompt = %q, want a fence longer than the content's own", prompt)
+	}
+	if !strings.Contains(prompt, "`````\nmain\n`````\n") {
+		t.Fatalf("prompt = %q, want the base's side closed on its own line", prompt)
+	}
+	unended := rebaseRepairPrompt([]rebaseConflict{{Path: "a.txt", Branch: "no newline", Base: "main\n"}})
+	if !strings.Contains(unended, "```\nno newline\n```\n") {
+		t.Fatalf("prompt = %q, want a side with no final newline closed on its own line", unended)
+	}
+}
+
+// TestRebaseRepairRefusesABundleWithAMalformedObject is the check on what the
+// untrusted bundle brings: a tree naming a .git entry is refused as it is
+// fetched, before any worktree holds it.
+func TestRebaseRepairRefusesABundleWithAMalformedObject(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
+	git := repairGit(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	git(dir, "clone", "-q", filepath.Join(filepath.Dir(fix.repo), "origin"), src)
+	blob := git(src, "hash-object", "-w", "--stdin", "--path=x")
+	mktree := exec.Command("git", "mktree")
+	mktree.Dir = src
+	mktree.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	mktree.Stdin = strings.NewReader("100644 blob " + blob + "\t.git\n")
+	tree, err := mktree.Output()
+	if err != nil {
+		t.Fatalf("mktree: %v", err)
+	}
+	commit := git(src, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", "a .git entry")
+	git(src, "update-ref", "refs/heads/"+repairBranch, commit)
+	fix.in.Bundle = filepath.Join(dir, "bad.bundle")
+	git(src, "bundle", "create", fix.in.Bundle, repairBranch)
+
+	_, err = fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "fetching the run's bundle") {
+		t.Fatalf("err = %v, want the bundle's fetch refused", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairRefusesAResolutionThatLeavesAConflictMarker keeps a marker out
+// of the bundle even where no gate would compile the file.
+func TestRebaseRepairRefusesAResolutionThatLeavesAConflictMarker(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", "<<<<<<< HEAD\n"+repairResolved+"=======\n"+repairMainSource+">>>>>>> theirs\n")}
+	fix := newRepairFixture(t, agent)
+	gatesRan := false
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		gatesRan = true
+		return "", "", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "conflict marker in app.go") {
+		t.Fatalf("err = %v, want the marker's file named", err)
+	}
+	if gatesRan {
+		t.Fatal("the gates ran on a resolution that still held a marker")
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+func TestConflictMarkersLeftReadsOnlyWholeMarkerLines(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"start.md":  "a\n<<<<<<< HEAD\nb\n",
+		"end.md":    "a\r\n>>>>>>>\r\n",
+		"inline.md": "a <<<<<<< b\n=======\n<<<<<<<<< not a marker\n",
+	} {
+		writeFile(t, filepath.Join(dir, name), content)
+	}
+	for _, tt := range []struct {
+		path    string
+		wantErr bool
+	}{
+		{"start.md", true},
+		{"end.md", true},
+		{"inline.md", false},
+		{"deleted.md", false},
+	} {
+		err := conflictMarkersLeft(dir, []string{tt.path})
+		if (err != nil) != tt.wantErr {
+			t.Errorf("conflictMarkersLeft(%s) = %v, want error %t", tt.path, err, tt.wantErr)
+		}
+	}
+	if err := conflictMarkersLeft(dir, []string{"start.md/x"}); err == nil {
+		t.Error("a path that cannot be read was taken as holding no marker")
+	}
+}
+
+// TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted is the gates testing
+// what is bundled: a file the round wrote outside the conflict never reaches the
+// bundle, so the gates must not run with it.
+func TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted(t *testing.T) {
+	agent := &fakeAgent{edit: func(dir string) error {
+		if err := edit("app.go", repairResolved)(dir); err != nil {
+			return err
+		}
+		return edit("helper.go", "package x\n")(dir)
+	}}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "outside the conflicted files") {
+		t.Fatalf("err = %v, want the uncommitted change named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}

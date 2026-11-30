@@ -43,9 +43,10 @@ type FixRoundResult struct {
 	Detail string
 }
 
-// FixRoundIdentity is the stop a fix-round job makes when its environment holds a
-// GitHub token or is not the owner's account: the model's job never holds one.
-func FixRoundIdentity(id Identity) error {
+// ModelJobIdentity is the stop a job that runs a model makes when its
+// environment holds a GitHub token or is not the owner's account: the model's
+// job never holds one.
+func ModelJobIdentity(id Identity) error {
 	if err := id.CheckModel(); err != nil {
 		return stopWith(OutcomeStopped, StopIdentityMismatch, err)
 	}
@@ -75,7 +76,7 @@ func FixRoundIdentity(id Identity) error {
 // is one already started, and the branch exists as a local ref in c.Repo that is
 // not checked out there.
 func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInput) (FixRoundResult, error) {
-	if err := FixRoundIdentity(c.Identity); err != nil {
+	if err := ModelJobIdentity(c.Identity); err != nil {
 		return FixRoundResult{}, err
 	}
 	if in.OutDir == "" {
@@ -88,7 +89,7 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		return FixRoundResult{}, stopWith(OutcomeStopped, StopModelInvalid, errors.New("model is not provider/model"))
 	}
 	if g, ok := d.Agent.(modelGate); ok {
-		if err := gateFixModel(g, c.Model); err != nil {
+		if err := gateAgentModel(g, c.Model); err != nil {
 			return FixRoundResult{}, err
 		}
 	}
@@ -179,9 +180,9 @@ func checkFixStart(started, now time.Time) error {
 	return nil
 }
 
-// gateFixModel is the stop for a model the agent's harness cannot serve: a
+// gateAgentModel is the stop for a model the agent's harness cannot serve: a
 // harness lacking its key as a missing credential, any other as an invalid model.
-func gateFixModel(g modelGate, model string) error {
+func gateAgentModel(g modelGate, model string) error {
 	err := g.Gate(model)
 	var notReady *harnessNotReadyError
 	switch {

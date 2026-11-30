@@ -68,6 +68,10 @@ type BuildDeps struct {
 	ReviewAgent Agent
 	// Checks runs the repository's own quality gates for the pre-PR loop.
 	Checks CheckRunner
+	// RepairGates runs the gates a resolved rebase must pass before its commits
+	// are handed back: gofmt, go vet, the build and the package tests. nil
+	// refuses every repair, so a resolution is never bundled unverified.
+	RepairGates RepairGateRunner
 	// Format fixes a failing formatting gate in place; nil leaves every gate
 	// failure to the build agent.
 	Format Formatter
