@@ -338,8 +338,8 @@ func arithmeticOp(op token.Token) bool {
 		op == token.QUO || op == token.REM
 }
 
-// boundUse reports whether body uses p as a bound: compared, passed to make,
-// min or max, ranged over as a count, or in Duration arithmetic. Only p itself
+// boundUse reports whether body uses p as a bound: compared, a slice make's
+// length, passed to min or max, ranged over as a count, or in Duration arithmetic. Only p itself
 // is read that way — p, a slice's len or cap, or a conversion or arithmetic on
 // one of those — never a value merely computed from it, so `f(b) == nil` and
 // `s[i] > 0` use no bound. A loop's limit is its condition's comparison.
@@ -358,8 +358,13 @@ func boundUse(body *ast.BlockStmt, p edgeParam) bool {
 				found = used && (p.kind == paramDuration || durationish(node.X) || durationish(node.Y))
 			}
 		case *ast.CallExpr:
-			if builtinCall(node, "make", "min", "max") || (p.kind == paramDuration && durationCall(node)) {
+			if builtinCall(node, "min", "max") || (p.kind == paramDuration && durationCall(node)) {
 				found = slices.ContainsFunc(node.Args, func(arg ast.Expr) bool { return boundOperand(arg, p) })
+			} else if builtinCall(node, "make") && len(node.Args) >= 2 {
+				// Only a slice's length is a bound: a capacity or a map's size
+				// is a hint, which no edge makes safer.
+				_, slice := node.Args[0].(*ast.ArrayType)
+				found = slice && boundOperand(node.Args[1], p)
 			}
 		case *ast.RangeStmt:
 			// A range over an integer is a loop count; a slice's range is

@@ -113,6 +113,10 @@ func TestBoundUseReadsOnlyABound(t *testing.T) {
 	}{
 		{"a comparison", "package x\n\nfunc F(n int) bool { return n > 0 }", "n", true},
 		{"passed to make", "package x\n\nfunc F(n int) []int { return make([]int, n) }", "n", true},
+		{"only a make's capacity", "package x\n\nfunc F(n int) []int { return make([]int, 0, n) }", "n", false},
+		{"only a map's size", "package x\n\nfunc F(n int) map[int]int { return make(map[int]int, n) }", "n", false},
+		{"only a slice's length as a capacity", "package x\n\nfunc F(s []int) map[int]int { return make(map[int]int, len(s)) }", "s", false},
+		{"a slice's length as a make's length", "package x\n\nfunc F(s []int) []int { return make([]int, len(s)) }", "s", true},
 		{"passed to min", "package x\n\nfunc F(n int) int { return min(n, 3) }", "n", true},
 		{"passed to max", "package x\n\nfunc F(n int) int { return max(n, 3) }", "n", true},
 		{"a loop limit", "package x\n\nfunc F(n int) { for i := 0; i < n; i++ {} }", "n", true},
