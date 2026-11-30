@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -78,21 +79,21 @@ const (
 	mutantOrder
 )
 
-// noun is the word the finding starts with: what the mutant broke.
-func (k mutantKind) noun() string {
+// words are what the finding says the mutant broke and how.
+func (k mutantKind) words() (noun, verb string) {
 	switch k {
 	case mutantGuard:
-		return "guard"
+		return "guard", "removed"
 	case mutantCall:
-		return "call"
+		return "call", "removed"
 	case mutantElement:
-		return "element"
+		return "element", "dropped"
 	case mutantLiteral:
-		return "literal"
+		return "literal", "changed"
 	case mutantOrder:
-		return "statements"
+		return "statements", "swapped"
 	}
-	return "guard"
+	panic(fmt.Sprintf("mutant kind %d has no words", k))
 }
 
 // mutant is one change the scan makes to a line the diff adds, and the smallest
@@ -123,27 +124,20 @@ type mutant struct {
 	from, to int
 	// replacement is the text written over from:to, empty for a deletion.
 	replacement string
+	// unchangeable is set for a literal no value one away can be written for,
+	// which the scan counts as unprobed without probing it.
+	unchangeable bool
 }
 
 // key identifies the mutant across scans.
-func (m mutant) key() string { return m.file + "\x00" + m.kind.noun() + " " + m.header }
+func (m mutant) key() string {
+	noun, _ := m.kind.words()
+	return m.file + "\x00" + noun + " " + m.header
+}
 
 // mutantFinding is the finding one uncovered mutant is reported as.
 func mutantFinding(m mutant) string {
-	var verb string
-	switch m.kind {
-	case mutantGuard, mutantCall:
-		verb = "removed"
-	case mutantElement:
-		verb = "dropped"
-	case mutantLiteral:
-		verb = "changed"
-	case mutantOrder:
-		verb = "swapped"
-	default:
-		verb = "removed"
-	}
-	noun := m.kind.noun()
+	noun, verb := m.kind.words()
 	if m.detail != "" {
 		noun += " " + m.detail
 	}
@@ -166,7 +160,8 @@ func mutantFinding(m mutant) string {
 // spent time on, and a scan puts the mutants it has not tried yet first, so the
 // cap below never leaves the same tail unprobed on every scan. unprobed is
 // every mutant it reached no verdict for, because the budget ran out, the scan
-// reached maxMutantsPerScan, or its probe could not run, which is never read as
+// reached maxMutantsPerScan, the literal could not be changed, or its probe
+// could not run, which is never read as
 // covered. A covered mutant goes into settled, and a finding or an unprobed
 // mutant stays out of it, so a later scan sharing the set probes those again
 // and the mutants added since. Two mutants in one file with the same header
@@ -181,7 +176,10 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 		return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 	}
 	mutants := slices.DeleteFunc(changedMutants(ctx, d, wt.Dir, added, budget-d.Now().Sub(started)), func(m mutant) bool {
-		return settled[m.key()]
+		if m.unchangeable {
+			unprobed = append(unprobed, mutantPending(m))
+		}
+		return m.unchangeable || settled[m.key()]
 	})
 	seen := make(map[string]bool, len(mutants))
 	mutants = slices.DeleteFunc(mutants, func(m mutant) bool {
@@ -561,44 +559,44 @@ func (f *finder) elements(lit *ast.CompositeLit) {
 	}
 }
 
-// literals adds a mutant that changes each number or string literal call passes
-// as an argument. Its detail is the literal's source, and its header the call
-// plus that source, so two literals in one call are told apart.
+// literals adds a mutant that changes each literal call passes as an argument.
+// Its detail is the literal's source and its argument's position, and its header
+// the call plus that detail, so two equal literals in one call are told apart.
+// A literal changedLiteral cannot change is added as unchangeable.
 func (f *finder) literals(call *ast.CallExpr) {
-	for _, arg := range call.Args {
+	for i, arg := range call.Args {
 		lit, negated := literalOf(arg)
 		if lit == nil || !f.lines[f.line(lit)] {
 			continue
 		}
 		replacement, ok := changedLiteral(lit, negated)
-		if !ok {
-			continue
-		}
 		from, to := int(lit.Pos())-1, int(lit.End())-1
-		detail := lit.Value
+		value := lit.Value
 		if negated {
 			// A negation is part of the value, so the new value replaces the
 			// whole expression and carries its own sign.
 			from, to = int(arg.Pos())-1, int(arg.End())-1
-			detail = f.text(arg)
+			value = f.text(arg)
 		}
+		detail := fmt.Sprintf("%s in argument %d", value, i+1)
 		callText := mutantHeader(f.src, int(call.Pos())-1, int(call.End())-1)
 		f.found = append(f.found, mutant{
-			file:        f.name,
-			pkg:         f.pkg,
-			line:        f.line(lit),
-			kind:        mutantLiteral,
-			detail:      detail,
-			header:      callText + " " + detail,
-			from:        from,
-			to:          to,
-			replacement: replacement,
+			file:         f.name,
+			pkg:          f.pkg,
+			line:         f.line(lit),
+			kind:         mutantLiteral,
+			detail:       detail,
+			header:       callText + " " + detail,
+			from:         from,
+			to:           to,
+			replacement:  replacement,
+			unchangeable: !ok,
 		})
 	}
 }
 
 // literalOf is the literal expr holds and whether a negation precedes it, or
-// nil when expr is not a number or string literal. A unary plus is not a
+// nil when expr is not a literal. A unary plus is not a
 // negation, so it is left alone.
 func literalOf(expr ast.Expr) (lit *ast.BasicLit, negated bool) {
 	switch e := expr.(type) {
@@ -613,13 +611,14 @@ func literalOf(expr ast.Expr) (lit *ast.BasicLit, negated bool) {
 	return nil, false
 }
 
-// changedLiteral is lit's value changed by one, or a string with an x on the
-// end; negated says the value carries a minus sign, which the replacement then
-// includes. A literal it cannot change — a rune, or a number outside int64 — is
-// reported unchangeable and skipped, never probed with a wrong value.
+// changedLiteral is lit's value plus one, or a string with an x on the end;
+// negated says the value carries a minus sign, which the replacement then
+// includes. A literal it cannot change — a rune, an imaginary number, or a
+// number one more than which int64 or float64 cannot hold — is reported
+// unchangeable, never probed with a wrong value.
 func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
-	switch lit.Kind {
-	case token.INT:
+	switch {
+	case lit.Kind == token.INT:
 		n, err := strconv.ParseInt(lit.Value, 0, 64)
 		if err != nil {
 			return "", false
@@ -627,20 +626,20 @@ func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
 		if negated {
 			n = -n
 		}
+		if n == math.MaxInt64 {
+			return "", false
+		}
 		return strconv.FormatInt(n+1, 10), true
-	case token.FLOAT:
+	case lit.Kind == token.FLOAT:
 		v, err := strconv.ParseFloat(lit.Value, 64)
-		if err != nil {
+		if err != nil || v+1 == v {
 			return "", false
 		}
 		if negated {
 			v = -v
 		}
 		return strconv.FormatFloat(v+1, 'g', -1, 64), true
-	case token.STRING:
-		if negated {
-			return "", false
-		}
+	case lit.Kind == token.STRING && !negated:
 		s, err := strconv.Unquote(lit.Value)
 		if err != nil {
 			return "", false

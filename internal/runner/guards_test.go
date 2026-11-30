@@ -1376,7 +1376,7 @@ func TestMutantScanBreaksEachAddedShapeAndAStrongTestKillsIt(t *testing.T) {
 	}{
 		{"call", "call c.inc() at change.go:"},
 		{"element", "element 3 at change.go:"},
-		{"literal", "literal \"-\" at change.go:"},
+		{"literal", "literal \"-\" in argument 1 at change.go:"},
 		{"order", "statements ch <- 1 at change.go:"},
 	}
 	for _, tt := range tests {
@@ -1454,11 +1454,11 @@ func TestMutantsInDropsSliceAndMapElementsOnly(t *testing.T) {
 
 // TestMutantsInChangesOnlyLiteralArguments covers the read behind a changed
 // literal: a number in an argument becomes one more, a string one with an x on
-// the end, a negated number is replaced by its value plus one, and a unary plus
-// and a literal that is not an argument are left alone.
+// the end, a negated number and its sign are replaced by its value plus one, and
+// a unary plus and a literal that is not an argument are left alone.
 func TestMutantsInChangesOnlyLiteralArguments(t *testing.T) {
-	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(x int) {\n\tf(\"a\", 3)\n\tf(\"b\", -1)\n\tf(\"c\", +1)\n\tn := 5\n\t_ = n\n}\n"
-	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8})
+	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(x int) {\n\tf(\"a\", 3)\n\tf(\"b\", -1)\n\tf(\"c\", +1)\n\tf(\"d\", -5)\n\tn := 5\n\t_ = n\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8, 9})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1472,7 +1472,7 @@ func TestMutantsInChangesOnlyLiteralArguments(t *testing.T) {
 			t.Fatalf("changing the literal at %d does not parse: %v", m.line, err)
 		}
 	}
-	if want := []string{"\"ax\"", "4", "\"bx\"", "0"}; !slices.Equal(got, want) {
+	if want := []string{"\"ax\"", "4", "\"bx\"", "0", "\"cx\"", "\"dx\"", "-4"}; !slices.Equal(got, want) {
 		t.Fatalf("replacements = %v, want %v", got, want)
 	}
 }
@@ -1480,8 +1480,9 @@ func TestMutantsInChangesOnlyLiteralArguments(t *testing.T) {
 // TestMutantsInSwapsOnlyOrderSensitivePairs covers the read behind a swap: two
 // statements that write and read a common name swap, a case clause swaps only
 // with a fallthrough neighbour, and the pair it lands last in must not leave a
-// fallthrough final. Independent declarations, identical statements, a default
-// clause and an empty clause are skipped, since no test could catch their swap.
+// fallthrough final. Independent declarations, identical statements or clauses,
+// started goroutines, a default clause and an empty clause are skipped, since no
+// test could catch their swap.
 func TestMutantsInSwapsOnlyOrderSensitivePairs(t *testing.T) {
 	const src = "package x\n\nfunc f(x int) int {\n\tx = 1\n\tx = x + 1\n\treturn x\n}\n\n" +
 		"func d(a, b int) int {\n\tx := a\n\ty := b\n\treturn x + y\n}\n\n" +
@@ -1493,7 +1494,9 @@ func TestMutantsInSwapsOnlyOrderSensitivePairs(t *testing.T) {
 		"func m(ch chan int) {\n\tch <- 1\n\tch <- 1\n}\n\n" +
 		"func s(v int) int {\n\tswitch v {\n\tcase 1:\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
 		"func r(a, b int) int {\n\tx := a\n\tb = x\n\treturn b\n}\n\n" +
-		"func c(x int) int {\n\tx = 1\n\t// the comment stays between the swapped pair\n\tx = x + 1\n\treturn x\n}\n"
+		"func c(x int) int {\n\tx = 1\n\t// the comment stays between the swapped pair\n\tx = x + 1\n\treturn x\n}\n\n" +
+		"func t(v int) int {\n\tswitch {\n\tcase v > 0:\n\t\tfallthrough\n\tcase v > 0:\n\t\tfallthrough\n\tdefault:\n\t\treturn 1\n\t}\n}\n\n" +
+		"func n(a, b func()) {\n\tgo a()\n\tgo b()\n}\n"
 	added := make([]int, strings.Count(src, "\n"))
 	for i := range added {
 		added[i] = i + 1
@@ -1515,6 +1518,20 @@ func TestMutantsInSwapsOnlyOrderSensitivePairs(t *testing.T) {
 		if _, err := parser.ParseFile(token.NewFileSet(), "x.go", breakMutant([]byte(src), m), 0); err != nil {
 			t.Fatalf("swapping at %d does not parse: %v", m.line, err)
 		}
+	}
+}
+
+// TestMutantsInSwapsOnlyAPairTheDiffAddsBoth covers a pair whose first
+// statement the diff left: swapping it would move a line the diff never wrote,
+// so no swap is made.
+func TestMutantsInSwapsOnlyAPairTheDiffAddsBoth(t *testing.T) {
+	const src = "package x\n\nfunc f(x int) int {\n\tx = 1\n\tx = x + 1\n\treturn x\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(mutants, func(m mutant) bool { return m.kind == mutantOrder }) {
+		t.Fatalf("mutants = %+v, want no swap of a pair the diff added only half of", mutants)
 	}
 }
 
@@ -1575,23 +1592,93 @@ func TestMutantsInSkipsAnElementOnALineTheDiffLeaves(t *testing.T) {
 	}
 }
 
-// TestMutantsInSkipsALiteralItCannotSafelyChange covers the arguments no mutant
-// is made for: an identifier, a rune, a number outside int64, a unary plus and a
-// literal on a line the diff leaves. Only the string on line 6 changes.
+// TestMutantsInSkipsALiteralItCannotSafelyChange covers the arguments no
+// changed literal is made for: an identifier, a unary plus and a literal on a
+// line the diff leaves are no mutant, while a rune, a number outside int64,
+// int64's largest value and a float one more than which is the same float are
+// unchangeable. Only the string on line 6 changes.
 func TestMutantsInSkipsALiteralItCannotSafelyChange(t *testing.T) {
-	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(n int) {\n\tf(\"a\", n)\n\tf('b', 18446744073709551616)\n\tf(n, +1)\n\tf(\n\t\t\"c\",\n\t\t2,\n\t)\n}\n"
-	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8})
+	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(n int) {\n\tf(\"a\", n)\n\tf('b', 18446744073709551616)\n\tf(n, +1)\n\tf(9223372036854775807, 1e300)\n\tf(\n\t\t\"c\",\n\t\t2,\n\t)\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8, 9})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var literals []mutant
+	var changed, unchangeable []mutant
 	for _, m := range mutants {
-		if m.kind == mutantLiteral {
-			literals = append(literals, m)
+		switch {
+		case m.kind != mutantLiteral:
+		case m.unchangeable:
+			unchangeable = append(unchangeable, m)
+		default:
+			changed = append(changed, m)
 		}
 	}
-	if len(literals) != 1 || literals[0].replacement != "\"ax\"" {
-		t.Fatalf("literal mutants = %+v, want the string on line 6 alone", literals)
+	if len(changed) != 1 || changed[0].replacement != "\"ax\"" {
+		t.Fatalf("changed literals = %+v, want the string on line 6 alone", changed)
+	}
+	if len(unchangeable) != 4 {
+		t.Fatalf("unchangeable literals = %+v, want the rune and the three numbers", unchangeable)
+	}
+}
+
+// TestMutantScanCountsALiteralItCannotChangeAsUnprobed covers what the PR notes
+// count: a literal no value one away can be written for is unprobed, never
+// probed and never silently dropped.
+func TestMutantScanCountsALiteralItCannotChangeAsUnprobed(t *testing.T) {
+	w := guardWorktree(t, "", "package x\n\nfunc f(r rune) {}\n\nfunc g() {\n\tf('b')\n}\n")
+	var probed []string
+	deps, sum := guardDeps(func(_ context.Context, dir, _ string) (bool, string, error) {
+		body, err := os.ReadFile(filepath.Join(dir, "extra.go"))
+		if err != nil {
+			return false, "", err
+		}
+		probed = append(probed, string(body))
+		return true, "", nil
+	})
+
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probed) != 1 || strings.Contains(probed[0], "f('b')") {
+		t.Fatalf("probed %q, want only the call's deletion", probed)
+	}
+	if len(findings) != 0 || len(unprobed) != 1 || !strings.Contains(unprobed[0].text, "literal 'b'") {
+		t.Fatalf("findings = %+v, unprobed = %+v, want the rune counted unprobed", findings, unprobed)
+	}
+}
+
+// TestMutantScanProbesEachEqualLiteralInOneCall covers two equal literals in one
+// call: changing the first and changing the second are different programs, so
+// each is probed and named apart, and a test that catches only the second
+// leaves the first a finding.
+func TestMutantScanProbesEachEqualLiteralInOneCall(t *testing.T) {
+	w := guardWorktree(t, "", "package x\n\nfunc f(a, b int) {}\n\nfunc g() {\n\tf(1, 1)\n}\n")
+	var probed []string
+	deps, sum := guardDeps(func(_ context.Context, dir, _ string) (bool, string, error) {
+		body, err := os.ReadFile(filepath.Join(dir, "extra.go"))
+		if err != nil {
+			return false, "", err
+		}
+		probed = append(probed, string(body))
+		return strings.Contains(string(body), "f(1, 2)"), "", nil
+	})
+
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(probed, func(b string) bool { return strings.Contains(b, "f(1, 2)") }) {
+		t.Fatalf("no probe changed the second literal: %q", probed)
+	}
+	var literals []string
+	for _, f := range findings {
+		if strings.HasPrefix(f.text, "literal ") {
+			literals = append(literals, f.text)
+		}
+	}
+	if len(literals) != 1 || !strings.Contains(literals[0], "literal 1 in argument 1 at") {
+		t.Fatalf("literal findings = %q, want the first literal alone", literals)
 	}
 }
 
