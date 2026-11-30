@@ -461,6 +461,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				RulesetMarks: store.NewRulesetMarks(fsc),
 				Decisions:    queue,
 				Elicit:       webhook.Linear{Tokens: tokens},
+				Teller:       webhook.Linear{Tokens: tokens},
 				Logger:       logger,
 				Now:          time.Now,
 			}, pollConfig(c, repos, reposErr, model, others))

@@ -46,20 +46,61 @@ func TestAcknowledgePostsAThought(t *testing.T) {
 	}
 }
 
+func TestTellPostsAThoughtWithTheBody(t *testing.T) {
+	srv, got := linearServer(t, 200, `{"data":{"agentActivityCreate":{"success":true}}}`)
+	l := Linear{Endpoint: srv.URL, Tokens: heldToken("token-1")}
+	body := "Build held: waiting for its cash ceiling to reset."
+	if err := l.Tell(context.Background(), "session-1", body); err != nil {
+		t.Fatal(err)
+	}
+	input := (*got)["variables"].(map[string]any)["input"].(map[string]any)
+	content := input["content"].(map[string]any)
+	if input["agentSessionId"] != "session-1" || content["type"] != "thought" || content["body"] != body {
+		t.Errorf("input = %v", input)
+	}
+}
+
+// linearFailures are the refusal replies a Linear activity post can meet.
+var linearFailures = []struct {
+	name, reply string
+	status      int
+	// detail is a fragment beyond the session the failure must carry.
+	detail string
+}{
+	{"no success", `{"data":{"agentActivityCreate":{"success":false}}}`, 200, "Linear reported no success"},
+	{"graphql error beside data", `{"data":{"agentActivityCreate":{"success":true}},"errors":[{"message":"session not found"}]}`, 200, ""},
+	{"http error", `{}`, 500, ""},
+}
+
+// assertLinearFailure asserts err names the session and the failure.
+func assertLinearFailure(t *testing.T, err error, want, detail string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("posted")
+	}
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), detail) {
+		t.Fatalf("err = %v, want it to name %q and %q", err, want, detail)
+	}
+}
+
 func TestLinearFailures(t *testing.T) {
-	for _, tc := range []struct {
-		name, reply string
-		status      int
-	}{
-		{"no success", `{"data":{"agentActivityCreate":{"success":false}}}`, 200},
-		{"graphql error beside data", `{"data":{"agentActivityCreate":{"success":true}},"errors":[{"message":"session not found"}]}`, 200},
-		{"http error", `{}`, 500},
-	} {
+	for _, tc := range linearFailures {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := linearServer(t, tc.status, tc.reply)
-			if err := (Linear{Endpoint: srv.URL, Tokens: heldToken("token-1")}).Acknowledge(context.Background(), "session-1"); err == nil {
-				t.Fatal("acknowledged")
-			}
+			err := (Linear{Endpoint: srv.URL, Tokens: heldToken("token-1")}).Acknowledge(context.Background(), "session-1")
+			assertLinearFailure(t, err, "acknowledging session session-1", tc.detail)
+		})
+	}
+}
+
+// TestTellFailures mirrors Acknowledge's, so a broken telling-session wrap is
+// caught.
+func TestTellFailures(t *testing.T) {
+	for _, tc := range linearFailures {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := linearServer(t, tc.status, tc.reply)
+			err := (Linear{Endpoint: srv.URL, Tokens: heldToken("token-1")}).Tell(context.Background(), "session-1", "Build held.")
+			assertLinearFailure(t, err, "telling session session-1", tc.detail)
 		})
 	}
 }

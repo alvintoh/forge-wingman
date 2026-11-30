@@ -37,13 +37,14 @@ type Result struct {
 // ticket description changed since it was claimed, then returns the runs that
 // stopped on a known transient fault to the queue, withdraws the waiting runs
 // whose ticket Linear closed, and walks the queue in priority order claiming
-// every run Admit lets start, abandons the claims that outlived
-// their window, measures the merges that landed since the last poll, raises a
-// notice for each run stuck past its limit and for each listed repository whose
-// branch rules stopped requiring the merge checks, records whether each listed
-// repository could be read and the names of the Linear projects an added one may
-// be picked from, and posts the notices waiting, whatever the rest of the poll
-// did.
+// every run Admit lets start, tells each deferred build why it waits in its
+// ticket's agent session once the claims are dispatched, abandons the claims
+// that outlived their window, measures the merges that landed since the last
+// poll, raises a notice for each run stuck past its limit and for each listed
+// repository whose branch rules stopped requiring the merge checks, records
+// whether each listed repository could be read and the names of the Linear
+// projects an added one may be picked from, and posts the notices waiting,
+// whatever the rest of the poll did.
 // A ticket the queue already holds is left alone; a candidate a condition
 // withholds is deferred, not rejected, and reconsidered next poll; and a run
 // whose dispatch fails is released rather than left claimed, so the next
@@ -53,7 +54,14 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 		return Result{}, fmt.Errorf("dispatcher dependency %s is not set", name)
 	}
 	res, err := poll(ctx, d, c)
+	// The deferrals are told after the poll's dispatch, so a slow or failed post
+	// never delays a claim's dispatch.
 	start := d.Now()
+	tellCtx, cancelTell := context.WithTimeout(ctx, deferralPhaseTimeout)
+	tellDeferrals(tellCtx, d, res.Deferrals)
+	cancelTell()
+	LogPhase(d.Logger, "deferrals", start, d.Now())
+	start = d.Now()
 	recordProjectNames(ctx, d)
 	LogPhase(d.Logger, "projectNames", start, d.Now())
 	start = d.Now()

@@ -103,6 +103,8 @@ type Deps struct {
 	// Decisions is the store's decision surface a poll reads and writes.
 	Elicit    Elicitor
 	Decisions Decisions
+	// Teller tells a run's Linear agent session why its build waits.
+	Teller Teller
 	// Checks records, on each run's row, the agent's head commit and the result
 	// of its required checks.
 	Checks ChecksDeps
@@ -142,6 +144,7 @@ func (d Deps) missing() string {
 		{"OpenPoster", d.OpenPoster != nil},
 		{"Elicit", d.Elicit != nil},
 		{"Decisions", d.Decisions != nil},
+		{"Teller", d.Teller != nil},
 	} {
 		if !dep.set {
 			return dep.name
@@ -298,6 +301,9 @@ type Queue interface {
 	TicketChanger
 	TransientRequeuer
 	Withdrawer
+	// RecordDeferralTold records, on a run row, the deferral condition its
+	// ticket's agent session was last told, so a later poll tells it no more.
+	RecordDeferralTold(ctx context.Context, runID, condition string) error
 	// SettledHistory reads the settled run history at or after since: the one
 	// read a poll's budget ceilings are summed from, whatever it walks (AC1).
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)
