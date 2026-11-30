@@ -292,10 +292,10 @@ func (d Deps) missing() string {
 	return ""
 }
 
-// OpenPRCounter counts the open agent PRs a repository holds, the review WIP
-// admission limits.
+// OpenPRCounter counts the open pull requests a repository holds that await the
+// owner's review, the figure review WIP admission limits.
 type OpenPRCounter interface {
-	OpenAgentPRs(ctx context.Context, repo string) (int, error)
+	OpenReviewPRs(ctx context.Context, repo string) (int, error)
 	// PullOpen reports whether pull request number in repo is still open.
 	PullOpen(ctx context.Context, repo string, number int) (bool, error)
 }
@@ -1135,7 +1135,7 @@ func recordVerdict(ctx context.Context, d Deps, claim Claim) {
 	}
 }
 
-// openPRCount is the open agent PR count across the allowlist, and whether
+// openPRCount is the open PR count across the allowlist, and whether
 // every read behind it succeeded.
 type openPRCount struct {
 	count int
@@ -1151,7 +1151,7 @@ func countOpenPRs(ctx context.Context, d Deps, repos []string) (openPRCount, []R
 	checkedAt := d.Now()
 	reaches := make([]RepoReach, 0, len(repos))
 	for _, repo := range repos {
-		n, err := d.OpenPRs.OpenAgentPRs(ctx, repo)
+		n, err := d.OpenPRs.OpenReviewPRs(ctx, repo)
 		reaches = append(reaches, classifyReach(repo, err, checkedAt))
 		if err != nil {
 			d.Logger.Info("openPRCountFailed", "repo", repo, "err", err.Error())
@@ -1177,7 +1177,7 @@ func recordReach(ctx context.Context, d Deps, reaches []RepoReach) {
 	}
 }
 
-// reviewWIPFor is the open agent PR count a candidate is admitted against. The
+// reviewWIPFor is the open PR count a candidate is admitted against. The
 // PR a run supersedes is its own predecessor and closes when the replacement
 // opens its PR, so while it is open it does not hold the replacement back. A
 // state that cannot be read leaves the count whole, which holds the run, and a

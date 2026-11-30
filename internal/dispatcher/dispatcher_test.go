@@ -530,7 +530,7 @@ func (p fakeProviders) Halted(_ context.Context, provider string) (bool, error) 
 	return p.halted[provider], nil
 }
 
-// fakeOpenPRs reports the open agent PR count configured for each repository,
+// fakeOpenPRs reports the open PR count configured for each repository,
 // and counts the reads made of each. calls is a pointer for the same reason
 // fakeVisibility's is.
 type fakeOpenPRs struct {
@@ -552,7 +552,7 @@ func (p fakeOpenPRs) PullOpen(_ context.Context, _ string, number int) (bool, er
 	return p.pullOpen[number], p.pullErr
 }
 
-func (p fakeOpenPRs) OpenAgentPRs(_ context.Context, repo string) (int, error) {
+func (p fakeOpenPRs) OpenReviewPRs(_ context.Context, repo string) (int, error) {
 	if p.calls != nil {
 		p.calls[repo]++
 	}

@@ -454,8 +454,9 @@ printf %s "$OPENCODE_API_KEY" | gcloud secrets versions add opencode-api-key --d
 ```
 
 The GitHub token also needs these permissions on every listed repository.
-`pull_requests: read`: admission counts the open agent PRs, and a repository it
-cannot read leaves that count unknown, which admits only a lone run.
+`pull_requests: read`: admission counts the open PRs awaiting the owner's
+review, and a repository it cannot read leaves that count unknown, which admits
+only a lone run.
 `actions: write`: the dispatch is a `workflow_dispatch`, which GitHub refuses
 with 403 "Resource not accessible by personal access token" without it.
 *Updated (2026-11-19):* **Contents: Read and write** and **Pull requests: Read and

@@ -230,10 +230,10 @@ func (pollPeakModes) Mode(context.Context) (dispatcher.PeakMode, error) {
 	return dispatcher.PeakOffPeakOnly, nil
 }
 
-// pollOpenPRs reports the configured count of open agent PRs, the review WIP.
+// pollOpenPRs reports the configured count of open PRs, the review WIP.
 type pollOpenPRs struct{ count int }
 
-func (p pollOpenPRs) OpenAgentPRs(context.Context, string) (int, error) { return p.count, nil }
+func (p pollOpenPRs) OpenReviewPRs(context.Context, string) (int, error) { return p.count, nil }
 
 func (p pollOpenPRs) PullOpen(context.Context, string, int) (bool, error) { return false, nil }
 

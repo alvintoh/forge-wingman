@@ -32,7 +32,7 @@ const ROWS: readonly Row[] = [
   {
     label: "Review WIP",
     value: ({ view }) => `${view.concurrency.review_wip}`,
-    note: "open agent PRs before new runs wait",
+    note: "open PRs before new runs wait",
   },
   {
     label: "Runs per repo",

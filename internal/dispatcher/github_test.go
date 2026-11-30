@@ -135,24 +135,56 @@ func TestSnippetTruncatesAndFlattens(t *testing.T) {
 	}
 }
 
-func TestGitHubCountsOnlyTheRunnersOpenPullRequests(t *testing.T) {
+func TestGitHubCountsEveryOpenPullRequestAwaitingTheOwner(t *testing.T) {
 	var got struct{ path, state string }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.path, got.state = r.URL.Path, r.URL.Query().Get("state")
 		_, _ = io.WriteString(w, `[
-			{"head":{"ref":"wingman/frg-18-1-1"}},
-			{"head":{"ref":"feature/wingman/x"}},
-			{"head":{"ref":"wingman/frg-19-1-1"}}
+			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}},
+			{"user":{"login":"octocat"},"draft":true,"head":{"ref":"hotfix/typo"}},
+			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
+			{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-18-1-1"}},
+			{"head":{"ref":"feature/no-author"}}
 		]`)
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.path != "/repos/octo/scratch/pulls" || got.state != "open" || n != 2 {
+	// The two human PRs, the draft included, the run's own and the one the
+	// listing carries no author for; the dependency bot's is left out.
+	if got.path != "/repos/octo/scratch/pulls" || got.state != "open" || n != 4 {
 		t.Fatalf("path %q, state %q, count %d", got.path, got.state, n)
+	}
+}
+
+func TestGitHubCountsARunPullRequestItsBotOpened(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-19-1-1"}}]`)
+	}))
+	defer srv.Close()
+	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenReviewPRs(context.Background(), "octo/scratch")
+	if err != nil || n != 1 {
+		t.Fatalf("count %d, err %v, want the run's bot-opened PR counted", n, err)
+	}
+}
+
+func TestGitHubLeavesOutAPullRequestABotOpened(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[
+			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
+			{"user":{"login":"Renovate[Bot]"},"head":{"ref":"renovate/react"}},
+			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}}
+		]`)
+	}))
+	defer srv.Close()
+	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenReviewPRs(context.Background(), "octo/scratch")
+	if err != nil || n != 1 {
+		t.Fatalf("count %d, err %v, want the human PR alone counted", n, err)
 	}
 }
 
@@ -163,7 +195,7 @@ func TestGitHubReportsARefusalCountingPullRequests(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
@@ -206,38 +238,34 @@ func TestRunWorkflowSerialisesRunsByRunID(t *testing.T) {
 	}
 }
 
-// pullsPageBody is one page of a pull-request listing: n PRs, the first agent
-// of them built on the runner's branches.
-func pullsPageBody(n, agent int) string {
+// pullsPageBody is one page of a pull-request listing: n PRs a human opened on
+// their own branches.
+func pullsPageBody(n int) string {
 	var items []string
-	for i := range n {
-		ref := "feature/x"
-		if i < agent {
-			ref = "wingman/x"
-		}
-		items = append(items, `{"head":{"ref":"`+ref+`"}}`)
+	for range n {
+		items = append(items, `{"user":{"login":"octocat"},"head":{"ref":"feature/x"}}`)
 	}
 	return "[" + strings.Join(items, ",") + "]"
 }
 
-func TestGitHubCountsAgentPullRequestsAcrossPages(t *testing.T) {
+func TestGitHubCountsPullRequestsAcrossPages(t *testing.T) {
 	var pages []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pages = append(pages, r.URL.Query().Get("page"))
 		if r.URL.Query().Get("page") == "1" {
-			_, _ = io.WriteString(w, pullsPageBody(pullsPerPage, 1))
+			_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 			return
 		}
-		_, _ = io.WriteString(w, pullsPageBody(3, 2))
+		_, _ = io.WriteString(w, pullsPageBody(3))
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 || len(pages) != 2 {
-		t.Fatalf("count %d over pages %v, want 3 over two", n, pages)
+	if n != pullsPerPage+3 || len(pages) != 2 {
+		t.Fatalf("count %d over pages %v, want %d over two", n, pages, pullsPerPage+3)
 	}
 }
 
@@ -245,11 +273,11 @@ func TestGitHubFailsWhenThePullRequestsOutrunTheirPages(t *testing.T) {
 	pages := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		pages++
-		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage, 1))
+		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err == nil || n != 0 {
 		t.Fatalf("count %d, err %v, want no count that may be short", n, err)
 	}
@@ -261,16 +289,16 @@ func TestGitHubFailsWhenThePullRequestsOutrunTheirPages(t *testing.T) {
 func TestGitHubReadsTheLastPageItWalks(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == strconv.Itoa(maxPullsPages) {
-			_, _ = io.WriteString(w, pullsPageBody(3, 2))
+			_, _ = io.WriteString(w, pullsPageBody(3))
 			return
 		}
-		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage, 0))
+		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
-	if err != nil || n != 2 {
-		t.Fatalf("count %d, err %v, want 2 from the last permitted page", n, err)
+		OpenReviewPRs(context.Background(), "octo/scratch")
+	if want := pullsPerPage*(maxPullsPages-1) + 3; err != nil || n != want {
+		t.Fatalf("count %d, err %v, want %d from the last permitted page", n, err, want)
 	}
 }
 
@@ -278,11 +306,11 @@ func TestGitHubStopsAtAPageThatIsNotFull(t *testing.T) {
 	pages := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		pages++
-		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage-1, pullsPerPage-1))
+		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage-1))
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err != nil || n != pullsPerPage-1 || pages != 1 {
 		t.Fatalf("count %d over %d pages, err %v, want %d over one", n, pages, err, pullsPerPage-1)
 	}
@@ -291,14 +319,14 @@ func TestGitHubStopsAtAPageThatIsNotFull(t *testing.T) {
 func TestGitHubReportsNoCountWhenALaterPageFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "1" {
-			_, _ = io.WriteString(w, pullsPageBody(pullsPerPage, pullsPerPage))
+			_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 			return
 		}
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch")
+		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err == nil || n != 0 {
 		t.Fatalf("count %d, err %v, want no partial count", n, err)
 	}
@@ -310,7 +338,7 @@ func TestGitHubRefusesAPullRequestPageLargerThanItsBound(t *testing.T) {
 	}))
 	defer srv.Close()
 	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenAgentPRs(context.Background(), "octo/scratch"); err == nil {
+		OpenReviewPRs(context.Background(), "octo/scratch"); err == nil {
 		t.Fatal("an oversized page was read whole")
 	}
 }
@@ -597,7 +625,7 @@ func TestGitHubRefusalCarriesItsStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).OpenAgentPRs(context.Background(), "octo/scratch")
+	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).OpenReviewPRs(context.Background(), "octo/scratch")
 	var api *APIError
 	if !errors.As(err, &api) || api.Status != 404 {
 		t.Fatalf("err = %v, want an APIError with status 404", err)
