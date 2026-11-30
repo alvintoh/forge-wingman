@@ -32,9 +32,7 @@ type ClosedPR struct {
 	// resolved none or the reply carried none: the rate tells an auto-merged PR
 	// from the owner's by it.
 	MergedBy string
-	// Author is the login of the account that opened the PR, empty when the
-	// reply carried none: the review WIP count tells a bot's PR from one the
-	// owner reviews by it.
+	// Author is the login that opened the PR, empty when the reply carried none.
 	Author string
 	// NodeID is the PR's GraphQL id, which a revert names it by.
 	NodeID string

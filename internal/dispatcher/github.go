@@ -125,9 +125,10 @@ func (g GitHub) Private(ctx context.Context, repo string) (bool, error) {
 
 // OpenReviewPRs counts the open pull requests in repo that await the owner's
 // review: every open PR, drafts and any head branch included, leaving out one a
-// bot account opened unless its head branch is one of the runner's own. It needs pull_requests: read on every repository the
-// allowlist names, and fails rather than report a count that may be short when
-// the open PRs fill maxPullsPages pages.
+// bot account opened unless its head branch is one of the runner's own. It
+// needs pull_requests: read on every repository the allowlist names, and fails
+// rather than report a count that may be short when the open PRs fill
+// maxPullsPages pages.
 func (g GitHub) OpenReviewPRs(ctx context.Context, repo string) (int, error) {
 	pulls, err := g.OpenPulls(ctx, repo)
 	if err != nil {

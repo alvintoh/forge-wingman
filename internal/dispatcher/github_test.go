@@ -143,7 +143,7 @@ func TestGitHubCountsEveryOpenPullRequestAwaitingTheOwner(t *testing.T) {
 			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}},
 			{"user":{"login":"octocat"},"draft":true,"head":{"ref":"hotfix/typo"}},
 			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
-			{"user":{"login":"wingman[bot]"},"head":{"ref":"wingman/frg-18-1-1"}},
+			{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-18-1-1"}},
 			{"head":{"ref":"feature/no-author"}}
 		]`)
 	}))
@@ -162,7 +162,7 @@ func TestGitHubCountsEveryOpenPullRequestAwaitingTheOwner(t *testing.T) {
 
 func TestGitHubCountsARunPullRequestItsBotOpened(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `[{"user":{"login":"wingman[bot]"},"head":{"ref":"wingman/frg-19-1-1"}}]`)
+		_, _ = io.WriteString(w, `[{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-19-1-1"}}]`)
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
@@ -176,6 +176,7 @@ func TestGitHubLeavesOutAPullRequestABotOpened(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `[
 			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
+			{"user":{"login":"Renovate[Bot]"},"head":{"ref":"renovate/react"}},
 			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}}
 		]`)
 	}))
