@@ -44,6 +44,17 @@ type ReachRecorder interface {
 	RecordReach(ctx context.Context, reaches []RepoReach) error
 }
 
+// recordReach writes each repository's reachability. A failed write is logged
+// and never stops the poll or refuses a ticket.
+func recordReach(ctx context.Context, d Deps, reaches []RepoReach) {
+	if d.Reach == nil || len(reaches) == 0 {
+		return
+	}
+	if err := d.Reach.RecordReach(ctx, reaches); err != nil {
+		d.Logger.Warn("reachRecordFailed", "repos", len(reaches), "err", err.Error())
+	}
+}
+
 func classifyReach(repo string, err error, at time.Time) RepoReach {
 	r := RepoReach{Repository: repo, CheckedAt: at, Reachable: err == nil}
 	if err == nil {
