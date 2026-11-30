@@ -45,10 +45,11 @@ const preOpenReviewInstruction = "Review the diff above against the ticket's acc
 	"- code the diff adds after an early return, where the return skips it for the cases the ticket is about.\n" +
 	"- every rule in force for this run — the conventions in your instructions — that the diff breaks.\n" +
 	"- every fail-closed path the diff adds that no test exercises.\n\n" +
-	"Write a finding that says the ticket's acceptance criteria are wrong, contradict each other, or contradict " +
-	"code the change must keep as one line beginning `" + ticketFindingPrefix + "` with no list marker, and use " +
-	"that prefix for nothing else: those go to the owner as a question, not to a fix round.\n\n" +
-	reviewFindingsBlockInstruction
+	reviewFindingsBlockInstruction + "\n\n" +
+	"If the ticket's acceptance criteria are wrong, contradict each other, or contradict code the change must keep, " +
+	"that is a finding too, even when the diff has nothing else to fix: list it in the same review-findings block, " +
+	"as its own line beginning `" + ticketFindingPrefix + "` with no list marker before it. Use that prefix for " +
+	"nothing else: such a finding goes to the owner as a question, not to a fix round."
 
 // ReviewPrompt is the review pass's prompt: the branch's diff, the ticket,
 // then the review-findings format instruction.
