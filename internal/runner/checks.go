@@ -22,6 +22,10 @@ const (
 	checkTest  = "test"
 )
 
+// checkBuild names the gate that compiles every package: RunRepairGates runs it
+// on a resolved rebase, and RunChecks leaves compiling to vet and test.
+const checkBuild = "build"
+
 // checkWebInstall, checkWebLint, checkWebFmtCheck and checkWebBuild name the
 // web job's steps (ci.yml), in its order. RunChecks runs them after the Go
 // gates when the run's diff touches webDir, and names a failing one as it names
@@ -128,6 +132,13 @@ func checkCmdEnv() []string {
 // Go toolchain.
 type CheckRunner func(ctx context.Context, dir string, changed []string) (failedGate, output string, err error)
 
+// RepairGateRunner runs the gates a resolved rebase must pass against dir:
+// gofmt, go vet, the build and the package tests, in that order. It returns the
+// first failing gate's name and output, ("", "", nil) when every gate passes,
+// and an error for a gate that could not be run at all. It is RunRepairGates in
+// production and a fake in a test that exercises a repair with no toolchain.
+type RepairGateRunner func(ctx context.Context, dir string) (failedGate, output string, err error)
+
 // Formatter fixes a failing formatting gate in place under dir; gate is
 // checkGofmt or checkWebFmtCheck, and any other gate is an error.
 type Formatter func(ctx context.Context, dir, gate string) error
@@ -183,6 +194,41 @@ func RunChecks(ctx context.Context, dir string, changed []string) (string, strin
 
 // lookPath finds a binary on PATH; a test replaces it to make bun missing.
 var lookPath = exec.LookPath
+
+// repairGates are the exit-status gates a resolved rebase passes after gofmt,
+// in the order they run.
+var repairGates = []struct {
+	gate string
+	bin  string
+	args []string
+}{
+	{checkVet, "go", []string{"vet", "./..."}},
+	{checkBuild, "go", []string{"build", "./..."}},
+	{checkTest, "go", []string{"test", "./..."}},
+}
+
+// RunRepairGates runs the gates a resolved rebase must pass before its commits
+// are handed back: gofmt, go vet, the build and the package tests, stopping at
+// the first failure. It returns the failing gate's name and output, ("", "",
+// nil) when every gate passes, and an error for a gate that could not be run at
+// all, never a gate that ran and failed.
+func RunRepairGates(ctx context.Context, dir string) (string, string, error) {
+	if failed, output, err := runGofmt(ctx, dir); err != nil {
+		return "", "", err
+	} else if failed {
+		return checkGofmt, output, nil
+	}
+	for _, g := range repairGates {
+		output, failed, err := runGate(ctx, dir, g.bin, g.args...)
+		if err != nil {
+			return "", "", fmt.Errorf("running %s: %w", g.gate, err)
+		}
+		if failed {
+			return g.gate, output, nil
+		}
+	}
+	return "", "", nil
+}
 
 // RunPackageTest runs one package's tests against dir with the go on PATH: this
 // pass's counterpart to RunChecks for a single package, which the guard probe

@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/storage"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
+)
+
+// rebaseRepairEnv is the environment of a rebase-repair step, with extra set on top.
+func rebaseRepairEnv(output string, extra map[string]string) func(string) string {
+	base := map[string]string{
+		"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": "/tmp", "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1",
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": output,
+	}
+	return func(k string) string {
+		if v, ok := extra[k]; ok {
+			return v
+		}
+		return base[k]
+	}
+}
+
+// rebaseRepairArgs is a complete argument set for the step, without extra.
+func rebaseRepairArgs(t *testing.T, extra ...string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	ticket, err := runner.Ticket{ID: "ABC-1", Title: "a title", Size: "S", Body: "a body"}.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketFile := filepath.Join(dir, "ticket.json")
+	if err := os.WriteFile(ticketFile, []byte(ticket), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return append([]string{"rebase-repair", "-bundle", "run.bundle", "-branch", "wingman/x-7-1",
+		"-out", filepath.Join(dir, "out"), "-ticket-file", ticketFile, "-model", "p/m",
+		"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		"-agent-image", "agent:1@sha256:" + strings.Repeat("a", 64)}, extra...)
+}
+
+func TestRunDispatchesRebaseRepairAndRefusesAGitHubTokenForEachVariable(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Run(name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			err := run(context.Background(), quietLogger(), rebaseRepairArgs(t),
+				rebaseRepairEnv(output, map[string]string{name: "ghs_x"}))
+			var stop *runner.StopError
+			if !errors.As(err, &stop) || stop.Reason != runner.StopIdentityMismatch || !errors.Is(err, errRunFailed) {
+				t.Fatalf("err = %v, want the identity-mismatch stop as a failed run", err)
+			}
+			if code := exitCode(err); code != 1 {
+				t.Fatalf("exit code = %d, want the step red", code)
+			}
+			raw, _ := os.ReadFile(output)
+			if got := string(raw); !strings.Contains(got, "stop_reason=identity-mismatch\n") || !strings.Contains(got, "bundle=\n") {
+				t.Fatalf("outputs = %q, want stop_reason=identity-mismatch and an empty bundle", got)
+			}
+		})
+	}
+}
+
+func TestRunRebaseRepairNeedsTheTierTwoEnvironment(t *testing.T) {
+	err := run(context.Background(), quietLogger(), []string{"rebase-repair"}, func(string) string { return "" })
+	if err == nil || !strings.Contains(err.Error(), "missing environment") {
+		t.Fatalf("err = %v, want the missing environment named", err)
+	}
+}
+
+// TestRebaseRepairRefusesAnIncompleteInvocation is each flag the step cannot run
+// without: the step fails and reports rebase-conflict, so the run keeps its reason.
+func TestRebaseRepairRefusesAnIncompleteInvocation(t *testing.T) {
+	full := func(t *testing.T) []string { return rebaseRepairArgs(t) }
+	without := func(t *testing.T, flag string) []string {
+		t.Helper()
+		args, kept := full(t), []string{}
+		skipNext := false
+		for i := range args {
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if args[i] == flag {
+				skipNext = true
+				continue
+			}
+			kept = append(kept, args[i])
+		}
+		return kept
+	}
+	tests := []struct {
+		name string
+		args func(t *testing.T) []string
+		want string
+	}{
+		{"no out directory", func(t *testing.T) []string { return without(t, "-out") }, "-out directory"},
+		{"no bundle", func(t *testing.T) []string { return without(t, "-bundle") }, "-bundle"},
+		{"no start", func(t *testing.T) []string { return without(t, "-started") }, "-started, when the run began"},
+		{"a start it cannot read", func(t *testing.T) []string {
+			return rebaseRepairArgs(t, "-started", "yesterday")
+		}, "RFC3339"},
+		{"the zero start", func(t *testing.T) []string {
+			return rebaseRepairArgs(t, "-started", "0001-01-01T00:00:00Z")
+		}, "zero time"},
+		{"a start ahead of the clock", func(t *testing.T) []string {
+			return rebaseRepairArgs(t, "-started", time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339))
+		}, "ahead of this step's clock"},
+		{"a ticket it cannot read", func(t *testing.T) []string {
+			return rebaseRepairArgs(t, "-ticket-file", filepath.Join(t.TempDir(), "missing.json"))
+		}, "ticket not delivered"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			err := run(context.Background(), quietLogger(), tt.args(t), rebaseRepairEnv(output, nil))
+			if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+				t.Fatalf("err = %v, want a failed run", err)
+			}
+			raw, _ := os.ReadFile(output)
+			if got := string(raw); !strings.Contains(got, "stop_reason=rebase-conflict\n") || !strings.Contains(got, tt.want) {
+				t.Fatalf("outputs = %q, want stop_reason=rebase-conflict and a detail holding %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRebaseRepairRefusesAnUnknownFlag(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "output")
+	err := run(context.Background(), quietLogger(), rebaseRepairArgs(t, "-no-such-flag", "x"), rebaseRepairEnv(output, nil))
+	if err == nil || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want the step red", err)
+	}
+	if raw, _ := os.ReadFile(output); len(raw) != 0 {
+		t.Fatalf("outputs = %q, want none for an argument the step could not parse", raw)
+	}
+}
+
+func TestRebaseRepairRefusesToRunTheAgentOnTheHost(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "output")
+	err := run(context.Background(), quietLogger(),
+		[]string{"rebase-repair", "-bundle", "run.bundle", "-branch", "wingman/x-7-1", "-out", t.TempDir(),
+			"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		rebaseRepairEnv(output, nil))
+	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want a failed run", err)
+	}
+	raw, _ := os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "stop_reason=rebase-conflict\n") || !strings.Contains(got, "-agent-image") {
+		t.Fatalf("outputs = %q, want stop_reason=rebase-conflict and a detail naming -agent-image", got)
+	}
+}
+
+// TestRebaseRepairReportsAnAgentSetupItCannotMake is the stage that never ran,
+// which must still leave the run's reason on the step's outputs and never reach
+// the job.
+func TestRebaseRepairReportsAnAgentSetupItCannotMake(t *testing.T) {
+	orig := rebaseRepairJob
+	t.Cleanup(func() { rebaseRepairJob = orig })
+	rebaseRepairJob = func(context.Context, runner.BuildDeps, runner.BuildConfig, runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
+		t.Fatal("the job ran without a container to run its agent in")
+		return runner.RebaseRepairResult{}, nil
+	}
+	output := filepath.Join(t.TempDir(), "output")
+	args := rebaseRepairArgs(t)
+	for i := range args {
+		if args[i] == "-agent-image" {
+			args[i+1] = "agent:1"
+		}
+	}
+	err := run(context.Background(), quietLogger(), args, rebaseRepairEnv(output, nil))
+	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want a failed run", err)
+	}
+	raw, _ := os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "stop_reason=rebase-conflict\n") || !strings.Contains(got, "not pinned by a sha256 digest") {
+		t.Fatalf("outputs = %q, want the reason and the image named", got)
+	}
+}
+
+// TestRebaseRepairReportsAStorageClientItCannotMake keeps a missing client from
+// bypassing the step's outputs.
+func TestRebaseRepairReportsAStorageClientItCannotMake(t *testing.T) {
+	orig := newStorageClient
+	t.Cleanup(func() { newStorageClient = orig })
+	newStorageClient = func(context.Context) (*storage.Client, error) {
+		return nil, errors.New("no credentials")
+	}
+	output := filepath.Join(t.TempDir(), "output")
+	err := run(context.Background(), quietLogger(), rebaseRepairArgs(t), rebaseRepairEnv(output, nil))
+	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want a failed run", err)
+	}
+	raw, _ := os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "stop_reason=rebase-conflict\n") || !strings.Contains(got, "storage client") {
+		t.Fatalf("outputs = %q, want the reason and the client named", got)
+	}
+}
+
+// TestFinishRebaseRepairKeepsTheStopReason is the step's contract: every repair
+// failure reports rebase-conflict, so the run keeps the reason it already has,
+// while the identity stop reports its own.
+func TestFinishRebaseRepairKeepsTheStopReason(t *testing.T) {
+	tests := []struct {
+		name string
+		res  runner.RebaseRepairResult
+		err  error
+		want []string
+	}{
+		{"a resolved bundle", runner.RebaseRepairResult{Bundle: "/out/b.bundle", Head: "abc"},
+			nil, []string{"stop_reason=\n", "bundle=/out/b.bundle\n", "head=abc\n"}},
+		{"a repair that failed", runner.RebaseRepairResult{},
+			&runner.StopError{Outcome: runner.OutcomeStopped, Reason: runner.StopRebaseConflict, Err: errors.New("gates")},
+			[]string{"stop_reason=rebase-conflict\n", "bundle=\n", "gates"}},
+		{"a usage error", runner.RebaseRepairResult{}, errors.New("rebase-repair needs an -out directory"),
+			[]string{"stop_reason=rebase-conflict\n", "-out directory"}},
+		{"a secret wrapped in the repair's own stop", runner.RebaseRepairResult{},
+			&runner.StopError{Outcome: runner.OutcomeStopped, Reason: runner.StopRebaseConflict,
+				Err: &runner.StopError{Outcome: runner.OutcomeStopped, Reason: runner.StopSecretInBranch, Err: errors.New("secret")}},
+			[]string{"stop_reason=rebase-conflict\n", "secret"}},
+		{"the identity stop", runner.RebaseRepairResult{},
+			&runner.StopError{Outcome: runner.OutcomeStopped, Reason: runner.StopIdentityMismatch, Err: errors.New("token")},
+			[]string{"stop_reason=identity-mismatch\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			err := finishRebaseRepair(quietLogger(), output, tt.res, tt.err)
+			if tt.err == nil && err != nil {
+				t.Fatal(err)
+			}
+			if tt.err != nil && !errors.Is(err, errRunFailed) {
+				t.Fatalf("err = %v, want a failed step", err)
+			}
+			raw, _ := os.ReadFile(output)
+			for _, w := range tt.want {
+				if !strings.Contains(string(raw), w) {
+					t.Fatalf("outputs = %q, want %q", raw, w)
+				}
+			}
+		})
+	}
+}
+
+// TestFinishRebaseRepairFailsOnOutputsItCannotWrite is the guard on the step's
+// own outputs: a value that cannot be one line, or a path that cannot be opened,
+// fails the step rather than reporting success without them.
+func TestFinishRebaseRepairFailsOnOutputsItCannotWrite(t *testing.T) {
+	t.Run("a value that cannot be one line", func(t *testing.T) {
+		err := finishRebaseRepair(quietLogger(), filepath.Join(t.TempDir(), "output"),
+			runner.RebaseRepairResult{Head: "abc\ndef"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "spans lines") {
+			t.Fatalf("err = %v, want the output refused", err)
+		}
+	})
+	t.Run("an output path that cannot be opened", func(t *testing.T) {
+		err := finishRebaseRepair(quietLogger(), t.TempDir(), runner.RebaseRepairResult{Bundle: "b.bundle"}, nil)
+		if err == nil || !strings.Contains(err.Error(), "opening") {
+			t.Fatalf("err = %v, want the write refused", err)
+		}
+	})
+}
+
+func TestRebaseRepairStartRefusesAStartItCannotMeasure(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	runStart := now.Add(-90 * time.Minute)
+	tests := []struct {
+		name    string
+		started string
+		want    time.Time
+		wantErr bool
+	}{
+		{"no start at all", "", time.Time{}, true},
+		{"the run's own start", runStart.Format(time.RFC3339), runStart, false},
+		{"a start it cannot read", "yesterday", time.Time{}, true},
+		{"the zero time", "0001-01-01T00:00:00Z", time.Time{}, true},
+		{"a start ahead of the clock", now.Add(time.Hour).Format(time.RFC3339), time.Time{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := rebaseRepairStart(tt.started, now)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("start = %s, want it refused", got.Format(time.RFC3339))
+				}
+				return
+			}
+			if err != nil || !got.Equal(tt.want) {
+				t.Fatalf("start = %s, err = %v; want %s", got.Format(time.RFC3339), err, tt.want.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
+// rebaseRepairInput runs the command with the job replaced by one that records
+// its input, past the host checks an agent container would otherwise need, and
+// returns what the job was handed.
+func rebaseRepairInput(t *testing.T, extra ...string) runner.RebaseRepairInput {
+	t.Helper()
+	var got runner.RebaseRepairInput
+	orig := rebaseRepairJob
+	t.Cleanup(func() { rebaseRepairJob = orig })
+	rebaseRepairJob = func(_ context.Context, _ runner.BuildDeps, _ runner.BuildConfig, in runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
+		got = in
+		return runner.RebaseRepairResult{Bundle: in.Bundle, Head: "abc"}, nil
+	}
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
+	var logs bytes.Buffer
+	if err := run(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), rebaseRepairArgs(t, extra...),
+		rebaseRepairEnv(filepath.Join(t.TempDir(), "output"), nil)); err != nil {
+		t.Fatalf("rebase-repair = %v, want the job reached", err)
+	}
+	return got
+}
+
+func TestRebaseRepairHandsTheJobItsRunAndRefs(t *testing.T) {
+	started := time.Now().Add(-45 * time.Minute).UTC().Truncate(time.Second)
+	in := rebaseRepairInput(t, "-started", started.Format(time.RFC3339), "-base", "trunk", "-remote", "upstream")
+	if in.RunID != "7" || in.Branch != "wingman/x-7-1" || in.Bundle != "run.bundle" {
+		t.Fatalf("input = %+v, want the run, branch and bundle from the flags", in)
+	}
+	if in.Base != "trunk" || in.Remote != "upstream" {
+		t.Fatalf("base/remote = %s/%s, want the flags'", in.Base, in.Remote)
+	}
+	if !in.StartedAt.Equal(started) {
+		t.Fatalf("started = %s, want the run's own %s", in.StartedAt.Format(time.RFC3339), started.Format(time.RFC3339))
+	}
+}
+
+func TestRebaseRepairDrawsTheBaseDefaults(t *testing.T) {
+	in := rebaseRepairInput(t)
+	if in.Base != runner.DefaultRepairBase || in.Remote != runner.DefaultRepairRemote {
+		t.Fatalf("base/remote = %s/%s, want the repair's defaults", in.Base, in.Remote)
+	}
+}

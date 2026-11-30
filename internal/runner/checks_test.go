@@ -308,3 +308,74 @@ func TestRunFormatRefusesAGateNoFormatterFixes(t *testing.T) {
 		t.Fatal("RunFormat accepted a gate no formatter fixes")
 	}
 }
+
+// TestRunRepairGatesPassesOnACleanModule is the resolved rebase that may be
+// handed back: gofmt, vet, the build and the package tests all pass.
+func TestRunRepairGatesPassesOnACleanModule(t *testing.T) {
+	gate, output, err := RunRepairGates(context.Background(), initModule(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate != "" || output != "" {
+		t.Fatalf("gate = %q, output = %q, want a clean pass", gate, output)
+	}
+}
+
+func TestRunRepairGatesNamesTheFailingGate(t *testing.T) {
+	tests := []struct {
+		name       string
+		mutate     func(dir string)
+		want       string
+		wantOutput string
+	}{
+		{"gofmt", func(dir string) {
+			writeModuleFile(t, dir, "x.go", "package x\nfunc Add(a,b int) int { return a+b }\n")
+		}, checkGofmt, "x.go"},
+		{"vet", func(dir string) {
+			writeModuleFile(t, dir, "x.go", "package x\n\nimport \"fmt\"\n\n// Add returns a plus b.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\n"+
+				"// Bad has a printf mismatch.\nfunc Bad() {\n\tfmt.Printf(\"%d\", \"oops\")\n}\n")
+		}, checkVet, "x.go"},
+		{"test", func(dir string) {
+			writeModuleFile(t, dir, "x_test.go", "package x\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Fatal(\"boom\")\n}\n")
+		}, checkTest, "boom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := initModule(t)
+			tt.mutate(dir)
+			gate, output, err := RunRepairGates(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gate != tt.want {
+				t.Fatalf("gate = %q, want %q (output: %s)", gate, tt.want, output)
+			}
+			if !strings.Contains(output, tt.wantOutput) {
+				t.Fatalf("output = %q, want the failing %s named", output, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunRepairGatesRunsTheBuildGate is what a compile error cannot prove on its
+// own — vet usually reports it first — so the gate is made to fail itself.
+func TestRunRepairGatesRunsTheBuildGate(t *testing.T) {
+	orig := repairGates
+	t.Cleanup(func() { repairGates = orig })
+	repairGates = []struct {
+		gate string
+		bin  string
+		args []string
+	}{
+		{checkVet, "go", []string{"vet", "./..."}},
+		{checkBuild, "go", []string{"env", "-not-a-flag"}},
+		{checkTest, "go", []string{"test", "./..."}},
+	}
+	gate, _, err := RunRepairGates(context.Background(), initModule(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate != checkBuild {
+		t.Fatalf("gate = %q, want %q", gate, checkBuild)
+	}
+}

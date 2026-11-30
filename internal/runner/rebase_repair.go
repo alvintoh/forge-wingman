@@ -1,0 +1,474 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DefaultRepairRemote and DefaultRepairBase are what a repair fetches and rebases
+// onto: the pr job's checkout names its remote origin, and the branch a run
+// publishes is rebased onto main.
+const (
+	DefaultRepairRemote = "origin"
+	DefaultRepairBase   = "main"
+)
+
+// repairBundleName is the bundle a rebase-repair round writes into its output
+// directory: the branch's commits replayed onto the base, named the branch, so
+// the job that pushes it pushes that ref.
+const repairBundleName = "rebase-repair.bundle"
+
+// rebaseRepairLimit is how long a rebase-repair round may take — the agent call
+// that resolves the conflict, from the round's start. rebaseRepairTimeout clamps
+// it to what NFR-1's run cap leaves, so a repair never runs past the run's own
+// ceiling.
+const rebaseRepairLimit = 8 * time.Minute
+
+// rebaseRepairFloor is the least run time a repair round starts with: under it
+// the round could not finish its conflict, so no round starts and the run stays
+// stopped.
+const rebaseRepairFloor = 2 * time.Minute
+
+// rebaseRepairFetchTimeout bounds the repair's two fetches. It is short next to
+// the pr job's own timeout so a network fault fails the repair with its reason
+// instead of the job.
+const rebaseRepairFetchTimeout = 2 * time.Minute
+
+// conflictSideLimit bounds each side of a conflicted file the round is shown;
+// truncate marks the cut, so an agent never silently loses the rest of a side.
+const conflictSideLimit = 8 << 10
+
+// RebaseRepairInput is one rebase-repair job's input: the run's bundle, the
+// branch it carries, and the remote base it is rebased onto. OutDir is where the
+// resolved bundle is written; StartedAt is when the run began, and the round's
+// limit is clamped to what the run cap leaves from it.
+type RebaseRepairInput struct {
+	Bundle string
+	Branch string
+	RunID  string
+	Remote string
+	Base   string
+	OutDir string
+	// StartedAt is the run's start; the zero time starts the clock at this
+	// job's own.
+	StartedAt time.Time
+}
+
+// RebaseRepairResult is what a repair hands back: the bundle it wrote, the
+// branch's resolved head, and how many conflicted files the round resolved.
+type RebaseRepairResult struct {
+	Bundle   string
+	Head     string
+	Resolved int
+}
+
+// RebaseRepairJob rebases the run's bundled branch onto the remote's current
+// base and, when the rebase conflicts, gives the agent one bounded round to
+// resolve the conflicted files from both sides. The resolved commits are written
+// as the repair bundle into in.OutDir only when the repair gates pass on the
+// worktree; every failure that leaves the rebase unresolved is the run's own
+// rebase-conflict stop, so a repair that cannot finish leaves the run where it
+// was.
+//
+// The identity, the ticket, the model and the gate seam are checked before the
+// branch is fetched or any agent runs, and the branch is refused unless its name
+// is this run's. The worktree is removed however the job ends, so a failed repair
+// leaves the checkout as it found it. A conflict the round resolves but the rebase
+// then meets again on a later commit is left to the owner: one round is all this
+// job runs.
+func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepairInput) (RebaseRepairResult, error) {
+	if err := ModelJobIdentity(c.Identity); err != nil {
+		return RebaseRepairResult{}, err
+	}
+	if in.OutDir == "" {
+		return RebaseRepairResult{}, errors.New("a rebase repair needs a directory to write its bundle to")
+	}
+	if in.Bundle == "" {
+		return RebaseRepairResult{}, errors.New("a rebase repair needs the run's bundle")
+	}
+	if err := c.Ticket.Validate(); err != nil {
+		return RebaseRepairResult{}, stopWith(OutcomeStopped, StopTicketMissing, err)
+	}
+	if !ValidModel(c.Model) {
+		return RebaseRepairResult{}, stopWith(OutcomeStopped, StopModelInvalid, errors.New("model is not provider/model"))
+	}
+	if g, ok := d.Agent.(modelGate); ok {
+		if err := gateAgentModel(g, c.Model); err != nil {
+			return RebaseRepairResult{}, err
+		}
+	}
+	if !ValidBranch(in.RunID, in.Branch) {
+		return RebaseRepairResult{}, fmt.Errorf("%w: %q", errBranchNotOurs, truncate(in.Branch, logErrorLimit))
+	}
+	if d.RepairGates == nil {
+		return RebaseRepairResult{}, rebaseConflictf("no repair gates are configured, so a resolution could not be verified")
+	}
+	if in.Remote == "" {
+		in.Remote = DefaultRepairRemote
+	}
+	if in.Base == "" {
+		in.Base = DefaultRepairBase
+	}
+	if err := os.MkdirAll(in.OutDir, 0o700); err != nil {
+		return RebaseRepairResult{}, fmt.Errorf("creating %s: %w", in.OutDir, err)
+	}
+	bundle := filepath.Join(in.OutDir, repairBundleName)
+	// A bundle an earlier run left would be pushed as this round's.
+	if err := os.Remove(bundle); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return RebaseRepairResult{}, fmt.Errorf("removing a stale bundle: %w", err)
+	}
+
+	base, head, err := fetchRepairRefs(ctx, c.Repo, in)
+	if err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("%s", err.Error())
+	}
+	started := in.StartedAt
+	if started.IsZero() {
+		started = d.Now()
+	}
+	dir := filepath.Join(c.TempDir, "rebase-wt")
+	// The head is the one this job resolved from the ref it just fetched, so a
+	// checkout failure is the worktree's, never a stale head.
+	wt, err := CheckoutWorktree(ctx, c.Repo, dir, in.Branch, head)
+	if err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("cutting the branch's worktree: %w", err)
+	}
+	defer func() {
+		if err := removeWorktree(context.WithoutCancel(ctx), c.Repo, dir); err != nil {
+			d.Logger.Warn("rebaseWorktreeNotRemoved", "err", err.Error())
+		}
+	}()
+	resolved, err := rebaseOnto(ctx, d, c, wt, base, started)
+	if err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("%w", err)
+	}
+	if err := wt.Verify(ctx); err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("verifying the worktree: %w", err)
+	}
+	// The branch now sits on base, so the secret scan and the bundle measure
+	// from it rather than from the commit the worktree was cut at.
+	wt.Base = base
+	for _, secret := range c.Secrets {
+		// A secret the scan finds is ErrSecretInBranch, which says so in the
+		// detail; a scan that cannot run is the same stopped run either way.
+		if err := wt.CheckSecret(ctx, secret); err != nil {
+			return RebaseRepairResult{}, rebaseConflictf("checking the resolved commits for a secret: %w", err)
+		}
+	}
+	gate, output, err := d.RepairGates(ctx, wt.Dir)
+	if err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("running the repair gates: %w", err)
+	}
+	if gate != "" {
+		return RebaseRepairResult{}, rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
+	}
+	head, err = wt.HeadCommit(ctx)
+	if err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("reading the resolved head: %w", err)
+	}
+	if err := wt.Bundle(ctx, bundle, in.Branch); err != nil {
+		return RebaseRepairResult{}, rebaseConflictf("bundling the resolved commits: %w", err)
+	}
+	return RebaseRepairResult{Bundle: bundle, Head: head, Resolved: resolved}, nil
+}
+
+// rebaseConflictf is a repair failure as the stop the run already carries: the
+// run stopped on rebase-conflict before the repair began, and a repair that
+// cannot finish leaves that reason, so the run is still the owner's to rebase by
+// hand or requeue.
+func rebaseConflictf(format string, args ...any) error {
+	return stopWith(OutcomeStopped, StopRebaseConflict, fmt.Errorf(format, args...))
+}
+
+// rebaseRepairTimeout is the repair round's own deadline: the smallest of the
+// agent's configured timeout, rebaseRepairLimit and what NFR-1's run cap leaves
+// from the run's start, and whether a round may start at all — under
+// rebaseRepairFloor left, it could not finish its conflict, so none starts.
+func rebaseRepairTimeout(configured time.Duration, started, now time.Time) (time.Duration, bool) {
+	remaining := RunBudgetLeft(started, now)
+	if remaining < rebaseRepairFloor {
+		return 0, false
+	}
+	return min(effectiveAgentTimeout(configured), min(rebaseRepairLimit, remaining)), true
+}
+
+// fetchRepairRefs fetches the run's bundle and the remote's base into repo, and
+// returns the base's commit and the branch's head. The bundle and the branch name
+// both come from the model job, which is untrusted, so the fetched objects are
+// checked as they arrive and the branch was checked against the run before this
+// runs.
+func fetchRepairRefs(ctx context.Context, repo string, in RebaseRepairInput) (base, head string, err error) {
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		return "", "", fmt.Errorf("finding git: %w", err)
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, rebaseRepairFetchTimeout)
+	defer cancel()
+	ref := "refs/heads/" + in.Branch
+	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", in.Bundle, ref+":"+ref); err != nil {
+		return "", "", fmt.Errorf("fetching the run's bundle: %s", detail(err))
+	}
+	if _, err := runGit(fetchCtx, bin, repo, nil, "fetch", "--quiet", in.Remote, in.Base); err != nil {
+		return "", "", fmt.Errorf("fetching %s %s: %s", in.Remote, in.Base, detail(err))
+	}
+	return resolveFetchedRefs(fetchCtx, bin, repo, "FETCH_HEAD", ref)
+}
+
+// resolveFetchedRefs is the commits the two refs a successful fetch wrote now
+// hold. A ref a fetch did not write is that fetch failing, so both are read in one
+// call, which git answers with one commit per ref, and its failure is reported as
+// the fetch's own.
+func resolveFetchedRefs(ctx context.Context, bin, repo, baseRef, ref string) (base, head string, err error) {
+	out, err := runGit(ctx, bin, repo, nil, "rev-parse", baseRef, ref)
+	if err != nil {
+		return "", "", fmt.Errorf("fetching %s: %s", ref, detail(err))
+	}
+	shas := strings.Fields(string(out))
+	if len(shas) != 2 {
+		return "", "", fmt.Errorf("fetching %s: git printed %d commits, want %s and %s", ref, len(shas), baseRef, ref)
+	}
+	return shas[0], shas[1], nil
+}
+
+// removeWorktree drops the repair's worktree from repo, so a failed repair leaves
+// the checkout as it found it.
+func removeWorktree(ctx context.Context, repo, dir string) error {
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		return fmt.Errorf("finding git: %w", err)
+	}
+	if _, err := runGit(ctx, bin, repo, nil, "worktree", "remove", "--force", dir); err != nil {
+		return fmt.Errorf("removing %s: %s", dir, detail(err))
+	}
+	return nil
+}
+
+// rebaseOnto replays wt's branch onto base and, when the rebase stops on a
+// conflict, gives the agent its one round to resolve the conflicted files, then
+// continues the rebase to its end. It returns how many files the round resolved,
+// zero when the branch needed none.
+//
+// A rebase that fails without unmerged paths is git's own failure rather than a
+// conflict, and is reported as such. A rebase still in progress is aborted on
+// every path that leaves it unfinished, so nothing downstream reads a half-applied
+// rebase.
+func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, base string, started time.Time) (int, error) {
+	// runGit already supplies the run's committer identity; the editor setting
+	// is what keeps `rebase --continue` off an interactive editor.
+	editor := []string{"-c", "core.editor=true"}
+	done := false
+	defer func() {
+		if !done {
+			_, _ = wt.git(context.WithoutCancel(ctx), "rebase", "--abort")
+		}
+	}()
+	_, err := wt.git(ctx, append(slices.Clone(editor), "rebase", base)...)
+	if err == nil {
+		done = true
+		return 0, nil
+	}
+	conflicts, cerr := readConflicts(ctx, wt)
+	if cerr != nil {
+		return 0, fmt.Errorf("reading the conflicted files: %w", cerr)
+	}
+	if len(conflicts) == 0 {
+		return 0, fmt.Errorf("the rebase failed without a conflict: %s", detail(err))
+	}
+	if err := resolveConflicts(ctx, d, c, wt, conflicts, editor, started); err != nil {
+		return 0, err
+	}
+	done = true
+	return len(conflicts), nil
+}
+
+// resolveConflicts runs the round that resolves conflicts and continues the
+// rebase to its end: one agent call, then the agent's files staged and the rebase
+// continued. A rebase that stops on another commit's conflict after the round is
+// left for the owner, since one round is all the job runs.
+func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, conflicts []rebaseConflict, editor []string, started time.Time) error {
+	now := d.Now()
+	timeout, ok := rebaseRepairTimeout(c.AgentTimeout, started, now)
+	if !ok {
+		return errors.New("the run has too little time left for a repair round")
+	}
+	_, rules, _, err := fetchRules(ctx, d, c)
+	if err != nil {
+		return err
+	}
+	if d.AgentProbe != nil {
+		if err := d.AgentProbe(ctx, wt.Dir); err != nil {
+			return stopWith(OutcomeInfraFailure, StopAgentContainer, err)
+		}
+	}
+	sum := Summary{DurationsMS: map[string]int64{}, StartedAt: now}
+	order := buildOrder(c)
+	call := agentCall{Phase: PhaseRebase, Round: 1, Model: order[0], Rules: rules,
+		Detail: truncate(conflictPathsText(conflicts), stopDetailLimit), Timeout: timeout}
+	if _, _, _, err := runAgentInOrder(ctx, d, c, call, order, d.Agent, wt.Dir, rebaseRepairPrompt(conflicts), &sum,
+		now, timeout, rebaseRepairFloor); err != nil {
+		return err
+	}
+	paths := make([]string, len(conflicts))
+	for i, cf := range conflicts {
+		paths[i] = cf.Path
+	}
+	if _, err := wt.git(ctx, append([]string{"add", "--"}, paths...)...); err != nil {
+		return fmt.Errorf("staging the resolved files: %s", detail(err))
+	}
+	if _, err := wt.git(ctx, append(slices.Clone(editor), "rebase", "--continue")...); err != nil {
+		again, cerr := readConflicts(ctx, wt)
+		if cerr != nil {
+			return fmt.Errorf("reading the conflicted files: %w", cerr)
+		}
+		if len(again) > 0 {
+			return fmt.Errorf("the rebase conflicted again after the round resolved %d file(s)", len(conflicts))
+		}
+		return fmt.Errorf("continuing the rebase: %s", detail(err))
+	}
+	return nil
+}
+
+// rebaseConflict is one path the rebase left unmerged, with the content each side
+// brought to it: the commit being replayed and the base it is replayed onto.
+type rebaseConflict struct {
+	Path   string
+	Branch string
+	Base   string
+}
+
+// readConflicts reads the worktree's unmerged paths and both sides of each, in
+// path order so the prompt is the same for the same conflict. A rebase merges the
+// commit being replayed into the base it is replayed onto, so the index's stage 3
+// is the branch's side and stage 2 the base's — the reverse of a merge's own
+// naming — and each side is read by its stage. A stage the index does not hold, as
+// when one side deleted the file, is reported as such rather than as an empty file.
+func readConflicts(ctx context.Context, wt Worktree) ([]rebaseConflict, error) {
+	out, err := wt.git(ctx, "ls-files", "--unmerged", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("listing the unmerged paths: %w", err)
+	}
+	stages, err := mergedStages(out)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(stages))
+	for p := range stages {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	conflicts := make([]rebaseConflict, len(paths))
+	for i, p := range paths {
+		branch, err := conflictSide(ctx, wt, stages[p][3])
+		if err != nil {
+			return nil, fmt.Errorf("%s's branch side: %w", p, err)
+		}
+		base, err := conflictSide(ctx, wt, stages[p][2])
+		if err != nil {
+			return nil, fmt.Errorf("%s's base side: %w", p, err)
+		}
+		conflicts[i] = rebaseConflict{Path: p, Branch: branch, Base: base}
+	}
+	return conflicts, nil
+}
+
+// mergedStages maps each unmerged path to the blob each index stage holds, from
+// `git ls-files --unmerged -z`'s "mode object stage<TAB>path" entries. A stage the
+// index does not hold is absent from the map, which is how a side that deleted
+// the file is told from a side that holds an empty one. A line the parser cannot
+// read is an error, never a skip: a dropped path would be one the round is never
+// shown.
+func mergedStages(out []byte) (map[string]map[int]string, error) {
+	stages := map[string]map[int]string{}
+	for _, entry := range splitNUL(out) {
+		meta, path, found := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !found || len(fields) != 3 {
+			return nil, unreadableEntry(entry)
+		}
+		stage, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return nil, unreadableEntry(entry)
+		}
+		if stages[path] == nil {
+			stages[path] = map[int]string{}
+		}
+		stages[path][stage] = fields[1]
+	}
+	return stages, nil
+}
+
+// unreadableEntry is the error for an index listing line the parser cannot read.
+func unreadableEntry(entry string) error {
+	return fmt.Errorf("unreadable unmerged entry %q", truncate(entry, logErrorLimit))
+}
+
+// conflictSide is one index stage as text: an empty object — a stage the index
+// does not hold — says so, a binary one is named rather than read, and the rest is
+// bounded by conflictSideLimit with the cut marked.
+func conflictSide(ctx context.Context, wt Worktree, object string) (string, error) {
+	if object == "" {
+		return "(no file on this side)", nil
+	}
+	raw, err := wt.git(ctx, "cat-file", "blob", object)
+	if err != nil {
+		return "", err
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return "(binary file)", nil
+	}
+	return truncate(string(raw), conflictSideLimit), nil
+}
+
+// conflictPathsText names the conflicted paths on one line each, which the
+// round's step carries.
+func conflictPathsText(conflicts []rebaseConflict) string {
+	paths := make([]string, len(conflicts))
+	for i, cf := range conflicts {
+		paths[i] = cf.Path
+	}
+	return strings.Join(paths, "\n")
+}
+
+// rebaseRepairPrompt is what the repair round receives: the conflicted files,
+// each with both sides, and the one instruction that resolves them. It asks for
+// no git command because the job stages the files and continues the rebase
+// itself, so the round's own edits are the whole of its effect on the branch.
+func rebaseRepairPrompt(conflicts []rebaseConflict) string {
+	var b strings.Builder
+	b.WriteString("This run's commits conflict with the base they are replayed onto. Resolve every conflict in the working " +
+		"tree, replacing each conflict with a merged file that keeps both sides' changes; where both edited the same " +
+		"line, keep the branch's change applied to the base's version. Edit only the files below and run no git command.\n")
+	for _, cf := range conflicts {
+		fence := codeFence(cf.Path, cf.Branch, cf.Base)
+		fmt.Fprintf(&b, "\n## %s\n\nThis branch's version:\n\n%s\n%s\n%s\n\nThe base's version:\n\n%s\n%s\n%s\n",
+			cf.Path, fence, cf.Branch, fence, fence, cf.Base, fence)
+	}
+	return b.String()
+}
+
+// codeFence is a backtick fence longer than any run of backticks in texts, so
+// content that itself holds a fence cannot close the block early.
+func codeFence(texts ...string) string {
+	longest, run := 0, 0
+	for _, text := range texts {
+		for _, r := range text {
+			if r == '`' {
+				run++
+				longest = max(longest, run)
+				continue
+			}
+			run = 0
+		}
+		run = 0
+	}
+	return strings.Repeat("`", max(3, longest+1))
+}

@@ -34,7 +34,7 @@ func requiredEnv(command string) ([]string, bool) {
 		return []string{"GOOGLE_CLOUD_PROJECT"}, true
 	case "record", "record-plan-stage", "record-fix-rounds":
 		return []string{"GOOGLE_CLOUD_PROJECT", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}, true
-	case "build", "plan-stage", "fix-round":
+	case "build", "plan-stage", "fix-round", "rebase-repair":
 		return []string{"GOOGLE_CLOUD_PROJECT", "RUNNER_TEMP", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}, true
 	}
 	return nil, false

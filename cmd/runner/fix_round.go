@@ -45,7 +45,7 @@ func fixRound(ctx context.Context, logger *slog.Logger, e env, args []string) er
 	}
 	round := 0
 	fail := func(err error) error { return finishFixRound(logger, e.output, round, runner.FixRoundResult{}, err) }
-	if err := runner.FixRoundIdentity(e.identity); err != nil {
+	if err := runner.ModelJobIdentity(e.identity); err != nil {
 		return fail(err)
 	}
 	if *out == "" {

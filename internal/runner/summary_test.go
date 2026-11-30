@@ -40,6 +40,21 @@ func TestParseSummaryAcceptsWhatABuildReports(t *testing.T) {
 	}
 }
 
+func TestParseSummaryAcceptsARebaseRepairRun(t *testing.T) {
+	s := validSummary()
+	s.Steps = append(s.Steps, Step{Phase: PhaseRebase, Round: 1, Model: "opencode-go/x",
+		CompletionsObject: completionsObject("1-1", PhaseRebase, 1), At: finalizeNow.Add(-10 * time.Minute)})
+	s.DurationsMS[string(PhaseRebase)] = 10
+	s.Cache = map[string]PhaseCache{string(PhaseRebase): {FirstFresh: 10, FirstCached: 90, CachedShare: 0.9}}
+	raw, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
+		t.Fatalf("a repair round's summary was refused: %v", err)
+	}
+}
+
 func TestParseSummaryAcceptsAFixReviewRun(t *testing.T) {
 	s := validSummary()
 	s.Steps = append(s.Steps, Step{Phase: PhaseFixReview, Round: 1, Model: "opencode-go/h",
