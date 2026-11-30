@@ -83,8 +83,10 @@ type edgeCall struct {
 	name     string
 	args     []ast.Expr
 	ellipsis bool
-	binds    map[string]ast.Expr
-	tables   map[string]edgeTable
+	// method is set for a selector call on anything but an imported package.
+	method bool
+	binds  map[string]ast.Expr
+	tables map[string]edgeTable
 }
 
 // edgeTable is the composite literal a range in a test ranges over, so a call
@@ -194,7 +196,7 @@ func edgeFindings(d BuildDeps, root string, added map[string][]int) []pendingFin
 			if !ok || fn.Body == nil || !fn.Name.IsExported() || !lines[fset.Position(fn.Pos()).Line] {
 				continue
 			}
-			missing := missingEdges(fn, calls[dir][fn.Name.Name], consts[dir])
+			missing := missingEdges(fn, calls[dir][callKey(fn.Name.Name, fn.Recv != nil)], consts[dir])
 			if len(missing) == 0 {
 				continue
 			}
@@ -562,23 +564,47 @@ func testCalls(root, dir string, added map[string][]int) map[string][]edgeCall {
 			continue
 		}
 		for _, call := range callsInFile(name, src) {
-			calls[call.name] = append(calls[call.name], call)
+			key := callKey(call.name, call.method)
+			calls[key] = append(calls[key], call)
 		}
 	}
 	return calls
 }
 
-// callsInFile is every call one test file makes, each with the names visible
-// where it sits.
+// callKey is the key a call is filed under: a package function by its name,
+// a method by its name behind a dot, so neither stands in for the other.
+func callKey(name string, method bool) string {
+	if method {
+		return "." + name
+	}
+	return name
+}
+
+// callsInFile is every call one test file's Test functions make (a suite's
+// Test methods too), closures within them included, each with the names visible where it sits. A helper's
+// calls are not a test's. A bare call or one qualified by an imported package
+// is a function's; any other selector call is a method's, on whatever receiver,
+// since nothing here knows a receiver's type.
 func callsInFile(name string, src []byte) []edgeCall {
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil
 	}
+	imports := map[string]bool{}
+	for _, spec := range file.Imports {
+		pkg, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		if spec.Name != nil {
+			pkg = spec.Name.Name
+		}
+		imports[path.Base(pkg)] = true
+	}
 	var calls []edgeCall
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
 			continue
 		}
 		binds := bindingsIn(fn.Body)
@@ -589,15 +615,18 @@ func callsInFile(name string, src []byte) []edgeCall {
 				return true
 			}
 			var called string
+			method := false
 			switch fun := call.Fun.(type) {
 			case *ast.Ident:
 				called = fun.Name
 			case *ast.SelectorExpr:
 				called = fun.Sel.Name
+				pkg, ok := fun.X.(*ast.Ident)
+				method = !ok || !imports[pkg.Name]
 			default:
 				return true
 			}
-			calls = append(calls, edgeCall{name: called, args: call.Args, ellipsis: call.Ellipsis.IsValid(), binds: binds, tables: tables})
+			calls = append(calls, edgeCall{name: called, method: method, args: call.Args, ellipsis: call.Ellipsis.IsValid(), binds: binds, tables: tables})
 			return true
 		})
 	}

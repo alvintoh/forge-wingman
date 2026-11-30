@@ -698,10 +698,12 @@ func TestConstValueReadsIntegerConstants(t *testing.T) {
 
 func TestEdgeFindingsSkipsACallWithFewerArguments(t *testing.T) {
 	const src = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
-	const test = "package x\n\nimport \"testing\"\n\ntype other struct{}\n\nfunc (other) Clamp() int { return 0 }\n\nfunc TestClamp(t *testing.T) {\n\t_ = other{}.Clamp()\n\t_ = Clamp(0)\n\t_ = Clamp(-1)\n}\n"
+	// The check reads the test statically, so a call it cannot type still
+	// reaches it: one with too few arguments must not be read past its end.
+	const test = "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\t_ = Clamp()\n\t_ = Clamp(0)\n\t_ = Clamp(-1)\n}\n"
 	dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": test})
 	if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != 0 {
-		t.Fatalf("findings = %+v, want none: the call with no argument is another Clamp", findings)
+		t.Fatalf("findings = %+v, want none: the call with no argument is read past no end", findings)
 	}
 }
 
@@ -719,5 +721,67 @@ func TestEdgeNameKeepsAGenericReceiversBaseName(t *testing.T) {
 	}
 	if want := []string{"Set.Add", "Pair.Put", "?.Odd"}; !slices.Equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
+	}
+}
+
+func TestEdgeFindingsMatchesAFunctionOnlyByAFunctionCall(t *testing.T) {
+	const fn = "package x\n\nfunc Reset(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	const method = "package x\n\ntype counter struct{}\n\nfunc (counter) Reset(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	tests := []struct {
+		name, src, call string
+		count           int
+	}{
+		{"a function called bare", fn, "Reset(%s)", 0},
+		{"a function called through its package", fn, "x.Reset(%s)", 0},
+		{"a function called as a method", fn, "c.Reset(%s)", 1},
+		{"a method called on a value", method, "c.Reset(%s)", 0},
+		{"a method called bare", method, "Reset(%s)", 1},
+		{"a method called through a package", method, "x.Reset(%s)", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test := "package x_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/x\"\n)\n\nfunc TestReset(t *testing.T) {\n\t_ = " +
+				fmt.Sprintf(tt.call, "0") + "\n\t_ = " + fmt.Sprintf(tt.call, "-1") + "\n}\n"
+			dir := edgeDir(t, map[string]string{"change.go": tt.src, "change_test.go": test})
+			if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != tt.count {
+				t.Fatalf("findings = %+v, want %d", findings, tt.count)
+			}
+		})
+	}
+}
+
+func TestEdgeFindingsCountsOnlyCallsInsideTestFunctions(t *testing.T) {
+	const src = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	tests := []struct {
+		name, test string
+		count      int
+	}{
+		{"a helper's calls", "package x\n\nfunc clampEdges() {\n\t_ = Clamp(0)\n\t_ = Clamp(-1)\n}\n", 1},
+		{"a test's closure", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tt.Run(\"edges\", func(t *testing.T) {\n\t\t_ = Clamp(0)\n\t\t_ = Clamp(-1)\n\t})\n}\n", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": tt.test})
+			if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != tt.count {
+				t.Fatalf("findings = %+v, want %d", findings, tt.count)
+			}
+		})
+	}
+}
+
+func TestEdgeFindingsReportsNoFunctionATestFileDeclares(t *testing.T) {
+	const helper = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	dir := edgeDir(t, map[string]string{"helper_test.go": helper})
+	if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "helper_test.go")); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none: a test file is no source of findings", findings)
+	}
+}
+
+func TestEdgeFindingsReadsAnAliasedImportAsAPackage(t *testing.T) {
+	const src = "package x\n\nfunc Reset(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	const test = "package x_test\n\nimport (\n\t\"testing\"\n\n\ty \"example.com/x\"\n)\n\nfunc TestReset(t *testing.T) {\n\t_ = y.Reset(0)\n\t_ = y.Reset(-1)\n}\n"
+	dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": test})
+	if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none: y names the package", findings)
 	}
 }
