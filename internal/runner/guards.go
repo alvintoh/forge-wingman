@@ -739,10 +739,11 @@ func (f *finder) swappable(stmt ast.Stmt) bool {
 }
 
 // orderMatters reports whether swapping first and second could change what the
-// code does. Two statements with their own side effect — a call, a send, a
-// deferred call — are reorderable by a test, and so are two statements that
-// write and read a common name. Two independent declarations are not: no test
-// could catch their swap, so it would be a finding the diff cannot fix. Two
+// code does. Two statements that both have a side effect — a call, a send, a
+// deferred call — are reorderable by a test, and so are two where one writes a
+// name the other mentions. A pair with neither, such as a declaration beside a
+// call that does not read it, is not: no test could catch their swap, so it
+// would be a finding the diff cannot fix. Two
 // statements with identical source are skipped for the same reason: the swap
 // changes nothing. A pair whose first declares a name the second mentions is
 // skipped too, since the swap would use the name before it exists and not
@@ -751,7 +752,7 @@ func (f *finder) orderMatters(first, second ast.Stmt) bool {
 	if f.text(first) == f.text(second) || declaresName(first, second) {
 		return false
 	}
-	if sideEffect(first) || sideEffect(second) {
+	if sideEffect(first) && sideEffect(second) {
 		return true
 	}
 	return writesName(first, second) || writesName(second, first)

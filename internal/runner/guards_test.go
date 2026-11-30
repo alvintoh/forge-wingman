@@ -1988,3 +1988,36 @@ func TestMutantScanKeepsAFindingWhoseReprobeCannotRun(t *testing.T) {
 		t.Fatalf("last scan probed %q, want the finding e0 alone", probed)
 	}
 }
+
+// TestMutantScanSwapsOnlyAPairWhoseOrderAStatementCanSee covers which adjacent
+// pairs swap: two prints, two sends and a write then a read of one name do,
+// while a declaration beside a print that never reads it does not.
+func TestMutantScanSwapsOnlyAPairWhoseOrderAStatementCanSee(t *testing.T) {
+	const src = "package x\n\nimport \"fmt\"\n\n" +
+		"func a() int {\n\tx := 5\n\tfmt.Println(\"hi\")\n\treturn x\n}\n\n" +
+		"func b() {\n\tfmt.Println(\"a\")\n\tfmt.Println(\"b\")\n}\n\n" +
+		"func c(ch chan int) {\n\tch <- 1\n\tch <- 2\n}\n\n" +
+		"func d(x, y int) int {\n\tx = 1\n\ty = x\n\treturn y\n}\n"
+	w := guardWorktree(t, "", src)
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		return false, "", nil
+	})
+
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil, maxMutantsPerScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unprobed) != 0 {
+		t.Fatalf("unprobed = %+v, want every mutant probed", unprobed)
+	}
+	var swaps []string
+	for _, f := range findings {
+		if strings.HasPrefix(f.text, "statements ") {
+			swaps = append(swaps, strings.SplitN(f.text, " at ", 2)[0])
+		}
+	}
+	want := []string{`statements fmt.Println("a") and fmt.Println("b")`, "statements ch <- 1 and ch <- 2", "statements x = 1 and y = x"}
+	if !slices.Equal(swaps, want) {
+		t.Fatalf("swaps = %q, want %q", swaps, want)
+	}
+}
