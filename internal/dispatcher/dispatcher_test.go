@@ -173,6 +173,8 @@ type fakeQueue struct {
 	clearedChosen []string
 	// stopRaced makes StopRetried find the run already claimed by another poll.
 	stopRaced bool
+	// refreshRetriedErr fails RefreshRetriedModels.
+	refreshRetriedErr error
 
 	// reserved and settled are the spend Spend reports at every moment; spends
 	// records each moment it was asked about.
@@ -345,6 +347,9 @@ func (q *fakeQueue) RetryAwaitingClaim(_ context.Context, runID string) (bool, e
 }
 
 func (q *fakeQueue) RefreshRetriedModels(_ context.Context, runID string, m runner.ModelLabels) (runner.ModelLabels, bool, error) {
+	if q.refreshRetriedErr != nil {
+		return runner.ModelLabels{}, false, q.refreshRetriedErr
+	}
 	if !q.retried[runID] {
 		return runner.ModelLabels{}, false, nil
 	}
@@ -592,6 +597,14 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 	}
 }
 
+// captureLogs gives d a buffer logger and returns it, so a test can assert
+// which fail-closed branch a poll took.
+func captureLogs(d *Deps) *bytes.Buffer {
+	logs := &bytes.Buffer{}
+	d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	return logs
+}
+
 // fakeElicitor records the decisions a poll asked and the session it asked in.
 type fakeElicitor struct {
 	mu    sync.Mutex
@@ -789,6 +802,7 @@ func TestPollHoldsEveryNewClaimWhenThePausedSetCannotBeRead(t *testing.T) {
 	}}
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.Phases = fakePhases{err: errFirestore}
+	logs := captureLogs(&d)
 	cfg := buildConfig
 	cfg.TwoStage = true
 	if _, err := Poll(context.Background(), d, cfg); err != nil {
@@ -800,6 +814,9 @@ func TestPollHoldsEveryNewClaimWhenThePausedSetCannotBeRead(t *testing.T) {
 	}
 	if len(got) != 2 || !got["plan-m"] || got["planned"] {
 		t.Fatalf("OwnerPaused by run = %v, want the new claim held and the planned build not", got)
+	}
+	if !strings.Contains(logs.String(), "phaseCheckFailed") {
+		t.Fatalf("logs = %s, want the failed paused read named", logs.String())
 	}
 }
 
@@ -1093,9 +1110,13 @@ func TestPollHoldsARetriedRunWhoseModelsCannotBeChecked(t *testing.T) {
 				candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Size: "S", Priority: 2, Attempt: 1}}}
 			deps := pollDeps(fakeSource{issues: []Issue{admitted("size:S", "repo:octo/scratch", "model:allowance/a")}}, q, &fakeWorkflow{})
 			deps.ModelPlans = &fakeModelPlans{plans: modelPlans, err: tc.err}
+			logs := captureLogs(&deps)
 			res, err := Poll(context.Background(), deps, planConfig())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := strings.Contains(logs.String(), "retriedModelsUnchecked"); got == tc.dispatched {
+				t.Fatalf("logs = %s, want retriedModelsUnchecked only when the read failed", logs.String())
 			}
 			if got := slices.Contains(res.Dispatched, "FRG-18"); got != tc.dispatched {
 				t.Fatalf("dispatched = %v, want %v", res.Dispatched, tc.dispatched)

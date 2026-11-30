@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,6 +221,7 @@ func TestPollAdmitsAPrivateNamedFreeModelOnlyWithThePlansPrivateOptIn(t *testing
 			deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 			deps.ModelPlans = &fakeModelPlans{plans: tt.plans, err: tt.readErr}
 			deps.Holds = holds
+			logs := captureLogs(&deps)
 			res, err := Poll(context.Background(), deps, laterPlansConfig())
 			if err != nil {
 				t.Fatal(err)
@@ -235,6 +237,9 @@ func TestPollAdmitsAPrivateNamedFreeModelOnlyWithThePlansPrivateOptIn(t *testing
 			}
 			if len(holds.recorded) != 1 || holds.recorded[0].reason != HoldPrivateOptIn {
 				t.Fatalf("holds = %+v, want the run held as %s", holds.recorded, HoldPrivateOptIn)
+			}
+			if got := strings.Contains(logs.String(), "privateOptInLookupFailed"); got != (tt.readErr != nil) {
+				t.Fatalf("logs = %s, want privateOptInLookupFailed only when the read failed", logs.String())
 			}
 		})
 	}
