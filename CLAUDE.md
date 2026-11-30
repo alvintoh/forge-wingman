@@ -192,6 +192,15 @@ this file as project memory, so the rules below reach the run.
   11 files and stopped on a workflow edit. Updated (2026-11-19): FRG-342's 5 criteria were sized L
   because "price" counted as a money doubt.)*
 
+- **Before delegating a ticket you wrote, an independent agent reviews it against the code.** It
+  gets the ticket text and the repository, never your reasoning, and answers per acceptance
+  criterion: which existing callers, accounts, records or states the criterion changes, whether any
+  of them breaks the stated outcome, and which states the ticket leaves unnamed. Fix the ticket on
+  a real finding, then size and delegate it. The sizer checks the ticket's shape; this checks what
+  it says. *(Judgment call. Verified 2026-11-30 on PR 422: a criterion left out pull requests a bot
+  opened, the runner's own are opened by its App, and the build followed it; about 200 owner lines
+  fixed what a read of `internal/dispatcher/github.go` before delegating would have caught.)*
+
 - **Edit a ticket before delegating it: a claimed run never re-reads it.** The run copies the
   ticket's title and description onto its run row at claim, and the plan and build read that copy,
   so an edit made after the claim changes Linear and nothing else (the surface shows the stale
