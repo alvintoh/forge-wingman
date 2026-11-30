@@ -62,9 +62,13 @@ func TestEdgeParamsReadsOnlyTheBoundaryTypes(t *testing.T) {
 
 import "time"
 
-func F(a int, b uint, c time.Duration, d []string, e ...int, f string, g float64) {}
+func F(a int, b uint, c time.Duration, d []string, f string, g float64, h [2]int, e ...int) {}
 
-func G[T any](v T, n int) {}
+func G[T any, int any](v T, w int, n uint) {}
+
+func H(_ int, n int) {}
+
+func K(int, int) {}
 `
 	file, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
 	if err != nil {
@@ -85,9 +89,11 @@ func G[T any](v T, n int) {}
 			{name: "b", kind: paramUnsigned, index: 1},
 			{name: "c", kind: paramDuration, index: 2},
 			{name: "d", kind: paramSlice, index: 3},
-			{name: "e", kind: paramSlice, index: 4, variadic: true},
+			{name: "e", kind: paramSlice, index: 7, variadic: true},
 		}},
-		{"G", []edgeParam{{name: "n", kind: paramInt, index: 1}}},
+		{"G", []edgeParam{{name: "n", kind: paramUnsigned, index: 2}}},
+		{"H", []edgeParam{{name: "n", kind: paramInt, index: 1}}},
+		{"K", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.fn, func(t *testing.T) {
@@ -117,6 +123,12 @@ func TestBoundUseReadsOnlyABound(t *testing.T) {
 		{"only copied", "package x\n\nfunc F(n int) int { m := n; return m }", "n", false},
 		{"only its length returned", "package x\n\nfunc F(s []int) int { return len(s) }", "s", false},
 		{"only ranged over", "package x\n\nfunc F(s []int) int { total := 0; for range s { total++ }; return total }", "s", false},
+		{"a conversion compared", "package x\n\nfunc F(n int) bool { return float64(n) > 1.5 }", "n", true},
+		{"a duration's method compared", "package x\n\nimport \"time\"\n\nfunc F(d time.Duration) bool { return d.Seconds() > 1 }", "d", true},
+		{"a call's result compared", "package x\n\nimport \"encoding/json\"\n\nfunc F(b []byte) bool { var s string; return json.Unmarshal(b, &s) == nil }", "b", false},
+		{"a negation compared", "package x\n\nfunc F(n int) bool { return -n < 0 }", "n", true},
+		{"arithmetic compared", "package x\n\nfunc F(n int) bool { return n+1 > 3 }", "n", true},
+		{"an element compared", "package x\n\nfunc F(s []int) bool { return s[0] > 0 }", "s", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -471,5 +483,237 @@ func TestMutantScanReportsABoundaryParameterNoAddedTestCalls(t *testing.T) {
 				t.Fatalf("findings = %+v, unprobed = %+v, want the strong test to leave nothing", findings, unprobed)
 			}
 		})
+	}
+}
+
+func TestEdgeFindingsCountsATableDrivenTestsRows(t *testing.T) {
+	const src = "package x\n\nfunc Clamp(n int, values []int) int {\n\tif n < 0 || len(values) == 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	tests := []struct {
+		name  string
+		test  string
+		count int
+	}{
+		{"keyed rows", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\ttests := []struct {\n\t\tn      int\n\t\tvalues []int\n\t}{\n\t\t{n: 0, values: nil},\n\t\t{n: -1, values: []int{1}},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(\"\", func(t *testing.T) { _ = Clamp(tt.n, tt.values) })\n\t}\n}\n", 0},
+		{"rows without keys", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tfor _, tt := range []struct {\n\t\tn      int\n\t\tvalues []int\n\t}{{0, []int{}}, {-1, []int{1}}} {\n\t\t_ = Clamp(tt.n, tt.values)\n\t}\n}\n", 0},
+		{"a map of rows", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\ttests := map[string]struct {\n\t\tn      int\n\t\tvalues []int\n\t}{\"zero\": {n: 0}, \"negative\": {n: -1, values: []int{}}}\n\tfor _, tt := range tests {\n\t\t_ = Clamp(tt.n, tt.values)\n\t}\n}\n", 0},
+		{"a map of rows without keys", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tfor _, tt := range map[string]struct {\n\t\tn      int\n\t\tvalues []int\n\t}{\"zero\": {0, nil}, \"negative\": {-1, nil}} {\n\t\t_ = Clamp(tt.n, tt.values)\n\t}\n}\n", 0},
+		{"a range over values", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tfor _, n := range []int{0, -1} {\n\t\t_ = Clamp(n, nil)\n\t}\n}\n", 0},
+		{"a range over slices", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tfor _, vs := range [][]int{{}} {\n\t\t_ = Clamp(0, vs)\n\t\t_ = Clamp(-1, vs)\n\t}\n}\n", 0},
+		{"rows inside the range", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tfor _, tt := range []struct {\n\t\tn      int\n\t\tvalues []int\n\t}{{n: 1, values: []int{1}}, {n: 2, values: []int{2}}} {\n\t\t_ = Clamp(tt.n, tt.values)\n\t}\n}\n", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": tt.test})
+			findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go"))
+			if len(findings) != tt.count {
+				t.Fatalf("findings = %+v, want %d", findings, tt.count)
+			}
+		})
+	}
+}
+
+func TestEdgeFindingsCountsEveryEmptySlice(t *testing.T) {
+	const src = "package x\n\nfunc Total(values []int) int {\n\tif len(values) == 0 {\n\t\treturn 0\n\t}\n\treturn values[0]\n}\n"
+	for _, arg := range []string{"nil", "[]int{}", "[]int(nil)", "make([]int, 0, 4)", "empty"} {
+		t.Run(arg, func(t *testing.T) {
+			test := "package x\n\nimport \"testing\"\n\nfunc TestTotal(t *testing.T) {\n\tempty := []int{}\n\t_ = empty\n\t_ = Total(" + arg + ")\n}\n"
+			dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": test})
+			if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != 0 {
+				t.Fatalf("findings = %+v, want none: %s is empty", findings, arg)
+			}
+		})
+	}
+	test := "package x\n\nimport \"testing\"\n\nfunc TestTotal(t *testing.T) {\n\t_ = Total(make([]int, 1))\n}\n"
+	dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": test})
+	if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != 1 {
+		t.Fatalf("findings = %+v, want one: a slice of length 1 is no edge", findings)
+	}
+}
+
+func TestEdgeFindingsNeedsASliceLongerThanAComparedMaximum(t *testing.T) {
+	const base = "package x\n\nconst maxItems = 2\n"
+	const src = "package x\n\nfunc Take(values []int) []int {\n\tif len(values) > maxItems {\n\t\treturn values[:maxItems]\n\t}\n\treturn values\n}\n"
+	tests := []struct {
+		name  string
+		long  string
+		count int
+	}{
+		{"at the maximum", "[]int{1, 2}", 1},
+		{"a literal above it", "[]int{1, 2, 3}", 0},
+		{"a make above it", "make([]int, maxItems+1)", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test := "package x\n\nimport \"testing\"\n\nfunc TestTake(t *testing.T) {\n\t_ = Take(nil)\n\t_ = Take(" + tt.long + ")\n}\n"
+			dir := edgeDir(t, map[string]string{"base.go": base, "change.go": src, "change_test.go": test})
+			findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go"))
+			if len(findings) != tt.count {
+				t.Fatalf("findings = %+v, want %d", findings, tt.count)
+			}
+			if tt.count > 0 && !strings.Contains(findings[0].text, "parameter values has no added test call above maxItems") {
+				t.Fatalf("finding = %q, want the maximum named", findings[0].text)
+			}
+		})
+	}
+}
+
+func TestEdgeFindingsReadsAConstantBuiltFromOneDeclaredLater(t *testing.T) {
+	files := map[string]string{
+		"a.go":           "package x\n\nconst maxRetries = baseRetries + 1\n",
+		"b.go":           "package x\n\nconst baseRetries = firstRetries + 1\n",
+		"c.go":           "package x\n\nconst firstRetries = 1\n",
+		"change.go":      "package x\n\nfunc Retry(n int) int {\n\tif n > maxRetries {\n\t\treturn maxRetries\n\t}\n\treturn n\n}\n",
+		"change_test.go": "package x\n\nimport \"testing\"\n\nfunc TestRetry(t *testing.T) {\n\t_ = Retry(0)\n\t_ = Retry(-1)\n\t_ = Retry(3)\n}\n",
+	}
+	dir := edgeDir(t, files)
+	findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go"))
+	if len(findings) != 1 || !strings.Contains(findings[0].text, "above maxRetries") {
+		t.Fatalf("findings = %+v, want maxRetries read as 3, so a call at 3 is not above it", findings)
+	}
+}
+
+func TestEdgeFindingsSkipsADirectoryTheGoToolIgnores(t *testing.T) {
+	const src = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	for _, name := range []string{"testdata/fixture/change.go", "_scratch/change.go", ".cache/change.go", "pkg/change.go"} {
+		t.Run(name, func(t *testing.T) {
+			dir := edgeDir(t, map[string]string{name: src})
+			want := 0
+			if name == "pkg/change.go" {
+				want = 1
+			}
+			if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, name)); len(findings) != want {
+				t.Fatalf("findings = %+v, want %d", findings, want)
+			}
+		})
+	}
+}
+
+// TestPrePRLoopReChecksABoundaryFindingAfterEachFixRound runs the boundary
+// finding through the real pre-PR loop: the build's scan reports it, the fix
+// round is given it, and the post-fix scan re-checks it — open while the edge
+// is still uncalled, fixed once a fix round adds the test that calls it.
+func TestPrePRLoopReChecksABoundaryFindingAfterEachFixRound(t *testing.T) {
+	const src = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	const test = "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\t_ = Clamp(0)\n\t_ = Clamp(-1)\n}\n"
+	tests := []struct {
+		name        string
+		fixAddsTest bool
+		want        string
+	}{
+		{"the fix round adds the test", true, fixedIn(2)},
+		{"no fix round adds it", false, stillOpenAfter(3)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{}
+			agent.edit = func(dir string) error {
+				if tt.fixAddsTest && strings.Contains(agent.prompt, "function Clamp in a.go") {
+					if err := os.WriteFile(filepath.Join(dir, "a_test.go"), []byte(test), 0o600); err != nil {
+						return err
+					}
+				}
+				return os.WriteFile(filepath.Join(dir, "a.go"), []byte(src), 0o600)
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+
+			if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
+				t.Fatal(err)
+			}
+			rec := reported.last(t)
+			if len(rec.ReviewFindings) != 1 || !strings.Contains(rec.ReviewFindings[0].Finding, "function Clamp in a.go") {
+				t.Fatalf("findings = %+v, want the boundary finding alone", rec.ReviewFindings)
+			}
+			if got := rec.ReviewFindings[0].Resolution; got != tt.want {
+				t.Fatalf("resolution = %q, want %q", got, tt.want)
+			}
+			if rec.GuardsUntested != 0 {
+				t.Fatalf("guards untested = %d, want 0: a boundary finding is no guard", rec.GuardsUntested)
+			}
+		})
+	}
+}
+
+func TestConstValueReadsIntegerConstants(t *testing.T) {
+	binds := map[string]ast.Expr{}
+	self, err := parser.ParseExpr("loop + 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binds["loop"] = self
+	consts := map[string]int64{"maxItems": 4}
+	tests := []struct {
+		expr string
+		want int64
+		ok   bool
+	}{
+		{"1_000", 1000, true},
+		{"0x10", 16, true},
+		{"1.5", 0, false},
+		{"-(2)", -2, true},
+		{"+2", 2, true},
+		{"!maxItems", 0, false},
+		{"maxItems + 1", 5, true},
+		{"maxItems - 5", -1, true},
+		{"maxItems * 2", 8, true},
+		{"maxItems / 3", 1, true},
+		{"maxItems % 3", 1, true},
+		{"7 / 0", 0, false},
+		{"7 % 0", 0, false},
+		{"1 << 20", 1 << 20, true},
+		{"64 >> 2", 16, true},
+		{"1 << 63", 0, false},
+		{"1 << -1", 0, false},
+		{"6 & 3", 2, true},
+		{"6 | 1", 7, true},
+		{"6 ^ 3", 5, true},
+		{"6 &^ 3", 0, false},
+		{"unknown + 1", 0, false},
+		{"1 + unknown", 0, false},
+		{"int64(5)", 5, true},
+		{"uint(5, 6)", 0, false},
+		{"time.Duration(3)", 3, true},
+		{"2 * time.Second", int64(2 * time.Second), true},
+		{"time.Fortnight", 0, false},
+		{"other.Second", 0, false},
+		{"f(1)", 0, false},
+		{"loop", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			expr, err := parser.ParseExpr(tt.expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := constValue(expr, consts, binds, 0)
+			if ok != tt.ok || (ok && got != tt.want) {
+				t.Fatalf("constValue(%s) = %d, %v, want %d, %v", tt.expr, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestEdgeFindingsSkipsACallWithFewerArguments(t *testing.T) {
+	const src = "package x\n\nfunc Clamp(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"
+	const test = "package x\n\nimport \"testing\"\n\ntype other struct{}\n\nfunc (other) Clamp() int { return 0 }\n\nfunc TestClamp(t *testing.T) {\n\t_ = other{}.Clamp()\n\t_ = Clamp(0)\n\t_ = Clamp(-1)\n}\n"
+	dir := edgeDir(t, map[string]string{"change.go": src, "change_test.go": test})
+	if findings := edgeFindings(edgeDeps(), dir, edgeAdded(t, dir, "change.go", "change_test.go")); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none: the call with no argument is another Clamp", findings)
+	}
+}
+
+func TestEdgeNameKeepsAGenericReceiversBaseName(t *testing.T) {
+	const src = "package x\n\ntype Set[T any] struct{}\n\ntype Pair[K, V any] struct{}\n\nfunc (s *Set[T]) Add(n int) {}\n\nfunc (p (Pair[K, V])) Put(n int) {}\n\nfunc (func()) Odd() {}\n"
+	file, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			got = append(got, edgeName(fn))
+		}
+	}
+	if want := []string{"Set.Add", "Pair.Put", "?.Odd"}; !slices.Equal(got, want) {
+		t.Fatalf("names = %v, want %v", got, want)
 	}
 }

@@ -70,18 +70,72 @@ type edgeParam struct {
 	variadic bool
 }
 
-// edgeState is what the added tests establish about one parameter.
+// edgeState is what the added tests establish about one parameter: a slice's
+// zero is a call with nil or an empty slice.
 type edgeState struct {
-	zero, negative, empty bool
-	above                 map[string]bool
+	zero, negative bool
+	above          map[string]bool
 }
 
 // edgeCall is one call an added test makes, with the names its own function
 // binds, so a value built in a composite literal beside the call still counts.
 type edgeCall struct {
-	name  string
-	args  []ast.Expr
-	binds map[string]ast.Expr
+	name     string
+	args     []ast.Expr
+	ellipsis bool
+	binds    map[string]ast.Expr
+	tables   map[string]edgeTable
+}
+
+// edgeTable is the composite literal a range in a test ranges over, so a call
+// passing the range's value, or a field of it, counts each row's value: a
+// table-driven test's literals sit in its table, not in its call.
+type edgeTable struct {
+	rows []ast.Expr
+	// fields is the row struct's field names in order, when the literal spells
+	// its type, so a row written without keys still names its values.
+	fields []string
+}
+
+// values is every expression arg can stand for: each row's value, or its
+// field, when arg is a table's range value, and otherwise arg itself.
+func (c edgeCall) values(arg ast.Expr) []ast.Expr {
+	switch e := ast.Unparen(arg).(type) {
+	case *ast.Ident:
+		if t, ok := c.tables[e.Name]; ok {
+			return t.rows
+		}
+	case *ast.SelectorExpr:
+		if id, ok := e.X.(*ast.Ident); ok {
+			if t, ok := c.tables[id.Name]; ok {
+				return t.field(e.Sel.Name)
+			}
+		}
+	}
+	return []ast.Expr{arg}
+}
+
+// field is the value each row of t gives the named field, by key or, for a
+// row written without keys, by the field's position.
+func (t edgeTable) field(name string) []ast.Expr {
+	at := slices.Index(t.fields, name)
+	var out []ast.Expr
+	for _, row := range t.rows {
+		lit, ok := row.(*ast.CompositeLit)
+		if !ok {
+			continue
+		}
+		for i, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == name {
+					out = append(out, kv.Value)
+				}
+			} else if i == at {
+				out = append(out, elt)
+			}
+		}
+	}
+	return out
 }
 
 // edgeFindings is one finding for each exported function the diff adds whose
@@ -95,7 +149,7 @@ type edgeCall struct {
 func edgeFindings(d BuildDeps, root string, added map[string][]int) []pendingFinding {
 	files := make([]string, 0, len(added))
 	for name := range added {
-		if isGoSource(name) {
+		if isGoSource(name) && !goToolIgnored(name) {
 			files = append(files, name)
 		}
 	}
@@ -105,7 +159,6 @@ func edgeFindings(d BuildDeps, root string, added map[string][]int) []pendingFin
 	slices.Sort(files)
 	consts := map[string]map[string]int64{}
 	calls := map[string]map[string][]edgeCall{}
-	seen := map[string]bool{}
 	var out []pendingFinding
 	for _, name := range files {
 		if len(out) >= maxEdgeFindings {
@@ -146,15 +199,22 @@ func edgeFindings(d BuildDeps, root string, added map[string][]int) []pendingFin
 				continue
 			}
 			named := edgeName(fn)
-			key := edgeKey(name, named)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, pendingFinding{key: key, text: edgeText(name, named, missing), stable: true})
+			out = append(out, pendingFinding{key: edgeKey(name, named), text: edgeText(name, named, missing), stable: true})
 		}
 	}
 	return out
+}
+
+// goToolIgnored reports whether the go tool leaves name's directory out of
+// every package: a testdata directory, or one whose name starts with . or _.
+// A fixture there is no function a caller can reach, so it needs no edge test.
+func goToolIgnored(name string) bool {
+	for _, dir := range strings.Split(path.Dir(name), "/") {
+		if dir == "testdata" || strings.HasPrefix(dir, "_") || (strings.HasPrefix(dir, ".") && dir != ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // edgeName is the name a finding keys and names fn by: its own name, with a
@@ -279,8 +339,10 @@ func arithmeticOp(op token.Token) bool {
 }
 
 // boundUse reports whether body uses p as a bound: compared, passed to make,
-// min or max, a loop's limit, or in Duration arithmetic. A slice is used that
-// way through its len or cap, which mentions it like any other read.
+// min or max, ranged over as a count, or in Duration arithmetic. Only p itself
+// is read that way — p, a slice's len or cap, or a conversion or arithmetic on
+// one of those — never a value merely computed from it, so `f(b) == nil` and
+// `s[i] > 0` use no bound. A loop's limit is its condition's comparison.
 func boundUse(body *ast.BlockStmt, p edgeParam) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -289,7 +351,7 @@ func boundUse(body *ast.BlockStmt, p edgeParam) bool {
 		}
 		switch node := n.(type) {
 		case *ast.BinaryExpr:
-			used := mentionsIdent(node.X, p.name) || mentionsIdent(node.Y, p.name)
+			used := boundOperand(node.X, p) || boundOperand(node.Y, p)
 			if comparisonOp(node.Op) {
 				found = used
 			} else if arithmeticOp(node.Op) {
@@ -297,22 +359,57 @@ func boundUse(body *ast.BlockStmt, p edgeParam) bool {
 			}
 		case *ast.CallExpr:
 			if builtinCall(node, "make", "min", "max") || (p.kind == paramDuration && durationCall(node)) {
-				for _, arg := range node.Args {
-					if mentionsIdent(arg, p.name) {
-						found = true
-					}
-				}
+				found = slices.ContainsFunc(node.Args, func(arg ast.Expr) bool { return boundOperand(arg, p) })
 			}
-		case *ast.ForStmt:
-			found = node.Cond != nil && mentionsIdent(node.Cond, p.name)
 		case *ast.RangeStmt:
 			// A range over an integer is a loop count; a slice's range is
 			// iteration, which no edge makes safer.
-			found = p.kind != paramSlice && node.X != nil && mentionsIdent(node.X, p.name)
+			found = p.kind != paramSlice && node.X != nil && boundOperand(node.X, p)
 		}
 		return !found
 	})
 	return found
+}
+
+// boundOperand reports whether expr reads p as a bound reads it: p itself, a
+// slice's len or cap, a method on p (only a Duration has any), or a numeric
+// conversion, negation or arithmetic on one of those.
+func boundOperand(expr ast.Expr, p edgeParam) bool {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return e.Name == p.name
+	case *ast.UnaryExpr:
+		return (e.Op == token.SUB || e.Op == token.ADD) && boundOperand(e.X, p)
+	case *ast.BinaryExpr:
+		return arithmeticOp(e.Op) && (boundOperand(e.X, p) || boundOperand(e.Y, p))
+	case *ast.CallExpr:
+		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok && id.Name == p.name {
+				return true
+			}
+		}
+		if len(e.Args) != 1 {
+			return false
+		}
+		if builtinCall(e, "len", "cap") {
+			id, ok := ast.Unparen(e.Args[0]).(*ast.Ident)
+			return ok && id.Name == p.name
+		}
+		if numericConversion(e) {
+			return boundOperand(e.Args[0], p)
+		}
+	}
+	return false
+}
+
+// numericConversion reports whether call converts its one argument to an
+// integer, a float or a Duration.
+func numericConversion(call *ast.CallExpr) bool {
+	if durationish(call) {
+		return true
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	return ok && (integerTypes[id.Name] || id.Name == "float32" || id.Name == "float64")
 }
 
 // comparedConsts is the name of each max…, Max… or Default… constant of the
@@ -331,10 +428,10 @@ func comparedConsts(body *ast.BlockStmt, p edgeParam, consts map[string]int64) [
 		if !comparisonOp(bin.Op) {
 			return true
 		}
-		if mentionsIdent(bin.X, p.name) {
+		if boundOperand(bin.X, p) {
 			collectConsts(bin.Y, consts, names)
 		}
-		if mentionsIdent(bin.Y, p.name) {
+		if boundOperand(bin.Y, p) {
 			collectConsts(bin.X, consts, names)
 		}
 		return true
@@ -359,28 +456,11 @@ func boundConst(name string) bool {
 	return strings.HasPrefix(name, "max") || strings.HasPrefix(name, "Max") || strings.HasPrefix(name, "Default")
 }
 
-// edgesMet is what the added tests establish about p.
+// edgesMet is what the added tests establish about p. A slice's value is its
+// length, so a slice compared with a maximum needs a call longer than it.
 func edgesMet(calls []edgeCall, p edgeParam, consts map[string]int64) edgeState {
 	state := edgeState{above: map[string]bool{}}
-	for _, call := range calls {
-		if p.index >= len(call.args) {
-			// A variadic called with no values passes nil, which is its edge.
-			if p.variadic {
-				state.empty = true
-			}
-			continue
-		}
-		arg := call.args[p.index]
-		if p.kind == paramSlice {
-			if emptySlice(arg, consts, call.binds, 0) {
-				state.empty = true
-			}
-			continue
-		}
-		v, ok := constValue(arg, consts, call.binds, 0)
-		if !ok {
-			continue
-		}
+	note := func(v int64) {
 		if v == 0 {
 			state.zero = true
 		}
@@ -393,6 +473,29 @@ func edgesMet(calls []edgeCall, p edgeParam, consts map[string]int64) edgeState 
 			}
 		}
 	}
+	for _, call := range calls {
+		if p.variadic && !call.ellipsis {
+			// A variadic gets the values after its position, and none — nil,
+			// its edge — when the call passes nothing there.
+			note(int64(max(len(call.args)-p.index, 0)))
+			continue
+		}
+		if p.index >= len(call.args) {
+			continue
+		}
+		for _, arg := range call.values(call.args[p.index]) {
+			var v int64
+			var ok bool
+			if p.kind == paramSlice {
+				v, ok = sliceLen(arg, consts, call.binds, 0)
+			} else {
+				v, ok = constValue(arg, consts, call.binds, 0)
+			}
+			if ok {
+				note(v)
+			}
+		}
+	}
 	return state
 }
 
@@ -402,7 +505,7 @@ func missingEdgeText(p edgeParam, state edgeState, above []string) string {
 	var needs []string
 	switch p.kind {
 	case paramSlice:
-		if !state.empty {
+		if !state.zero {
 			needs = append(needs, "with nil or an empty slice")
 		}
 	case paramUnsigned:
@@ -474,6 +577,7 @@ func callsInFile(name string, src []byte) []edgeCall {
 			continue
 		}
 		binds := bindingsIn(fn.Body)
+		tables := tablesIn(fn.Body, binds)
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -488,7 +592,7 @@ func callsInFile(name string, src []byte) []edgeCall {
 			default:
 				return true
 			}
-			calls = append(calls, edgeCall{name: called, args: call.Args, binds: binds})
+			calls = append(calls, edgeCall{name: called, args: call.Args, ellipsis: call.Ellipsis.IsValid(), binds: binds, tables: tables})
 			return true
 		})
 	}
@@ -529,50 +633,108 @@ func bindingsIn(body *ast.BlockStmt) map[string]ast.Expr {
 	return binds
 }
 
-// emptySlice reports whether expr is nil, an empty slice literal, an empty
-// make, or a name bound to one of those.
-func emptySlice(expr ast.Expr, consts map[string]int64, binds map[string]ast.Expr, depth int) bool {
-	if depth > maxConstDepth {
-		return false
-	}
-	switch e := expr.(type) {
-	case *ast.Ident:
-		if e.Name == "nil" {
+// tablesIn is the table each range in body ranges over by its value's name:
+// a composite literal, written in the range or bound to the name it ranges
+// over. A map's rows are its values.
+func tablesIn(body *ast.BlockStmt, binds map[string]ast.Expr) map[string]edgeTable {
+	tables := map[string]edgeTable{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		r, ok := n.(*ast.RangeStmt)
+		if !ok || r.Value == nil {
 			return true
 		}
-		if bound, ok := binds[e.Name]; ok {
-			return emptySlice(bound, consts, binds, depth+1)
+		value, ok := r.Value.(*ast.Ident)
+		if !ok {
+			return true
 		}
-	case *ast.ParenExpr:
-		return emptySlice(e.X, consts, binds, depth+1)
-	case *ast.CompositeLit:
-		_, isSlice := e.Type.(*ast.ArrayType)
-		return isSlice && len(e.Elts) == 0
-	case *ast.CallExpr:
-		if id, ok := e.Fun.(*ast.Ident); ok && id.Name == "make" && len(e.Args) >= 2 {
-			n, ok := constValue(e.Args[1], consts, binds, depth+1)
-			if !ok || n != 0 {
-				return false
+		x := ast.Unparen(r.X)
+		if id, ok := x.(*ast.Ident); ok && binds[id.Name] != nil {
+			x = ast.Unparen(binds[id.Name])
+		}
+		lit, ok := x.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		var row ast.Expr
+		switch t := lit.Type.(type) {
+		case *ast.ArrayType:
+			row = t.Elt
+		case *ast.MapType:
+			row = t.Value
+		}
+		table := edgeTable{fields: structFields(row)}
+		for _, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				elt = kv.Value
 			}
-			if len(e.Args) == 2 {
-				return true
-			}
-			capacity, ok := constValue(e.Args[2], consts, binds, depth+1)
-			return ok && capacity == 0
+			table.rows = append(table.rows, elt)
+		}
+		tables[value.Name] = table
+		return true
+	})
+	return tables
+}
+
+// structFields is the field names of a struct type spelled in place, in order,
+// an embedded field by its type's name; nil for any other type.
+func structFields(expr ast.Expr) []string {
+	st, ok := expr.(*ast.StructType)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, field := range st.Fields.List {
+		if len(field.Names) == 0 {
+			names = append(names, receiverType(field.Type))
+		}
+		for _, name := range field.Names {
+			names = append(names, name.Name)
 		}
 	}
-	return false
+	return names
+}
+
+// sliceLen is the length expr has: 0 for nil or a nil conversion, the element
+// count of a slice literal, the length a make is given, or that of the
+// expression a name is bound to.
+func sliceLen(expr ast.Expr, consts map[string]int64, binds map[string]ast.Expr, depth int) (int64, bool) {
+	if depth > maxConstDepth {
+		return 0, false
+	}
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if e.Name == "nil" {
+			return 0, true
+		}
+		if bound, ok := binds[e.Name]; ok {
+			return sliceLen(bound, consts, binds, depth+1)
+		}
+	case *ast.CompositeLit:
+		// A row's untyped literal takes the slice type of the field it fills.
+		if t, ok := e.Type.(*ast.ArrayType); (ok && t.Len == nil) || e.Type == nil {
+			return int64(len(e.Elts)), true
+		}
+	case *ast.CallExpr:
+		if builtinCall(e, "make") && len(e.Args) >= 2 {
+			return constValue(e.Args[1], consts, binds, depth+1)
+		}
+		if t, ok := e.Fun.(*ast.ArrayType); ok && t.Len == nil && len(e.Args) == 1 {
+			return sliceLen(e.Args[0], consts, binds, depth+1)
+		}
+	}
+	return 0, false
 }
 
 // packageConsts is the integer value of each constant the package in dir
 // declares, by name, so a bound compared with one knows the value a test call
-// has to exceed.
+// has to exceed. A constant built from one declared later, or in another file,
+// is read once that one is known.
 func packageConsts(dir string) map[string]int64 {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	consts := map[string]int64{}
+	exprs := map[string]ast.Expr{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -597,10 +759,19 @@ func packageConsts(dir string) map[string]int64 {
 					continue
 				}
 				for i, id := range vs.Names {
-					if v, ok := constValue(vs.Values[i], consts, nil, 0); ok {
-						consts[id.Name] = v
-					}
+					exprs[id.Name] = vs.Values[i]
 				}
+			}
+		}
+	}
+	consts := map[string]int64{}
+	for progress := true; progress; {
+		progress = false
+		for name, expr := range exprs {
+			if v, ok := constValue(expr, consts, nil, 0); ok {
+				consts[name] = v
+				delete(exprs, name)
+				progress = true
 			}
 		}
 	}
@@ -704,29 +875,6 @@ func constValue(expr ast.Expr, consts map[string]int64, binds map[string]ast.Exp
 		}
 	}
 	return 0, false
-}
-
-// mentionsIdent reports whether n mentions name as an identifier of its own. A
-// selector's field name is not one: `cfg.limit` mentions cfg, never the
-// parameter called limit.
-func mentionsIdent(n ast.Node, name string) bool {
-	found := false
-	ast.Inspect(n, func(node ast.Node) bool {
-		if found {
-			return false
-		}
-		switch e := node.(type) {
-		case *ast.SelectorExpr:
-			found = mentionsIdent(e.X, name)
-			return false
-		case *ast.Ident:
-			if e.Name == name {
-				found = true
-			}
-		}
-		return !found
-	})
-	return found
 }
 
 // durationish reports whether n is a Duration unit or a Duration conversion, so
