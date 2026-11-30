@@ -72,7 +72,7 @@ type BuildDeps struct {
 	// failure to the build agent.
 	Format Formatter
 	// PackageTests runs one package's tests, which the pre-PR loop's guard
-	// probe breaks a changed Go guard against; nil skips Go guards.
+	// probe breaks a changed Go line against; nil skips Go mutants.
 	PackageTests PackageTestRunner
 	// WebBun runs bun in the web directory, which the guard probe reads web
 	// guards and runs the web tests with; nil skips web guards.

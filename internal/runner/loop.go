@@ -734,8 +734,8 @@ func reviewRows(rounds []fixRoundResult) []ReviewFinding {
 	return rows
 }
 
-// openUnprobed is the guards among issued that a re-scan reached no verdict for:
-// a guard no probe has shown covered stays open, never fixed.
+// openUnprobed is the mutants among issued that a re-scan reached no verdict
+// for: a mutant no probe has shown covered stays open, never fixed.
 func openUnprobed(issued, unprobed []pendingFinding) []pendingFinding {
 	var open []pendingFinding
 	for _, u := range unprobed {
@@ -750,8 +750,8 @@ func openUnprobed(issued, unprobed []pendingFinding) []pendingFinding {
 // review stage's budget left no room to re-check it: one pass, started only
 // while repairBudget leaves reviewStartRoom, so the commit reserve pays for it
 // and the steps after the review keep what they need. open is the findings it
-// leaves: surviving, the guards the round's own scan found still uncovered, and
-// what the pass reports. ok is false when the pass could not run or failed,
+// leaves: surviving, the mutants the round's own scan found still uncovered,
+// and what the pass reports. ok is false when the pass could not run or failed,
 // which leaves the round as not re-checked — the run goes on either way, so its
 // error is logged and not returned.
 func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, round int, rules string, surviving []pendingFinding) (open []pendingFinding, ok bool) {
@@ -770,18 +770,18 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 }
 
 // runReview runs the pre-PR loop (FR-28) once the checks have passed: the
-// guards the diff adds are broken in turn, mechanically, to find the ones no
+// mutants the diff adds are broken in turn, mechanically, to find the ones no
 // test covers (AC1), and a model other than the builder's checks the diff and
 // the code around it against the ticket's acceptance criteria (AC2, AC3, AC4).
 // Findings from either get a fix round, fed back to the build agent's own
 // session the same way a check failure is, and the summary carries each one
 // with how the run left it (AC5). The checks then run once, to catch a gate the
 // fix round newly broke, and — when the review stage's own budget still allows
-// it — the guards are probed again and the review re-run on the fixed diff.
+// it — the mutants are probed again and the review re-run on the fixed diff.
 //
 // A gate the round left failing that is compile-level — vet, web-build, or a
 // format gate its own in-place pass did not fix — gets one repair round on that
-// gate's output before the guards are probed and the diff re-reviewed, so the
+// gate's output before the mutants are probed and the diff re-reviewed, so the
 // re-review never reads code that does not build (the agent's sandbox has no
 // toolchain to see it). One round per run, started only while repairBudget
 // leaves repairRoundFloor and stopping repairCheckRoom short of it so its own
@@ -815,7 +815,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	// review reads, so it stops once the build's budget is spent and its time
 	// stays outside the review's own budget, which begins below.
 	settled := make(map[string]bool)
-	guards, unprobed, err := scanGuards(ctx, d, wt, sum.StartedAt, nfr1BuildBudget, settled)
+	tried := make(map[string]mutantVerdict)
+	mutantFindings, unprobed, err := scanMutants(ctx, d, wt, sum.StartedAt, nfr1BuildBudget, settled, tried, maxMutantsPerScan)
 	if err != nil {
 		return false, "", err
 	}
@@ -834,7 +835,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	if err != nil {
 		return false, "", reviewCallError(err, d.Now(), reviewStarted, budget)
 	}
-	pending := append(guards, found...)
+	pending := append(mutantFindings, found...)
 	pending = append(pending, fixReviewPass(ctx, d, c, wt, sum, rules, reviewStarted, budget, findingKeys(pending))...)
 	if len(pending) == 0 {
 		return true, "", nil
@@ -908,12 +909,12 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		}
 
 		// The post-fix scan is charged to the review stage and probes only the
-		// guards still open as findings and those a fix round added: a guard an
-		// earlier scan settled is not probed again, so the re-review's time goes
-		// to what the fix round changed. Both re-checks then run under the one
-		// gate below: a finding is open, or fixed, only once its own re-check
-		// has said so.
-		surviving, unprobed, err := scanGuards(ctx, d, wt, reviewStarted, budget, settled)
+		// mutants still open as findings and those a fix round added: a mutant
+		// an earlier scan settled is not probed again, so the re-review's time
+		// goes to what the fix round changed. Both re-checks then run under the
+		// one gate below: a finding is open, or fixed, only once its own
+		// re-check has said so.
+		surviving, unprobed, err := scanMutants(ctx, d, wt, reviewStarted, budget, settled, tried, maxMutantsPerReviewScan)
 		if err != nil {
 			return false, "", err
 		}

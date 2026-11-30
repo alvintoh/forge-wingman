@@ -62,7 +62,8 @@ type OpenFindings int
 // reviewOmitted is how many more findings the summary's cap left out of it.
 // secondRound is what the review's one extra fix round cost, nil for a run that
 // never took one. guardsUntested is how many guards the guard scan reached no
-// verdict for, zero for a run that gave every guard one. findingsOpen is
+// verdict for because its budget or its per-run cap ran out or a probe could
+// not run, zero for a run that gave every guard one. findingsOpen is
 // how many of the review's findings the run left unfixed, the ones reviewOmitted
 // counts included, which the Verification row reports. provisional are
 // the decisions auto-pilot took the recommended option on, empty for a run that
