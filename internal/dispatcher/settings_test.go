@@ -8,13 +8,13 @@ func envOf(kv map[string]string) func(string) string {
 
 func TestConcurrencySettingsReadsEverySetting(t *testing.T) {
 	l, tu, err := ConcurrencySettings(envOf(map[string]string{
-		"WINGMAN_PLATFORM_CAP": " 8 ", "WINGMAN_LARGE_CAP": "2", "WINGMAN_REVIEW_WIP": "4",
+		"WINGMAN_PLATFORM_CAP": " 8 ", "WINGMAN_LARGE_CAP": "2",
 		"WINGMAN_STABLE_RUNS": "3", "WINGMAN_RISE_WITHIN": " 1.1 ", "WINGMAN_HALVE_BEYOND": "1.8",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Limits{PlatformCap: 8, LargeCap: 2, ReviewWIP: 4}); l != want {
+	if want := (Limits{PlatformCap: 8, LargeCap: 2}); l != want {
 		t.Fatalf("limits = %+v, want %+v", l, want)
 	}
 	if want := (Tuning{StableRuns: 3, RiseWithin: 1.1, HalveBeyond: 1.8}); tu != want {
@@ -47,9 +47,9 @@ func TestConcurrencySettingsRefusesUnusableValues(t *testing.T) {
 	for name, kv := range map[string]map[string]string{
 		"a zero cap":                              {"WINGMAN_PLATFORM_CAP": "0"},
 		"a negative cap":                          {"WINGMAN_LARGE_CAP": "-1"},
-		"a cap that is not a number":              {"WINGMAN_REVIEW_WIP": "many"},
+		"a cap that is not a number":              {"WINGMAN_LARGE_CAP": "many"},
 		"a fractional count":                      {"WINGMAN_STABLE_RUNS": "2.5"},
-		"a count beyond the int range":            {"WINGMAN_REVIEW_WIP": "99999999999999999999"},
+		"a count beyond the int range":            {"WINGMAN_STABLE_RUNS": "99999999999999999999"},
 		"a zero rise band":                        {"WINGMAN_RISE_WITHIN": "0"},
 		"a rise band that is not a number":        {"WINGMAN_RISE_WITHIN": "NaN"},
 		"an infinite fall band":                   {"WINGMAN_HALVE_BEYOND": "Inf"},

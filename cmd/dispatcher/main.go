@@ -142,6 +142,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if c.limits, c.tuning, err = dispatcher.ConcurrencySettings(getenv); err != nil {
 		return config{}, err
 	}
+	if c.limits.ReviewWIP, err = dispatcher.EnvironmentReviewWIP(getenv); err != nil {
+		return config{}, err
+	}
 	c.twoStage = dispatcher.TwoStage(getenv)
 	if raw := strings.TrimSpace(getenv("WINGMAN_DECISION_TIMEOUT")); raw != "" {
 		d, err := time.ParseDuration(raw)
@@ -207,6 +210,24 @@ func ownerRunsPerRepo(ctx context.Context, logger *slog.Logger, reader settingRe
 		logger.Warn("runsPerRepoOutOfRange", "runs_per_repo", n, "held_to", held)
 	}
 	return held
+}
+
+// ownerReviewWIP reads the owner's saved Review WIP once, for the poll that
+// follows. None saved, one that cannot be read, or one out of range is env, the
+// dispatcher's environment value, so a bad stored value never lifts the limit
+// nor admits nothing. It is the one place the poll bounds that read.
+func ownerReviewWIP(ctx context.Context, logger *slog.Logger, reader dispatcher.ReviewWIPReader, env int) int {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	return dispatcher.EffectiveReviewWIP(ctx, logger, reader, env)
+}
+
+// ownerLimits reads the owner's saved caps once, for the poll that follows: the
+// runs-per-repo cap and Review WIP, each falling back as its reader does.
+func ownerLimits(ctx context.Context, logger *slog.Logger, env dispatcher.Limits, runsPerRepo settingReader, reviewWIP dispatcher.ReviewWIPReader) dispatcher.Limits {
+	env.RepoCap = ownerRunsPerRepo(ctx, logger, runsPerRepo)
+	env.ReviewWIP = ownerReviewWIP(ctx, logger, reviewWIP, env.OrDefault().ReviewWIP)
+	return env
 }
 
 // pollClock is the record of the last polls and the last wake request as an
@@ -374,7 +395,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		}
 		tokens = linear.NewPollSource(creds)
 		repos, reposErr := ownerRepositories(ctx, owner)
-		c.limits.RepoCap = ownerRunsPerRepo(ctx, logger, store.NewRunsPerRepo(owner))
+		c.limits = ownerLimits(ctx, logger, c.limits, store.NewRunsPerRepo(owner), store.NewReviewWIP(owner))
 		dispatcher.LogPhase(logger, "setup", started, time.Now())
 		gh := dispatcher.GitHub{Token: githubToken, Workflow: runWorkflow, Branch: runBranch, Client: client}
 		queue := store.NewQueue(fsc).WithLogger(logger)

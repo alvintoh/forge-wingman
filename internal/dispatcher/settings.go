@@ -11,7 +11,9 @@ import (
 // ConcurrencySettings reads the optional limits and tuning the WINGMAN_*
 // variables name. An unset one is zero, so its default applies; one that is set
 // must be positive, and the fall band must lie above the rise band. The names
-// are the keys infra/variables.tf allows in dispatcher_settings.
+// are the keys infra/variables.tf allows in dispatcher_settings. Review WIP is
+// read by EnvironmentReviewWIP instead, since the owner's saved value supersedes
+// it.
 func ConcurrencySettings(getenv func(string) string) (Limits, Tuning, error) {
 	var l Limits
 	var t Tuning
@@ -21,7 +23,6 @@ func ConcurrencySettings(getenv func(string) string) (Limits, Tuning, error) {
 	}{
 		{"WINGMAN_PLATFORM_CAP", &l.PlatformCap},
 		{"WINGMAN_LARGE_CAP", &l.LargeCap},
-		{"WINGMAN_REVIEW_WIP", &l.ReviewWIP},
 		{"WINGMAN_STABLE_RUNS", &t.StableRuns},
 	} {
 		if err := positiveInt(getenv, s.key, s.into); err != nil {

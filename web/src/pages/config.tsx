@@ -89,8 +89,9 @@ export function SettingsCard({
 
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
- * the models by phase with the Avoid peak hours switch, runs at once (N), then the dispatcher's
- * other limits, read-only but for the poll interval. One BACK / SAVE pair ends the page and saves
+ * the models by phase with the Avoid peak hours switch, runs at once (N), then the concurrency
+ * limits: Review WIP and runs per repo from the owner database beside the dispatcher's GitHub job
+ * limit, read-only but for the Poll every control. One BACK / SAVE pair ends the page and saves
  * whatever changed.
  */
 export function Configuration() {

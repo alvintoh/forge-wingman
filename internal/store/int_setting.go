@@ -39,22 +39,39 @@ func (s intSetting) rangeWords() string {
 	return fmt.Sprintf("a whole number from %d to %d", s.min, s.max)
 }
 
-// value returns the saved value, def while none is saved. A stored value that
-// is not a whole number in range is an error, so a reader falls back rather
-// than act on it.
+// value returns the saved value, def while none is saved.
 func (s intSetting) value(ctx context.Context) (int, error) {
-	snap, err := s.doc().Get(ctx)
-	if status.Code(err) == codes.NotFound {
+	return s.valueFrom(s.saved(ctx))
+}
+
+// valueFrom is what a read's result means: the read's error, def while none is
+// saved, or the value.
+func (s intSetting) valueFrom(n int, saved bool, err error) (int, error) {
+	if err != nil {
+		return 0, err
+	}
+	if !saved {
 		return s.def, nil
 	}
+	return n, nil
+}
+
+// saved returns the saved value and whether one is saved. A stored value that
+// is not a whole number in range is an error, so a reader falls back rather
+// than act on it.
+func (s intSetting) saved(ctx context.Context) (int, bool, error) {
+	snap, err := s.doc().Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return 0, false, nil
+	}
 	if err != nil {
-		return 0, fmt.Errorf("reading the %s: %w", s.name, err)
+		return 0, false, fmt.Errorf("reading the %s: %w", s.name, err)
 	}
 	n, ok := snap.Data()[s.field].(int64)
 	if !ok || !s.inRange(n) {
-		return 0, fmt.Errorf("reading the %s: %q is not %s", s.name, s.field, s.rangeWords())
+		return 0, false, fmt.Errorf("reading the %s: %q is not %s", s.name, s.field, s.rangeWords())
 	}
-	return int(n), nil
+	return int(n), true, nil
 }
 
 // set saves n, recording when.

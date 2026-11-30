@@ -50,6 +50,12 @@ func (d Deps) config(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limits = limits.OrDefault()
+	reviewWIP, err := d.reviewWIPValue(r.Context(), getenv)
+	if err != nil {
+		d.Logger.Error("reviewWIPEnvNotRead", "err", err.Error())
+		http.Error(w, "reading the configuration", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(configResponse{
 		Phases: []configPhase{
@@ -58,7 +64,7 @@ func (d Deps) config(w http.ResponseWriter, r *http.Request) {
 			{Phase: "review", Model: runner.DefaultReviewModels()[0]},
 		},
 		Concurrency: configConcurrency{
-			ReviewWIP:   limits.ReviewWIP,
+			ReviewWIP:   reviewWIP,
 			PlatformCap: limits.PlatformCap,
 			PollMinutes: d.pollMinutes(r.Context()),
 		},

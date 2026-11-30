@@ -28,11 +28,12 @@ this directory or a worktree you drive) and **5 in the agentic lane**. Before
 tickets in Linear that are **not delegated to the runner**: a run's ticket shows
 In Progress from the claim that starts it, and the agentic lane already bounds it
 through the dispatcher's review WIP. At 5, finish or park one first. The agentic
-5 is the dispatcher's `ReviewWIP` (`internal/dispatcher/admit.go:73`), and it
+5 is the dispatcher's `ReviewWIP` (`internal/dispatcher/admit.go:86`), and it
 counts the review queue of both lanes: every open PR awaiting the owner, the
 runner's own included, so an interactive PR takes an agentic slot too and a run
-can still start beside four open PRs. The live value is the
-`WINGMAN_REVIEW_WIP` key in `dispatcher_settings`; the code default is 3.
+can still start beside four open PRs. The live value is the owner's saved
+Review WIP, or the `WINGMAN_REVIEW_WIP` key in `dispatcher_settings` until one
+is saved; the code default is 3.
 
 **The agentic limit started at 3 as a trial and was raised to 5 (set
 2026-10-12)** (a judgment call: the owner preferred a high start and will

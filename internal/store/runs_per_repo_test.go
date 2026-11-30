@@ -49,6 +49,18 @@ func TestRunsPerRepoSetIsReadBackAndRecordsWhen(t *testing.T) {
 	}
 }
 
+// TestRunsPerRepoReportsAFailedReadRatherThanTheDefault is the store's
+// value guard: a read failing for a reason other than a missing document is an
+// error, never the default cap.
+func TestRunsPerRepoReportsAFailedReadRatherThanTheDefault(t *testing.T) {
+	r, _ := runsPerRepoOver(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, err := r.Value(ctx); err == nil {
+		t.Fatalf("value = %d, want an error so the dispatcher falls back", n)
+	}
+}
+
 func TestRunsPerRepoRefusesAValueOutsideTheSettingRange(t *testing.T) {
 	r, client := runsPerRepoOver(t)
 	ctx := context.Background()

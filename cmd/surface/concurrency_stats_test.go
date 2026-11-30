@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -30,11 +32,17 @@ func (s *stubConcurrency) ConcurrencyStats(_ context.Context, now time.Time) (st
 }
 
 // serveConcurrency serves the endpoint over reader and repoCap, with the
-// dispatcher settings env holds.
+// dispatcher settings env holds and no saved Review WIP.
 func serveConcurrency(reader ConcurrencyReader, repoCap RunsPerRepoStore, env map[string]string) *httptest.ResponseRecorder {
+	return serveConcurrencyWith(reader, repoCap, nil, env, discardLogger())
+}
+
+// serveConcurrencyWith serves the endpoint with reviewWIP behind the owner's
+// saved Review WIP beside the other reads, and logger reporting for it.
+func serveConcurrencyWith(reader ConcurrencyReader, repoCap RunsPerRepoStore, reviewWIP ReviewWIPStore, env map[string]string, logger *slog.Logger) *httptest.ResponseRecorder {
 	mux := newMux(Deps{
-		SPA: fstest.MapFS{}, Logger: discardLogger(), Concurrency: reader, RepoCap: repoCap,
-		Getenv: func(key string) string { return env[key] },
+		SPA: fstest.MapFS{}, Logger: logger, Concurrency: reader, RepoCap: repoCap,
+		ReviewWIP: reviewWIP, Getenv: func(key string) string { return env[key] },
 	})
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/concurrency", nil))
@@ -96,6 +104,52 @@ func TestConcurrencyServesAnEmptyHeldListWhenNoRunWasHeld(t *testing.T) {
 	}
 	if body["review_wip"] != float64(dispatcher.DefaultLimits.ReviewWIP) {
 		t.Fatalf("review_wip = %v, want the default while none is set", body["review_wip"])
+	}
+}
+
+// decodeConcurrency reads the figures an answered endpoint carries, failing
+// unless it answered 200.
+func decodeConcurrency(t *testing.T, rec *httptest.ResponseRecorder) concurrencyResponse {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var got concurrencyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestConcurrencyServesTheSavedReviewWIP(t *testing.T) {
+	rec := serveConcurrencyWith(&stubConcurrency{}, &stubRunsPerRepo{n: 5}, &stubReviewWIP{n: 8, saved: true},
+		map[string]string{"WINGMAN_REVIEW_WIP": "5"}, discardLogger())
+	if got := decodeConcurrency(t, rec).ReviewWIP; got != 8 {
+		t.Fatalf("review WIP = %d, want the saved 8 over the environment's 5", got)
+	}
+}
+
+// TestConcurrencyServesASavedReviewWIPDespiteAMalformedEnvironment: a malformed
+// WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a saved value.
+func TestConcurrencyServesASavedReviewWIPDespiteAMalformedEnvironment(t *testing.T) {
+	rec := serveConcurrencyWith(&stubConcurrency{}, &stubRunsPerRepo{n: 5}, &stubReviewWIP{n: 8, saved: true},
+		map[string]string{"WINGMAN_REVIEW_WIP": "zero"}, discardLogger())
+	if got := decodeConcurrency(t, rec).ReviewWIP; got != 8 {
+		t.Fatalf("review WIP = %d, want the saved 8", got)
+	}
+}
+
+// TestConcurrencyFallsBackToTheEnvironmentWhenTheSavedReviewWIPCannotBeRead:
+// the read failure is logged and the environment's value served.
+func TestConcurrencyFallsBackToTheEnvironmentWhenTheSavedReviewWIPCannotBeRead(t *testing.T) {
+	logger, logs := captureLogger()
+	rec := serveConcurrencyWith(&stubConcurrency{}, &stubRunsPerRepo{n: 5}, &stubReviewWIP{readErr: errors.New("no document")},
+		map[string]string{"WINGMAN_REVIEW_WIP": "5"}, logger)
+	if got := decodeConcurrency(t, rec).ReviewWIP; got != 5 {
+		t.Fatalf("review WIP = %d, want the environment's 5", got)
+	}
+	if !strings.Contains(logs.String(), "reviewWIPNotRead") {
+		t.Fatalf("no reviewWIPNotRead line in:\n%s", logs.String())
 	}
 }
 

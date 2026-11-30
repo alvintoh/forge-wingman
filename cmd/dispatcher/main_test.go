@@ -306,6 +306,105 @@ func TestOwnerRunsPerRepoLeavesAnInRangeCapAlone(t *testing.T) {
 	}
 }
 
+// stubReviewWIPSaved is the owner's saved Review WIP as a poll reads it.
+type stubReviewWIPSaved struct {
+	value int
+	saved bool
+	err   error
+}
+
+func (s stubReviewWIPSaved) Saved(context.Context) (int, bool, error) { return s.value, s.saved, s.err }
+
+// TestOwnerReviewWIPReadsTheSavedValue: the saved value is what the poll admits
+// against, with no deploy.
+func TestOwnerReviewWIPReadsTheSavedValue(t *testing.T) {
+	got := ownerReviewWIP(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), stubReviewWIPSaved{value: 8, saved: true}, 5)
+	if got != 8 {
+		t.Fatalf("review WIP = %d, want the saved 8", got)
+	}
+}
+
+// TestOwnerReviewWIPHoldsTheEnvironmentWhileNoneIsSaved: the environment's
+// value stands until the owner saves one.
+func TestOwnerReviewWIPHoldsTheEnvironmentWhileNoneIsSaved(t *testing.T) {
+	got := ownerReviewWIP(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), stubReviewWIPSaved{}, 5)
+	if got != 5 {
+		t.Fatalf("review WIP = %d, want the environment's 5", got)
+	}
+}
+
+// TestOwnerReviewWIPFallsBackToTheEnvironmentWhenItCannotBeRead is the rule
+// that a value the poll cannot read never lifts the limit nor admits nothing.
+func TestOwnerReviewWIPFallsBackToTheEnvironmentWhenItCannotBeRead(t *testing.T) {
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	got := ownerReviewWIP(context.Background(), logger, stubReviewWIPSaved{err: errors.New("no document")}, 5)
+	if got != 5 {
+		t.Fatalf("review WIP = %d, want the environment's 5", got)
+	}
+	if !strings.Contains(logs.String(), "reviewWIPNotRead") {
+		t.Fatalf("no reviewWIPNotRead line in:\n%s", logs.String())
+	}
+}
+
+// TestOwnerReviewWIPFallsBackToTheEnvironmentForAValueOutOfRange reads a value
+// the setting cannot hold as the environment's, logged, rather than adopting
+// it.
+func TestOwnerReviewWIPFallsBackToTheEnvironmentForAValueOutOfRange(t *testing.T) {
+	for name, n := range map[string]int{"zero": 0, "below the range": -3, "above the range": dispatcher.MaxReviewWIP + 1, "far above": 1000} {
+		t.Run(name, func(t *testing.T) {
+			var logs strings.Builder
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			if got := ownerReviewWIP(context.Background(), logger, stubReviewWIPSaved{value: n, saved: true}, 5); got != 5 {
+				t.Fatalf("review WIP = %d for a saved %d, want the environment's 5", got, n)
+			}
+			if !strings.Contains(logs.String(), "reviewWIPOutOfRange") {
+				t.Fatalf("no reviewWIPOutOfRange line in:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// TestOwnerReviewWIPLeavesAnInRangeValueAlone checks the ends of the range pass
+// through unlogged.
+func TestOwnerReviewWIPLeavesAnInRangeValueAlone(t *testing.T) {
+	for _, n := range []int{dispatcher.MinReviewWIP, dispatcher.MaxReviewWIP} {
+		var logs strings.Builder
+		logger := slog.New(slog.NewTextHandler(&logs, nil))
+		if got := ownerReviewWIP(context.Background(), logger, stubReviewWIPSaved{value: n, saved: true}, 5); got != n || logs.Len() != 0 {
+			t.Fatalf("review WIP = %d for a saved %d, log %q, want it unchanged and silent", got, n, logs.String())
+		}
+	}
+}
+
+// deadlineReviewWIPSaved records whether the read it served was bounded.
+type deadlineReviewWIPSaved struct{ bounded bool }
+
+func (s *deadlineReviewWIPSaved) Saved(ctx context.Context) (int, bool, error) {
+	_, s.bounded = ctx.Deadline()
+	return 8, true, nil
+}
+
+// TestOwnerReviewWIPBoundsTheRead: the owner-database read carries a deadline,
+// so a hung store cannot hold the poll.
+func TestOwnerReviewWIPBoundsTheRead(t *testing.T) {
+	reader := &deadlineReviewWIPSaved{}
+	got := ownerReviewWIP(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), reader, 5)
+	if got != 8 || !reader.bounded {
+		t.Fatalf("review WIP = %d bounded = %v, want the saved 8 read under a deadline", got, reader.bounded)
+	}
+}
+
+// TestOwnerLimitsReadsTheSavedCapsIntoThePoll is the save-to-poll wiring: the
+// saved runs-per-repo cap and Review WIP are the ones the poll admits against.
+func TestOwnerLimitsReadsTheSavedCapsIntoThePoll(t *testing.T) {
+	got := ownerLimits(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)),
+		dispatcher.Limits{ReviewWIP: 5}, stubRunsPerRepo{value: 8}, stubReviewWIPSaved{value: 9, saved: true})
+	if got.RepoCap != 8 || got.ReviewWIP != 9 {
+		t.Fatalf("limits = %+v, want the saved repo cap 8 and review WIP 9", got)
+	}
+}
+
 // stubAdopter records the N it was asked to adopt.
 type stubAdopter struct {
 	adopted []int
