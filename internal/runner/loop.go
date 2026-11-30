@@ -532,8 +532,9 @@ func detailParts(parts ...string) string {
 }
 
 // pendingFinding is one finding the pre-open review made before the fix round:
-// the line the fix round receives, and the key a re-check matches it by — a
-// guard's file and header, or a review finding's own text.
+// the line the fix round receives — or, for a ticket finding, the question the
+// PR publishes instead — and the key a re-check matches it by: a guard's file
+// and header, or a review finding's own text.
 type pendingFinding struct {
 	key  string
 	text string
@@ -546,6 +547,9 @@ type pendingFinding struct {
 	// unrechecked is set for a fix-review model's finding: no later pass runs
 	// that model, so a clean re-review does not show it fixed.
 	unrechecked bool
+	// ticket is set for a finding that disputes the ticket itself: it goes to
+	// the owner as a question and never to a fix round.
+	ticket bool
 }
 
 // findingsText is findings as the fix round receives them: one per line, empty
@@ -566,16 +570,56 @@ func reviewPending(findings string) []pendingFinding {
 }
 
 // lineFindings is findings given as lines — a review's block, or a state record's
-// open list — each keying itself, with blank lines dropped.
+// open list — each keying itself, with blank lines dropped. Only a line that
+// begins with ticketFindingPrefix marks a ticket finding; the flag is read by
+// the pre-open loop alone, so a ticket line in a post-open state record still
+// reaches its fix round.
 func lineFindings(lines []string) []pendingFinding {
 	var out []pendingFinding
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line != "" {
-			out = append(out, pendingFinding{key: line, text: line})
+			out = append(out, pendingFinding{key: line, text: line, ticket: strings.HasPrefix(line, ticketFindingPrefix)})
 		}
 	}
 	return out
+}
+
+// routeTicketFindings separates the findings that dispute the ticket from those
+// a fix round may act on, and adds each ticket finding held does not already
+// carry, so a later pass reporting one in the same words leaves it listed once.
+func routeTicketFindings(held, findings []pendingFinding) (others, tickets []pendingFinding) {
+	tickets = slices.Clone(held)
+	for _, f := range findings {
+		if !f.ticket {
+			others = append(others, f)
+			continue
+		}
+		if !slices.ContainsFunc(tickets, func(h pendingFinding) bool { return h.key == f.key }) {
+			tickets = append(tickets, f)
+		}
+	}
+	return others, tickets
+}
+
+// waitingForOwnerText is how a ticket finding's row reads: it is a question for
+// the owner, so no fix round addresses it and no pass closes it.
+const waitingForOwnerText = "waiting for the owner"
+
+// ticketRows is each ticket finding as the PR publishes it: waiting for the
+// owner, whatever pass raised it and whether or not a fix round ran.
+func ticketRows(tickets []pendingFinding) []ReviewFinding {
+	rows := make([]ReviewFinding, len(tickets))
+	for i, f := range tickets {
+		rows[i] = ReviewFinding{Finding: f.text, Resolution: waitingForOwnerText, Source: f.source}
+	}
+	return rows
+}
+
+// openText is the loop's detail for what is still open: the diff's findings,
+// then each ticket finding a fix round cannot act on.
+func openText(diff, tickets []pendingFinding) string {
+	return findingsText(slices.Concat(diff, tickets))
 }
 
 // findingKeys is the keys of findings, as the set a re-check reports.
@@ -795,6 +839,12 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // re-check with the checks passing leaves the run ready (FR-5), and a run whose
 // review found nothing is untouched by any of this (AC6).
 //
+// A finding that disputes the ticket — its line beginning ticketFindingPrefix —
+// is a question for the owner, never one a round acts on: it is left out of
+// every fix round, published with waitingForOwnerText, counted as open, and
+// holds the PR as a draft. A run whose only open findings are those runs no
+// further round.
+//
 // The review's budget runs from when the review begins, after the guard scan,
 // and is what the run cap still leaves once the time the run has spent and the
 // commit reserve are set aside — never below nfr1ReviewFloor — so a build that
@@ -837,14 +887,26 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	}
 	pending := append(mutantFindings, found...)
 	pending = append(pending, fixReviewPass(ctx, d, c, wt, sum, rules, reviewStarted, budget, findingKeys(pending))...)
-	if len(pending) == 0 {
+	findings, tickets := routeTicketFindings(nil, pending)
+	if len(findings) == 0 && len(tickets) == 0 {
 		return true, "", nil
+	}
+	if len(findings) == 0 {
+		// Only the ticket is disputed, so no fix round can act on it: the
+		// question goes to the owner and the run is not ready.
+		sum.setReviewFindings(ticketRows(tickets))
+		return false, "findings open: " + findingsText(tickets), nil
 	}
 
 	rounds := make([]fixRoundResult, 0, maxFixRounds)
-	findings, checksDetail := pending, ""
+	checksDetail := ""
 	round := buildRound
 	skipped := ""
+	// publish records the PR's findings rows: the ticket findings first, so the
+	// findings cap drops a diff finding before one of the owner's questions.
+	publish := func(rows []ReviewFinding) {
+		sum.setReviewFindings(append(ticketRows(tickets), rows...))
+	}
 	// repaired is the run's one repair round: whichever fix round leaves a
 	// compile-level gate failing spends it, and a later round gets none.
 	repaired := false
@@ -924,40 +986,51 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		if !inBudget {
 			rounds = append(rounds, fixRoundResult{round: fixRound, issued: findings})
 			if open, ok := recheckFromReserve(ctx, d, c, wt, sum, round, rules, surviving); ok {
+				open, tickets = routeTicketFindings(tickets, open)
 				rounds[len(rounds)-1].open, rounds[len(rounds)-1].rechecked = open, true
-				sum.setReviewFindings(reviewRows(rounds))
-				if len(open) == 0 {
+				publish(reviewRows(rounds))
+				if len(open) == 0 && len(tickets) == 0 {
 					return checksDetail == "", checksDetail, nil
 				}
-				return false, detailParts("findings open: "+findingsText(open), checksDetail), nil
+				return false, detailParts("findings open: "+openText(open, tickets), checksDetail), nil
 			}
-			sum.setReviewFindings(reviewRows(rounds))
-			return false, detailParts("findings addressed by a fix round, not re-reviewed: "+
-				text+" ("+stageBudgetSpent("review", budget)+")", checksDetail), nil
+			notRechecked := "findings addressed by a fix round, not re-reviewed: " +
+				text + " (" + stageBudgetSpent("review", budget) + ")"
+			ticketDetail := ""
+			if len(tickets) > 0 {
+				ticketDetail = "findings open: " + findingsText(tickets)
+			}
+			publish(reviewRows(rounds))
+			return false, detailParts(notRechecked, ticketDetail, checksDetail), nil
 		}
 		remaining, err := reviewPass(ctx, d, c, wt, sum, round, rules, recheckTimeout, reviewStarted, budget)
 		if err != nil {
 			return false, "", reviewCallError(err, d.Now(), reviewStarted, budget)
 		}
+		remaining, tickets = routeTicketFindings(tickets, remaining)
 		open := append(surviving, remaining...)
 		rounds = append(rounds, fixRoundResult{round: fixRound, issued: findings, open: open, rechecked: true})
 		if len(open) == 0 {
-			sum.setReviewFindings(reviewRows(rounds))
-			return checksDetail == "", checksDetail, nil
+			publish(reviewRows(rounds))
+			if len(tickets) == 0 {
+				return checksDetail == "", checksDetail, nil
+			}
+			// Only ticket findings are left: no further round can act on them.
+			return false, detailParts("findings open: "+findingsText(tickets), checksDetail), nil
 		}
 		findings = open
 	}
 	if len(rounds) == 0 {
 		// The budget left no round at all: nothing was done about the findings.
-		sum.setReviewFindings(resolveFindings(pending, nil, noFixRound, false))
-		if !slices.ContainsFunc(pending, func(f pendingFinding) bool { return !f.unrechecked }) {
+		publish(resolveFindings(findings, nil, noFixRound, false))
+		if len(tickets) == 0 && !slices.ContainsFunc(findings, func(f pendingFinding) bool { return !f.unrechecked }) {
 			// The review pass was clean, and a fix-review model never decides the
 			// verdict, so its findings alone do not hold the run.
-			d.Logger.Info("fixReviewFindingsNotActedOn", "count", len(pending), "reason", "budget")
+			d.Logger.Info("fixReviewFindingsNotActedOn", "count", len(findings), "reason", "budget")
 			return true, "", nil
 		}
-		return false, "findings open: " + findingsText(pending) + " (" + skipped + ")", nil
+		return false, "findings open: " + openText(findings, tickets) + " (" + skipped + ")", nil
 	}
-	sum.setReviewFindings(reviewRows(rounds))
-	return false, detailParts("findings open: "+findingsText(findings), skipped, checksDetail), nil
+	publish(reviewRows(rounds))
+	return false, detailParts("findings open: "+openText(findings, tickets), skipped, checksDetail), nil
 }

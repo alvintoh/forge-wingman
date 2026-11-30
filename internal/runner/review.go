@@ -24,6 +24,13 @@ const reviewFindingsBlockInstruction = "End your final response with a fenced co
 const reviewFindingsInstruction = "Review the diff above against the ticket's acceptance criteria. Do not edit any " +
 	"files or run any shell commands: this phase is review only.\n\n" + reviewFindingsBlockInstruction
 
+// ticketFindingPrefix marks a pre-open review finding that disputes the ticket
+// rather than the diff: an acceptance criterion that is wrong, two that
+// contradict each other, or one that contradicts code the change must keep. The
+// instruction asks for it and the loop routes every finding carrying it to the
+// owner instead of a fix round, so both read this one constant.
+const ticketFindingPrefix = "ticket:"
+
 // preOpenReviewInstruction is what the pre-open review pass asks for: the
 // checks an interactive walkthrough makes by reading around the change, which
 // the runner cannot make mechanically. It replaces reviewFindingsInstruction's
@@ -38,6 +45,9 @@ const preOpenReviewInstruction = "Review the diff above against the ticket's acc
 	"- code the diff adds after an early return, where the return skips it for the cases the ticket is about.\n" +
 	"- every rule in force for this run — the conventions in your instructions — that the diff breaks.\n" +
 	"- every fail-closed path the diff adds that no test exercises.\n\n" +
+	"Write a finding that says the ticket's acceptance criteria are wrong, contradict each other, or contradict " +
+	"code the change must keep as one line beginning `" + ticketFindingPrefix + "` with no list marker, and use " +
+	"that prefix for nothing else: those go to the owner as a question, not to a fix round.\n\n" +
 	reviewFindingsBlockInstruction
 
 // ReviewPrompt is the review pass's prompt: the branch's diff, the ticket,
