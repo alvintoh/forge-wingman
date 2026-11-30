@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -16,6 +17,13 @@ import (
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// captureLogger is a logger whose output the caller reads from the builder
+// returned beside it.
+func captureLogger() (*slog.Logger, *strings.Builder) {
+	var logs strings.Builder
+	return slog.New(slog.NewTextHandler(&logs, nil)), &logs
 }
 
 // stubMeasured is a MeasuredReader that answers with the merges it holds, or the

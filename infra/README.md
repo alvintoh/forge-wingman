@@ -373,7 +373,7 @@ Three variables name what OpenTofu cannot guess, and a fourth is optional:
 | `dispatcher_image` | the image to run. The `Dockerfile` builds it with `CMD=dispatcher`; nothing here pushes it, so push it yourself and name the digest |
 | `webhook_image` | the webhook service's image, built with `CMD=webhook`; pushed and named by digest the same way |
 | `linear_delegate` | the Linear id of the agent the job acts for; a poll whose token is another agent's admits nothing |
-| `dispatcher_settings` | optional. A map of `WINGMAN_PLATFORM_CAP`, `WINGMAN_LARGE_CAP`, `WINGMAN_REVIEW_WIP`, `WINGMAN_STABLE_RUNS`, `WINGMAN_RISE_WITHIN`, `WINGMAN_HALVE_BEYOND`, `WINGMAN_TWO_STAGE` and `WINGMAN_DECISION_TIMEOUT` to a value; a key left out keeps its default. `WINGMAN_DECISION_TIMEOUT` is how long a run waits on an owner decision (e.g. `24h`) before it is stopped as waiting-on-owner. Both the dispatcher job and the surface service read it: the job runs under these settings and the surface's configuration view shows them, so a change needs both applied. The live values are in `settings.auto.tfvars`, which every plan and apply reads, so change them there |
+| `dispatcher_settings` | optional. A map of `WINGMAN_PLATFORM_CAP`, `WINGMAN_LARGE_CAP`, `WINGMAN_REVIEW_WIP`, `WINGMAN_STABLE_RUNS`, `WINGMAN_RISE_WITHIN`, `WINGMAN_HALVE_BEYOND`, `WINGMAN_TWO_STAGE` and `WINGMAN_DECISION_TIMEOUT` to a value; a key left out keeps its default. `WINGMAN_DECISION_TIMEOUT` is how long a run waits on an owner decision (e.g. `24h`) before it is stopped as waiting-on-owner. Both the dispatcher job and the surface service read it: the job runs under these settings and the surface's configuration view shows them, so a change needs both applied. The live values are in `settings.auto.tfvars`, which every plan and apply reads, so change them there. `WINGMAN_REVIEW_WIP` is the value admission holds until the owner saves a Review WIP in the owner database |
 
 ### Changing a setting
 
@@ -381,7 +381,8 @@ Where each dispatcher setting lives decides how it changes:
 
 | Setting | Changed in | Takes effect |
 |---|---|---|
-| `WINGMAN_REVIEW_WIP`, `WINGMAN_TWO_STAGE`, `WINGMAN_DECISION_TIMEOUT` and the other `dispatcher_settings` keys | `settings.auto.tfvars`, in a pull request | after the two applies below |
+| `WINGMAN_TWO_STAGE`, `WINGMAN_DECISION_TIMEOUT` and the other `dispatcher_settings` keys | `settings.auto.tfvars`, in a pull request | after the two applies below |
+| the Review WIP limit (API-only until the Configuration page offers a control) | the owner database: `POST /api/review-wip` writes `settings/review-wip` (the `WINGMAN_REVIEW_WIP` value stands until one is saved) | the next poll, no deploy |
 | the repository allowlist (once `WINGMAN_REPOS`, then the `linear_repositories` variable) | the owner database: the surface's Projects card, or `runner project-add` / `project-remove` ([Owner database](#owner-database)) | the next poll, no deploy |
 | the runs-per-repo cap | the owner database: the surface's Configuration page (`settings/runs-per-repo`) | the next poll, no deploy |
 | peak-hour mode | `runner peak-mode`, or the surface's Avoid peak hours switch | the next poll, no deploy |

@@ -3,11 +3,14 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
@@ -70,6 +73,64 @@ func TestConfigServesAnOverriddenSetting(t *testing.T) {
 	got := decodeConfig(t, getConfig(t, map[string]string{"WINGMAN_REVIEW_WIP": "5"})).Concurrency
 	if got.ReviewWIP != 5 || got.PlatformCap != 20 {
 		t.Fatalf("concurrency = %+v, want review WIP 5 beside the default platform cap", got)
+	}
+}
+
+// configWithReviewWIP reads the configuration with store behind the owner's
+// saved Review WIP, env as the service's environment, and logger reporting for
+// the endpoint.
+func configWithReviewWIP(t *testing.T, store ReviewWIPStore, env map[string]string, logger *slog.Logger) configConcurrency {
+	t.Helper()
+	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: logger, ReviewWIP: store,
+		Getenv: func(k string) string { return env[k] }})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	return decodeConfig(t, rec).Concurrency
+}
+
+func TestConfigServesTheSavedReviewWIP(t *testing.T) {
+	got := configWithReviewWIP(t, &stubReviewWIP{n: 8, saved: true}, map[string]string{"WINGMAN_REVIEW_WIP": "5"}, discardLogger())
+	if got.ReviewWIP != 8 {
+		t.Fatalf("review WIP = %d, want the saved 8 over the environment's 5", got.ReviewWIP)
+	}
+}
+
+// TestConfigServesASavedReviewWIPDespiteAMalformedEnvironment: a malformed
+// WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a saved value.
+func TestConfigServesASavedReviewWIPDespiteAMalformedEnvironment(t *testing.T) {
+	got := configWithReviewWIP(t, &stubReviewWIP{n: 8, saved: true}, map[string]string{"WINGMAN_REVIEW_WIP": "zero"}, discardLogger())
+	if got.ReviewWIP != 8 {
+		t.Fatalf("review WIP = %d, want the saved 8", got.ReviewWIP)
+	}
+}
+
+// TestConfigFallsBackToTheEnvironmentWhenTheSavedReviewWIPCannotBeRead: the
+// read failure is logged and the environment's value served.
+func TestConfigFallsBackToTheEnvironmentWhenTheSavedReviewWIPCannotBeRead(t *testing.T) {
+	logger, logs := captureLogger()
+	got := configWithReviewWIP(t, &stubReviewWIP{readErr: errors.New("no document")}, map[string]string{"WINGMAN_REVIEW_WIP": "5"}, logger)
+	if got.ReviewWIP != 5 {
+		t.Fatalf("review WIP = %d, want the environment's 5", got.ReviewWIP)
+	}
+	if !strings.Contains(logs.String(), "reviewWIPNotRead") {
+		t.Fatalf("no reviewWIPNotRead line in:\n%s", logs.String())
+	}
+}
+
+// TestConfigFallsBackToTheEnvironmentWhenTheSaveReadHangs: a store that stops
+// answering is cut off by the read's timeout, and the page still serves the
+// environment's value.
+func TestConfigFallsBackToTheEnvironmentWhenTheSaveReadHangs(t *testing.T) {
+	previous := reviewWIPTimeout
+	reviewWIPTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { reviewWIPTimeout = previous })
+	logger, logs := captureLogger()
+	got := configWithReviewWIP(t, hangingReviewWIP{}, map[string]string{"WINGMAN_REVIEW_WIP": "5"}, logger)
+	if got.ReviewWIP != 5 {
+		t.Fatalf("review WIP = %d, want the environment's 5", got.ReviewWIP)
+	}
+	if !strings.Contains(logs.String(), "reviewWIPNotRead") {
+		t.Fatalf("no reviewWIPNotRead line in:\n%s", logs.String())
 	}
 }
 

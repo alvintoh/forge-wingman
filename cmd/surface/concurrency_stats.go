@@ -35,8 +35,8 @@ type heldReason struct {
 }
 
 // concurrency serves GET /api/concurrency: the peak in flight beside each limit,
-// and the held runs by reason. Every figure is pooled across projects, since the
-// limits are the dispatcher's own. Review WIP and the platform cap are read as
+// and the held runs by reason. Every figure is pooled across projects, since each
+// limit binds every project at once. Review WIP and the platform cap are read as
 // GET /api/config reads them, so the two pages agree.
 func (d Deps) concurrency(w http.ResponseWriter, r *http.Request) {
 	if d.Concurrency == nil || d.RepoCap == nil {
@@ -54,6 +54,12 @@ func (d Deps) concurrency(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limits = limits.OrDefault()
+	reviewWIP, err := d.reviewWIPValue(r.Context(), getenv)
+	if err != nil {
+		d.Logger.Error("reviewWIPEnvNotRead", "err", err.Error())
+		http.Error(w, "reading the review WIP", http.StatusInternalServerError)
+		return
+	}
 	perRepo, err := d.RepoCap.Value(r.Context())
 	if err != nil {
 		d.Logger.Error("concurrencyNotRead", "err", err.Error())
@@ -75,7 +81,7 @@ func (d Deps) concurrency(w http.ResponseWriter, r *http.Request) {
 		Peak:        stats.Peak,
 		RunsAtOnce:  stats.N,
 		RunsPerRepo: perRepo,
-		ReviewWIP:   limits.ReviewWIP,
+		ReviewWIP:   reviewWIP,
 		PlatformCap: limits.PlatformCap,
 		Held:        held,
 	})

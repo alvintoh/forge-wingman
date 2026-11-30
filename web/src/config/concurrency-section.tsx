@@ -49,9 +49,9 @@ const ROWS: readonly Row[] = [
 
 /**
  * ConcurrencySection shows the limits admission runs under. Poll every is the owner's, a choice of
- * 10 or 15 minutes the page's SAVE saves; the rest are read-only. Runs per repo is the cap saved in
- * the surface's settings, the dispatcher's default while none is saved; the others are the
- * dispatcher's own.
+ * 10 or 15 minutes the page's SAVE saves; the rest are read-only. Runs per repo and Review WIP are
+ * saved in the surface's settings, the dispatcher's value while none is saved; the GitHub job limit
+ * is the dispatcher's own.
  */
 export function ConcurrencySection({
   config,
@@ -92,7 +92,7 @@ export function ConcurrencySection({
         </p>
       )}
       {!failed && !loading && (
-        <p className="text-ink2">Set on the dispatcher, except Poll every.</p>
+        <p className="text-ink2">Set on the dispatcher, except Review WIP and Poll every.</p>
       )}
       {!failed && (
         <dl className="mt-1.5 space-y-1.5">

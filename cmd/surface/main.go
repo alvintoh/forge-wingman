@@ -66,6 +66,7 @@ func run(logger *slog.Logger) error {
 	var progress ProgressReader
 	var retries RunRetries
 	var runsCap RunsPerRepoStore
+	var reviewWIP ReviewWIPStore
 	var pollInterval PollIntervalStore
 	var runsAtOnce RunsAtOnceStore
 	var recommender RunsAtOnceRecommender
@@ -102,6 +103,7 @@ func run(logger *slog.Logger) error {
 			Adds: store.NewProjects(owner), Names: store.NewProjectNames(fsc),
 		}
 		runsCap = store.NewRunsPerRepo(owner)
+		reviewWIP = store.NewReviewWIP(owner)
 		pollInterval = store.NewPollInterval(owner)
 		runsAtOnce = store.NewRunsAtOnce(owner)
 		gcs, err := storage.NewClient(context.Background())
@@ -140,6 +142,7 @@ func run(logger *slog.Logger) error {
 		Merger:       merger,
 		Pulls:        pulls,
 		RepoCap:      runsCap,
+		ReviewWIP:    reviewWIP,
 		PollInterval: pollInterval,
 		RunsAtOnce:   runsAtOnce,
 		Recommend:    recommender,
@@ -204,6 +207,10 @@ type Deps struct {
 	Merger   PRMerger
 	Pulls    PullLister
 	RepoCap  RunsPerRepoStore
+	// ReviewWIP is the owner's saved Review WIP; the configuration and
+	// concurrency views fall back to the dispatcher's environment value without
+	// it.
+	ReviewWIP ReviewWIPStore
 	// PollInterval is the owner's poll interval; the configuration endpoint
 	// reports the default without it.
 	PollInterval PollIntervalStore
@@ -239,6 +246,8 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/auto-merge", d.setAutoMerge)
 	mux.HandleFunc("GET /api/runs-per-repo", d.runsPerRepo)
 	mux.HandleFunc("POST /api/runs-per-repo", d.setRunsPerRepo)
+	mux.HandleFunc("GET /api/review-wip", d.reviewWIP)
+	mux.HandleFunc("POST /api/review-wip", d.setReviewWIP)
 	mux.HandleFunc("GET /api/poll-interval", d.pollInterval)
 	mux.HandleFunc("POST /api/poll-interval", d.setPollInterval)
 	mux.HandleFunc("GET /api/runs-at-once", d.runsAtOnce)

@@ -44,13 +44,25 @@ const (
 // largeSize is the ticket size whose concurrent runs are capped separately.
 const largeSize = "L"
 
+// githubJobLimit is the concurrent jobs GitHub allows one account, which no
+// limit the owner saves could bind above.
+const githubJobLimit = 20
+
 // The owner's runs-per-repo setting: how many runs may be in flight in one
-// repository. MaxRunsPerRepo is the GitHub job limit the platform defaults to,
-// which no per-repository cap could bind above.
+// repository. MaxRunsPerRepo is the GitHub job limit, which no per-repository
+// cap could bind above.
 const (
 	MinRunsPerRepo     = 1
-	MaxRunsPerRepo     = 20
+	MaxRunsPerRepo     = githubJobLimit
 	DefaultRunsPerRepo = 5
+)
+
+// The owner's Review WIP setting: how many open pull requests may await the
+// owner's review before another run starts. MaxReviewWIP is the GitHub job
+// limit, which no review queue could bind above.
+const (
+	MinReviewWIP = 1
+	MaxReviewWIP = githubJobLimit
 )
 
 // The stages of a run the two-stage dispatch splits it into: `plan` runs the
@@ -69,7 +81,8 @@ type Limits struct {
 	// LargeCap is how many size-L runs may be in flight at once.
 	LargeCap int
 	// ReviewWIP is how many open pull requests may await the owner's review
-	// across every allowlisted repository before another run starts.
+	// across every allowlisted repository before another run starts, which the
+	// owner saves from the surface.
 	ReviewWIP int
 	// RepoCap is how many runs may be in flight in one repository at once, which
 	// the owner sets from the surface.
@@ -77,7 +90,7 @@ type Limits struct {
 }
 
 // DefaultLimits are the owner-tunable defaults a zero Config.Limits stands for.
-var DefaultLimits = Limits{PlatformCap: 20, LargeCap: 1, ReviewWIP: 3, RepoCap: DefaultRunsPerRepo}
+var DefaultLimits = Limits{PlatformCap: githubJobLimit, LargeCap: 1, ReviewWIP: 3, RepoCap: DefaultRunsPerRepo}
 
 // OrDefault fills every zero field from DefaultLimits.
 func (l Limits) OrDefault() Limits {
