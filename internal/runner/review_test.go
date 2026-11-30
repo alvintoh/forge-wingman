@@ -24,6 +24,9 @@ func TestPreOpenReviewPromptAsksForWhatAWalkthroughChecks(t *testing.T) {
 	}
 	for _, want := range []string{
 		"caller", "early return", "rule in force", "fail-closed path", "```review-findings\n```",
+		"acceptance criteria are wrong, contradict each other, or contradict code the change must keep",
+		"one line beginning `" + ticketFindingPrefix + "` with no list marker",
+		"that prefix for nothing else",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("prompt = %q, want it to ask for %q", got, want)
