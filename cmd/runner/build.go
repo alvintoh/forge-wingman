@@ -146,7 +146,7 @@ func progressReporter(logger *slog.Logger, e env, runID, claimAttempt, stage str
 }
 
 // checkRunners are the pre-PR loop's checks: the repository's own gates, one
-// package's tests, which the guard probe breaks a changed guard against, and
+// package's tests, which the guard probe breaks a changed Go line against, and
 // bun for the web tests and the web guards. All run in a container of image
 // when one is given, with the module cache under tempDir and repo's git common
 // directory resolved now, before any agent runs; else on the host, where bun is

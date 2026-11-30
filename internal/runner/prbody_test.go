@@ -258,7 +258,7 @@ func TestPRBodyReportsTheGuardsTheBudgetLeftUnprobed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "**Guards unprobed:** 13 of the guards this diff adds went untested — the scan's budget ran out before they were broken"; !strings.Contains(body, want) {
+	if want := "**Guards unprobed:** 13 of the guards this diff adds went untested — the scan's budget or its per-run cap ran out before they were broken"; !strings.Contains(body, want) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 

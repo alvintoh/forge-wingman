@@ -136,7 +136,7 @@ type Formatter func(ctx context.Context, dir, gate string) error
 // they failed. It is ContainerChecks.RunPackageTest in production and
 // RunPackageTest where no checks image is configured, so a package's tests run
 // under the same boundary as the gates; the pre-PR loop's guard probe is its
-// only caller, and a build with none set probes no Go guard.
+// only caller, and a build with none set probes no Go mutant.
 type PackageTestRunner func(ctx context.Context, dir, pkg string) (failed bool, output string, err error)
 
 // WebBunRunner runs bun with args in dir's web directory and reports whether it
@@ -186,7 +186,7 @@ var lookPath = exec.LookPath
 
 // RunPackageTest runs one package's tests against dir with the go on PATH: this
 // pass's counterpart to RunChecks for a single package, which the guard probe
-// breaks a guard against. A package that cannot be tested at all — a pattern
+// breaks a mutant against. A package that cannot be tested at all — a pattern
 // naming no package, or a tree that does not build — is reported as a failure,
 // so nothing is read into an answer the tests never gave.
 func RunPackageTest(ctx context.Context, dir, pkg string) (bool, string, error) {

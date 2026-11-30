@@ -51,7 +51,7 @@ func h(n int) int {
 // guardedFile is a file whose one guard the worktree adds, which a scan probes.
 const guardedFile = "package x\n\nfunc f(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 
-func TestGuardsInReadsTheGuardsTheDiffAdds(t *testing.T) {
+func TestMutantsInReadsTheGuardsTheDiffAdds(t *testing.T) {
 	tests := []struct {
 		name  string
 		added []int
@@ -64,7 +64,7 @@ func TestGuardsInReadsTheGuardsTheDiffAdds(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			guards, err := guardsIn("x.go", []byte(guardFile), tt.added)
+			guards, err := mutantsIn("x.go", []byte(guardFile), tt.added)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,12 +79,12 @@ func TestGuardsInReadsTheGuardsTheDiffAdds(t *testing.T) {
 	}
 }
 
-// TestGuardsInIgnoresAnIfWithAnElse covers the break that is not a deletion:
+// TestMutantsInIgnoresAnIfWithAnElse covers the break that is not a deletion:
 // with an else branch, forcing the condition false runs that branch, so the
 // probe would be testing a program the diff never wrote.
-func TestGuardsInIgnoresAnIfWithAnElse(t *testing.T) {
+func TestMutantsInIgnoresAnIfWithAnElse(t *testing.T) {
 	const src = "package x\n\nfunc f(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\nfunc g(err error) error {\n\tif err != nil {\n\t\treturn err\n\t} else {\n\t\treturn nil\n\t}\n}\n"
-	guards, err := guardsIn("x.go", []byte(src), []int{4, 11})
+	guards, err := mutantsIn("x.go", []byte(src), []int{4, 11})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,8 +93,8 @@ func TestGuardsInIgnoresAnIfWithAnElse(t *testing.T) {
 	}
 }
 
-func TestBreakGuardReplacesOnlyTheCondition(t *testing.T) {
-	guards, err := guardsIn("a/b/c.go", []byte(guardFile), []int{4})
+func TestBreakMutantReplacesOnlyTheCondition(t *testing.T) {
+	guards, err := mutantsIn("a/b/c.go", []byte(guardFile), []int{4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestBreakGuardReplacesOnlyTheCondition(t *testing.T) {
 	if guards[0].pkg != "./a/b" {
 		t.Fatalf("pkg = %q, want the go test pattern for the file's own package", guards[0].pkg)
 	}
-	broken := string(breakGuard([]byte(guardFile), guards[0]))
+	broken := string(breakMutant([]byte(guardFile), guards[0]))
 	if !strings.Contains(broken, "if false && (err != nil) {") {
 		t.Fatalf("broken guard = %q, want the condition made false behind false &&", broken)
 	}
@@ -113,13 +113,13 @@ func TestBreakGuardReplacesOnlyTheCondition(t *testing.T) {
 	}
 }
 
-// TestBreakGuardStillCompiles covers the guards whose condition is the only
+// TestBreakMutantStillCompiles covers the guards whose condition is the only
 // reader of a variable: replacing the condition outright would leave it
 // declared and not used, the package would not build, and the probe would read
 // that build failure as the guard being covered.
-func TestBreakGuardStillCompiles(t *testing.T) {
+func TestBreakMutantStillCompiles(t *testing.T) {
 	const src = "package x\n\nfunc f(s []int, m map[string]int) int {\n\tif n := len(s); n == 0 {\n\t\treturn -1\n\t}\n\tv, ok := m[\"a\"]\n\tif !ok {\n\t\treturn -2\n\t}\n\treturn v\n}\n"
-	guards, err := guardsIn("x.go", []byte(src), []int{4, 8})
+	guards, err := mutantsIn("x.go", []byte(src), []int{4, 8})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestBreakGuardStillCompiles(t *testing.T) {
 		t.Fatalf("guards = %+v, want the init-clause guard and the ok guard", guards)
 	}
 	for _, g := range guards {
-		broken := breakGuard([]byte(src), g)
+		broken := breakMutant([]byte(src), g)
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, "x.go", broken, 0)
 		if err != nil {
@@ -173,7 +173,7 @@ func guardDeps(tests PackageTestRunner) (BuildDeps, *Summary) {
 	}, &Summary{StartedAt: time.Now()}
 }
 
-func TestGuardScanReportsAGuardNoTestCovers(t *testing.T) {
+func TestMutantScanReportsAGuardNoTestCovers(t *testing.T) {
 	w := guardWorktree(t, "", guardedFile)
 	var pkgs []string
 	deps, sum := guardDeps(func(_ context.Context, dir, pkg string) (bool, string, error) {
@@ -186,7 +186,7 @@ func TestGuardScanReportsAGuardNoTestCovers(t *testing.T) {
 	var logs strings.Builder
 	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,10 +214,10 @@ func TestGuardScanReportsAGuardNoTestCovers(t *testing.T) {
 	}
 }
 
-// TestGuardScanLogsABreakThatDoesNotBuild covers the probe whose broken tree
+// TestMutantScanLogsABreakThatDoesNotBuild covers the probe whose broken tree
 // fails to compile: no test ran, so it is neither a finding nor a covered
 // guard, and the log has to say why the guard went untested.
-func TestGuardScanLogsABreakThatDoesNotBuild(t *testing.T) {
+func TestMutantScanLogsABreakThatDoesNotBuild(t *testing.T) {
 	w := guardWorktree(t, "", guardedFile)
 	var logs strings.Builder
 	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
@@ -225,7 +225,7 @@ func TestGuardScanLogsABreakThatDoesNotBuild(t *testing.T) {
 	})
 	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,10 +237,10 @@ func TestGuardScanLogsABreakThatDoesNotBuild(t *testing.T) {
 	}
 }
 
-// TestGuardScanRestoresTheFileWhateverTheProbeAnswers covers the probe that
+// TestMutantScanRestoresTheFileWhateverTheProbeAnswers covers the probe that
 // cannot run at all: the file must come back either way, since a mutation left
 // behind would corrupt everything the run does next.
-func TestGuardScanRestoresTheFileWhateverTheProbeAnswers(t *testing.T) {
+func TestMutantScanRestoresTheFileWhateverTheProbeAnswers(t *testing.T) {
 	tests := []struct {
 		name  string
 		tests PackageTestRunner
@@ -256,7 +256,7 @@ func TestGuardScanRestoresTheFileWhateverTheProbeAnswers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := guardWorktree(t, "", guardedFile)
 			deps, sum := guardDeps(tt.tests)
-			findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+			findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -274,11 +274,11 @@ func TestGuardScanRestoresTheFileWhateverTheProbeAnswers(t *testing.T) {
 	}
 }
 
-// TestGuardScanProbesEveryGuardTheDiffAdds is AC1: no fixed count stops the
-// scan, so a diff adding more guards than the old cap probes every one of them
-// while the stage's budget lasts.
-func TestGuardScanProbesEveryGuardTheDiffAdds(t *testing.T) {
-	const guards = 12
+// TestMutantScanProbesEveryGuardTheDiffAdds probes a diff that adds as many
+// guards as one scan may try: the cap lets all of them through, and a larger
+// diff is cut by maxMutantsPerScan in the test below.
+func TestMutantScanProbesEveryGuardTheDiffAdds(t *testing.T) {
+	const guards = maxMutantsPerScan
 	var src strings.Builder
 	src.WriteString("package x\n")
 	for i := range guards {
@@ -291,7 +291,7 @@ func TestGuardScanProbesEveryGuardTheDiffAdds(t *testing.T) {
 		return true, "", nil
 	})
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	untested := len(unprobed)
 	if err != nil {
 		t.Fatal(err)
@@ -307,10 +307,10 @@ func TestGuardScanProbesEveryGuardTheDiffAdds(t *testing.T) {
 	}
 }
 
-// TestGuardScanProbesInPathThenSourceOrder is AC2: a scan stopped part-way
+// TestMutantScanProbesInPathThenSourceOrder is AC2: a scan stopped part-way
 // probes the same guards first for the same diff, so the order is the paths'
 // and then each file's own source order.
-func TestGuardScanProbesInPathThenSourceOrder(t *testing.T) {
+func TestMutantScanProbesInPathThenSourceOrder(t *testing.T) {
 	const first = "package x\n\nfunc a1(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\nfunc a2(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	const second = "package x\n\nfunc b1(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\nfunc b2(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	w := guardWorktree(t, "", "")
@@ -335,7 +335,7 @@ func TestGuardScanProbesInPathThenSourceOrder(t *testing.T) {
 		return true, "", nil
 	})
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"a.go:4", "a.go:11", "b.go:4", "b.go:11"}; !slices.Equal(probed, want) {
@@ -343,10 +343,10 @@ func TestGuardScanProbesInPathThenSourceOrder(t *testing.T) {
 	}
 }
 
-// TestGuardScanStopsOnBudgetAndCountsTheGuardsItLeft is AC3: the scan stops
+// TestMutantScanStopsOnBudgetAndCountsTheGuardsItLeft is AC3: the scan stops
 // when the stage's budget runs out and reports how many guards it left; the
 // run logs that count once, after the build stage's scan.
-func TestGuardScanStopsOnBudgetAndCountsTheGuardsItLeft(t *testing.T) {
+func TestMutantScanStopsOnBudgetAndCountsTheGuardsItLeft(t *testing.T) {
 	const guards = 4
 	var src strings.Builder
 	src.WriteString("package x\n")
@@ -368,7 +368,7 @@ func TestGuardScanStopsOnBudgetAndCountsTheGuardsItLeft(t *testing.T) {
 		Now:    func() time.Time { return now },
 	}
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, now, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, now, nfr1BuildBudget, nil, nil)
 	untested := len(unprobed)
 	if err != nil {
 		t.Fatal(err)
@@ -384,11 +384,11 @@ func TestGuardScanStopsOnBudgetAndCountsTheGuardsItLeft(t *testing.T) {
 	}
 }
 
-// TestGuardScanSettlesOnlyTheGuardsATestCovers covers the set a
+// TestMutantScanSettlesOnlyTheGuardsATestCovers covers the set a
 // later scan shares: a covered guard is settled and not probed again, while a
 // finding and a guard the budget left stay unsettled so the next scan
 // re-probes it.
-func TestGuardScanSettlesOnlyTheGuardsATestCovers(t *testing.T) {
+func TestMutantScanSettlesOnlyTheGuardsATestCovers(t *testing.T) {
 	const guards = 3
 	var src strings.Builder
 	src.WriteString("package x\n")
@@ -411,7 +411,7 @@ func TestGuardScanSettlesOnlyTheGuardsATestCovers(t *testing.T) {
 	}
 	settled := make(map[string]bool)
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, now, nfr1BuildBudget, settled)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, now, nfr1BuildBudget, settled, nil)
 	untested := len(unprobed)
 	if err != nil {
 		t.Fatal(err)
@@ -424,7 +424,7 @@ func TestGuardScanSettlesOnlyTheGuardsATestCovers(t *testing.T) {
 	}
 
 	calls = 0
-	if _, _, err := scanGuards(context.Background(), deps, w, now, nfr1BuildBudget*4, settled); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, now, nfr1BuildBudget*4, settled, nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 {
@@ -432,7 +432,7 @@ func TestGuardScanSettlesOnlyTheGuardsATestCovers(t *testing.T) {
 	}
 }
 
-func TestGuardScanProbesNothingOnceTheBudgetIsSpent(t *testing.T) {
+func TestMutantScanProbesNothingOnceTheBudgetIsSpent(t *testing.T) {
 	w := guardWorktree(t, "", guardedFile)
 	calls := 0
 	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
@@ -441,7 +441,7 @@ func TestGuardScanProbesNothingOnceTheBudgetIsSpent(t *testing.T) {
 	})
 	sum.StartedAt = time.Now().Add(-nfr1BuildBudget - time.Minute)
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	untested := len(unprobed)
 	if err != nil {
 		t.Fatal(err)
@@ -454,7 +454,7 @@ func TestGuardScanProbesNothingOnceTheBudgetIsSpent(t *testing.T) {
 	}
 }
 
-func TestGuardScanReadsOnlyAddedLinesAndSourceFiles(t *testing.T) {
+func TestMutantScanReadsOnlyAddedLinesAndSourceFiles(t *testing.T) {
 	// base.go's guard is committed, so the diff adds none of its lines; the
 	// added file is a test file, which a probe has nothing to say about.
 	w := guardWorktree(t, guardedFile, "")
@@ -468,7 +468,7 @@ func TestGuardScanReadsOnlyAddedLinesAndSourceFiles(t *testing.T) {
 		return false, "", nil
 	})
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,10 +477,10 @@ func TestGuardScanReadsOnlyAddedLinesAndSourceFiles(t *testing.T) {
 	}
 }
 
-// TestGuardScanKeepsAFindingsKeyUnsettledWhenAnotherGuardSharesIt covers two
+// TestMutantScanKeepsAFindingsKeyUnsettledWhenAnotherGuardSharesIt covers two
 // guards in one file with the same header, which share a key: one covered must
 // not settle the other's finding, or the re-scan would never re-probe it.
-func TestGuardScanKeepsAFindingsKeyUnsettledWhenAnotherGuardSharesIt(t *testing.T) {
+func TestMutantScanKeepsAFindingsKeyUnsettledWhenAnotherGuardSharesIt(t *testing.T) {
 	const src = "package x\n\nfunc a(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\nfunc b(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	w := guardWorktree(t, "", src)
 	calls := 0
@@ -490,7 +490,7 @@ func TestGuardScanKeepsAFindingsKeyUnsettledWhenAnotherGuardSharesIt(t *testing.
 	})
 	settled := make(map[string]bool)
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,7 +568,7 @@ func requireWebCompiler(t *testing.T, dir string) {
 	}
 }
 
-func TestGuardScanBreaksEachTypeScriptGuardTheDiffAddsAtTheCompilersOffsets(t *testing.T) {
+func TestMutantScanBreaksEachTypeScriptGuardTheDiffAddsAtTheCompilersOffsets(t *testing.T) {
 	const name = webDir + "/src/f.ts"
 	w := webWorktree(t, map[string]string{name: webGuardedFile})
 	requireWebCompiler(t, w.Dir)
@@ -583,7 +583,7 @@ func TestGuardScanBreaksEachTypeScriptGuardTheDiffAddsAtTheCompilersOffsets(t *t
 		return bunRunSummary, false
 	})
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	untested := len(unprobed)
 	if err != nil {
 		t.Fatal(err)
@@ -610,7 +610,7 @@ func TestGuardScanBreaksEachTypeScriptGuardTheDiffAddsAtTheCompilersOffsets(t *t
 	}
 }
 
-func TestGuardScanReadsOnlyTheTypeScriptLinesTheDiffAdds(t *testing.T) {
+func TestMutantScanReadsOnlyTheTypeScriptLinesTheDiffAdds(t *testing.T) {
 	const name = webDir + "/src/f.ts"
 	const committed = "export function f(n: number) {\n  if (n < 0) return;\n}\n"
 	repo := initRepo(t)
@@ -635,7 +635,7 @@ func TestGuardScanReadsOnlyTheTypeScriptLinesTheDiffAdds(t *testing.T) {
 	probes := 0
 	deps.WebBun = bunInWorktree(func(string) (string, bool) { probes++; return bunRunSummary, true })
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if probes != 1 {
@@ -664,10 +664,10 @@ func TestIsWebSourceTakesOnlyTypeScriptSourceUnderWeb(t *testing.T) {
 	}
 }
 
-// TestGuardScanProbesNoWebGuardWithoutAWebRunner covers a build with no checks
+// TestMutantScanProbesNoWebGuardWithoutAWebRunner covers a build with no checks
 // container: the host never reads or tests a web source, and the Go guards are
 // still probed.
-func TestGuardScanProbesNoWebGuardWithoutAWebRunner(t *testing.T) {
+func TestMutantScanProbesNoWebGuardWithoutAWebRunner(t *testing.T) {
 	w := webWorktree(t, map[string]string{webDir + "/src/f.ts": webGuardedFile, "extra.go": guardedFile})
 	var pkgs []string
 	deps, sum := guardDeps(func(_ context.Context, _, pkg string) (bool, string, error) {
@@ -675,7 +675,7 @@ func TestGuardScanProbesNoWebGuardWithoutAWebRunner(t *testing.T) {
 		return false, "", nil
 	})
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(pkgs, []string{"."}) {
@@ -683,10 +683,10 @@ func TestGuardScanProbesNoWebGuardWithoutAWebRunner(t *testing.T) {
 	}
 }
 
-// TestGuardScanProbesNoGoGuardWithoutAPackageTestRunner is the converse: a
+// TestMutantScanProbesNoGoGuardWithoutAPackageTestRunner is the converse: a
 // build that can run only the web tests reads its web sources and probes no Go
 // guard.
-func TestGuardScanProbesNoGoGuardWithoutAPackageTestRunner(t *testing.T) {
+func TestMutantScanProbesNoGoGuardWithoutAPackageTestRunner(t *testing.T) {
 	w := webWorktree(t, map[string]string{webDir + "/src/f.ts": webGuardedFile, "extra.go": guardedFile})
 	var runs [][]string
 	deps, sum := guardDeps(nil)
@@ -695,7 +695,7 @@ func TestGuardScanProbesNoGoGuardWithoutAPackageTestRunner(t *testing.T) {
 		return "[]", "", false, nil
 	}
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if want := [][]string{{webDir + "/src/f.ts"}}; !slices.EqualFunc(runs, want, slices.Equal) {
@@ -703,10 +703,10 @@ func TestGuardScanProbesNoGoGuardWithoutAPackageTestRunner(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsWebGuardsInOneRunWithTheEmbeddedScript pins what the
+// TestMutantScanReadsWebGuardsInOneRunWithTheEmbeddedScript pins what the
 // container is asked to run: bun evaluating the embedded script over exactly
 // the web sources the diff changed, test files and declaration files left out.
-func TestGuardScanReadsWebGuardsInOneRunWithTheEmbeddedScript(t *testing.T) {
+func TestMutantScanReadsWebGuardsInOneRunWithTheEmbeddedScript(t *testing.T) {
 	files := map[string]string{}
 	for _, name := range []string{"web/src/a.ts", "web/src/b.tsx", "web/src/a.test.ts", "web/src/a.spec.tsx", "web/src/types.d.ts"} {
 		files[name] = webGuardedFile
@@ -722,7 +722,7 @@ func TestGuardScanReadsWebGuardsInOneRunWithTheEmbeddedScript(t *testing.T) {
 		return "[]", "", false, nil
 	}
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{{"-e", guardsScript, "web/src/a.ts", "web/src/b.tsx"}}
@@ -731,10 +731,10 @@ func TestGuardScanReadsWebGuardsInOneRunWithTheEmbeddedScript(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsNoWebGuardFromARunThatCannotBeTrusted covers the answers
+// TestMutantScanReadsNoWebGuardFromARunThatCannotBeTrusted covers the answers
 // that are not guards inside the files the run was given: each is dropped, and
 // a failing run is logged, never probed and never reported.
-func TestGuardScanReadsNoWebGuardFromARunThatCannotBeTrusted(t *testing.T) {
+func TestMutantScanReadsNoWebGuardFromARunThatCannotBeTrusted(t *testing.T) {
 	const name = webDir + "/src/f.ts"
 	tests := []struct {
 		name   string
@@ -767,7 +767,7 @@ func TestGuardScanReadsNoWebGuardFromARunThatCannotBeTrusted(t *testing.T) {
 				return tt.stdout, "", tt.failed, tt.err
 			}
 
-			findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+			findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 			untested := len(unprobed)
 			if err != nil {
 				t.Fatal(err)
@@ -782,10 +782,10 @@ func TestGuardScanReadsNoWebGuardFromARunThatCannotBeTrusted(t *testing.T) {
 	}
 }
 
-// TestGuardScanAcceptsAConditionSpanningTheWholeFile pins the offsets the run
+// TestMutantScanAcceptsAConditionSpanningTheWholeFile pins the offsets the run
 // may answer with at both ends: a condition from the first byte to the last is
 // inside the file.
-func TestGuardScanAcceptsAConditionSpanningTheWholeFile(t *testing.T) {
+func TestMutantScanAcceptsAConditionSpanningTheWholeFile(t *testing.T) {
 	const name = webDir + "/src/f.ts"
 	w := webWorktree(t, map[string]string{name: webGuardedFile})
 	deps, sum := guardDeps(nil)
@@ -796,7 +796,7 @@ func TestGuardScanAcceptsAConditionSpanningTheWholeFile(t *testing.T) {
 		return fmt.Sprintf(`[{"file":%q,"line":2,"header":"if (!a)","cond":[0,%d]}]`, name, len(webGuardedFile)), "", false, nil
 	}
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,10 +805,10 @@ func TestGuardScanAcceptsAConditionSpanningTheWholeFile(t *testing.T) {
 	}
 }
 
-// TestGuardScanDoesNotReadWebGuardsOnceTheBudgetIsSpent keeps the discovery
+// TestMutantScanDoesNotReadWebGuardsOnceTheBudgetIsSpent keeps the discovery
 // run inside the stage that owns it, including the instant its budget is
 // exactly spent.
-func TestGuardScanDoesNotReadWebGuardsOnceTheBudgetIsSpent(t *testing.T) {
+func TestMutantScanDoesNotReadWebGuardsOnceTheBudgetIsSpent(t *testing.T) {
 	tests := []struct {
 		name    string
 		elapsed time.Duration
@@ -829,7 +829,7 @@ func TestGuardScanDoesNotReadWebGuardsOnceTheBudgetIsSpent(t *testing.T) {
 				return "[]", "", false, nil
 			}
 
-			if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+			if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if runs != 0 {
@@ -839,9 +839,9 @@ func TestGuardScanDoesNotReadWebGuardsOnceTheBudgetIsSpent(t *testing.T) {
 	}
 }
 
-// TestGuardScanLogsNoWebSkipWhenNoWebSourceChanged keeps a spent budget from
+// TestMutantScanLogsNoWebSkipWhenNoWebSourceChanged keeps a spent budget from
 // being logged as a skipped web read when there was no web source to read.
-func TestGuardScanLogsNoWebSkipWhenNoWebSourceChanged(t *testing.T) {
+func TestMutantScanLogsNoWebSkipWhenNoWebSourceChanged(t *testing.T) {
 	w := guardWorktree(t, "", guardedFile)
 	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) { return true, "", nil })
 	var logs strings.Builder
@@ -852,7 +852,7 @@ func TestGuardScanLogsNoWebSkipWhenNoWebSourceChanged(t *testing.T) {
 	}
 	sum.StartedAt = time.Now().Add(-nfr1BuildBudget - time.Minute)
 
-	if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil); err != nil {
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "guardScanSkipped") {
@@ -860,10 +860,10 @@ func TestGuardScanLogsNoWebSkipWhenNoWebSourceChanged(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan covers the bun
+// TestMutantScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan covers the bun
 // answers: a red run proves a test caught the break, a green one that ran
 // tests is a finding, and a green one that shows no test ran is neither.
-func TestGuardScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan(t *testing.T) {
+func TestMutantScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan(t *testing.T) {
 	const name = webDir + "/src/f.ts"
 	tests := []struct {
 		name   string
@@ -896,7 +896,7 @@ func TestGuardScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan(t *testing.T) 
 			}
 			settled := map[string]bool{}
 
-			findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled)
+			findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -921,10 +921,10 @@ func TestGuardScanReadsATypeScriptProbeAsAFindingOnlyWhenTestsRan(t *testing.T) 
 	}
 }
 
-// TestGuardScanBoundsTheWebGuardReadByWhatTheBudgetLeaves pins the deadline of
+// TestMutantScanBoundsTheWebGuardReadByWhatTheBudgetLeaves pins the deadline of
 // the discovery run: a minute at most, and less when the scan's budget leaves
 // less.
-func TestGuardScanBoundsTheWebGuardReadByWhatTheBudgetLeaves(t *testing.T) {
+func TestMutantScanBoundsTheWebGuardReadByWhatTheBudgetLeaves(t *testing.T) {
 	tests := []struct {
 		name   string
 		budget time.Duration
@@ -947,7 +947,7 @@ func TestGuardScanBoundsTheWebGuardReadByWhatTheBudgetLeaves(t *testing.T) {
 				return "[]", "", false, nil
 			}
 
-			if _, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, tt.budget, nil); err != nil {
+			if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, tt.budget, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if left > tt.want || left < tt.want-5*time.Second {
@@ -990,7 +990,7 @@ const (
 	hitTest = "import { expect, test } from \"bun:test\";\nimport { f } from \"./f\";\ntest(\"f\", () => { expect(f(\"\")).toBe(\"empty\"); });\n"
 )
 
-func TestGuardScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) {
+func TestMutantScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) {
 	tests := []struct {
 		name      string
 		tests     map[string]string
@@ -1010,7 +1010,7 @@ func TestGuardScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) {
 			deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			deps.WebBun = realBun()
 
-			findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+			findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1021,10 +1021,10 @@ func TestGuardScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed breaks the guard
+// TestMutantScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed breaks the guard
 // at offsets that make the mutation a syntax error, as a wrong offset would:
 // bun fails the run without failing a test, which proves nothing.
-func TestGuardScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed(t *testing.T) {
+func TestMutantScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed(t *testing.T) {
 	w := webProject(t, guardSource, map[string]string{"f.test.ts": hitTest})
 	start := strings.Index(guardSource, "return")
 	discovery := fmt.Sprintf(`[{"file":"web/src/f.ts","line":2,"header":"if (!a)","cond":[%d,%d]}]`, start, start+6)
@@ -1037,7 +1037,7 @@ func TestGuardScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed(t *testing.T)
 		return discovery, "", false, nil
 	}
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,7 +1046,7 @@ func TestGuardScanReadsABreakThatLeavesTheFileUnparsableAsUnprobed(t *testing.T)
 	}
 }
 
-func TestGuardScanSkipsAWebSourceThatIsNotValidUTF8(t *testing.T) {
+func TestMutantScanSkipsAWebSourceThatIsNotValidUTF8(t *testing.T) {
 	w := webProject(t, "// \xff\n"+guardSource, map[string]string{"f.test.ts": hitTest})
 	var logs strings.Builder
 	deps, sum := guardDeps(nil)
@@ -1056,7 +1056,7 @@ func TestGuardScanSkipsAWebSourceThatIsNotValidUTF8(t *testing.T) {
 		return "", "", false, nil
 	}
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1065,16 +1065,16 @@ func TestGuardScanSkipsAWebSourceThatIsNotValidUTF8(t *testing.T) {
 	}
 }
 
-// TestGuardScanCountsLinesTheWayGitDoes covers the separators git does not
+// TestMutantScanCountsLinesTheWayGitDoes covers the separators git does not
 // break a line on: U+2028 and a lone carriage return sit in line 1, so the
 // guard is on line 3.
-func TestGuardScanCountsLinesTheWayGitDoes(t *testing.T) {
+func TestMutantScanCountsLinesTheWayGitDoes(t *testing.T) {
 	const source = "const s = \"a\u2028b\r\";\nexport function f(a: string) {\n  if (!a) return s;\n  return a;\n}\n"
 	w := webProject(t, source, nil)
 	deps, sum := guardDeps(nil)
 	deps.WebBun = bunInWorktree(func(string) (string, bool) { return bunRunSummary, false })
 
-	findings, _, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,12 +1083,12 @@ func TestGuardScanCountsLinesTheWayGitDoes(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsTheFilesAroundOneTheContainerCannotRead covers a symlink
+// TestMutantScanReadsTheFilesAroundOneTheContainerCannotRead covers a symlink
 // whose target the container lacks: the guard in the readable file is still
 // found, and the link itself is never read or written on the host. The target
 // holds a guard on its first line, the line the diff adds for the link, so a
 // read through the link would find it.
-func TestGuardScanReadsTheFilesAroundOneTheContainerCannotRead(t *testing.T) {
+func TestMutantScanReadsTheFilesAroundOneTheContainerCannotRead(t *testing.T) {
 	const outsideSource = "if (!a) return 1;\n"
 	w := webProject(t, guardSource, nil)
 	outside := filepath.Join(t.TempDir(), "outside.ts")
@@ -1117,7 +1117,7 @@ func TestGuardScanReadsTheFilesAroundOneTheContainerCannotRead(t *testing.T) {
 		return bun(ctx, dir, args...)
 	}
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1129,9 +1129,9 @@ func TestGuardScanReadsTheFilesAroundOneTheContainerCannotRead(t *testing.T) {
 	}
 }
 
-// TestGuardScanReadsAMissingFileThroughTheScriptWithoutLosingTheRest runs the
+// TestMutantScanReadsAMissingFileThroughTheScriptWithoutLosingTheRest runs the
 // real script over a path the container cannot read next to one it can.
-func TestGuardScanReadsAMissingFileThroughTheScriptWithoutLosingTheRest(t *testing.T) {
+func TestMutantScanReadsAMissingFileThroughTheScriptWithoutLosingTheRest(t *testing.T) {
 	w := webProject(t, guardSource, nil)
 	cmd := exec.Command("bun", "-e", guardsScript, "web/src/missing.ts", "web/src/f.ts")
 	cmd.Dir = filepath.Join(w.Dir, webDir)
@@ -1207,7 +1207,7 @@ func TestGuardsScriptReadsEveryGuardWithItsHeaderAndCondition(t *testing.T) {
 // diff adds for a symlink to it.
 const oneLineGuarded = "package x; func f(err error) error { if err != nil { return err }; return nil }\n"
 
-func TestGuardScanDoesNotReadOrProbeThroughASymlink(t *testing.T) {
+func TestMutantScanDoesNotReadOrProbeThroughASymlink(t *testing.T) {
 	w := guardWorktree(t, "", "")
 	outside := filepath.Join(t.TempDir(), "x.go")
 	if err := os.WriteFile(outside, []byte(oneLineGuarded), 0o600); err != nil {
@@ -1221,7 +1221,7 @@ func TestGuardScanDoesNotReadOrProbeThroughASymlink(t *testing.T) {
 		return false, "", nil
 	})
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1233,7 +1233,7 @@ func TestGuardScanDoesNotReadOrProbeThroughASymlink(t *testing.T) {
 	}
 }
 
-func TestProbeGuardRefusesASymlinkedSourceWithoutWritingThroughIt(t *testing.T) {
+func TestProbeMutantRefusesASymlinkedSourceWithoutWritingThroughIt(t *testing.T) {
 	w := guardWorktree(t, "", "")
 	outside := filepath.Join(t.TempDir(), "x.go")
 	if err := os.WriteFile(outside, []byte(guardedFile), 0o600); err != nil {
@@ -1246,28 +1246,28 @@ func TestProbeGuardRefusesASymlinkedSourceWithoutWritingThroughIt(t *testing.T) 
 		t.Error("a package's tests ran for a symlinked source")
 		return false, "", nil
 	})
-	guards, err := guardsIn("linked.go", []byte(guardedFile), []int{4})
+	guards, err := mutantsIn("linked.go", []byte(guardedFile), []int{4})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	verdict, err := probeGuard(context.Background(), deps, w, guards[0], time.Minute)
-	if err != nil || verdict != guardUnprobed {
-		t.Fatalf("probeGuard = %v, %v, want the symlinked guard left unprobed", verdict, err)
+	verdict, err := probeMutant(context.Background(), deps, w, guards[0], time.Minute)
+	if err != nil || verdict != mutantUnprobed {
+		t.Fatalf("probeMutant = %v, %v, want the symlinked guard left unprobed", verdict, err)
 	}
 	if got, _ := os.ReadFile(outside); string(got) != guardedFile {
 		t.Fatalf("outside file = %q, want it untouched", got)
 	}
 }
 
-func TestGuardScanLeavesAGuardWhoseProbeCannotRunUnprobedAndUnsettled(t *testing.T) {
+func TestMutantScanLeavesAGuardWhoseProbeCannotRunUnprobedAndUnsettled(t *testing.T) {
 	w := guardWorktree(t, "", guardedFile)
 	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
 		return false, "", errors.New("no docker")
 	})
 	settled := map[string]bool{}
 
-	findings, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled)
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1288,10 +1288,10 @@ func TestCappedBufferKeepsOnlyTheFirstBytesAndReportsEveryWrite(t *testing.T) {
 	}
 }
 
-// TestGuardScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt is the
+// TestMutantScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt is the
 // same sharing for a guard left without a verdict: a covered guard with its
 // key must not hide it from the next scan.
-func TestGuardScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt(t *testing.T) {
+func TestMutantScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt(t *testing.T) {
 	const src = "package x\n\nfunc a(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\nfunc b(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	w := guardWorktree(t, "", src)
 	calls := 0
@@ -1304,11 +1304,407 @@ func TestGuardScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt(t *t
 	})
 	settled := make(map[string]bool)
 
-	_, unprobed, err := scanGuards(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled)
+	_, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(unprobed) != 1 || settled[unprobed[0].key] {
 		t.Fatalf("unprobed = %+v, settled = %v, want the shared key left unsettled", unprobed, settled)
+	}
+}
+
+// mutantFixture is the worktree a fixture diff is read in: its base carries the
+// fixture's base.go under a module of its own, and the branch adds change.go
+// and the test file test names, so the scan probes the fixture's mutants with a
+// real `go test`.
+func mutantFixture(t *testing.T, kind, test string) Worktree {
+	t.Helper()
+	dir := filepath.Join("testdata", "mutants", kind)
+	repo := initRepo(t)
+	writeFile(t, filepath.Join(repo, "go.mod"), "module fixture\n\ngo 1.22\n")
+	writeFile(t, filepath.Join(repo, "base.go"), readFixture(t, dir, "base.go"))
+	mustGit(t, repo, "add", "go.mod", "base.go")
+	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base")
+	w, err := AddWorktree(context.Background(), repo, filepath.Join(t.TempDir(), "wt"), "wingman/t-1-1-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(w.Dir, "change.go"), readFixture(t, dir, "change.go"))
+	writeFile(t, filepath.Join(w.Dir, "fixture_test.go"), readFixture(t, dir, test))
+	return w
+}
+
+// readFixture is the contents of name under a fixture directory.
+func readFixture(t *testing.T, dir, name string) string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(src)
+}
+
+// runGoTests runs one package's tests on the host, which a fixture needs to
+// prove its weak test survives a mutant and its strong test kills it.
+func runGoTests(ctx context.Context, dir, pkg string) (bool, string, error) {
+	cmd := exec.CommandContext(ctx, "go", "test", "-count=1", pkg)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return false, string(out), err
+		}
+		// A run that exited non-zero without naming a failed test — a build or
+		// vet failure — proves no test caught the mutant, so it is no verdict.
+		if !strings.Contains(string(out), "--- FAIL:") {
+			return false, string(out), fmt.Errorf("go test exited without a failing test: %s", out)
+		}
+		return true, string(out), nil
+	}
+	return false, string(out), nil
+}
+
+// TestMutantScanBreaksEachAddedShapeAndAStrongTestKillsIt covers every shape: each
+// fixture diff adds one shape the scan breaks, and its weak test leaves the
+// mutant alive so the scan reports it while its strong test kills every mutant
+// the fixture adds.
+func TestMutantScanBreaksEachAddedShapeAndAStrongTestKillsIt(t *testing.T) {
+	tests := []struct {
+		kind string
+		want string
+	}{
+		{"call", "call c.inc() at change.go:"},
+		{"element", "element 3 at change.go:"},
+		{"literal", "literal \"-\" at change.go:"},
+		{"order", "statements ch <- 1 at change.go:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind, func(t *testing.T) {
+			w := mutantFixture(t, tt.kind, "weak_test.go")
+			deps, sum := guardDeps(runGoTests)
+			findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(unprobed) != 0 {
+				t.Fatalf("unprobed = %+v, want every mutant the fixture adds probed", unprobed)
+			}
+			if !slices.ContainsFunc(findings, func(f pendingFinding) bool { return strings.Contains(f.text, tt.want) }) {
+				t.Fatalf("findings = %+v, want one naming %q: the weak test survives it", findings, tt.want)
+			}
+		})
+		t.Run(tt.kind+" killed", func(t *testing.T) {
+			w := mutantFixture(t, tt.kind, "strong_test.go")
+			deps, sum := guardDeps(runGoTests)
+			findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings) != 0 || len(unprobed) != 0 {
+				t.Fatalf("findings = %+v, unprobed = %+v, want every mutant killed by the strong test", findings, unprobed)
+			}
+		})
+	}
+}
+
+// TestMutantsInDropsACallStatementWhoseResultIsUnused covers the read behind a
+// deleted call: a call the diff adds as a statement is deletable, while a call
+// whose result is returned is not a statement and is left alone.
+func TestMutantsInDropsACallStatementWhoseResultIsUnused(t *testing.T) {
+	const src = "package x\n\nfunc f(c func()) int {\n\tc()\n\treturn 0\n}\n\nfunc g(c func() int) int {\n\treturn c()\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{4, 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mutants) != 1 || mutants[0].kind != mutantCall || mutants[0].line != 4 {
+		t.Fatalf("mutants = %+v, want the call statement on line 4 alone", mutants)
+	}
+	broken := breakMutant([]byte(src), mutants[0])
+	if strings.Contains(string(broken), "c()\n\treturn") {
+		t.Fatalf("broken source still holds the call:\n%s", broken)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "x.go", broken, 0); err != nil {
+		t.Fatalf("broken source does not parse: %v\n%s", err, broken)
+	}
+}
+
+// TestMutantsInDropsSliceAndMapElementsOnly covers the read behind a dropped
+// element: every element of a slice or map literal is droppable and the literal
+// still parses, while a struct literal's elements are not, since the type
+// cannot be told apart without the type checker.
+func TestMutantsInDropsSliceAndMapElementsOnly(t *testing.T) {
+	const src = "package x\n\ntype point struct{ x, y int }\n\nvar a = []int{3, 8}\n\nvar b = map[string]int{\"a\": 1}\n\nvar c = point{1, 2}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{5, 7, 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mutants) != 3 {
+		t.Fatalf("mutants = %+v, want the two slice elements and the one map element", mutants)
+	}
+	for _, m := range mutants {
+		if m.kind != mutantElement {
+			t.Fatalf("mutant = %+v, want an element", m)
+		}
+		if _, err := parser.ParseFile(token.NewFileSet(), "x.go", breakMutant([]byte(src), m), 0); err != nil {
+			t.Fatalf("dropping the element at %d does not parse: %v", m.line, err)
+		}
+	}
+}
+
+// TestMutantsInChangesOnlyLiteralArguments covers the read behind a changed
+// literal: a number in an argument becomes one more, a string one with an x on
+// the end, a negated number is replaced by its value plus one, and a unary plus
+// and a literal that is not an argument are left alone.
+func TestMutantsInChangesOnlyLiteralArguments(t *testing.T) {
+	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(x int) {\n\tf(\"a\", 3)\n\tf(\"b\", -1)\n\tf(\"c\", +1)\n\tn := 5\n\t_ = n\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range mutants {
+		if m.kind != mutantLiteral {
+			continue
+		}
+		got = append(got, m.replacement)
+		if _, err := parser.ParseFile(token.NewFileSet(), "x.go", breakMutant([]byte(src), m), 0); err != nil {
+			t.Fatalf("changing the literal at %d does not parse: %v", m.line, err)
+		}
+	}
+	if want := []string{"\"ax\"", "4", "\"bx\"", "0"}; !slices.Equal(got, want) {
+		t.Fatalf("replacements = %v, want %v", got, want)
+	}
+}
+
+// TestMutantsInSwapsOnlyOrderSensitivePairs covers the read behind a swap: two
+// statements that write and read a common name swap, a case clause swaps only
+// with a fallthrough neighbour, and the pair it lands last in must not leave a
+// fallthrough final. Independent declarations, identical statements, a default
+// clause and an empty clause are skipped, since no test could catch their swap.
+func TestMutantsInSwapsOnlyOrderSensitivePairs(t *testing.T) {
+	const src = "package x\n\nfunc f(x int) int {\n\tx = 1\n\tx = x + 1\n\treturn x\n}\n\n" +
+		"func d(a, b int) int {\n\tx := a\n\ty := b\n\treturn x + y\n}\n\n" +
+		"func g(v int) int {\n\tswitch {\n\tcase v > 10:\n\t\treturn 1\n\tcase v > 0:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
+		"func h(v int) int {\n\tswitch v {\n\tcase 1:\n\t\treturn 1\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
+		"func j(v int) int {\n\tswitch v {\n\tcase 1:\n\t\treturn 1\n\tcase 2:\n\t\tfallthrough\n\tcase 3:\n\t\treturn 3\n\t}\n\treturn 0\n}\n\n" +
+		"func k(v int) int {\n\tswitch v {\n\tcase 1:\n\t\treturn 1\n\tdefault:\n\t\tfallthrough\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
+		"func q(v int) int {\n\tswitch v {\n\tcase 1:\n\t\tfallthrough\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
+		"func m(ch chan int) {\n\tch <- 1\n\tch <- 1\n}\n\n" +
+		"func s(v int) int {\n\tswitch v {\n\tcase 1:\n\tcase 2:\n\t\treturn 2\n\t}\n\treturn 0\n}\n\n" +
+		"func r(a, b int) int {\n\tx := a\n\tb = x\n\treturn b\n}\n\n" +
+		"func c(x int) int {\n\tx = 1\n\t// the comment stays between the swapped pair\n\tx = x + 1\n\treturn x\n}\n"
+	added := make([]int, strings.Count(src, "\n"))
+	for i := range added {
+		added[i] = i + 1
+	}
+	mutants, err := mutantsIn("x.go", []byte(src), added)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []mutant
+	for _, m := range mutants {
+		if m.kind == mutantOrder {
+			order = append(order, m)
+		}
+	}
+	if len(order) != 4 {
+		t.Fatalf("order mutants = %+v, want the shared-name pair, the fallthrough pair, the write-then-read pair and the commented pair", order)
+	}
+	for _, m := range order {
+		if _, err := parser.ParseFile(token.NewFileSet(), "x.go", breakMutant([]byte(src), m), 0); err != nil {
+			t.Fatalf("swapping at %d does not parse: %v", m.line, err)
+		}
+	}
+}
+
+// TestMutantScanCapsTheMutantsOneScanTries covers the cap: a diff adding more
+// mutants than maxMutantsPerScan has only the first cap probed, and the rest
+// are reported unprobed so the run's notes count them.
+func TestMutantScanCapsTheMutantsOneScanTries(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("package x\n")
+	for i := range maxMutantsPerScan + 1 {
+		fmt.Fprintf(&src, "\nfunc f%d(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n", i)
+	}
+	w := guardWorktree(t, "", src.String())
+	calls := 0
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		calls++
+		return true, "", nil
+	})
+
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != maxMutantsPerScan {
+		t.Fatalf("probed %d mutants, want the cap of %d", calls, maxMutantsPerScan)
+	}
+	if len(findings) != 0 || len(unprobed) != 1 {
+		t.Fatalf("findings = %+v, unprobed = %d, want the one mutant past the cap left unprobed", findings, len(unprobed))
+	}
+}
+
+// TestMutantsInSkipsAnElementOnALineTheDiffLeaves covers a multi-line slice
+// literal whose second element the diff did not add: only the added element is
+// a mutant.
+func TestMutantsInSkipsAnElementOnALineTheDiffLeaves(t *testing.T) {
+	const src = "package x\n\nvar a = []int{\n\t1,\n\t2,\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mutants) != 1 || mutants[0].kind != mutantElement || mutants[0].line != 4 {
+		t.Fatalf("mutants = %+v, want the element on line 4 alone", mutants)
+	}
+
+	// With both elements added, each drop keeps the literal parseable: the first
+	// takes the comma after it and the last the trailing one.
+	both, err := mutantsIn("x.go", []byte(src), []int{4, 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both) != 2 {
+		t.Fatalf("mutants = %+v, want both elements", both)
+	}
+	for _, m := range both {
+		if _, err := parser.ParseFile(token.NewFileSet(), "x.go", breakMutant([]byte(src), m), 0); err != nil {
+			t.Fatalf("dropping the element at %d does not parse: %v", m.line, err)
+		}
+	}
+}
+
+// TestMutantsInSkipsALiteralItCannotSafelyChange covers the arguments no mutant
+// is made for: an identifier, a rune, a number outside int64, a unary plus and a
+// literal on a line the diff leaves. Only the string on line 6 changes.
+func TestMutantsInSkipsALiteralItCannotSafelyChange(t *testing.T) {
+	const src = "package x\n\nfunc f(s string, n int) {}\n\nfunc g(n int) {\n\tf(\"a\", n)\n\tf('b', 18446744073709551616)\n\tf(n, +1)\n\tf(\n\t\t\"c\",\n\t\t2,\n\t)\n}\n"
+	mutants, err := mutantsIn("x.go", []byte(src), []int{6, 7, 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var literals []mutant
+	for _, m := range mutants {
+		if m.kind == mutantLiteral {
+			literals = append(literals, m)
+		}
+	}
+	if len(literals) != 1 || literals[0].replacement != "\"ax\"" {
+		t.Fatalf("literal mutants = %+v, want the string on line 6 alone", literals)
+	}
+}
+
+// TestMutantScanReportsOneFindingForOneMutation covers two occurrences of one
+// mutation on one line, which share a finding: only one is probed.
+func TestMutantScanReportsOneFindingForOneMutation(t *testing.T) {
+	w := guardWorktree(t, "", "package x\n\nfunc f() {}\n\nfunc g() {\n\tf(); f()\n}\n")
+	calls := 0
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		calls++
+		return false, "", nil
+	})
+
+	findings, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(findings) != 1 || len(unprobed) != 0 {
+		t.Fatalf("probed %d, findings = %+v, unprobed = %+v, want the mutation probed and reported once", calls, findings, unprobed)
+	}
+}
+
+// TestMutantScanTriesTheMutantsItLeftLastTimeFirst covers the cap's fairness: a
+// scan records what it probed, and a later scan reaches the mutant the cap left
+// rather than the same first ones again.
+func TestMutantScanTriesTheMutantsItLeftLastTimeFirst(t *testing.T) {
+	const total = maxMutantsPerScan + 1
+	w := guardWorktree(t, "", guardsSource(total))
+	tried := make(map[string]bool)
+	var probed []string
+	deps, sum := guardDeps(func(_ context.Context, dir, _ string) (bool, string, error) {
+		body, err := os.ReadFile(filepath.Join(dir, "extra.go"))
+		if err != nil {
+			return false, "", err
+		}
+		_, rest, ok := strings.Cut(string(body), "false && (")
+		if !ok {
+			t.Fatal("a probe ran with no condition broken")
+		}
+		cond, _, _ := strings.Cut(rest, ")")
+		probed = append(probed, cond)
+		return true, "", nil
+	})
+
+	if _, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, tried); err != nil {
+		t.Fatal(err)
+	} else if len(unprobed) != 1 || len(tried) != maxMutantsPerScan {
+		t.Fatalf("unprobed = %d, tried = %d, want one left and %d tried", len(unprobed), len(tried), maxMutantsPerScan)
+	}
+	probed = nil
+	if _, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, tried); err != nil {
+		t.Fatal(err)
+	} else if len(unprobed) != 1 || len(probed) != maxMutantsPerScan {
+		t.Fatalf("unprobed = %d, probed = %d, want one left and %d probed", len(unprobed), len(probed), maxMutantsPerScan)
+	}
+	if want := fmt.Sprintf("e%d != nil", total-1); probed[0] != want {
+		t.Fatalf("first re-probe = %q, want the mutant the cap left, %q", probed[0], want)
+	}
+}
+
+// TestProbeMutantLeavesAMissingFileUnprobed covers a mutant whose file the
+// worktree does not hold: it is unprobed and the tests are never run.
+func TestProbeMutantLeavesAMissingFileUnprobed(t *testing.T) {
+	w := guardWorktree(t, "", "")
+	deps, _ := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		t.Error("tests ran for a file the worktree does not hold")
+		return false, "", nil
+	})
+
+	verdict, err := probeMutant(context.Background(), deps, w, mutant{file: "missing.go"}, time.Minute)
+	if err != nil || verdict != mutantUnprobed {
+		t.Fatalf("probeMutant = %v, %v, want a missing file left unprobed", verdict, err)
+	}
+}
+
+// TestMutantHeaderCollapsesSpacesAndRefusesBadOffsets covers the header a
+// mutant is keyed by: its source with whitespace runs made one space, and an
+// empty header for offsets outside the file or in the wrong order.
+func TestMutantHeaderCollapsesSpacesAndRefusesBadOffsets(t *testing.T) {
+	const src = "if  x {\n"
+	if got := mutantHeader([]byte(src), 0, 5); got != "if x" {
+		t.Fatalf("header = %q, want the source with its spaces collapsed", got)
+	}
+	for _, r := range [][2]int{{-1, 2}, {1, 1}, {0, len(src) + 1}} {
+		if got := mutantHeader([]byte(src), r[0], r[1]); got != "" {
+			t.Fatalf("header for %v = %q, want empty", r, got)
+		}
+	}
+}
+
+// TestMutantScanSharesASettledKeyAcrossIdenticalCalls covers the key two
+// identical calls on different lines share: covered once, both keys are
+// settled and a later scan probes neither.
+func TestMutantScanSharesASettledKeyAcrossIdenticalCalls(t *testing.T) {
+	w := guardWorktree(t, "", "package x\n\nfunc f(n int) {}\n\nfunc g() {\n\tf(1)\n}\n\nfunc h() {\n\tf(1)\n}\n")
+	calls := 0
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		calls++
+		return true, "", nil
+	})
+	settled := make(map[string]bool)
+
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 4 {
+		t.Fatalf("probed %d mutants, want the two calls and their two literals", calls)
+	}
+	calls = 0
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("second scan probed %d, want none: the shared keys settled", calls)
 	}
 }

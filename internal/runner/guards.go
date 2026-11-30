@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,6 +28,12 @@ const guardProbeTimeout = 5 * time.Minute
 // guardDiscoveryTimeout bounds the one container run that reads every changed
 // web source's guards, under whatever the scan's budget leaves.
 const guardDiscoveryTimeout = time.Minute
+
+// maxMutantsPerScan bounds how many mutants one scan tries. Each probe runs a
+// package's tests, so a diff adding many of them would spend the stage's whole
+// budget: the scan probes this many and reports the rest as unprobed, which the
+// PR notes count.
+const maxMutantsPerScan = 12
 
 // guardsScript is the program bun runs in the checks container to list the
 // guards in the web sources it is given, with the branch's own TypeScript
@@ -41,68 +49,130 @@ var bunRan = regexp.MustCompile(`(?m)^Ran [1-9][0-9]* tests? across `)
 // a file that fails to load does not produce.
 var bunTestFailed = regexp.MustCompile(`(?m)^\(fail\) `)
 
-// guardVerdict is what probing one guard established.
-type guardVerdict int
+// mutantVerdict is what probing one mutant established.
+type mutantVerdict int
 
 const (
-	// guardCovered is a guard whose break failed a test.
-	guardCovered guardVerdict = iota
-	// guardUncovered is a guard whose break every test survived.
-	guardUncovered
-	// guardUnprobed is a guard no verdict was reached for: its probe could not
+	// mutantCovered is a mutant whose break failed a test.
+	mutantCovered mutantVerdict = iota
+	// mutantUncovered is a mutant whose break every test survived.
+	mutantUncovered
+	// mutantUnprobed is a mutant no verdict was reached for: its probe could not
 	// run, or the budget ran out first.
-	guardUnprobed
+	mutantUnprobed
 )
 
-// guard is an if statement the diff adds, carrying no else, whose body leaves
-// its block. Disabling its condition is then the same as deleting the guard —
-// the code after it runs either way — so breaking the guard is what tells
-// whether a test covers what it guards, rather than the runner naming it and
-// asking.
-type guard struct {
-	// file is the guard's path, relative to the worktree.
+// mutantKind is the way one mutant breaks an added line.
+type mutantKind int
+
+const (
+	// mutantGuard makes an if statement's condition false.
+	mutantGuard mutantKind = iota
+	// mutantCall deletes a call statement whose result nothing uses.
+	mutantCall
+	// mutantElement drops an element from a slice or map literal.
+	mutantElement
+	// mutantLiteral changes a number or string literal passed as an argument.
+	mutantLiteral
+	// mutantOrder swaps two adjacent statements or case clauses.
+	mutantOrder
+)
+
+// noun is the word the finding starts with: what the mutant broke.
+func (k mutantKind) noun() string {
+	switch k {
+	case mutantGuard:
+		return "guard"
+	case mutantCall:
+		return "call"
+	case mutantElement:
+		return "element"
+	case mutantLiteral:
+		return "literal"
+	case mutantOrder:
+		return "statements"
+	}
+	return "guard"
+}
+
+// mutant is one change the scan makes to a line the diff adds, and the smallest
+// such change a test should notice: a guard's condition made false, a call
+// statement deleted, a slice or map element dropped, a literal argument
+// changed, or two adjacent statements swapped. A mutant every test survives is
+// the finding, which the walkthrough finds by breaking the line rather than by
+// naming it.
+type mutant struct {
+	// file is the mutant's path, relative to the worktree.
 	file string
 	// pkg names the tests that cover it: the go test pattern for the package
 	// that holds it, or webDir for a web source.
 	pkg string
 	// web is set for a TypeScript guard, probed with the web tests.
 	web bool
-	// line is the line the `if` starts on, in the file as it now stands.
+	// line is the line the mutant starts on, in the file as it now stands.
 	line int
-	// header is the statement's `if …` source with its whitespace collapsed:
-	// it names the guard across scans, once a fix round has moved its line.
+	// kind is how the mutant breaks the line, which words its finding.
+	kind mutantKind
+	// detail is the mutated source, which tells two mutants on one line apart;
+	// empty where the line alone identifies it.
+	detail string
+	// header is the mutated source with its whitespace collapsed: it names the
+	// mutant across scans, once a fix round has moved its line.
 	header string
-	// cond is the byte range the condition occupies, which the break replaces
-	// with false.
-	cond [2]int
+	// from and to are the byte range replacement overwrites.
+	from, to int
+	// replacement is the text written over from:to, empty for a deletion.
+	replacement string
 }
 
-// key identifies the guard across scans.
-func (g guard) key() string { return g.file + "\x00" + g.header }
+// key identifies the mutant across scans.
+func (m mutant) key() string { return m.file + "\x00" + m.kind.noun() + " " + m.header }
 
-// guardFinding is the finding one uncovered guard is reported as.
-func guardFinding(g guard) string {
-	return fmt.Sprintf("guard at %s:%d can be removed and every test in %s still passes", g.file, g.line, g.pkg)
+// mutantFinding is the finding one uncovered mutant is reported as.
+func mutantFinding(m mutant) string {
+	var verb string
+	switch m.kind {
+	case mutantGuard, mutantCall:
+		verb = "removed"
+	case mutantElement:
+		verb = "dropped"
+	case mutantLiteral:
+		verb = "changed"
+	case mutantOrder:
+		verb = "swapped"
+	default:
+		verb = "removed"
+	}
+	noun := m.kind.noun()
+	if m.detail != "" {
+		noun += " " + m.detail
+	}
+	return fmt.Sprintf("%s at %s:%d can be %s and every test in %s still passes", noun, m.file, m.line, verb, m.pkg)
 }
 
-// scanGuards breaks each guard the diff adds in turn and reports the ones whose
-// tests still pass: a guard no test covers, which the walkthrough finds by
+// scanMutants breaks each mutant the diff adds in turn and reports the ones
+// whose tests still pass: a line no test covers, which the walkthrough finds by
 // breaking it rather than by naming it. Every probe runs in the checks
-// container, through d.PackageTests for a Go guard and d.WebBun for a
-// TypeScript one, so no repository code runs on the host that the checks
+// container, through d.PackageTests for a Go mutant and d.WebBun for a
+// TypeScript guard, so no repository code runs on the host that the checks
 // themselves keep off it. The scan is charged to the stage that owns it —
 // started and budget — so a scan with no runner, or one whose stage has spent
 // its budget, probes nothing.
 //
-// It breaks every guard the diff adds while that budget lasts, in the order
-// changedGuards returns them, skipping any whose key is in settled. unprobed is
-// every guard it reached no verdict for, because the budget ran out or its
-// probe could not run, which is never read as covered. A covered guard goes
-// into settled, and a finding or an unprobed guard stays out of it, so a later
-// scan sharing the set probes those again and the guards added since. Two
-// guards in one file with the same header share a key, so a finding keeps both
-// probed. A nil settled skips and records nothing.
-func scanGuards(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled map[string]bool) (findings, unprobed []pendingFinding, err error) {
+// It breaks every mutant the diff adds while that budget lasts, in the order
+// changedMutants returns them, skipping any whose key is in settled. Two
+// mutants that would be reported identically are one mutation, so only the
+// first is probed and reported. tried, when set, records each mutant a probe
+// spent time on, and a scan puts the mutants it has not tried yet first, so the
+// cap below never leaves the same tail unprobed on every scan. unprobed is
+// every mutant it reached no verdict for, because the budget ran out, the scan
+// reached maxMutantsPerScan, or its probe could not run, which is never read as
+// covered. A covered mutant goes into settled, and a finding or an unprobed
+// mutant stays out of it, so a later scan sharing the set probes those again
+// and the mutants added since. Two mutants in one file with the same header
+// share a key, so a finding keeps both probed. A nil settled or tried skips and
+// records nothing.
+func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled, tried map[string]bool) (findings, unprobed []pendingFinding, err error) {
 	if d.PackageTests == nil && d.WebBun == nil {
 		return nil, nil, nil
 	}
@@ -110,35 +180,64 @@ func scanGuards(ctx context.Context, d BuildDeps, wt Worktree, started time.Time
 	if err != nil {
 		return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 	}
-	guards := slices.DeleteFunc(changedGuards(ctx, d, wt.Dir, added, budget-d.Now().Sub(started)), func(g guard) bool {
-		return settled[g.key()]
+	mutants := slices.DeleteFunc(changedMutants(ctx, d, wt.Dir, added, budget-d.Now().Sub(started)), func(m mutant) bool {
+		return settled[m.key()]
 	})
-	var covered []guard
-	for i, g := range guards {
+	seen := make(map[string]bool, len(mutants))
+	mutants = slices.DeleteFunc(mutants, func(m mutant) bool {
+		text := mutantFinding(m)
+		if seen[text] {
+			return true
+		}
+		seen[text] = true
+		return false
+	})
+	if tried != nil {
+		slices.SortStableFunc(mutants, func(a, b mutant) int {
+			switch {
+			case tried[a.key()] && !tried[b.key()]:
+				return 1
+			case !tried[a.key()] && tried[b.key()]:
+				return -1
+			}
+			return 0
+		})
+	}
+	if len(mutants) > maxMutantsPerScan {
+		for _, rest := range mutants[maxMutantsPerScan:] {
+			unprobed = append(unprobed, mutantPending(rest))
+		}
+		mutants = mutants[:maxMutantsPerScan]
+	}
+	var covered []mutant
+	for i, m := range mutants {
 		now := d.Now()
 		if !withinBudget(started, now, budget) {
-			for _, rest := range guards[i:] {
-				unprobed = append(unprobed, guardPending(rest))
+			for _, rest := range mutants[i:] {
+				unprobed = append(unprobed, mutantPending(rest))
 			}
 			break
 		}
-		verdict, err := probeGuard(ctx, d, wt, g, budget-now.Sub(started))
+		if tried != nil {
+			tried[m.key()] = true
+		}
+		verdict, err := probeMutant(ctx, d, wt, m, budget-now.Sub(started))
 		if err != nil {
 			return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 		}
 		switch verdict {
-		case guardCovered:
-			covered = append(covered, g)
-		case guardUncovered:
-			findings = append(findings, guardPending(g))
-			d.Logger.Info("guardFinding", "file", g.file, "line", g.line)
-		case guardUnprobed:
-			unprobed = append(unprobed, guardPending(g))
+		case mutantCovered:
+			covered = append(covered, m)
+		case mutantUncovered:
+			findings = append(findings, mutantPending(m))
+			d.Logger.Info("guardFinding", "file", m.file, "line", m.line)
+		case mutantUnprobed:
+			unprobed = append(unprobed, mutantPending(m))
 		}
 	}
 	if settled != nil {
-		for _, g := range covered {
-			settled[g.key()] = true
+		for _, m := range covered {
+			settled[m.key()] = true
 		}
 		for _, f := range slices.Concat(findings, unprobed) {
 			delete(settled, f.key)
@@ -147,18 +246,18 @@ func scanGuards(ctx context.Context, d BuildDeps, wt Worktree, started time.Time
 	return findings, unprobed, nil
 }
 
-// guardPending is the finding g is reported as when it is uncovered, and the
+// mutantPending is the finding m is reported as when it is uncovered, and the
 // key a later scan matches it by when it was left unprobed.
-func guardPending(g guard) pendingFinding {
-	return pendingFinding{key: g.key(), text: guardFinding(g), stable: true}
+func mutantPending(m mutant) pendingFinding {
+	return pendingFinding{key: m.key(), text: mutantFinding(m), stable: true}
 }
 
-// changedGuards is every guard the changed files add that d can probe, in path
+// changedMutants is every mutant the changed files add that d can probe, in path
 // order and then in source order within a file, so a scan stopped at its budget
 // always probes the same ones first. A file it cannot read or parse — a deleted
 // one, or one this run never wrote — is skipped and logged. left is what the
 // scan's budget has left, which bounds reading the web sources.
-func changedGuards(ctx context.Context, d BuildDeps, dir string, added map[string][]int, left time.Duration) []guard {
+func changedMutants(ctx context.Context, d BuildDeps, dir string, added map[string][]int, left time.Duration) []mutant {
 	files := make([]string, 0, len(added))
 	for name := range added {
 		if (d.PackageTests != nil && isGoSource(name)) || (d.WebBun != nil && isWebSource(name)) {
@@ -167,11 +266,11 @@ func changedGuards(ctx context.Context, d BuildDeps, dir string, added map[strin
 	}
 	slices.Sort(files)
 	web := slices.DeleteFunc(slices.Clone(files), func(name string) bool { return !isWebSource(name) })
-	webFound := webGuards(ctx, d, dir, web, added, left)
-	var guards []guard
+	webFound := webMutants(ctx, d, dir, web, added, left)
+	var mutants []mutant
 	for _, name := range files {
 		if isWebSource(name) {
-			guards = append(guards, webFound[name]...)
+			mutants = append(mutants, webFound[name]...)
 			continue
 		}
 		src, err := readRegularFile(filepath.Join(dir, name))
@@ -179,21 +278,21 @@ func changedGuards(ctx context.Context, d BuildDeps, dir string, added map[strin
 			d.Logger.Warn("guardScanSkipped", "file", name, "reason", "unreadable")
 			continue
 		}
-		found, err := guardsIn(name, src, added[name])
+		found, err := mutantsIn(name, src, added[name])
 		if err != nil {
 			d.Logger.Warn("guardScanSkipped", "file", name, "reason", "unparsable")
 			continue
 		}
-		guards = append(guards, found...)
+		mutants = append(mutants, found...)
 	}
-	return guards
+	return mutants
 }
 
-// webGuards is every guard the diff adds to files, the web sources it changed,
-// by file. The TypeScript compiler reads them in one container run, so no
+// webMutants is every guard the diff adds to the web sources it changed, by
+// file. The TypeScript compiler reads them in one container run, so no
 // branch code runs on the host; a run that fails, outlasts left or answers with
 // anything but guards inside the files it was given yields none, and is logged.
-func webGuards(ctx context.Context, d BuildDeps, dir string, files []string, added map[string][]int, left time.Duration) map[string][]guard {
+func webMutants(ctx context.Context, d BuildDeps, dir string, files []string, added map[string][]int, left time.Duration) map[string][]mutant {
 	if len(files) == 0 {
 		return nil
 	}
@@ -201,7 +300,7 @@ func webGuards(ctx context.Context, d BuildDeps, dir string, files []string, add
 		d.Logger.Warn("guardScanSkipped", "reason", "budget", "files", len(files))
 		return nil
 	}
-	sources := make(map[string]int, len(files))
+	sources := make(map[string][]byte, len(files))
 	args := []string{"-e", guardsScript}
 	for _, name := range files {
 		src, err := readRegularFile(filepath.Join(dir, name))
@@ -215,7 +314,7 @@ func webGuards(ctx context.Context, d BuildDeps, dir string, files []string, add
 			d.Logger.Warn("guardScanSkipped", "file", name, "reason", "not-utf8")
 			continue
 		}
-		sources[name] = len(src)
+		sources[name] = src
 		args = append(args, name)
 	}
 	if len(sources) == 0 {
@@ -238,24 +337,40 @@ func webGuards(ctx context.Context, d BuildDeps, dir string, files []string, add
 		d.Logger.Warn("guardScanSkipped", "reason", "web-output", "files", len(sources))
 		return nil
 	}
-	guards := make(map[string][]guard)
+	mutants := make(map[string][]mutant)
 	for _, f := range found {
 		// A file the run was not given has size zero, so no condition fits in it.
-		size := sources[f.File]
-		if !slices.Contains(added[f.File], f.Line) || f.Cond[0] < 0 || f.Cond[0] >= f.Cond[1] || f.Cond[1] > size {
+		src := sources[f.File]
+		if !slices.Contains(added[f.File], f.Line) || f.Cond[0] < 0 || f.Cond[0] >= f.Cond[1] || f.Cond[1] > len(src) {
 			continue
 		}
-		guards[f.File] = append(guards[f.File], guard{file: f.File, pkg: webDir, web: true, line: f.Line, header: f.Header, cond: f.Cond})
+		mutants[f.File] = append(mutants[f.File], mutant{
+			file:        f.File,
+			pkg:         webDir,
+			web:         true,
+			line:        f.Line,
+			kind:        mutantGuard,
+			header:      f.Header,
+			from:        f.Cond[0],
+			to:          f.Cond[1],
+			replacement: "false && (" + string(src[f.Cond[0]:f.Cond[1]]) + ")",
+		})
 	}
-	return guards
+	return mutants
 }
 
-// guardsIn is every guard added on one of added's lines, in source order: an if
-// with no else whose own last statement is a return, a break, a continue or a
-// panic call. An if with an else is not one: forcing its condition false runs
-// the else branch instead of deleting the guard, which is a different program
-// and so tests something the diff never wrote.
-func guardsIn(name string, src []byte, added []int) ([]guard, error) {
+// mutantsIn is every mutant the diff adds on one of added's lines, in source
+// order. It reads a guard — an if with no else whose own last statement leaves
+// the block — a deleted call statement, a dropped slice or map element, a
+// changed literal argument, and two swapped adjacent statements or case
+// clauses.
+//
+// An if with an else is not a guard: forcing its condition false runs the else
+// branch instead of deleting the guard, which is a different program and so
+// tests something the diff never wrote. A switch's case clauses are swapped
+// only where one falls through, since otherwise a clause's position changes
+// nothing a test can observe.
+func mutantsIn(name string, src []byte, added []int) ([]mutant, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
@@ -265,25 +380,381 @@ func guardsIn(name string, src []byte, added []int) ([]guard, error) {
 	for _, l := range added {
 		lines[l] = true
 	}
-	var guards []guard
+	f := finder{name: name, pkg: mutantPackage(name), src: src, fset: fset, lines: lines}
 	ast.Inspect(file, func(n ast.Node) bool {
-		stmt, ok := n.(*ast.IfStmt)
-		if !ok {
-			return true
-		}
-		line := fset.Position(stmt.If).Line
-		if lines[line] && stmt.Else == nil && blockExits(stmt.Body) {
-			guards = append(guards, guard{
-				file:   name,
-				pkg:    guardPackage(name),
-				line:   line,
-				header: guardHeader(stmt, src),
-				cond:   [2]int{int(stmt.Cond.Pos()) - 1, int(stmt.Cond.End()) - 1},
-			})
+		switch node := n.(type) {
+		case *ast.IfStmt:
+			f.ifGuard(node)
+		case *ast.SwitchStmt:
+			f.caseSwaps(node.Body.List)
+		case *ast.BlockStmt:
+			f.statements(node.List)
+		case *ast.CaseClause:
+			f.statements(node.Body)
+		case *ast.CompositeLit:
+			f.elements(node)
+		case *ast.CallExpr:
+			f.literals(node)
 		}
 		return true
 	})
-	return guards, nil
+	slices.SortStableFunc(f.found, func(a, b mutant) int {
+		return a.from - b.from
+	})
+	return f.found, nil
+}
+
+// finder collects the mutants of one parsed source.
+type finder struct {
+	name  string
+	pkg   string
+	src   []byte
+	fset  *token.FileSet
+	lines map[int]bool
+	found []mutant
+}
+
+// line is the line n starts on.
+func (f *finder) line(n ast.Node) int { return f.fset.Position(n.Pos()).Line }
+
+// ifGuard adds the guard stmt is, when its line is added and its body exits.
+func (f *finder) ifGuard(stmt *ast.IfStmt) {
+	line := f.line(stmt)
+	if !f.lines[line] || stmt.Else != nil || !blockExits(stmt.Body) {
+		return
+	}
+	from, to := int(stmt.Cond.Pos())-1, int(stmt.Cond.End())-1
+	f.found = append(f.found, mutant{
+		file:        f.name,
+		pkg:         f.pkg,
+		line:        line,
+		kind:        mutantGuard,
+		header:      mutantHeader(f.src, int(stmt.If)-1, int(stmt.Body.Lbrace)-1),
+		from:        from,
+		to:          to,
+		replacement: "false && (" + string(f.src[from:to]) + ")",
+	})
+}
+
+// statements adds the mutants of the statements in one block body: each call
+// statement the diff adds is deletable, and each pair of adjacent added
+// statements that can be reordered is swappable.
+func (f *finder) statements(list []ast.Stmt) {
+	for i, stmt := range list {
+		if call, ok := stmt.(*ast.ExprStmt); ok && f.lines[f.line(call)] {
+			if _, ok := call.X.(*ast.CallExpr); ok {
+				from, to := int(call.Pos())-1, int(call.End())-1
+				text := mutantHeader(f.src, from, to)
+				f.found = append(f.found, mutant{
+					file:   f.name,
+					pkg:    f.pkg,
+					line:   f.line(call),
+					kind:   mutantCall,
+					detail: text,
+					header: text,
+					from:   from,
+					to:     to,
+				})
+			}
+		}
+		if i+1 == len(list) {
+			continue
+		}
+		next := list[i+1]
+		if !swappable(stmt) || !swappable(next) {
+			continue
+		}
+		if !f.lines[f.line(stmt)] || !f.lines[f.line(next)] {
+			continue
+		}
+		if f.orderMatters(stmt, next) {
+			f.found = append(f.found, f.swap(stmt, next))
+		}
+	}
+}
+
+// caseSwaps adds a swap for each adjacent pair of added, non-default case
+// clauses whose order a test can observe. A switch evaluates its clauses in
+// written order, but only a fallthrough makes two adjacent clauses' bodies run
+// for one value, so a pair without one is never reported: its swap changes
+// nothing a test could catch. A pair with identical source is skipped too,
+// since the swap would be the same text.
+func (f *finder) caseSwaps(list []ast.Stmt) {
+	for i := 0; i+1 < len(list); i++ {
+		first, ok := list[i].(*ast.CaseClause)
+		if !ok {
+			continue
+		}
+		second, ok := list[i+1].(*ast.CaseClause)
+		if !ok || isDefault(first) || isDefault(second) {
+			continue
+		}
+		if !fallsThrough(first) && !fallsThrough(second) {
+			continue
+		}
+		if f.text(first) == f.text(second) {
+			continue
+		}
+		// Swapping leaves first last among the pair, so a fallthrough on it
+		// would become the switch's final clause, which does not compile.
+		if fallsThrough(first) && i+1 == len(list)-1 {
+			continue
+		}
+		if f.lines[f.line(first)] && f.lines[f.line(second)] {
+			f.found = append(f.found, f.swap(first, second))
+		}
+	}
+}
+
+// swap is first and second with their source exchanged.
+func (f *finder) swap(first, second ast.Stmt) mutant {
+	from, to := int(first.Pos())-1, int(second.End())-1
+	firstText := string(f.src[int(first.Pos())-1 : int(first.End())-1])
+	between := string(f.src[int(first.End())-1 : int(second.Pos())-1])
+	secondText := string(f.src[int(second.Pos())-1 : int(second.End())-1])
+	return mutant{
+		file:        f.name,
+		pkg:         f.pkg,
+		line:        f.line(first),
+		kind:        mutantOrder,
+		detail:      mutantHeader(f.src, int(first.Pos())-1, int(first.End())-1),
+		header:      mutantHeader(f.src, from, to),
+		from:        from,
+		to:          to,
+		replacement: secondText + between + firstText,
+	}
+}
+
+// elements adds a mutant that drops each added element of a slice or map
+// literal, with the comma that separates it from its neighbours, so the literal
+// still parses.
+func (f *finder) elements(lit *ast.CompositeLit) {
+	switch lit.Type.(type) {
+	case *ast.ArrayType, *ast.MapType:
+	default:
+		return
+	}
+	lbrace, rbrace := int(lit.Lbrace)-1, int(lit.Rbrace)-1
+	for _, elt := range lit.Elts {
+		if !f.lines[f.line(elt)] {
+			continue
+		}
+		from, to := int(elt.Pos())-1, int(elt.End())-1
+		// Drop the comma that follows the element, which every element but an
+		// unparenthesised last one has; a last one falls back to the comma before.
+		if i := bytes.IndexByte(f.src[to:rbrace], ','); i >= 0 {
+			to += i + 1
+		} else if j := bytes.LastIndexByte(f.src[lbrace:from], ','); j >= 0 {
+			from = lbrace + j
+		}
+		text := mutantHeader(f.src, int(elt.Pos())-1, int(elt.End())-1)
+		f.found = append(f.found, mutant{
+			file:   f.name,
+			pkg:    f.pkg,
+			line:   f.line(elt),
+			kind:   mutantElement,
+			detail: text,
+			header: text,
+			from:   from,
+			to:     to,
+		})
+	}
+}
+
+// literals adds a mutant that changes each number or string literal call passes
+// as an argument. Its detail is the literal's source, and its header the call
+// plus that source, so two literals in one call are told apart.
+func (f *finder) literals(call *ast.CallExpr) {
+	for _, arg := range call.Args {
+		lit, negated := literalOf(arg)
+		if lit == nil || !f.lines[f.line(lit)] {
+			continue
+		}
+		replacement, ok := changedLiteral(lit, negated)
+		if !ok {
+			continue
+		}
+		from, to := int(lit.Pos())-1, int(lit.End())-1
+		detail := lit.Value
+		if negated {
+			// A negation is part of the value, so the new value replaces the
+			// whole expression and carries its own sign.
+			from, to = int(arg.Pos())-1, int(arg.End())-1
+			detail = f.text(arg)
+		}
+		callText := mutantHeader(f.src, int(call.Pos())-1, int(call.End())-1)
+		f.found = append(f.found, mutant{
+			file:        f.name,
+			pkg:         f.pkg,
+			line:        f.line(lit),
+			kind:        mutantLiteral,
+			detail:      detail,
+			header:      callText + " " + detail,
+			from:        from,
+			to:          to,
+			replacement: replacement,
+		})
+	}
+}
+
+// literalOf is the literal expr holds and whether a negation precedes it, or
+// nil when expr is not a number or string literal. A unary plus is not a
+// negation, so it is left alone.
+func literalOf(expr ast.Expr) (lit *ast.BasicLit, negated bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		return e, false
+	case *ast.UnaryExpr:
+		if e.Op == token.SUB {
+			lit, _ := e.X.(*ast.BasicLit)
+			return lit, lit != nil
+		}
+	}
+	return nil, false
+}
+
+// changedLiteral is lit's value changed by one, or a string with an x on the
+// end; negated says the value carries a minus sign, which the replacement then
+// includes. A literal it cannot change — a rune, or a number outside int64 — is
+// reported unchangeable and skipped, never probed with a wrong value.
+func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
+	switch lit.Kind {
+	case token.INT:
+		n, err := strconv.ParseInt(lit.Value, 0, 64)
+		if err != nil {
+			return "", false
+		}
+		if negated {
+			n = -n
+		}
+		return strconv.FormatInt(n+1, 10), true
+	case token.FLOAT:
+		v, err := strconv.ParseFloat(lit.Value, 64)
+		if err != nil {
+			return "", false
+		}
+		if negated {
+			v = -v
+		}
+		return strconv.FormatFloat(v+1, 'g', -1, 64), true
+	case token.STRING:
+		if negated {
+			return "", false
+		}
+		s, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return "", false
+		}
+		return strconv.Quote(s + "x"), true
+	}
+	return "", false
+}
+
+// swappable reports whether stmt can be reordered at all: a declaration or a
+// side-effecting statement, never a jump, a started goroutine or a
+// control-flow block, whose movement would mostly just stop the code compiling
+// or is nondeterministic.
+func swappable(stmt ast.Stmt) bool {
+	switch stmt.(type) {
+	case *ast.AssignStmt, *ast.DeclStmt, *ast.DeferStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.SendStmt:
+		return true
+	}
+	return false
+}
+
+// orderMatters reports whether swapping first and second could change what the
+// code does. Two statements with their own side effect — a call, a send, a
+// deferred call — are reorderable by a test, and so are two statements that
+// write and read a common name. Two independent declarations are not: no test
+// could catch their swap, so it would be a finding the diff cannot fix. Two
+// statements with identical source are skipped for the same reason: the swap
+// changes nothing.
+func (f *finder) orderMatters(first, second ast.Stmt) bool {
+	if f.text(first) == f.text(second) {
+		return false
+	}
+	if sideEffect(first) || sideEffect(second) {
+		return true
+	}
+	return writesName(first, second) || writesName(second, first)
+}
+
+// text is n's source.
+func (f *finder) text(n ast.Node) string {
+	return string(f.src[int(n.Pos())-1 : int(n.End())-1])
+}
+
+// sideEffect reports whether stmt does something a reordering can observe: a
+// call or channel receive, a send, or a deferred call. A started goroutine is
+// not one: two of them race, so no test can pin the order they were started in.
+func sideEffect(stmt ast.Stmt) bool {
+	switch stmt.(type) {
+	case *ast.ExprStmt, *ast.SendStmt, *ast.DeferStmt:
+		return true
+	}
+	return false
+}
+
+// writesName reports whether a writes a name b mentions, so their order is
+// observable.
+func writesName(a, b ast.Stmt) bool {
+	written := namesIn(a, true)
+	for name := range namesIn(b, false) {
+		if written[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// namesIn is the names n writes, or every name it mentions. A selector counts
+// its base name, which over-approximates what is written and so never hides an
+// order that matters.
+func namesIn(root ast.Node, writes bool) map[string]bool {
+	names := map[string]bool{}
+	add := func(node ast.Node) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				names[id.Name] = true
+			}
+			return true
+		})
+	}
+	if !writes {
+		add(root)
+		return names
+	}
+	switch s := root.(type) {
+	case *ast.AssignStmt:
+		for _, lhs := range s.Lhs {
+			add(lhs)
+		}
+	case *ast.IncDecStmt:
+		add(s.X)
+	case *ast.DeclStmt:
+		if decl, ok := s.Decl.(*ast.GenDecl); ok {
+			for _, spec := range decl.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					for _, name := range vs.Names {
+						names[name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
+// isDefault reports whether clause is a switch's default clause.
+func isDefault(clause *ast.CaseClause) bool { return len(clause.List) == 0 }
+
+// fallsThrough reports whether clause ends in a fallthrough statement.
+func fallsThrough(clause *ast.CaseClause) bool {
+	if len(clause.Body) == 0 {
+		return false
+	}
+	branch, ok := clause.Body[len(clause.Body)-1].(*ast.BranchStmt)
+	return ok && branch.Tok == token.FALLTHROUGH
 }
 
 // blockExits reports whether the block's own last statement leaves it: a
@@ -310,18 +781,17 @@ func blockExits(b *ast.BlockStmt) bool {
 	return false
 }
 
-// guardHeader is the guard's `if …` source with its whitespace collapsed.
-func guardHeader(stmt *ast.IfStmt, src []byte) string {
-	start, end := int(stmt.If)-1, int(stmt.Body.Lbrace)-1
+// mutantHeader is src's start to end with its whitespace collapsed.
+func mutantHeader(src []byte, start, end int) string {
 	if start < 0 || end > len(src) || start >= end {
 		return ""
 	}
 	return strings.Join(strings.Fields(string(src[start:end])), " ")
 }
 
-// guardPackage is the go test pattern for the package that holds name: the
+// mutantPackage is the go test pattern for the package that holds name: the
 // directory the file sits in, as `go test` takes it.
-func guardPackage(name string) string {
+func mutantPackage(name string) string {
 	dir := path.Dir(name)
 	if dir == "." {
 		return "."
@@ -330,7 +800,7 @@ func guardPackage(name string) string {
 }
 
 // isGoSource reports whether name is Go source a probe can test: a .go file
-// that is not a test file, since the guard has to be code the tests exercise.
+// that is not a test file, since the mutant has to be code the tests exercise.
 func isGoSource(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 }
@@ -349,29 +819,25 @@ func isWebSource(name string) bool {
 	return !strings.Contains(base, ".test.") && !strings.Contains(base, ".spec.")
 }
 
-// breakGuard is src with the guard's condition made false, so its body never
-// runs: for a body that leaves the block, that is src with the guard deleted —
-// the smallest change that disables it and leaves the rest of the file as the
-// tests were written against it. The condition is kept behind `false &&` rather
-// than replaced: a variable only the condition reads (an init clause's, or `ok`
-// from a map lookup) would otherwise be declared and not used, the package would
-// not build, and the guard would read as covered.
+// breakMutant is src with m's byte range replaced, so the line the diff adds is
+// broken the way m describes. A guard's condition is kept behind `false &&`
+// rather than replaced: a variable only the condition reads (an init clause's,
+// or `ok` from a map lookup) would otherwise be declared and not used, the
+// package would not build, and the guard would read as covered.
 //
 // For example, `if n := len(s); n == 0 {` becomes `if n := len(s); false && (n == 0) {`.
-func breakGuard(src []byte, g guard) []byte {
-	out := make([]byte, 0, len(src)+len("false && ()"))
-	out = append(out, src[:g.cond[0]]...)
-	out = append(out, "false && ("...)
-	out = append(out, src[g.cond[0]:g.cond[1]]...)
-	out = append(out, ')')
-	return append(out, src[g.cond[1]:]...)
+func breakMutant(src []byte, m mutant) []byte {
+	out := make([]byte, 0, len(src)-m.to+m.from+len(m.replacement))
+	out = append(out, src[:m.from]...)
+	out = append(out, m.replacement...)
+	return append(out, src[m.to:]...)
 }
 
-// runGuardTests runs the tests that cover g under dir: its package's for a Go
-// guard, the web tests for a TypeScript one.
-func runGuardTests(ctx context.Context, d BuildDeps, dir string, g guard) (failed bool, output string, err error) {
-	if !g.web {
-		return d.PackageTests(ctx, dir, g.pkg)
+// runMutantTests runs the tests that cover m under dir: its package's for a Go
+// mutant, the web tests for a TypeScript guard.
+func runMutantTests(ctx context.Context, d BuildDeps, dir string, m mutant) (failed bool, output string, err error) {
+	if !m.web {
+		return d.PackageTests(ctx, dir, m.pkg)
 	}
 	stdout, stderr, failed, err := d.WebBun(ctx, dir, "test")
 	return failed, stdout + stderr, err
@@ -390,26 +856,27 @@ func readRegularFile(name string) ([]byte, error) {
 	return os.ReadFile(name)
 }
 
-// probeGuard breaks g in the worktree, runs the tests that cover it, and restores
-// the file — always, even on error: a probe that left the mutation behind would
-// corrupt the run. left is what the owning stage's budget had left when the scan
-// reached this guard, so the probe can never outlast that stage's own budget. It
-// reports guardUncovered when every test still passed with it broken, which is
-// the finding, guardCovered when breaking it failed a test, and guardUnprobed
-// when the probe could not run or its failure shows no test failed.
-func probeGuard(ctx context.Context, d BuildDeps, wt Worktree, g guard, left time.Duration) (verdict guardVerdict, err error) {
-	name := filepath.Join(wt.Dir, g.file)
+// probeMutant breaks m in the worktree, runs the tests that cover it, and
+// restores the file — always, even on error: a probe that left the mutation
+// behind would corrupt the run. left is what the owning stage's budget had left
+// when the scan reached this mutant, so the probe can never outlast that
+// stage's own budget. It reports mutantUncovered when every test still passed
+// with it broken, which is the finding, mutantCovered when breaking it failed a
+// test, and mutantUnprobed when the probe could not run or its failure shows no
+// test failed.
+func probeMutant(ctx context.Context, d BuildDeps, wt Worktree, m mutant, left time.Duration) (verdict mutantVerdict, err error) {
+	name := filepath.Join(wt.Dir, m.file)
 	src, err := readRegularFile(name)
 	if err != nil {
-		d.Logger.Warn("guardProbeFailed", "file", g.file, "line", g.line, "reason", "unreadable")
-		return guardUnprobed, nil
+		d.Logger.Warn("guardProbeFailed", "file", m.file, "line", m.line, "reason", "unreadable")
+		return mutantUnprobed, nil
 	}
-	if err := os.WriteFile(name, breakGuard(src, g), 0o600); err != nil {
-		return guardUnprobed, fmt.Errorf("breaking the guard at %s:%d: %w", g.file, g.line, err)
+	if err := os.WriteFile(name, breakMutant(src, m), 0o600); err != nil {
+		return mutantUnprobed, fmt.Errorf("breaking the mutant at %s:%d: %w", m.file, m.line, err)
 	}
 	defer func() {
 		if rerr := os.WriteFile(name, src, 0o600); rerr != nil && err == nil {
-			err = fmt.Errorf("restoring %s: %w", g.file, rerr)
+			err = fmt.Errorf("restoring %s: %w", m.file, rerr)
 		}
 	}()
 
@@ -419,29 +886,29 @@ func probeGuard(ctx context.Context, d BuildDeps, wt Worktree, g guard, left tim
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	failed, output, perr := runGuardTests(tctx, d, wt.Dir, g)
+	failed, output, perr := runMutantTests(tctx, d, wt.Dir, m)
 	reason := ""
 	switch {
 	case perr != nil:
 		reason = "runner"
 	case tctx.Err() != nil:
 		reason = "timeout"
-	case !g.web && failed && strings.Contains(output, "[build failed]"):
+	case !m.web && failed && strings.Contains(output, "[build failed]"):
 		// A break that does not build failed no test, so it proves nothing
 		// either way.
 		reason = "build"
-	case g.web && !bunRan.MatchString(output):
+	case m.web && !bunRan.MatchString(output):
 		reason = "no-tests"
-	case g.web && failed && !bunTestFailed.MatchString(output):
+	case m.web && failed && !bunTestFailed.MatchString(output):
 		// A file that no longer loads fails the run without failing a test.
 		reason = "no-test-failure"
 	}
 	if reason != "" {
-		d.Logger.Warn("guardProbeFailed", "file", g.file, "line", g.line, "reason", reason)
-		return guardUnprobed, nil
+		d.Logger.Warn("guardProbeFailed", "file", m.file, "line", m.line, "reason", reason)
+		return mutantUnprobed, nil
 	}
 	if failed {
-		return guardCovered, nil
+		return mutantCovered, nil
 	}
-	return guardUncovered, nil
+	return mutantUncovered, nil
 }

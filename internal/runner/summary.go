@@ -83,9 +83,9 @@ type Summary struct {
 	// prices the round on the first run that spends it.
 	ReviewSecondRound *FixRoundCost `json:"review_second_round,omitempty"`
 	// GuardsUntested is how many guards the diff adds the guard scan reached no
-	// verdict for, because its budget ran out or a probe could not run: the PR
-	// notes report the count, so the owner sees what the run did not prove.
-	// Zero when every guard got one.
+	// verdict for, because its budget or its per-run cap ran out or a probe
+	// could not run: the PR notes report the count, so the owner sees what the
+	// run did not prove. Zero when every guard got one.
 	GuardsUntested int `json:"guards_untested,omitempty"`
 	// ReviewFindingsOpen is how many of the review's findings the run left
 	// unfixed, counted before ReviewFindings is capped: the PR's Verification
