@@ -173,6 +173,12 @@ func mutantFinding(m mutant) string {
 // again and the mutants added since. Two mutants in one file with the same
 // header share a key, so a finding keeps both probed. A nil settled or tried
 // skips and records nothing.
+//
+// The findings end with edgeFindings': one per exported function the diff adds
+// whose parameter is used as a bound and that no added test calls at its edge.
+// That check runs no test, so it is bounded on its own and counted neither
+// among the mutants nor among the unprobed; a later scan reports it again while
+// the edge is still uncalled.
 func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled map[string]bool, tried map[string]mutantVerdict, limit int) (findings, unprobed []pendingFinding, err error) {
 	if d.PackageTests == nil && d.WebBun == nil {
 		return nil, nil, nil
@@ -240,6 +246,11 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 			delete(settled, f.key)
 		}
 	}
+	// The static check beside the probes reads no test, so it costs no budget
+	// and is counted neither among the mutants nor among the guards left
+	// untested; its findings come after the mutants' so a fix round sees the
+	// probed ones first.
+	findings = append(findings, edgeFindings(d, wt.Dir, added)...)
 	return findings, unprobed, nil
 }
 
