@@ -65,7 +65,8 @@ variable "linear_delegate" {
 # surface is given too so its Configuration page shows them; a key left out keeps
 # its default. The allowed keys are the WINGMAN_ variables
 # internal/dispatcher/settings.go and cmd/dispatcher/main.go read, and change
-# with them.
+# with them. WINGMAN_REVIEW_WIP holds only until the owner saves a Review WIP
+# in the owner database, which then governs admission.
 variable "dispatcher_settings" {
   type    = map(string)
   default = {}
