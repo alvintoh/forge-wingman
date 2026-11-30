@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 const (
@@ -123,7 +125,7 @@ func (g GitHub) Private(ctx context.Context, repo string) (bool, error) {
 
 // OpenReviewPRs counts the open pull requests in repo that await the owner's
 // review: every open PR, drafts and any head branch included, leaving out one a
-// bot account opened. It needs pull_requests: read on every repository the
+// bot account opened unless its head branch is one of the runner's own. It needs pull_requests: read on every repository the
 // allowlist names, and fails rather than report a count that may be short when
 // the open PRs fill maxPullsPages pages.
 func (g GitHub) OpenReviewPRs(ctx context.Context, repo string) (int, error) {
@@ -133,12 +135,29 @@ func (g GitHub) OpenReviewPRs(ctx context.Context, repo string) (int, error) {
 	}
 	n := 0
 	for _, pr := range pulls {
-		if IsBotLogin(pr.Author) {
+		if IsBotLogin(pr.Author) && !strings.HasPrefix(pr.Head, runner.BranchPrefix) {
 			continue
 		}
 		n++
 	}
 	return n, nil
+}
+
+// PullOpen reports whether pull request number in repo is open.
+func (g GitHub) PullOpen(ctx context.Context, repo string, number int) (bool, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d", g.endpoint(), repo, number)
+	res, err := g.do(ctx, http.MethodGet, endpoint, nil, fmt.Sprintf("read pull request %d in %s", number, repo))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxRepoResponseBytes)).Decode(&body); err != nil {
+		return false, fmt.Errorf("decoding pull request %d of %s: %w", number, repo, err)
+	}
+	return body.State == "open", nil
 }
 
 // ErrClosedTruncated is returned with the PRs read when the closed listing runs

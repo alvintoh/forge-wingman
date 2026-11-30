@@ -29,8 +29,8 @@ tickets in Linear that are **not delegated to the runner**: a run's ticket shows
 In Progress from the claim that starts it, and the agentic lane is bounded by
 its own limits instead. At 5, finish or park one first. One limit counts the
 review queue for both lanes: the dispatcher's `ReviewWIP`
-(`internal/dispatcher/admit.go:73`) is the open PRs awaiting the owner that no
-bot opened, so a run can still start beside four open PRs. The live value is
+(`internal/dispatcher/admit.go:73`) is the open PRs awaiting the owner: the runner's
+own and every PR no bot opened, so a run can still start beside four open PRs. The live value is
 the `WINGMAN_REVIEW_WIP` key in `dispatcher_settings`; the code default is 3.
 
 **The agentic limit started at 3 as a trial and was raised to 5 (set

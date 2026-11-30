@@ -153,22 +153,22 @@ func TestGitHubCountsEveryOpenPullRequestAwaitingTheOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The two human PRs, the draft included, and the one the listing carries no
-	// author for; the dependency bot's and the run's own are left out.
-	if got.path != "/repos/octo/scratch/pulls" || got.state != "open" || n != 3 {
+	// The two human PRs, the draft included, the run's own and the one the
+	// listing carries no author for; the dependency bot's is left out.
+	if got.path != "/repos/octo/scratch/pulls" || got.state != "open" || n != 4 {
 		t.Fatalf("path %q, state %q, count %d", got.path, got.state, n)
 	}
 }
 
-func TestGitHubLeavesOutARunPullRequestItsBotOpened(t *testing.T) {
+func TestGitHubCountsARunPullRequestItsBotOpened(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `[{"user":{"login":"wingman[bot]"},"head":{"ref":"wingman/frg-19-1-1"}}]`)
 	}))
 	defer srv.Close()
 	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
 		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err != nil || n != 0 {
-		t.Fatalf("count %d, err %v, want the run's bot-opened PR left out", n, err)
+	if err != nil || n != 1 {
+		t.Fatalf("count %d, err %v, want the run's bot-opened PR counted", n, err)
 	}
 }
 
@@ -197,6 +197,33 @@ func TestGitHubReportsARefusalCountingPullRequests(t *testing.T) {
 		OpenReviewPRs(context.Background(), "octo/scratch")
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("err = %v, want the refusal", err)
+	}
+}
+
+func TestGitHubPullOpenReadsThePullRequestState(t *testing.T) {
+	for state, want := range map[string]bool{"open": true, "closed": false} {
+		var path string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			_, _ = io.WriteString(w, `{"state":"`+state+`"}`)
+		}))
+		open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+			PullOpen(context.Background(), "octo/scratch", 140)
+		srv.Close()
+		if err != nil || open != want || path != "/repos/octo/scratch/pulls/140" {
+			t.Fatalf("state %q: open %v, path %q, err %v, want open %v", state, open, path, err, want)
+		}
+	}
+}
+
+func TestGitHubPullOpenReportsARefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	if open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		PullOpen(context.Background(), "octo/scratch", 140); err == nil || open {
+		t.Fatalf("open %v, err %v, want the refusal reported and the PR not read as open", open, err)
 	}
 }
 
