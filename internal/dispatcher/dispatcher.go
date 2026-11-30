@@ -292,12 +292,10 @@ func (d Deps) missing() string {
 	return ""
 }
 
-// OpenPRCounter counts the open agent PRs a repository holds, the review WIP
-// admission limits.
+// OpenPRCounter counts the open pull requests a repository holds that await the
+// owner's review, the figure review WIP admission limits.
 type OpenPRCounter interface {
-	OpenAgentPRs(ctx context.Context, repo string) (int, error)
-	// PullOpen reports whether pull request number in repo is still open.
-	PullOpen(ctx context.Context, repo string, number int) (bool, error)
+	OpenReviewPRs(ctx context.Context, repo string) (int, error)
 }
 
 // Source yields the issues delegated to the configured agent, and proves the
@@ -954,7 +952,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			goHeld = goWindow.Binding()
 		}
 		facts := Facts{Limits: limits, Tuning: c.Tuning.OrDefault(), History: history, ProviderHalted: halted(candPlan), BreakerTripped: tripped,
-			OpenPRs: reviewWIPFor(ctx, d, cand, prs), OpenPRsKnown: prs.known, Relations: relations[cand.RunID], Model: candModel,
+			OpenPRs: prs.count, OpenPRsKnown: prs.known, Relations: relations[cand.RunID], Model: candModel,
 			PeakHeld: PeakHeld(mode, candModel, d.Now(), est.Minutes), DecisionMode: c.DecisionMode, GoUsageHeld: goHeld,
 			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild}
 		claimVerdict := verdictOf(candPlan)
@@ -1135,7 +1133,7 @@ func recordVerdict(ctx context.Context, d Deps, claim Claim) {
 	}
 }
 
-// openPRCount is the open agent PR count across the allowlist, and whether
+// openPRCount is the open PR count across the allowlist, and whether
 // every read behind it succeeded.
 type openPRCount struct {
 	count int
@@ -1151,7 +1149,7 @@ func countOpenPRs(ctx context.Context, d Deps, repos []string) (openPRCount, []R
 	checkedAt := d.Now()
 	reaches := make([]RepoReach, 0, len(repos))
 	for _, repo := range repos {
-		n, err := d.OpenPRs.OpenAgentPRs(ctx, repo)
+		n, err := d.OpenPRs.OpenReviewPRs(ctx, repo)
 		reaches = append(reaches, classifyReach(repo, err, checkedAt))
 		if err != nil {
 			d.Logger.Info("openPRCountFailed", "repo", repo, "err", err.Error())
@@ -1175,26 +1173,6 @@ func recordReach(ctx context.Context, d Deps, reaches []RepoReach) {
 	if err := d.Reach.RecordReach(ctx, reaches); err != nil {
 		d.Logger.Warn("reachRecordFailed", "repos", len(reaches), "err", err.Error())
 	}
-}
-
-// reviewWIPFor is the open agent PR count a candidate is admitted against. The
-// PR a run supersedes is its own predecessor and closes when the replacement
-// opens its PR, so while it is open it does not hold the replacement back. A
-// state that cannot be read leaves the count whole, which holds the run, and a
-// count of zero (none open, or not known) has nothing to take it from.
-func reviewWIPFor(ctx context.Context, d Deps, cand Candidate, prs openPRCount) int {
-	if cand.SupersededPR <= 0 || prs.count == 0 {
-		return prs.count
-	}
-	open, err := d.OpenPRs.PullOpen(ctx, cand.Repo, cand.SupersededPR)
-	if err != nil {
-		d.Logger.Info("supersededPRStateUnread", "run", cand.RunID, "pr", cand.SupersededPR, "err", err.Error())
-		return prs.count
-	}
-	if open {
-		return prs.count - 1
-	}
-	return prs.count
 }
 
 // startTicket moves a claimed run's ticket In Progress and records the state the

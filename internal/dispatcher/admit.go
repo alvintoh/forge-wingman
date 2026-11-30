@@ -68,8 +68,8 @@ type Limits struct {
 	PlatformCap int
 	// LargeCap is how many size-L runs may be in flight at once.
 	LargeCap int
-	// ReviewWIP is how many open agent PRs may await review across every
-	// allowlisted repository before another run starts.
+	// ReviewWIP is how many open pull requests may await the owner's review
+	// across every allowlisted repository before another run starts.
 	ReviewWIP int
 	// RepoCap is how many runs may be in flight in one repository at once, which
 	// the owner sets from the surface.
@@ -155,8 +155,9 @@ type Facts struct {
 	// Model is the run's build model — the model its ticket named, or the run's
 	// own default — which selects any per-model cap that bounds it.
 	Model string
-	// OpenPRs is the count of open agent PRs across the allowlisted
-	// repositories, meaningful only when OpenPRsKnown is set.
+	// OpenPRs is the count of open pull requests awaiting the owner's review
+	// across the allowlisted repositories, meaningful only when OpenPRsKnown is
+	// set.
 	OpenPRs      int
 	OpenPRsKnown bool
 	// DecisionMode is how the run's plan decisions are settled, recorded on the run when it is claimed.

@@ -32,6 +32,10 @@ type ClosedPR struct {
 	// resolved none or the reply carried none: the rate tells an auto-merged PR
 	// from the owner's by it.
 	MergedBy string
+	// Author is the login of the account that opened the PR, empty when the
+	// reply carried none: the review WIP count tells a bot's PR from one the
+	// owner reviews by it.
+	Author string
 	// NodeID is the PR's GraphQL id, which a revert names it by.
 	NodeID string
 	// MergeCommit is the commit the merge made on the base branch, empty for a
@@ -153,9 +157,10 @@ type EscapeRecorder interface {
 	State(ctx context.Context) (EscapeState, error)
 }
 
-// MergedItself reports whether login is a bot account, which is how a merge the
-// runner's own token made is told from the owner's.
-func MergedItself(login string) bool {
+// IsBotLogin reports whether login is a bot account, which is how a merge the
+// runner's own token made is told from the owner's and how a bot's pull request
+// is told from one the owner reviews.
+func IsBotLogin(login string) bool {
 	return strings.HasSuffix(strings.ToLower(login), "[bot]")
 }
 
@@ -399,7 +404,7 @@ func fixedPRs(body string) []int {
 // passes, which is the side that keeps auto-merge off.
 func rowMergedItself(ctx context.Context, d Deps, repo string, row RunRow, pr ClosedPR) (bool, error) {
 	if row.MergedBy != "" {
-		return MergedItself(row.MergedBy), nil
+		return IsBotLogin(row.MergedBy), nil
 	}
 	mergedBy := pr.MergedBy
 	if mergedBy == "" && pr.Number != 0 {
@@ -410,7 +415,7 @@ func rowMergedItself(ctx context.Context, d Deps, repo string, row RunRow, pr Cl
 		mergedBy = one.MergedBy
 	}
 	if mergedBy != "" {
-		return MergedItself(mergedBy), nil
+		return IsBotLogin(mergedBy), nil
 	}
 	return row.AutoMerge, nil
 }

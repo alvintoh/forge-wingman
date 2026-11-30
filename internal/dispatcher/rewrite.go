@@ -206,7 +206,7 @@ type Sample struct {
 // neither the owner's reading nor proof the PR merged itself, so it counts for
 // neither: the window holds off until it fills with known merges.
 func (s Sample) HumanMerged() bool {
-	return s.MergedBy != "" && !MergedItself(s.MergedBy)
+	return s.MergedBy != "" && !IsBotLogin(s.MergedBy)
 }
 
 // Evidence is what the rewrite rate is read from.
