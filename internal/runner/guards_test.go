@@ -1855,7 +1855,7 @@ func TestMutantScanMakesNoSwapThatCannotCompile(t *testing.T) {
 
 // TestMutantScanReprobesAFindingBeforeAnythingNew covers a post-fix scan: the
 // finding the fix round addressed is re-probed first, ahead of a mutant no scan
-// has tried yet, so a small cap re-checks the fix.
+// has tried yet.
 func TestMutantScanReprobesAFindingBeforeAnythingNew(t *testing.T) {
 	const total = maxMutantsPerScan + 1
 	w := guardWorktree(t, "", guardsSource(total))
@@ -1880,7 +1880,7 @@ func TestMutantScanReprobesAFindingBeforeAnythingNew(t *testing.T) {
 	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, tried, 1); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(probed, []string{"e1 != nil"}) {
+	if len(probed) == 0 || probed[0] != "e1 != nil" {
 		t.Fatalf("re-probed %q, want the finding e1 first", probed)
 	}
 }
@@ -1895,5 +1895,96 @@ func TestMutantsInDeletesOnlyACallStatementTheDiffAdds(t *testing.T) {
 	}
 	if len(mutants) != 1 || mutants[0].kind != mutantCall || mutants[0].line != 5 {
 		t.Fatalf("mutants = %+v, want the call on line 5 alone", mutants)
+	}
+}
+
+// TestMutantScanTreatsOnlyLogAndErrorPackagesAsLogCalls covers a package
+// function named like a log method: http.Error is still deleted and its
+// literals changed, while slog.Info, a logger's Error, fmt.Errorf and
+// errors.New make no mutant.
+func TestMutantScanTreatsOnlyLogAndErrorPackagesAsLogCalls(t *testing.T) {
+	const src = "package x\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"net/http\"\n)\n\n" +
+		"func f(w http.ResponseWriter, l *slog.Logger) (error, error) {\n\tslog.Info(\"a\", \"n\", 1)\n\tl.Error(\"b\", \"n\", 2)\n" +
+		"\thttp.Error(w, \"forbidden\", 403)\n\treturn fmt.Errorf(\"c %d\", 3), errors.New(\"d\")\n}\n"
+	w := guardWorktree(t, "", src)
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		return false, "", nil
+	})
+
+	findings, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil, maxMutantsPerScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range findings {
+		got = append(got, strings.SplitN(f.text, " at ", 2)[0])
+	}
+	want := []string{`call http.Error(w, "forbidden", 403)`, `literal "forbidden" in argument 2`, "literal 403 in argument 3"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mutants = %q, want %q", got, want)
+	}
+}
+
+// TestMutantScanReprobesEveryFindingPastTheCap covers a post-fix scan holding
+// more findings than its cap: every one is re-probed, so each fixed one is
+// settled, and the cap bounds only the mutants no scan tried.
+func TestMutantScanReprobesEveryFindingPastTheCap(t *testing.T) {
+	const findings, fresh = maxMutantsPerReviewScan + 2, maxMutantsPerReviewScan + 1
+	w := guardWorktree(t, "", guardsSource(findings+fresh))
+	settled := make(map[string]bool)
+	tried := make(map[string]mutantVerdict)
+	fixed := false
+	probes := 0
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		probes++
+		return fixed, "", nil
+	})
+
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, tried, findings); err != nil {
+		t.Fatal(err)
+	}
+	fixed, probes = true, 0
+	_, unprobed, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, settled, tried, maxMutantsPerReviewScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probes != findings+maxMutantsPerReviewScan || len(settled) != findings+maxMutantsPerReviewScan || len(unprobed) != fresh-maxMutantsPerReviewScan {
+		t.Fatalf("probed %d, settled %d, unprobed %d, want every finding and %d new ones probed and settled", probes, len(settled), len(unprobed), maxMutantsPerReviewScan)
+	}
+}
+
+// TestMutantScanKeepsAFindingWhoseReprobeCannotRun covers the history a probe
+// that could not run leaves: the earlier finding still counts as one, so the
+// next scan re-probes it ahead of its cap.
+func TestMutantScanKeepsAFindingWhoseReprobeCannotRun(t *testing.T) {
+	w := guardWorktree(t, "", guardsSource(2))
+	tried := make(map[string]mutantVerdict)
+	broken := false
+	var probed []string
+	deps, sum := guardDeps(func(_ context.Context, dir, _ string) (bool, string, error) {
+		if broken {
+			return false, "", errors.New("no docker")
+		}
+		body, err := os.ReadFile(filepath.Join(dir, "extra.go"))
+		if err != nil {
+			return false, "", err
+		}
+		_, rest, _ := strings.Cut(string(body), "false && (")
+		cond, _, _ := strings.Cut(rest, ")")
+		probed = append(probed, cond)
+		return cond != "e0 != nil", "", nil // e0 is the finding
+	})
+
+	for _, run := range []struct {
+		broken bool
+		limit  int
+	}{{false, maxMutantsPerScan}, {true, maxMutantsPerScan}, {false, 0}} {
+		broken, probed = run.broken, nil
+		if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, tried, run.limit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(probed, []string{"e0 != nil"}) {
+		t.Fatalf("last scan probed %q, want the finding e0 alone", probed)
 	}
 }

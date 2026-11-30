@@ -37,10 +37,11 @@ const guardDiscoveryTimeout = time.Minute
 // PR notes count.
 const maxMutantsPerScan = 12
 
-// maxMutantsPerReviewScan bounds a post-fix scan, which the review stage pays
-// for: a probe of a large package takes about three minutes, so three spend
-// under half of nfr1ReviewFloor and leave the rest for the re-review and a
-// second fix round. withinBudget still stops a scan that runs long.
+// maxMutantsPerReviewScan bounds the mutants a post-fix scan tries that no scan
+// tried before; the findings it re-checks are bounded by withinBudget alone. The
+// review stage pays for it: a probe of internal/runner's tests, measured at
+// about 180 s, is the slowest, so three spend under half of nfr1ReviewFloor and
+// leave the rest for the re-review and a second fix round.
 const maxMutantsPerReviewScan = 3
 
 // guardsScript is the program bun runs in the checks container to list the
@@ -157,8 +158,9 @@ func mutantFinding(m mutant) string {
 // started and budget — so a scan with no runner, or one whose stage has spent
 // its budget, probes nothing.
 //
-// It breaks every mutant the diff adds while that budget lasts, at most limit
-// of them, skipping any whose key is in settled. Two mutants that would be
+// It breaks every mutant the diff adds while that budget lasts, skipping any
+// whose key is in settled: every finding tried records, and at most limit of
+// the rest. Two mutants that would be
 // reported identically are one mutation, so only the first is probed and
 // reported. It probes first the mutants tried records as findings, so a fix
 // round's work is re-checked before anything else, then the ones it has never
@@ -194,11 +196,15 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 	slices.SortStableFunc(mutants, func(a, b mutant) int {
 		return cmp.Or(cmp.Compare(probeRank(tried, a), probeRank(tried, b)), cmp.Compare(kindRank(a), kindRank(b)))
 	})
-	if len(mutants) > limit {
-		for _, rest := range mutants[limit:] {
+	issued := slices.IndexFunc(mutants, func(m mutant) bool { return probeRank(tried, m) > 0 })
+	if issued < 0 {
+		issued = len(mutants)
+	}
+	if keep := issued + limit; len(mutants) > keep {
+		for _, rest := range mutants[keep:] {
 			unprobed = append(unprobed, mutantPending(rest))
 		}
-		mutants = mutants[:limit]
+		mutants = mutants[:keep]
 	}
 	var covered []mutant
 	for i, m := range mutants {
@@ -393,7 +399,7 @@ func mutantsIn(name string, src []byte, added []int) ([]mutant, error) {
 	for _, l := range added {
 		lines[l] = true
 	}
-	f := finder{name: name, pkg: mutantPackage(name), src: src, fset: fset, lines: lines}
+	f := finder{name: name, pkg: mutantPackage(name), src: src, fset: fset, lines: lines, imports: importPaths(file)}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.IfStmt:
@@ -424,7 +430,9 @@ type finder struct {
 	src   []byte
 	fset  *token.FileSet
 	lines map[int]bool
-	found []mutant
+	// imports is each imported package's path by the name the file uses.
+	imports map[string]string
+	found   []mutant
 }
 
 // line is the line n starts on.
@@ -455,7 +463,7 @@ func (f *finder) ifGuard(stmt *ast.IfStmt) {
 func (f *finder) statements(list []ast.Stmt) {
 	for i, stmt := range list {
 		if call, ok := stmt.(*ast.ExprStmt); ok && f.lines[f.line(call)] {
-			if c, ok := call.X.(*ast.CallExpr); ok && !logCall(c) {
+			if c, ok := call.X.(*ast.CallExpr); ok && !f.logCall(c) {
 				from, to := int(call.Pos())-1, int(call.End())-1
 				text := mutantHeader(f.src, from, to)
 				f.found = append(f.found, mutant{
@@ -474,7 +482,7 @@ func (f *finder) statements(list []ast.Stmt) {
 			continue
 		}
 		next := list[i+1]
-		if !swappable(stmt) || !swappable(next) {
+		if !f.swappable(stmt) || !f.swappable(next) {
 			continue
 		}
 		if !f.lines[f.line(stmt)] || !f.lines[f.line(next)] {
@@ -576,7 +584,7 @@ func (f *finder) elements(lit *ast.CompositeLit) {
 // A literal changedLiteral cannot change is left alone, and so are the
 // arguments of a logCall.
 func (f *finder) literals(call *ast.CallExpr) {
-	if logCall(call) {
+	if f.logCall(call) {
 		return
 	}
 	for i, arg := range call.Args {
@@ -620,19 +628,42 @@ var logMethods = map[string]bool{
 }
 
 // logCall reports whether call writes a log line or builds an error's message:
-// fmt.Errorf, errors.New, or a call named like a slog function or *slog.Logger
-// method. Tests rarely pin such text, so deleting the call or changing its
-// literals would be a finding nobody should fix. Without type information a
-// method is matched by its name alone.
-func logCall(call *ast.CallExpr) bool {
+// a slog function, any of log's, fmt.Errorf, errors.New, or a method named like
+// a *slog.Logger's. Tests rarely pin such text, so deleting the call or changing
+// its literals would be a finding nobody should fix. Another package's function
+// is never one, whatever its name; without type information a method is
+// matched by its name alone.
+func (f *finder) logCall(call *ast.CallExpr) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
-	if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New") {
-		return true
+	if id, ok := sel.X.(*ast.Ident); ok {
+		if pkg, ok := f.imports[id.Name]; ok {
+			name := sel.Sel.Name
+			return pkg == "log" || pkg == "log/slog" && logMethods[name] ||
+				pkg == "fmt" && name == "Errorf" || pkg == "errors" && name == "New"
+		}
 	}
 	return logMethods[sel.Sel.Name]
+}
+
+// importPaths is the path of each package file imports, by the name the file
+// refers to it with.
+func importPaths(file *ast.File) map[string]string {
+	paths := make(map[string]string, len(file.Imports))
+	for _, spec := range file.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := path.Base(p)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		paths[name] = p
+	}
+	return paths
 }
 
 // literalOf is the literal expr holds and whether a negation precedes it, or
@@ -654,8 +685,8 @@ func literalOf(expr ast.Expr) (lit *ast.BasicLit, negated bool) {
 // changedLiteral is lit's value plus one, or a string with an x on the end;
 // negated says the value carries a minus sign, which the replacement then
 // includes. A literal it cannot change — a rune, an imaginary number, or a
-// number one more than which int64 or float64 cannot hold — is reported
-// unchangeable, never probed with a wrong value. A negated string does not
+// number one more than which int64 or float64 cannot hold — is skipped, never
+// probed with a wrong value. A negated string does not
 // compile, so no diff that passed the checks holds one.
 func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
 	if lit.Kind == token.STRING {
@@ -696,11 +727,11 @@ func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
 // control-flow block, whose movement would mostly just stop the code compiling
 // or is nondeterministic, and never a logCall, whose position only its text
 // shows.
-func swappable(stmt ast.Stmt) bool {
+func (f *finder) swappable(stmt ast.Stmt) bool {
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:
 		call, ok := s.X.(*ast.CallExpr)
-		return !ok || !logCall(call)
+		return !ok || !f.logCall(call)
 	case *ast.AssignStmt, *ast.DeclStmt, *ast.DeferStmt, *ast.IncDecStmt, *ast.SendStmt:
 		return true
 	}
