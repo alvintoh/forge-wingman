@@ -18,7 +18,7 @@ type fakeReviewWIP struct {
 func (f fakeReviewWIP) Saved(context.Context) (int, bool, error) { return f.value, f.saved, f.err }
 
 // captureLogs returns a logger writing to the builder beside it.
-func captureLogs() (*slog.Logger, *strings.Builder) {
+func newLogCapture() (*slog.Logger, *strings.Builder) {
 	var logs strings.Builder
 	return slog.New(slog.NewTextHandler(&logs, nil)), &logs
 }
@@ -72,7 +72,7 @@ func TestSavedReviewWIPReportsNoReader(t *testing.T) {
 }
 
 func TestSavedReviewWIPFallsBackWhenTheReadFails(t *testing.T) {
-	logger, logs := captureLogs()
+	logger, logs := newLogCapture()
 	if n, ok := SavedReviewWIP(context.Background(), logger, fakeReviewWIP{err: context.DeadlineExceeded}); ok {
 		t.Fatalf("saved = %d, want none saved", n)
 	}
@@ -84,7 +84,7 @@ func TestSavedReviewWIPFallsBackWhenTheReadFails(t *testing.T) {
 func TestSavedReviewWIPFallsBackForAValueOutOfRange(t *testing.T) {
 	for name, n := range map[string]int{"zero": 0, "below the range": -3, "above the range": MaxReviewWIP + 1} {
 		t.Run(name, func(t *testing.T) {
-			logger, logs := captureLogs()
+			logger, logs := newLogCapture()
 			if got, ok := SavedReviewWIP(context.Background(), logger, fakeReviewWIP{value: n, saved: true}); ok {
 				t.Fatalf("saved = %d for a stored %d, want none saved", got, n)
 			}
@@ -97,7 +97,7 @@ func TestSavedReviewWIPFallsBackForAValueOutOfRange(t *testing.T) {
 
 func TestSavedReviewWIPLeavesAnInRangeValueAlone(t *testing.T) {
 	for _, n := range []int{MinReviewWIP, MaxReviewWIP} {
-		logger, logs := captureLogs()
+		logger, logs := newLogCapture()
 		if got, ok := SavedReviewWIP(context.Background(), logger, fakeReviewWIP{value: n, saved: true}); !ok || got != n || logs.Len() != 0 {
 			t.Fatalf("saved = %d, %v for a stored %d, log %q, want it read silently", got, ok, n, logs.String())
 		}
@@ -118,7 +118,7 @@ func TestEffectiveReviewWIPUsesEnvWhileNoneIsSaved(t *testing.T) {
 }
 
 func TestEffectiveReviewWIPUsesEnvWhenTheReadFails(t *testing.T) {
-	logger, logs := captureLogs()
+	logger, logs := newLogCapture()
 	if got := EffectiveReviewWIP(context.Background(), logger, fakeReviewWIP{err: io.ErrUnexpectedEOF}, 5); got != 5 {
 		t.Fatalf("review WIP = %d, want the environment's 5", got)
 	}
