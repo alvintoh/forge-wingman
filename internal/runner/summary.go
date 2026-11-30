@@ -56,8 +56,9 @@ type Summary struct {
 	UsageWarning string           `json:"usage_warning,omitempty"`
 	// Cache is each phase's own prompt-cache figures, keyed by phase (AC1).
 	Cache map[string]PhaseCache `json:"cache,omitempty"`
-	// Ready is FR-5's draft-vs-ready decision, from the pre-PR loop (FR-28):
-	// true only when the checks passed and the review found nothing open.
+	// Ready is the pre-PR loop's own draft-vs-ready report (FR-5, FR-28): its
+	// verdict on what it could settle, not the PR's draft decision, which
+	// pr-meta makes and also holds on ReviewFindingsOpen.
 	Ready      bool   `json:"ready"`
 	LoopDetail string `json:"loop_detail,omitempty"`
 	// CommitSubject is the subject the build committed with, and the PR's title.

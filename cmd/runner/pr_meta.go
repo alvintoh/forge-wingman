@@ -358,22 +358,24 @@ func writeSetsTouch(planned, changed []string) bool {
 }
 
 // draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop found
-// something open, the run's write set is not clear — an edit outside the plan, a
+// something open, the run left a review finding unsettled (the count the
+// Verification row prints, which the loop can leave non-zero while it reports
+// ready), the run's write set is not clear — an edit outside the plan, a
 // concurrent run's plan these files touch, or a write set that could not be
 // read — or the run's ticket changed after it read it.
 func draftPR(sum runner.Summary, check prCheck) bool {
-	return !sum.Ready || !check.clear() || check.ticketChanged()
+	return !sum.Ready || sum.ReviewFindingsOpen > 0 || !check.clear() || check.ticketChanged()
 }
 
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5, FR-17): a draft — which includes a ticket that
-// changed after the run read it — sized L, in the review sample, touching a
-// workflow, failing a check gate, changing front-end code, holding a
-// provisional decision the owner has not confirmed, a size-M or L run with no
-// recorded plan, or an auto-merge hold — the switch, its settings or the escape
-// latch. A size-S run needs no plan: its write set is never trusted, so the
-// absence of one holds nothing. The rewrite rate is a guideline and holds
-// nothing.
+// changed after the run read it and a run that left a review finding unsettled
+// — sized L, in the review sample, touching a workflow, failing a check gate,
+// changing front-end code, holding a provisional decision the owner has not
+// confirmed, a size-M or L run with no recorded plan, or an auto-merge hold —
+// the switch, its settings or the escape latch. A size-S run needs no plan: its
+// write set is never trusted, so the absence of one holds nothing. The rewrite
+// rate is a guideline and holds nothing.
 func ownerAttention(runID string, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(runID, t, sum, check, hold.Reason) != "" ||
 		sum.StopReason == runner.StopWorkflowChange || failedGate != "" || (!check.Planned && t.Size != "S")
@@ -578,8 +580,9 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // summary: the record gains the build's fields only after the PR opens.
 // loopDetail is the pre-PR loop's report of why it is a draft, and check names
 // what pr-meta established about the write set — each of which also keeps it
-// a draft. The summary's own findings travel with it: the pre-open review's
-// report is part of the body whether or not they kept it a draft.
+// a draft. The summary's open-finding count keeps it a draft as well and prints
+// in the Verification row; the findings themselves travel with the body either
+// way.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail, check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd, !check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound, sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried, check.Rate, check.Hold.Detail, check.ticketDrift(t.Body))

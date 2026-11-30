@@ -1045,7 +1045,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		publish(resolveFindings(findings, nil, noFixRound, false))
 		if len(tickets) == 0 && !slices.ContainsFunc(findings, func(f pendingFinding) bool { return !f.unrechecked }) {
 			// The review pass was clean, and a fix-review model never decides the
-			// verdict, so its findings alone do not hold the run.
+			// verdict, so its findings alone do not change the loop's own report.
+			// They stay open, so pr-meta opens the PR as a draft anyway.
 			d.Logger.Info("fixReviewFindingsNotActedOn", "count", len(findings), "reason", "budget")
 			return true, "", nil
 		}

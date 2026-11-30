@@ -99,6 +99,16 @@ func TestAutoMerge(t *testing.T) {
 	}
 }
 
+// TestAutoMergeHoldsARunWithAnOpenReviewFinding: a ready run whose summary
+// counts a finding it left unsettled is a draft, so it is never marked eligible.
+func TestAutoMergeHoldsARunWithAnOpenReviewFinding(t *testing.T) {
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true, ReviewFindingsOpen: 1}
+	tk := prRecord.Ticket()
+	if autoMerge(true, "run-abc-12", tk, sum, "", prCheck{Planned: true}, autoMergeHold{}) {
+		t.Error("autoMerge = true, want false for a ready run with an open finding")
+	}
+}
+
 func TestAutoMergeNeedsTheSwitchOn(t *testing.T) {
 	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
 	clear := prRecord.Ticket()
@@ -118,24 +128,26 @@ func TestWaitReasonPutsTheReasonsThatBlockAMergeFirst(t *testing.T) {
 		ready       bool
 		check       prCheck
 		hold        runner.WaitReason
+		open        int
 		want        runner.WaitReason
 	}{
-		"nothing holds it":                      {unsampled, "M", true, prCheck{Planned: true}, "", ""},
-		"a decision hides every other reason":   {sampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}, Provisional: unconfirmed}, "", runner.WaitUnconfirmedDecision},
-		"unread decisions count as unsettled":   {unsampled, "M", true, prCheck{Planned: true, ProvisionalUnread: true}, "", runner.WaitUnconfirmedDecision},
-		"a draft hides front-end":               {unsampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitDraft},
-		"an unread bundle makes a draft":        {unsampled, "M", true, prCheck{Planned: true, Unread: true}, "", runner.WaitDraft},
-		"front-end comes before size L":         {sampled, "L", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitFrontEnd},
-		"front-end hides the hold":              {unsampled, "M", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, runner.WaitEscapedPR, runner.WaitFrontEnd},
-		"size L comes before the sample":        {sampled, "L", true, prCheck{Planned: true}, "", runner.WaitSizeL},
-		"the sample alone":                      {sampled, "M", true, prCheck{Planned: true}, "", runner.WaitSampled},
-		"the hold names what nothing else does": {unsampled, "S", true, prCheck{}, runner.WaitEscapedPR, runner.WaitEscapedPR},
-		"an unplanned run has no named reason":  {unsampled, "M", true, prCheck{}, "", ""},
+		"nothing holds it":                      {unsampled, "M", true, prCheck{Planned: true}, "", 0, ""},
+		"a decision hides every other reason":   {sampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}, Provisional: unconfirmed}, "", 0, runner.WaitUnconfirmedDecision},
+		"unread decisions count as unsettled":   {unsampled, "M", true, prCheck{Planned: true, ProvisionalUnread: true}, "", 0, runner.WaitUnconfirmedDecision},
+		"a draft hides front-end":               {unsampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", 0, runner.WaitDraft},
+		"an unread bundle makes a draft":        {unsampled, "M", true, prCheck{Planned: true, Unread: true}, "", 0, runner.WaitDraft},
+		"front-end comes before size L":         {sampled, "L", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", 0, runner.WaitFrontEnd},
+		"front-end hides the hold":              {unsampled, "M", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, runner.WaitEscapedPR, 0, runner.WaitFrontEnd},
+		"size L comes before the sample":        {sampled, "L", true, prCheck{Planned: true}, "", 0, runner.WaitSizeL},
+		"the sample alone":                      {sampled, "M", true, prCheck{Planned: true}, "", 0, runner.WaitSampled},
+		"the hold names what nothing else does": {unsampled, "S", true, prCheck{}, runner.WaitEscapedPR, 0, runner.WaitEscapedPR},
+		"an unplanned run has no named reason":  {unsampled, "M", true, prCheck{}, "", 0, ""},
+		"an unconfirmed decision keeps it":      {unsampled, "M", true, prCheck{Planned: true, Provisional: unconfirmed}, "", 1, runner.WaitUnconfirmedDecision},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tk := prRecord.Ticket()
 			tk.Size = tt.size
-			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: tt.ready}
+			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: tt.ready, ReviewFindingsOpen: tt.open}
 			if got := waitReason(tt.runID, tk, sum, tt.check, tt.hold); got != tt.want {
 				t.Fatalf("waitReason = %q, want %q", got, tt.want)
 			}
@@ -590,6 +602,7 @@ func TestDraftPR(t *testing.T) {
 		"a ready run in plan":     {runner.Summary{Ready: true}, prCheck{Changed: []string{"a.go"}}, false},
 		"no recorded plan":        {runner.Summary{Ready: true}, prCheck{}, false},
 		"an unready run":          {runner.Summary{}, prCheck{}, true},
+		"an open review finding":  {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Changed: []string{"a.go"}}, true},
 		"an out-of-plan edit":     {runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
 		"a concurrent run's plan": {runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
 		"an unread write set":     {runner.Summary{Ready: true}, prCheck{Unread: true}, true},
@@ -598,6 +611,29 @@ func TestDraftPR(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := draftPR(tt.sum, tt.check); got != tt.want {
 				t.Fatalf("draftPR = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDraftPRHoldsAnOpenFindingAlongsideAnotherReason: the open-finding hold
+// composes with the reasons that already draft the PR, so a run whose loop is
+// unready, or whose write set is unread, still meets the same condition rather
+// than masking it.
+func TestDraftPRHoldsAnOpenFindingAlongsideAnotherReason(t *testing.T) {
+	for name, tt := range map[string]struct {
+		sum   runner.Summary
+		check prCheck
+	}{
+		"an unready run":      {runner.Summary{Ready: false, ReviewFindingsOpen: 1}, prCheck{}},
+		"an unread write set": {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Unread: true}},
+		"an out-of-plan edit": {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{OutOfPlan: []string{"b.go"}}},
+		"a concurrent run":    {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Overlap: "M-1"}},
+		"a ticket changed":    {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{TicketChangedUnread: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !draftPR(tt.sum, tt.check) {
+				t.Fatal("draftPR = false, want true for a run held by an open finding and another reason")
 			}
 		})
 	}
@@ -925,6 +961,16 @@ func TestFixRoundsEligible(t *testing.T) {
 				t.Fatalf("fixRoundsEligible = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestFixRoundsEligibleHoldsAnOpenReviewFinding: a PR held as a draft gets no
+// post-open fix rounds.
+func TestFixRoundsEligibleHoldsAnOpenReviewFinding(t *testing.T) {
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true, ReviewFindingsOpen: 1}
+	tk := prRecord.Ticket()
+	if fixRoundsEligible("run-abc-12", tk, sum, "", prCheck{Planned: true}) {
+		t.Error("fixRoundsEligible = true, want false for an open review finding")
 	}
 }
 

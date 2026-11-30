@@ -261,8 +261,9 @@ type Record struct {
 	// run's earlier attempts settled, already counted in the settled totals above.
 	PriorSettledProviderCostMicros money.Micros `firestore:"prior_settled_provider_cost_micros"`
 	PriorSettledRunnerMinutes      int64        `firestore:"prior_settled_runner_minutes"`
-	// Ready is FR-5's draft-vs-ready decision: true only when the pre-PR
-	// loop's checks passed and the review found nothing left open.
+	// Ready is the pre-PR loop's own draft-vs-ready report (FR-5): its verdict
+	// on what it could settle, not the PR's draft decision, which pr-meta makes
+	// and also holds on ReviewFindingsOpen.
 	Ready      bool   `firestore:"ready"`
 	LoopDetail string `firestore:"loop_detail"`
 	// Sampled is whether the run id falls in FR-17's review sample, whatever the run's size.
