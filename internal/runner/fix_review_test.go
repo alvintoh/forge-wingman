@@ -722,3 +722,113 @@ func TestAListedTicketLineIsAnOrdinaryFinding(t *testing.T) {
 		t.Fatalf("ready %v, findings = %+v; want a ready run holding %+v", rec.Ready, rec.ReviewFindings, want)
 	}
 }
+
+// TestATicketFindingIsPublishedWhenTheFixRoundFails covers an error ending the
+// review stage: the owner's question and the diff's finding still reach the PR
+// body, and the run is not ready.
+func TestATicketFindingIsPublishedWhenTheFixRoundFails(t *testing.T) {
+	const (
+		diffFinding   = "the retry never bounds its attempts"
+		ticketFinding = "ticket: AC3 is wrong"
+	)
+	rec, agent, _, _ := fixReviewRun(t, findingsPerCall(diffFinding+"\n"+ticketFinding), findingsPerCall(""), func(d *BuildDeps, _ *BuildConfig) {
+		d.Agent.(*fakeAgent).errFn = func(call int) error {
+			if call == 2 {
+				return errors.New("exit status 1")
+			}
+			return nil
+		}
+	})
+	if agent.calls != 2 {
+		t.Fatalf("build agent ran %d times, want the build round and the failing fix round", agent.calls)
+	}
+	want := []ReviewFinding{
+		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
+		{Finding: diffFinding, Resolution: "still open", Source: "p/r"},
+	}
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
+			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	}
+}
+
+// TestAFailedSecondRoundKeepsTheFirstRoundsRows covers an error in a later
+// round: the first round's rows are kept as its re-check left them, beside the
+// owner's question.
+func TestAFailedSecondRoundKeepsTheFirstRoundsRows(t *testing.T) {
+	const (
+		first         = "the retry never bounds its attempts"
+		second        = "the timeout is hard-coded"
+		ticketFinding = "ticket: AC3 is wrong"
+	)
+	rec, agent, _, _ := fixReviewRun(t, findingsPerCall(first+"\n"+ticketFinding, second), findingsPerCall(""), func(d *BuildDeps, _ *BuildConfig) {
+		d.Agent.(*fakeAgent).errFn = func(call int) error {
+			if call == 3 {
+				return errors.New("exit status 1")
+			}
+			return nil
+		}
+	})
+	if agent.calls != 3 {
+		t.Fatalf("build agent ran %d times, want the build round, one fix round and the failing second", agent.calls)
+	}
+	want := []ReviewFinding{
+		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
+		{Finding: first, Resolution: "addressed in round 2; the re-review still reported findings", Source: "p/r"},
+		{Finding: second, Resolution: "still open", Source: "p/r"},
+	}
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 3 {
+		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
+			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	}
+}
+
+// TestATicketFindingHoldsTheRunWhenOnlyAFixReviewFindingHadNoRound is the
+// budget-skipped branch where the review pass reported only the ticket: the
+// fix-review finding alone would not hold the run, but the owner's question
+// does.
+func TestATicketFindingHoldsTheRunWhenOnlyAFixReviewFindingHadNoRound(t *testing.T) {
+	const (
+		diffFinding   = "the timeout is hard-coded"
+		ticketFinding = "ticket: AC2 and AC4 contradict each other"
+	)
+	started := time.Now()
+	clock := started
+	spendAll := func(ctx context.Context, call int, stdout, stderr io.Writer) error {
+		clock = runCapSpentAt(started)
+		return findingsPerCall(diffFinding)(ctx, call, stdout, stderr)
+	}
+	rec, agent, _, _ := fixReviewRun(t, findingsPerCall(ticketFinding), spendAll, func(d *BuildDeps, _ *BuildConfig) {
+		d.Now = func() time.Time { return clock }
+	})
+	if agent.calls != 1 {
+		t.Fatalf("build agent ran %d times, want the build round alone", agent.calls)
+	}
+	want := []ReviewFinding{
+		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
+		{Finding: diffFinding, Resolution: "not acted on: no fix round had room", Source: testFixReviewModel},
+	}
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready {
+		t.Fatalf("ready %v, findings = %+v; want a draft holding %+v", rec.Ready, rec.ReviewFindings, want)
+	}
+	if !strings.Contains(rec.LoopDetail, ticketFinding) {
+		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
+	}
+}
+
+// TestATicketFindingIsNamedWhenTheFixRoundsRunOut covers the end of the last
+// round with the diff's finding still reported: the detail names the owner's
+// question beside it.
+func TestATicketFindingIsNamedWhenTheFixRoundsRunOut(t *testing.T) {
+	const (
+		diffFinding   = "the retry never bounds its attempts"
+		ticketFinding = "ticket: AC1 asks for a gate the code must keep"
+	)
+	rec, agent, _, _ := fixReviewRun(t, findingsPerCall(diffFinding+"\n"+ticketFinding, diffFinding), findingsPerCall(""), nil)
+	if agent.calls != 1+maxFixRounds {
+		t.Fatalf("build agent ran %d times, want the build round and %d fix rounds", agent.calls, maxFixRounds)
+	}
+	if rec.Ready || !strings.Contains(rec.LoopDetail, ticketFinding) || !strings.Contains(rec.LoopDetail, diffFinding) {
+		t.Fatalf("ready %v, detail = %q; want a draft naming both findings", rec.Ready, rec.LoopDetail)
+	}
+}

@@ -618,8 +618,17 @@ func ticketRows(tickets []pendingFinding) []ReviewFinding {
 
 // openText is the loop's detail for what is still open: the diff's findings,
 // then each ticket finding a fix round cannot act on.
-func openText(diff, tickets []pendingFinding) string {
-	return findingsText(slices.Concat(diff, tickets))
+func openText(diffFindings, tickets []pendingFinding) string {
+	return findingsText(slices.Concat(diffFindings, tickets))
+}
+
+// stillOpenRows lists findings nothing closed, each one still open.
+func stillOpenRows(findings []pendingFinding) []ReviewFinding {
+	rows := make([]ReviewFinding, len(findings))
+	for i, f := range findings {
+		rows[i] = ReviewFinding{Finding: f.text, Resolution: stillOpenText, Source: f.source}
+	}
+	return rows
 }
 
 // findingKeys is the keys of findings, as the set a re-check reports.
@@ -907,6 +916,17 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	publish := func(rows []ReviewFinding) {
 		sum.setReviewFindings(append(ticketRows(tickets), rows...))
 	}
+	// failed ends the stage on err with the rows it has, so an error still
+	// leaves the owner's questions and the open findings on the PR: the rounds
+	// finished so far or, before the first, the findings the first was given.
+	failed := func(err error) (bool, string, error) {
+		rows := reviewRows(rounds)
+		if len(rounds) == 0 {
+			rows = stillOpenRows(findings)
+		}
+		publish(rows)
+		return false, "", err
+	}
 	// repaired is the run's one repair round: whichever fix round leaves a
 	// compile-level gate failing spends it, and a later round gets none.
 	repaired := false
@@ -926,7 +946,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 			Timeout: timeout}
 		fixText, resumed, ran, err := runAgentInOrder(ctx, d, c, call, fixes, d.Agent, wt.Dir, withCommitInstruction(fixPrompt(text)), sum, reviewStarted, budget, reviewStartRoom)
 		if err != nil {
-			return false, "", reviewCallError(err, d.Now(), reviewStarted, budget)
+			return failed(reviewCallError(err, d.Now(), reviewStarted, budget))
 		}
 		// A substitution inside the round advanced it, so the checks, the
 		// re-review and the next round continue from the round that answered.
@@ -943,7 +963,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// started near the stage's end cannot run them into the commit reserve.
 		gate, output, cerr := checksWithin(ctx, d, wt, sum, reviewStarted.Add(budget), round, reviewBudgetSpent(budget))
 		if cerr != nil {
-			return false, "", cerr
+			return failed(cerr)
 		}
 		checksDetail = checkDetail(gate, output)
 
@@ -959,12 +979,12 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
 			if err != nil {
-				return false, "", err
+				return failed(err)
 			}
 			if ranRepair {
 				deadline := sum.StartedAt.Add(repairBudget())
 				if gate, output, cerr = checksWithin(ctx, d, wt, sum, deadline, round, repairCapSpent()); cerr != nil {
-					return false, "", cerr
+					return failed(cerr)
 				}
 				checksDetail = checkDetail(gate, output)
 			}
@@ -978,7 +998,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// re-check has said so.
 		surviving, unprobed, err := scanMutants(ctx, d, wt, reviewStarted, budget, settled, tried, maxMutantsPerReviewScan)
 		if err != nil {
-			return false, "", err
+			return failed(err)
 		}
 		sum.GuardsUntested = len(unprobed)
 		surviving = append(surviving, openUnprobed(findings, unprobed)...)
@@ -1005,7 +1025,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		}
 		remaining, err := reviewPass(ctx, d, c, wt, sum, round, rules, recheckTimeout, reviewStarted, budget)
 		if err != nil {
-			return false, "", reviewCallError(err, d.Now(), reviewStarted, budget)
+			return failed(reviewCallError(err, d.Now(), reviewStarted, budget))
 		}
 		remaining, tickets = routeTicketFindings(tickets, remaining)
 		open := append(surviving, remaining...)
