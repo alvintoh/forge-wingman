@@ -22,8 +22,8 @@ type env struct {
 	identity  runner.Identity
 }
 
-// requiredEnv names the variables a subcommand cannot run without. Only the two
-// that act on a workflow run itself need its identity and temp directory; the
+// requiredEnv names the variables a subcommand cannot run without. Only the
+// ones that act on a workflow run itself need its identity and temp directory; the
 // owner commands need the project alone, so they run from a terminal with no
 // Actions environment.
 func requiredEnv(command string) ([]string, bool) {

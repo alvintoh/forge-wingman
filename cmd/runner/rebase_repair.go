@@ -125,8 +125,8 @@ func rebaseRepairStart(started string, now time.Time) (time.Time, error) {
 // finishRebaseRepair reports a repair to the step that reads it: the bundle and
 // head it wrote, and on failure the stop reason the run keeps — rebase-conflict
 // for every repair failure, so the run stays repairable by hand or requeue, and
-// the identity stop's own reason. A failed repair is a failed step, logged once
-// here.
+// its own reason for a refusal before the repair starts (identity, ticket,
+// model). A failed repair is a failed step, logged once here.
 func finishRebaseRepair(logger *slog.Logger, output string, res runner.RebaseRepairResult, err error) error {
 	reason, detail := "", ""
 	if err != nil {

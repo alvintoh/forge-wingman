@@ -194,11 +194,8 @@ func rebaseConflictf(format string, args ...any) error {
 // from the run's start, and whether a round may start at all — under
 // rebaseRepairFloor left, it could not finish its conflict, so none starts.
 func rebaseRepairTimeout(configured time.Duration, started, now time.Time) (time.Duration, bool) {
-	remaining := RunBudgetLeft(started, now)
-	if remaining < rebaseRepairFloor {
-		return 0, false
-	}
-	return min(effectiveAgentTimeout(configured), min(rebaseRepairLimit, remaining)), true
+	timeout, ok := roundTimeout(configured, started, now, nfr1RunCap, rebaseRepairFloor)
+	return min(timeout, rebaseRepairLimit), ok
 }
 
 // fetchRepairRefs fetches the run's bundle and the remote's base into repo, and
@@ -291,8 +288,8 @@ func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, ba
 }
 
 // resolveConflicts runs the round that resolves conflicts and continues the
-// rebase to its end: one agent call, then the agent's files staged and the rebase
-// continued. A rebase that stops on another commit's conflict after the round is
+// rebase to its end: one agent call, then the agent's files checked for a
+// conflict marker, staged and the rebase continued, leaving nothing uncommitted. A rebase that stops on another commit's conflict after the round is
 // left for the owner, since one round is all the job runs.
 func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, conflicts []rebaseConflict, editor []string, started time.Time) error {
 	now := d.Now()
@@ -321,6 +318,9 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 	for i, cf := range conflicts {
 		paths[i] = cf.Path
 	}
+	if err := conflictMarkersLeft(wt.Dir, paths); err != nil {
+		return err
+	}
 	if _, err := wt.git(ctx, append([]string{"add", "--"}, paths...)...); err != nil {
 		return fmt.Errorf("staging the resolved files: %s", detail(err))
 	}
@@ -333,6 +333,40 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 			return fmt.Errorf("the rebase conflicted again after the round resolved %d file(s)", len(conflicts))
 		}
 		return fmt.Errorf("continuing the rebase: %s", detail(err))
+	}
+	// The gates run on the worktree and the bundle carries only the commits, so a
+	// change the round left uncommitted would pass the gates without reaching the
+	// bundle they vouch for.
+	dirty, err := wt.Dirty(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the worktree's status: %s", detail(err))
+	}
+	if dirty {
+		return errors.New("the round left changes outside the conflicted files, so the gates would not test what is bundled")
+	}
+	return nil
+}
+
+// conflictMarkersLeft fails for a conflicted path the round left a conflict
+// marker in: the gates compile only Go, so a marker in any other file would be
+// bundled as resolved. A path the round deleted holds none.
+func conflictMarkersLeft(dir string, paths []string) error {
+	for _, p := range paths {
+		raw, err := os.ReadFile(filepath.Join(dir, p))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", p, err)
+		}
+		for line := range strings.Lines(string(raw)) {
+			line = strings.TrimRight(line, "\r\n")
+			for _, marker := range []string{"<<<<<<<", ">>>>>>>"} {
+				if line == marker || strings.HasPrefix(line, marker+" ") {
+					return fmt.Errorf("the round left a conflict marker in %s", p)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -449,10 +483,19 @@ func rebaseRepairPrompt(conflicts []rebaseConflict) string {
 		"line, keep the branch's change applied to the base's version. Edit only the files below and run no git command.\n")
 	for _, cf := range conflicts {
 		fence := codeFence(cf.Path, cf.Branch, cf.Base)
-		fmt.Fprintf(&b, "\n## %s\n\nThis branch's version:\n\n%s\n%s\n%s\n\nThe base's version:\n\n%s\n%s\n%s\n",
-			cf.Path, fence, cf.Branch, fence, fence, cf.Base, fence)
+		fmt.Fprintf(&b, "\n## %s\n\nThis branch's version:\n\n%s\nThe base's version:\n\n%s", cf.Path,
+			fenced(fence, cf.Branch), fenced(fence, cf.Base))
 	}
 	return b.String()
+}
+
+// fenced is text inside fence, its last line ended once so the closing fence
+// follows the content directly.
+func fenced(fence, text string) string {
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return fence + "\n" + text + fence + "\n\n"
 }
 
 // codeFence is a backtick fence longer than any run of backticks in texts, so

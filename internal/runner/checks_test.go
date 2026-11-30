@@ -379,3 +379,16 @@ func TestRunRepairGatesRunsTheBuildGate(t *testing.T) {
 		t.Fatalf("gate = %q, want %q", gate, checkBuild)
 	}
 }
+
+// TestRepairGatesRunVetTheBuildAndTheTestsInOrder pins the production table the
+// gate loop reads, which the build-gate test above replaces.
+func TestRepairGatesRunVetTheBuildAndTheTestsInOrder(t *testing.T) {
+	var got []string
+	for _, g := range repairGates {
+		got = append(got, g.gate+": "+g.bin+" "+strings.Join(g.args, " "))
+	}
+	want := []string{"vet: go vet ./...", "build: go build ./...", "test: go test ./..."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("repair gates = %q, want %q", got, want)
+	}
+}

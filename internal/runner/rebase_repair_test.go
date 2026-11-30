@@ -164,16 +164,6 @@ func (f repairFixture) worktree(t *testing.T) (Worktree, string) {
 	return wt, base
 }
 
-// conflictedWorktree is worktree with the fixture's rebase stopped on its conflict.
-func (f repairFixture) conflictedWorktree(t *testing.T) (Worktree, string) {
-	t.Helper()
-	wt, base := f.worktree(t)
-	if _, err := wt.git(context.Background(), "rebase", base); err == nil {
-		t.Fatal("the fixture's branch did not conflict")
-	}
-	return wt, base
-}
-
 // repairGit is the fixture's own git, with an identity and no host configuration,
 // so a commit works on a machine with none.
 func repairGit(t *testing.T) func(dir string, args ...string) string {
@@ -947,4 +937,129 @@ func TestRebaseRepairPromptFencesContentThatHoldsAFence(t *testing.T) {
 	if !strings.Contains(prompt, "`````\n````\nbranch\n````\n`````\n") {
 		t.Fatalf("prompt = %q, want a fence longer than the content's own", prompt)
 	}
+	if !strings.Contains(prompt, "`````\nmain\n`````\n") {
+		t.Fatalf("prompt = %q, want the base's side closed on its own line", prompt)
+	}
+	unended := rebaseRepairPrompt([]rebaseConflict{{Path: "a.txt", Branch: "no newline", Base: "main\n"}})
+	if !strings.Contains(unended, "```\nno newline\n```\n") {
+		t.Fatalf("prompt = %q, want a side with no final newline closed on its own line", unended)
+	}
+}
+
+// TestRebaseRepairRefusesABundleWithAMalformedObject is the check on what the
+// untrusted bundle brings: a tree naming a .git entry is refused as it is
+// fetched, before any worktree holds it.
+func TestRebaseRepairRefusesABundleWithAMalformedObject(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
+	git := repairGit(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	git(dir, "clone", "-q", filepath.Join(filepath.Dir(fix.repo), "origin"), src)
+	blob := git(src, "hash-object", "-w", "--stdin", "--path=x")
+	mktree := exec.Command("git", "mktree")
+	mktree.Dir = src
+	mktree.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	mktree.Stdin = strings.NewReader("100644 blob " + blob + "\t.git\n")
+	tree, err := mktree.Output()
+	if err != nil {
+		t.Fatalf("mktree: %v", err)
+	}
+	commit := git(src, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", "a .git entry")
+	git(src, "update-ref", "refs/heads/"+repairBranch, commit)
+	fix.in.Bundle = filepath.Join(dir, "bad.bundle")
+	git(src, "bundle", "create", fix.in.Bundle, repairBranch)
+
+	_, err = fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "fetching the run's bundle") {
+		t.Fatalf("err = %v, want the bundle's fetch refused", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairRefusesAResolutionThatLeavesAConflictMarker keeps a marker out
+// of the bundle even where no gate would compile the file.
+func TestRebaseRepairRefusesAResolutionThatLeavesAConflictMarker(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", "<<<<<<< HEAD\n"+repairResolved+"=======\n"+repairMainSource+">>>>>>> theirs\n")}
+	fix := newRepairFixture(t, agent)
+	gatesRan := false
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		gatesRan = true
+		return "", "", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "conflict marker in app.go") {
+		t.Fatalf("err = %v, want the marker's file named", err)
+	}
+	if gatesRan {
+		t.Fatal("the gates ran on a resolution that still held a marker")
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+func TestConflictMarkersLeftReadsOnlyWholeMarkerLines(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"start.md":  "a\n<<<<<<< HEAD\nb\n",
+		"end.md":    "a\r\n>>>>>>>\r\n",
+		"inline.md": "a <<<<<<< b\n=======\n<<<<<<<<< not a marker\n",
+	} {
+		writeFile(t, filepath.Join(dir, name), content)
+	}
+	for _, tt := range []struct {
+		path    string
+		wantErr bool
+	}{
+		{"start.md", true},
+		{"end.md", true},
+		{"inline.md", false},
+		{"deleted.md", false},
+	} {
+		err := conflictMarkersLeft(dir, []string{tt.path})
+		if (err != nil) != tt.wantErr {
+			t.Errorf("conflictMarkersLeft(%s) = %v, want error %t", tt.path, err, tt.wantErr)
+		}
+	}
+	if err := conflictMarkersLeft(dir, []string{"start.md/x"}); err == nil {
+		t.Error("a path that cannot be read was taken as holding no marker")
+	}
+}
+
+// TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted is the gates testing
+// what is bundled: a file the round wrote outside the conflict never reaches the
+// bundle, so the gates must not run with it.
+func TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted(t *testing.T) {
+	agent := &fakeAgent{edit: func(dir string) error {
+		if err := edit("app.go", repairResolved)(dir); err != nil {
+			return err
+		}
+		return edit("helper.go", "package x\n")(dir)
+	}}
+	fix := newRepairFixture(t, agent)
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "outside the conflicted files") {
+		t.Fatalf("err = %v, want the uncommitted change named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
 }
