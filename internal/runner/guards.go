@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -35,6 +36,12 @@ const guardDiscoveryTimeout = time.Minute
 // budget: the scan probes this many and reports the rest as unprobed, which the
 // PR notes count.
 const maxMutantsPerScan = 12
+
+// maxMutantsPerReviewScan bounds a post-fix scan, which the review stage pays
+// for: a probe of a large package takes about three minutes, so three spend
+// under half of nfr1ReviewFloor and leave the rest for the re-review and a
+// second fix round. withinBudget still stops a scan that runs long.
+const maxMutantsPerReviewScan = 3
 
 // guardsScript is the program bun runs in the checks container to list the
 // guards in the web sources it is given, with the branch's own TypeScript
@@ -124,9 +131,6 @@ type mutant struct {
 	from, to int
 	// replacement is the text written over from:to, empty for a deletion.
 	replacement string
-	// unchangeable is set for a literal no value one away can be written for,
-	// which the scan counts as unprobed without probing it.
-	unchangeable bool
 }
 
 // key identifies the mutant across scans.
@@ -153,21 +157,21 @@ func mutantFinding(m mutant) string {
 // started and budget — so a scan with no runner, or one whose stage has spent
 // its budget, probes nothing.
 //
-// It breaks every mutant the diff adds while that budget lasts, in the order
-// changedMutants returns them, skipping any whose key is in settled. Two
-// mutants that would be reported identically are one mutation, so only the
-// first is probed and reported. tried, when set, records each mutant a probe
-// spent time on, and a scan puts the mutants it has not tried yet first, so the
-// cap below never leaves the same tail unprobed on every scan. unprobed is
-// every mutant it reached no verdict for, because the budget ran out, the scan
-// reached maxMutantsPerScan, the literal could not be changed, or its probe
-// could not run, which is never read as
-// covered. A covered mutant goes into settled, and a finding or an unprobed
-// mutant stays out of it, so a later scan sharing the set probes those again
-// and the mutants added since. Two mutants in one file with the same header
-// share a key, so a finding keeps both probed. A nil settled or tried skips and
-// records nothing.
-func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled, tried map[string]bool) (findings, unprobed []pendingFinding, err error) {
+// It breaks every mutant the diff adds while that budget lasts, at most limit
+// of them, skipping any whose key is in settled. Two mutants that would be
+// reported identically are one mutation, so only the first is probed and
+// reported. It probes first the mutants tried records as findings, so a fix
+// round's work is re-checked before anything else, then the ones it has never
+// tried, so the cap never leaves the same tail unprobed on every scan, and
+// within each the guards before the other kinds, in the order changedMutants
+// returns them. unprobed is every mutant it reached no verdict for, because the
+// budget ran out, the scan reached limit, or its probe could not run, which is
+// never read as covered. A covered mutant goes into settled, and a finding or an
+// unprobed mutant stays out of it, so a later scan sharing the set probes those
+// again and the mutants added since. Two mutants in one file with the same
+// header share a key, so a finding keeps both probed. A nil settled or tried
+// skips and records nothing.
+func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled map[string]bool, tried map[string]mutantVerdict, limit int) (findings, unprobed []pendingFinding, err error) {
 	if d.PackageTests == nil && d.WebBun == nil {
 		return nil, nil, nil
 	}
@@ -176,10 +180,7 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 		return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 	}
 	mutants := slices.DeleteFunc(changedMutants(ctx, d, wt.Dir, added, budget-d.Now().Sub(started)), func(m mutant) bool {
-		if m.unchangeable {
-			unprobed = append(unprobed, mutantPending(m))
-		}
-		return m.unchangeable || settled[m.key()]
+		return settled[m.key()]
 	})
 	seen := make(map[string]bool, len(mutants))
 	mutants = slices.DeleteFunc(mutants, func(m mutant) bool {
@@ -190,22 +191,14 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 		seen[text] = true
 		return false
 	})
-	if tried != nil {
-		slices.SortStableFunc(mutants, func(a, b mutant) int {
-			switch {
-			case tried[a.key()] && !tried[b.key()]:
-				return 1
-			case !tried[a.key()] && tried[b.key()]:
-				return -1
-			}
-			return 0
-		})
-	}
-	if len(mutants) > maxMutantsPerScan {
-		for _, rest := range mutants[maxMutantsPerScan:] {
+	slices.SortStableFunc(mutants, func(a, b mutant) int {
+		return cmp.Or(cmp.Compare(probeRank(tried, a), probeRank(tried, b)), cmp.Compare(kindRank(a), kindRank(b)))
+	})
+	if len(mutants) > limit {
+		for _, rest := range mutants[limit:] {
 			unprobed = append(unprobed, mutantPending(rest))
 		}
-		mutants = mutants[:maxMutantsPerScan]
+		mutants = mutants[:limit]
 	}
 	var covered []mutant
 	for i, m := range mutants {
@@ -216,12 +209,12 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 			}
 			break
 		}
-		if tried != nil {
-			tried[m.key()] = true
-		}
 		verdict, err := probeMutant(ctx, d, wt, m, budget-now.Sub(started))
 		if err != nil {
 			return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+		}
+		if _, ok := tried[m.key()]; tried != nil && (!ok || verdict != mutantUnprobed) {
+			tried[m.key()] = verdict
 		}
 		switch verdict {
 		case mutantCovered:
@@ -242,6 +235,28 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 		}
 	}
 	return findings, unprobed, nil
+}
+
+// probeRank is where m's history puts it in a scan's order: a finding first,
+// then a mutant no probe has tried, then one a probe tried without a finding.
+func probeRank(tried map[string]mutantVerdict, m mutant) int {
+	verdict, ok := tried[m.key()]
+	switch {
+	case !ok:
+		return 1
+	case verdict == mutantUncovered:
+		return 0
+	}
+	return 2
+}
+
+// kindRank puts a guard ahead of the other kinds, so lines the diff adds around
+// a guard never crowd it out of a scan's cap.
+func kindRank(m mutant) int {
+	if m.kind == mutantGuard {
+		return 0
+	}
+	return 1
 }
 
 // mutantPending is the finding m is reported as when it is uncovered, and the
@@ -440,7 +455,7 @@ func (f *finder) ifGuard(stmt *ast.IfStmt) {
 func (f *finder) statements(list []ast.Stmt) {
 	for i, stmt := range list {
 		if call, ok := stmt.(*ast.ExprStmt); ok && f.lines[f.line(call)] {
-			if _, ok := call.X.(*ast.CallExpr); ok {
+			if c, ok := call.X.(*ast.CallExpr); ok && !logCall(c) {
 				from, to := int(call.Pos())-1, int(call.End())-1
 				text := mutantHeader(f.src, from, to)
 				f.found = append(f.found, mutant{
@@ -515,7 +530,7 @@ func (f *finder) swap(first, second ast.Stmt) mutant {
 		pkg:         f.pkg,
 		line:        f.line(first),
 		kind:        mutantOrder,
-		detail:      mutantHeader(f.src, int(first.Pos())-1, int(first.End())-1),
+		detail:      mutantHeader(f.src, int(first.Pos())-1, int(first.End())-1) + " and " + mutantHeader(f.src, int(second.Pos())-1, int(second.End())-1),
 		header:      mutantHeader(f.src, from, to),
 		from:        from,
 		to:          to,
@@ -524,26 +539,22 @@ func (f *finder) swap(first, second ast.Stmt) mutant {
 }
 
 // elements adds a mutant that drops each added element of a slice or map
-// literal, with the comma that separates it from its neighbours, so the literal
-// still parses.
+// literal with the comma after it. A last element without one leaves the comma
+// before it trailing, which Go accepts.
 func (f *finder) elements(lit *ast.CompositeLit) {
 	switch lit.Type.(type) {
 	case *ast.ArrayType, *ast.MapType:
 	default:
 		return
 	}
-	lbrace, rbrace := int(lit.Lbrace)-1, int(lit.Rbrace)-1
+	rbrace := int(lit.Rbrace) - 1
 	for _, elt := range lit.Elts {
 		if !f.lines[f.line(elt)] {
 			continue
 		}
 		from, to := int(elt.Pos())-1, int(elt.End())-1
-		// Drop the comma that follows the element, which every element but an
-		// unparenthesised last one has; a last one falls back to the comma before.
 		if i := bytes.IndexByte(f.src[to:rbrace], ','); i >= 0 {
 			to += i + 1
-		} else if j := bytes.LastIndexByte(f.src[lbrace:from], ','); j >= 0 {
-			from = lbrace + j
 		}
 		text := mutantHeader(f.src, int(elt.Pos())-1, int(elt.End())-1)
 		f.found = append(f.found, mutant{
@@ -562,14 +573,21 @@ func (f *finder) elements(lit *ast.CompositeLit) {
 // literals adds a mutant that changes each literal call passes as an argument.
 // Its detail is the literal's source and its argument's position, and its header
 // the call plus that detail, so two equal literals in one call are told apart.
-// A literal changedLiteral cannot change is added as unchangeable.
+// A literal changedLiteral cannot change is left alone, and so are the
+// arguments of a logCall.
 func (f *finder) literals(call *ast.CallExpr) {
+	if logCall(call) {
+		return
+	}
 	for i, arg := range call.Args {
 		lit, negated := literalOf(arg)
 		if lit == nil || !f.lines[f.line(lit)] {
 			continue
 		}
 		replacement, ok := changedLiteral(lit, negated)
+		if !ok {
+			continue
+		}
 		from, to := int(lit.Pos())-1, int(lit.End())-1
 		value := lit.Value
 		if negated {
@@ -581,18 +599,40 @@ func (f *finder) literals(call *ast.CallExpr) {
 		detail := fmt.Sprintf("%s in argument %d", value, i+1)
 		callText := mutantHeader(f.src, int(call.Pos())-1, int(call.End())-1)
 		f.found = append(f.found, mutant{
-			file:         f.name,
-			pkg:          f.pkg,
-			line:         f.line(lit),
-			kind:         mutantLiteral,
-			detail:       detail,
-			header:       callText + " " + detail,
-			from:         from,
-			to:           to,
-			replacement:  replacement,
-			unchangeable: !ok,
+			file:        f.name,
+			pkg:         f.pkg,
+			line:        f.line(lit),
+			kind:        mutantLiteral,
+			detail:      detail,
+			header:      callText + " " + detail,
+			from:        from,
+			to:          to,
+			replacement: replacement,
 		})
 	}
+}
+
+// logMethods are the names of slog's functions and *slog.Logger's methods.
+var logMethods = map[string]bool{
+	"Debug": true, "DebugContext": true, "Error": true, "ErrorContext": true,
+	"Info": true, "InfoContext": true, "Log": true, "LogAttrs": true,
+	"Warn": true, "WarnContext": true,
+}
+
+// logCall reports whether call writes a log line or builds an error's message:
+// fmt.Errorf, errors.New, or a call named like a slog function or *slog.Logger
+// method. Tests rarely pin such text, so deleting the call or changing its
+// literals would be a finding nobody should fix. Without type information a
+// method is matched by its name alone.
+func logCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New") {
+		return true
+	}
+	return logMethods[sel.Sel.Name]
 }
 
 // literalOf is the literal expr holds and whether a negation precedes it, or
@@ -615,22 +655,17 @@ func literalOf(expr ast.Expr) (lit *ast.BasicLit, negated bool) {
 // negated says the value carries a minus sign, which the replacement then
 // includes. A literal it cannot change — a rune, an imaginary number, or a
 // number one more than which int64 or float64 cannot hold — is reported
-// unchangeable, never probed with a wrong value.
+// unchangeable, never probed with a wrong value. A negated string does not
+// compile, so no diff that passed the checks holds one.
 func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
-	switch {
-	case lit.Kind == token.INT:
-		n, err := strconv.ParseInt(lit.Value, 0, 64)
+	if lit.Kind == token.STRING {
+		s, err := strconv.Unquote(lit.Value)
 		if err != nil {
 			return "", false
 		}
-		if negated {
-			n = -n
-		}
-		if n == math.MaxInt64 {
-			return "", false
-		}
-		return strconv.FormatInt(n+1, 10), true
-	case lit.Kind == token.FLOAT:
+		return strconv.Quote(s + "x"), true
+	}
+	if lit.Kind == token.FLOAT {
 		v, err := strconv.ParseFloat(lit.Value, 64)
 		if err != nil || v+1 == v {
 			return "", false
@@ -639,23 +674,34 @@ func changedLiteral(lit *ast.BasicLit, negated bool) (string, bool) {
 			v = -v
 		}
 		return strconv.FormatFloat(v+1, 'g', -1, 64), true
-	case lit.Kind == token.STRING && !negated:
-		s, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			return "", false
-		}
-		return strconv.Quote(s + "x"), true
 	}
-	return "", false
+	if lit.Kind != token.INT {
+		return "", false
+	}
+	n, err := strconv.ParseInt(lit.Value, 0, 64)
+	if err != nil {
+		return "", false
+	}
+	if negated {
+		n = -n
+	}
+	if n == math.MaxInt64 {
+		return "", false
+	}
+	return strconv.FormatInt(n+1, 10), true
 }
 
 // swappable reports whether stmt can be reordered at all: a declaration or a
 // side-effecting statement, never a jump, a started goroutine or a
 // control-flow block, whose movement would mostly just stop the code compiling
-// or is nondeterministic.
+// or is nondeterministic, and never a logCall, whose position only its text
+// shows.
 func swappable(stmt ast.Stmt) bool {
-	switch stmt.(type) {
-	case *ast.AssignStmt, *ast.DeclStmt, *ast.DeferStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.SendStmt:
+	switch s := stmt.(type) {
+	case *ast.ExprStmt:
+		call, ok := s.X.(*ast.CallExpr)
+		return !ok || !logCall(call)
+	case *ast.AssignStmt, *ast.DeclStmt, *ast.DeferStmt, *ast.IncDecStmt, *ast.SendStmt:
 		return true
 	}
 	return false
@@ -667,9 +713,11 @@ func swappable(stmt ast.Stmt) bool {
 // write and read a common name. Two independent declarations are not: no test
 // could catch their swap, so it would be a finding the diff cannot fix. Two
 // statements with identical source are skipped for the same reason: the swap
-// changes nothing.
+// changes nothing. A pair whose first declares a name the second mentions is
+// skipped too, since the swap would use the name before it exists and not
+// compile.
 func (f *finder) orderMatters(first, second ast.Stmt) bool {
-	if f.text(first) == f.text(second) {
+	if f.text(first) == f.text(second) || declaresName(first, second) {
 		return false
 	}
 	if sideEffect(first) || sideEffect(second) {
@@ -692,6 +740,20 @@ func sideEffect(stmt ast.Stmt) bool {
 		return true
 	}
 	return false
+}
+
+// declaresName reports whether a declares a name b mentions.
+func declaresName(a, b ast.Stmt) bool {
+	switch s := a.(type) {
+	case *ast.AssignStmt:
+		if s.Tok != token.DEFINE {
+			return false
+		}
+	case *ast.DeclStmt:
+	default:
+		return false
+	}
+	return writesName(a, b)
 }
 
 // writesName reports whether a writes a name b mentions, so their order is

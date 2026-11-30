@@ -2811,6 +2811,31 @@ func TestPrePRLoopReScanSkipsAGuardTheBuildScanProvedCovered(t *testing.T) {
 	}
 }
 
+// TestPrePRLoopCapsEachPostFixScanAtTheReviewStagesCap keeps a post-fix scan
+// inside the review stage's floor: the build scan probes every guard, and each
+// fix round's scan probes no more than maxMutantsPerReviewScan of them.
+func TestPrePRLoopCapsEachPostFixScanAtTheReviewStagesCap(t *testing.T) {
+	const guards = maxMutantsPerReviewScan + 1
+	agent := &fakeAgent{
+		edit:   edit("a.go", guardsSource(guards)),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, _ := testDeps(validObjects(), agent)
+	probes := 0
+	deps.PackageTests = func(context.Context, string, string) (bool, string, error) {
+		probes++
+		return false, "", nil // every guard stays a finding
+	}
+	c := testConfig(t, initRepo(t))
+
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	if want := guards + maxFixRounds*maxMutantsPerReviewScan; probes != want {
+		t.Fatalf("probed %d times, want %d: every guard, then the cap after each fix round", probes, want)
+	}
+}
+
 // TestPrePRLoopProbesTheGuardsTheBuildBudgetLeftOnceTheReviewScansReachThem is
 // AC3 over a run that re-scans: the count the build stage's budget left is
 // logged once, a guard it left gets its verdict from the first fix round's scan,

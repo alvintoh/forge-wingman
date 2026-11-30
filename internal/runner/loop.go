@@ -815,8 +815,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	// review reads, so it stops once the build's budget is spent and its time
 	// stays outside the review's own budget, which begins below.
 	settled := make(map[string]bool)
-	tried := make(map[string]bool)
-	mutantFindings, unprobed, err := scanMutants(ctx, d, wt, sum.StartedAt, nfr1BuildBudget, settled, tried)
+	tried := make(map[string]mutantVerdict)
+	mutantFindings, unprobed, err := scanMutants(ctx, d, wt, sum.StartedAt, nfr1BuildBudget, settled, tried, maxMutantsPerScan)
 	if err != nil {
 		return false, "", err
 	}
@@ -914,7 +914,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// goes to what the fix round changed. Both re-checks then run under the
 		// one gate below: a finding is open, or fixed, only once its own
 		// re-check has said so.
-		surviving, unprobed, err := scanMutants(ctx, d, wt, reviewStarted, budget, settled, tried)
+		surviving, unprobed, err := scanMutants(ctx, d, wt, reviewStarted, budget, settled, tried, maxMutantsPerReviewScan)
 		if err != nil {
 			return false, "", err
 		}
