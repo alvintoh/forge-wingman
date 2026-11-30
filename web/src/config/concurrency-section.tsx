@@ -92,9 +92,7 @@ export function ConcurrencySection({
         </p>
       )}
       {!failed && !loading && (
-        <p className="text-ink2">
-          Set on the dispatcher, except Poll every, Review WIP and Runs per repo.
-        </p>
+        <p className="text-ink2">Set on the dispatcher, except Review WIP and Poll every.</p>
       )}
       {!failed && (
         <dl className="mt-1.5 space-y-1.5">

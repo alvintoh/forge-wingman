@@ -35,9 +35,10 @@ type configConcurrency struct {
 	PollMinutes int `json:"poll_minutes"`
 }
 
-// config serves GET /api/config. The concurrency settings are the dispatcher's
-// own WINGMAN_ variables, which this service is deployed with too, and the poll
-// interval is the owner's saved one; a nil Getenv reads the process environment.
+// config serves GET /api/config. The platform cap is the dispatcher's own
+// WINGMAN_ variable, which this service is deployed with too; Review WIP is the
+// owner's saved value, that variable's while none is saved; and the poll
+// interval is the owner's saved one. A nil Getenv reads the process environment.
 func (d Deps) config(w http.ResponseWriter, r *http.Request) {
 	getenv := d.Getenv
 	if getenv == nil {

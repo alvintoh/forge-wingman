@@ -39,9 +39,7 @@ function draw(
 describe("the Concurrency section", () => {
   it("names the owner's settings and the control by its label", () => {
     const html = draw(poll(10), 10);
-    expect(html).toContain(
-      "Set on the dispatcher, except Poll every, Review WIP and Runs per repo.",
-    );
+    expect(html).toContain("Set on the dispatcher, except Review WIP and Poll every.");
     expect(html).not.toContain("Read-only; set on the dispatcher.");
     expect(html).toMatch(/<dt id="config-poll-every"[^>]*>Poll every<\/dt>/);
     expect(html).toContain('aria-labelledby="config-poll-every"');
