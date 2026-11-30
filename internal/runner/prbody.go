@@ -336,7 +336,7 @@ func supersedeReason(retried bool) string {
 // guardsNote is the PR notes' report of the guards the scan reached no verdict
 // for, so the owner knows which part of the diff no probe proved.
 func guardsNote(n int) string {
-	return fmt.Sprintf("**Guards unprobed:** %d of the guards this diff adds went untested — the scan's budget or its per-run cap ran out before they were broken, or a probe could not run", n)
+	return fmt.Sprintf("**Guards unprobed:** %d of the guards this diff adds went untested — the scan's budget ran out before they were broken, or a probe could not run", n)
 }
 
 // secondRoundNote is the PR notes' report of the pre-open review's one extra
