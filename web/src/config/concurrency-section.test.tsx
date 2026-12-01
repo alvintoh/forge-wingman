@@ -61,6 +61,8 @@ describe("the Concurrency section", () => {
     expect(html).toMatch(
       /aria-labelledby="config-review-wip"[^>]*aria-valuemin="1" aria-valuemax="20" aria-valuenow="3"/,
     );
+    // 17px as drawn, and at least 16px so iOS does not zoom the page when the field takes focus.
+    expect(html).toMatch(/<input[^>]*role="spinbutton"[^>]*class="[^"]*text-head /);
   });
 
   it("holds an emptied field rather than snapping back to the saved value", () => {
@@ -85,6 +87,10 @@ describe("the Concurrency section", () => {
     expect(html).toContain('aria-describedby="config-review-wip-help config-review-wip-note"');
     expect(html).not.toContain("runs will wait behind reviews");
     expect(draw(poll(10), 10, "20")).not.toContain("Between 1 and 20.");
+    // 0 is below Runs per repo 5 too, but a value that cannot be saved is corrected, not warned.
+    const zero = draw(poll(10), 10, "0");
+    expect(zero).toContain("Between 1 and 20.");
+    expect(zero).not.toContain("runs will wait behind reviews");
   });
 
   it("corrects text that is not a whole number instead of stripping it", () => {

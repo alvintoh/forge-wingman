@@ -285,12 +285,14 @@ export function currentOf(saved: Saved, answers: Answers): Saved {
 
 /**
  * formView is what the page shows of form: each control's value (the staged one, else the saved
- * one), whether anything is staged, and the status line.
+ * one), whether anything savable is staged, whether every staged value is savable, and the status
+ * line.
  */
 export function formView(saved: Saved, form: Form, saving: boolean): FormView {
   const current = currentOf(saved, form.answers);
   const { staged } = form;
-  const changed = isChanged(staged);
+  // A Review WIP its endpoint would refuse is no change yet: the status says so until corrected.
+  const changed = isChanged(isSavable(staged) ? staged : unstage(staged, "reviewWip"));
   const valid = isSavable(staged);
   return {
     shown: {

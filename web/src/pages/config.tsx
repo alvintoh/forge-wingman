@@ -119,9 +119,9 @@ export function SavePair({ form, statusId, onBack, onSave }: SavePairProps) {
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
  * the models by phase with the Avoid peak hours switch, runs at once (N), then the concurrency
- * limits: the Review WIP stepper and Poll every beside Runs per repo, saved in the owner database
- * but read-only on this page, and the dispatcher's GitHub job limit. One BACK / SAVE pair ends
- * the page and saves whatever changed.
+ * limits: the Review WIP stepper and Poll every, which the page saves; Runs per repo, saved in
+ * the owner database but read-only on this page; and the dispatcher's GitHub job limit. One
+ * BACK / SAVE pair ends the page and saves whatever changed.
  */
 export function Configuration() {
   const autonomy = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");

@@ -82,15 +82,22 @@ export function Stepper({
   const canAdd = value !== null && value < max;
   const canTake = value !== null && value > min;
 
+  // step moves the value by delta, landing inside the bounds when a typed value sits outside them.
+  function step(delta: number) {
+    if (value !== null && !disabled) {
+      onChange(Math.min(max, Math.max(min, value + delta)));
+    }
+  }
+
   function add() {
-    if (canAdd && value !== null && !disabled) {
-      onChange(value + 1);
+    if (canAdd) {
+      step(1);
     }
   }
 
   function take() {
-    if (canTake && value !== null && !disabled) {
-      onChange(value - 1);
+    if (canTake) {
+      step(-1);
     }
   }
 
@@ -108,7 +115,7 @@ export function Stepper({
     onType?.(event.target.value);
   }
 
-  const valueClass = `flex items-center justify-center rounded-l-control border-r text-body font-semibold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent ${disabled ? "border-track text-muted" : "border-ink2 text-ink"}`;
+  const valueClass = `flex items-center justify-center rounded-l-control border-r text-head font-semibold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent ${disabled ? "border-track text-muted" : "border-ink2 text-ink"}`;
 
   return (
     <div

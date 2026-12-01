@@ -95,7 +95,7 @@ describe("the stepper", () => {
     const html = draw(view(2, { n: 2 }), 3);
     expect(html).toContain("Runs at once (N)");
     expect(html).toMatch(
-      /role="spinbutton"[^>]*aria-valuemin="1" aria-valuemax="15" aria-valuenow="3"[^>]*class="[^"]*text-body font-semibold[^>]*>3</,
+      /role="spinbutton"[^>]*aria-valuemin="1" aria-valuemax="15" aria-valuenow="3"[^>]*class="[^"]*text-head font-semibold[^>]*>3</,
     );
     expect(html).toContain("h-6.5 w-14");
     const more = html.indexOf('aria-label="More runs at once"');
@@ -192,6 +192,23 @@ describe("the typed stepper", () => {
     s.fewer.onStep();
     expect([s.key("ArrowUp"), s.key("ArrowDown"), s.key("Enter")]).toEqual([true, true, false]);
     expect(onChange.mock.calls.map(([n]) => n)).toEqual([4, 2, 4, 2]);
+  });
+
+  it("steps a typed value outside the bounds back inside them", () => {
+    const onChange = mock((_n: number) => {});
+    stepper(25, onChange, false, () => {}).fewer.onStep();
+    stepper(0, onChange, false, () => {}).more.onStep();
+    expect(onChange.mock.calls.map(([n]) => n)).toEqual([15, 1]);
+  });
+
+  it("steps nothing while the page saves, by half or by key", () => {
+    const onChange = mock((_n: number) => {});
+    const s = stepper(3, onChange, true, () => {});
+    s.more.onStep();
+    s.fewer.onStep();
+    s.key("ArrowUp");
+    s.key("ArrowDown");
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("leaves both halves inactive while the text is not a whole number", () => {

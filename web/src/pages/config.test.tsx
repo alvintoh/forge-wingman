@@ -56,4 +56,9 @@ describe("the SAVE pair", () => {
     expect(pair(true, false)).toContain('aria-disabled="true"');
     expect(pair(true, true, true)).toContain('aria-disabled="true"');
   });
+
+  it("makes BACK inactive only while the page saves", () => {
+    expect(pair(true, true, true)).toMatch(/<button[^>]*disabled=""[^>]*><span[^>]*>BACK</);
+    expect(pair(true, true)).not.toMatch(/<button[^>]*disabled=""[^>]*><span[^>]*>BACK</);
+  });
 });

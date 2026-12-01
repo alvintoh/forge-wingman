@@ -194,13 +194,39 @@ describe("a save of Review WIP", () => {
     expect(isSavable({ pollMinutes: 10 })).toBe(true);
   });
 
-  it("shows a typed value outside 1 to 20 as changed but not savable", () => {
+  it("shows a typed value outside 1 to 20 as no change to save, as the drawing has it", () => {
     const form = withStaged(EMPTY_FORM, "reviewWip", "25", "3");
     const view = formView({ ...SAVED, reviewWip: 3 }, form, false);
     expect(view.shown.reviewWip).toBe("25");
+    expect(view.changed).toBe(false);
+    expect(view.valid).toBe(false);
+    expect(view.status).toBe("No changes to save.");
+    expect(canSave({ ...view, saving: false })).toBe(false);
+  });
+
+  it("keeps SAVE inactive while another change waits behind a Review WIP out of range", () => {
+    const form = withStaged(withStaged(EMPTY_FORM, "pollMinutes", 10, 15), "reviewWip", "25", "3");
+    const view = formView({ ...SAVED, reviewWip: 3 }, form, false);
     expect(view.changed).toBe(true);
     expect(view.valid).toBe(false);
     expect(view.status).toBe("Change not saved yet.");
+    expect(canSave({ ...view, saving: false })).toBe(false);
+  });
+
+  it("lets SAVE run for a Review WIP below Runs per repo, which only warns", () => {
+    const form = withStaged(EMPTY_FORM, "reviewWip", "3", "5");
+    const view = formView({ ...SAVED, reviewWip: 5 }, form, false);
+    expect(view.changed).toBe(true);
+    expect(view.valid).toBe(true);
+    expect(view.status).toBe("Change not saved yet.");
+    expect(canSave({ ...view, saving: false })).toBe(true);
+  });
+
+  it("reads Saving… while a Review WIP save runs", () => {
+    const form = withStaged(EMPTY_FORM, "reviewWip", "8", "5");
+    const view = formView({ ...SAVED, reviewWip: 5 }, form, true);
+    expect(view.status).toBe("Saving…");
+    expect(canSave({ ...view, saving: true })).toBe(false);
   });
 
   it("keeps an emptied field as typed text rather than snapping back", () => {
