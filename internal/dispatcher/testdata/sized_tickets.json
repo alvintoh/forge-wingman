@@ -319,8 +319,8 @@
  },
  {
   "id": "FRG-230",
-  "title": "[BE] A ticket naming a workflow path is still eligible for START",
-  "body": "## Acceptance criteria\n\n1. A Backlog ticket whose body names `.github/workflows/` or a file under it is eligible, given every other rule holds, whether or not it carries the sentence \"Do not edit anything under `.github/workflows/`.\".\n2. No other eligibility rule changes: lane, size label, repository label, `wingman:hold`, delegate, unstarted state and run row.\n3. Tests cover a body with only the constraint sentence, a body naming `.github/workflows/ci.yml`, and a body naming the directory in another sentence, each delegated.\n\n",
+  "title": "[BE] A ticket that only forbids editing workflows is still eligible for START",
+  "body": "## Acceptance criteria\n\n1. A Backlog ticket whose only mention of `.github/workflows/` is the sentence \"Do not edit anything under `.github/workflows/`.\" is eligible, given every other rule holds.\n2. Any other mention still makes it ineligible: a workflow file name, or the directory in any other sentence.\n3. No other eligibility rule changes: lane, size label, repository label, `wingman:hold`, delegate, unstarted state and run row.\n4. Tests cover a body with only the constraint sentence, a body naming `.github/workflows/ci.yml`, a body naming the directory in another sentence, and a body with both.\n\n",
   "size": "S"
  },
  {

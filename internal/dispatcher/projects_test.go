@@ -346,6 +346,7 @@ func TestStartDelegatesTicketsWhateverTheySayAboutWorkflows(t *testing.T) {
 	crlf.BlockedByOpen = []string{"FRG-9"}
 	naming := phaseIssue("FRG-3", "unstarted", "P1", 1, "")
 	naming.Body = constraint.Body + "\nAlso edit `.github/workflows/ci.yml`.\n"
+	naming.BlockedByOpen = []string{"FRG-9"}
 	elsewhere := phaseIssue("FRG-4", "unstarted", "P1", 1, "")
 	elsewhere.Body = "Keep the checks green. Leave `.github/workflows/` alone."
 	issues := &fakeProjectIssues{issues: []Issue{constraint, crlf, naming, elsewhere}}
@@ -357,8 +358,8 @@ func TestStartDelegatesTicketsWhateverTheySayAboutWorkflows(t *testing.T) {
 	if want := []string{"FRG-1", "FRG-2", "FRG-3", "FRG-4"}; !slices.Equal(snaps.got[0].Eligible, want) {
 		t.Errorf("eligible = %v, want %v", snaps.got[0].Eligible, want)
 	}
-	if got := snaps.got[0].EligibleBlocked; got != 1 {
-		t.Errorf("eligible blocked = %d, want 1: a blocked ticket naming a workflow file is still eligible", got)
+	if got := snaps.got[0].EligibleBlocked; got != 2 {
+		t.Errorf("eligible blocked = %d, want 2: a blocked ticket naming a workflow file is still eligible", got)
 	}
 	if want := []string{"uuid-FRG-1", "uuid-FRG-2", "uuid-FRG-3", "uuid-FRG-4"}; !slices.Equal(issues.delegated, want) {
 		t.Errorf("delegated %v, want %v", issues.delegated, want)
