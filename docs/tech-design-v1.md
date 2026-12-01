@@ -239,7 +239,7 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     requeues a transient stop itself; every other ended run needs an operator's
     `runner requeue`). A ticket with an open blocker is delegated, since the dispatcher
     holds it anyway. It runs last in the poll, and the agent session a delegation opens
-    wakes the poll that admits it. **Updated (2026-12-01, FRG-391):** the workflow-path
+    wakes the poll that admits it. *Updated (2026-12-01, FRG-391):* the workflow-path
     exclusion is gone, so a body naming `.github/workflows/` or a file under it changes
     nothing, and START delegates such a ticket like any other.
 
