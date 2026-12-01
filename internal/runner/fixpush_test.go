@@ -265,6 +265,13 @@ func TestFixPushRefusesWhatItShouldNotPush(t *testing.T) {
 				return FixPushHead{Ref: "main", SHA: in.Expected}, nil
 			}
 		}},
+		{"a pull request that merged", FixPushMerged, func(t *testing.T, f pushFixture) string {
+			return f.goodRound(t)
+		}, func(in *FixPushInput) {
+			in.Head = func(context.Context) (FixPushHead, error) {
+				return FixPushHead{Ref: pushBranch, SHA: in.Expected, Merged: true}, nil
+			}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
