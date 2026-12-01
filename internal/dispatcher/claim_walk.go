@@ -118,13 +118,20 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	chooser := newModelChooser(ctx, d, c)
 	var claims []Claim
 	noticed := map[string]bool{}
+	// recordDeferral keeps the withheld claim, with the words its ticket's
+	// session is told and the condition it was already told.
+	recordDeferral := func(cand Candidate, stage, binding, body string) {
+		res.Deferrals = append(res.Deferrals, Deferral{
+			RunID: cand.RunID, Ceiling: binding, At: d.Now(), Stage: stage, Words: body, Told: cand.DeferralTold,
+		})
+	}
 	for _, cand := range candidates {
+		stage := claimStage(cand, c.TwoStage)
 		if res.unchecked[cand.RunID] {
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionModelsUnchecked)
-			res.Deferrals = append(res.Deferrals, Deferral{RunID: cand.RunID, Ceiling: ConditionModelsUnchecked, At: d.Now()})
+			recordDeferral(cand, stage, ConditionModelsUnchecked, "")
 			continue
 		}
-		stage := claimStage(cand, c.TwoStage)
 		est, err := estimateOf(cand.Size)
 		if err != nil {
 			// A failed estimate withholds only this candidate, not the whole
@@ -133,7 +140,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			// block a lower-priority candidate whose own estimate would
 			// have succeeded.
 			d.Logger.Info("estimateFailed", "run", cand.RunID, "size", cand.Size, "err", err.Error())
-			res.Deferrals = append(res.Deferrals, Deferral{RunID: cand.RunID, Ceiling: ConditionEstimateFailed, At: d.Now()})
+			recordDeferral(cand, stage, ConditionEstimateFailed, "")
 			recordHold(ctx, d, cand, ConditionEstimateFailed, c.Budget)
 			continue
 		}
@@ -143,7 +150,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			est, err = planEstimateOf(cand.Size)
 			if err != nil {
 				d.Logger.Info("planEstimateFailed", "run", cand.RunID, "size", cand.Size, "err", err.Error())
-				res.Deferrals = append(res.Deferrals, Deferral{RunID: cand.RunID, Ceiling: ConditionEstimateFailed, At: d.Now()})
+				recordDeferral(cand, stage, ConditionEstimateFailed, "")
 				recordHold(ctx, d, cand, ConditionEstimateFailed, c.Budget)
 				continue
 			}
@@ -165,7 +172,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		candPlan := runner.Provider(candModel)
 		if cand.Private && slices.ContainsFunc(c.namedFreeModels(cand), func(m string) bool { return !privateOptIn(runner.Provider(m)) }) {
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionPrivateOptIn)
-			res.Deferrals = append(res.Deferrals, Deferral{RunID: cand.RunID, Ceiling: ConditionPrivateOptIn, At: d.Now()})
+			recordDeferral(cand, stage, ConditionPrivateOptIn, deferralBody(ConditionPrivateOptIn, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
 			recordHold(ctx, d, cand, ConditionPrivateOptIn, budget)
 			continue
 		}
@@ -199,7 +206,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		}
 		ceiling, attrs := goUsageDeferral(binding, goWindow, goSpent)
 		d.Logger.Info("runDeferred", append([]any{"run", cand.RunID, "ceiling", ceiling}, attrs...)...)
-		res.Deferrals = append(res.Deferrals, Deferral{RunID: cand.RunID, Ceiling: ceiling, At: d.Now()})
+		recordDeferral(cand, stage, ceiling, deferralBody(ceiling, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
 		recordHold(ctx, d, cand, binding, budget)
 		if !noticed[binding] {
 			choices := deferralChoices(budget, binding, tier.plan, c.LastResortPlans)

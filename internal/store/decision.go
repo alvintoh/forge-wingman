@@ -170,6 +170,7 @@ func (q *Queue) settleDecision(ctx context.Context, runID, runURL string, at tim
 			firestore.Update{Path: updatedAtField, Value: at},
 			firestore.Update{Path: claimedAtField, Value: firestore.Delete},
 			firestore.Update{Path: waitingOnField, Value: firestore.Delete},
+			firestore.Update{Path: deferralToldField, Value: firestore.Delete},
 		)
 		var ledgerUpdates []firestore.Update
 		if key, entry, has := ledger.reservation(runID, rowAttempt(snap.Data())); has {
@@ -295,6 +296,7 @@ func (q *Queue) Answer(ctx context.Context, runID, answer string, at time.Time) 
 			{Path: updatedAtField, Value: at},
 			{Path: claimedAtField, Value: firestore.Delete},
 			{Path: waitingOnField, Value: firestore.Delete},
+			{Path: deferralToldField, Value: firestore.Delete},
 		})
 	})
 	if err != nil {

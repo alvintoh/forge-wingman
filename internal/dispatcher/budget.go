@@ -188,6 +188,9 @@ type Candidate struct {
 	// Held maps each Sydney date, as HoldDay names it, to the hold reasons the
 	// run's row already records for that day.
 	Held map[string][]string
+	// DeferralTold is the deferral condition the run's row records as already
+	// told to its ticket's agent session, empty when it was told none.
+	DeferralTold string
 }
 
 // Deferral is a queued run's claim withheld this poll by a budget ceiling or an
@@ -198,6 +201,16 @@ type Deferral struct {
 	RunID   string
 	Ceiling string
 	At      time.Time
+	// Stage is the stage the withheld claim would have run: a run whose plan
+	// stage recorded a plan is deferred at its build, and its ticket's session
+	// is told what the build waits for.
+	Stage string
+	// Words is how the ticket's session is told what the run waits for, empty
+	// for a deferral nothing is to be told about, such as a failed read.
+	Words string
+	// Told is the condition the run's row records as already told to its
+	// ticket's session, empty when it was told none.
+	Told string
 }
 
 // Decide is FR-22's admission check. It does no IO: reserved is what the
