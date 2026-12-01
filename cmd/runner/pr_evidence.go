@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("pr",
+		"-pr <n> [-shots <dir>]  push a run's screenshots to the evidence branch and show them in the PR body",
+		nil, runWithGetenv(prEvidence))
+}
+
 // evidencePushAttempts bounds how often a lost ref race is rebuilt and retried.
 const evidencePushAttempts = 3
 

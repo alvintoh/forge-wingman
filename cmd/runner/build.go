@@ -18,6 +18,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("build",
+		"-model <provider/model>  fetch the projection, run the agent, bundle the branch, emit a summary",
+		envStage, runWithEnv(build), onEnvFailure(setupFailed))
+}
+
 func build(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	model := fs.String("model", "", "model, as provider/model")

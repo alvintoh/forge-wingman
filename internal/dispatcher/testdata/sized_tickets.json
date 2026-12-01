@@ -428,7 +428,7 @@
  {
   "id": "FRG-210",
   "title": "[BE] Split the runner and surface entry points into one file per subcommand and route group",
-  "body": "## Acceptance criteria\n\n1. `cmd/runner/main.go` keeps only the entry point and the subcommand table; each subcommand's handler moves to its own file in `cmd/runner/`, one entry per line in the table.\n2. `cmd/surface/main.go` keeps only startup and the route table; the handlers move into files by area (inbox and merge, projects, statistics and autonomy, providers and peak, auth), each with its tests beside it.\n3. Behaviour is unchanged: `make check` passes with the same tests, and no test changes beyond moving.\n4. No file in the split exceeds about 500 lines.\n\n",
+  "body": "## Acceptance criteria\n\n1. `cmd/runner/main.go` keeps only the entry point and the dispatch through a registry; each subcommand's handler and its registration move to its own file in `cmd/runner/`.\n2. `cmd/surface/main.go` keeps only startup and the route table; the handlers move into files by area (inbox and merge, projects, statistics and autonomy, providers and peak, auth), each with its tests beside it.\n3. Behaviour is unchanged: `make check` passes with the same tests, and no test changes beyond moving.\n4. No file in the split exceeds about 500 lines.\n\n",
   "size": "M"
  },
  {

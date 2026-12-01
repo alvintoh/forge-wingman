@@ -18,10 +18,11 @@ func TestLoadEnv(t *testing.T) {
 		"GITHUB_RUN_ID":        "42",
 		"GITHUB_RUN_ATTEMPT":   "2",
 	}
-	required, known := requiredEnv("build")
-	if !known {
-		t.Fatal("build is not a known subcommand")
+	cmd, ok := lookupCommand("build")
+	if !ok {
+		t.Fatal("build is not a registered subcommand")
 	}
+	required := cmd.required
 	e, err := loadEnv(func(k string) string { return full[k] }, required...)
 	if err != nil {
 		t.Fatal(err)
@@ -42,10 +43,11 @@ func TestLoadEnv(t *testing.T) {
 // command failing locally: it reads no workflow-run identity, so it must run
 // with the project alone.
 func TestLoadEnvNeedsOnlyTheProjectForAnOwnerCommand(t *testing.T) {
-	required, known := requiredEnv("plan-define")
-	if !known {
-		t.Fatal("plan-define is not a known subcommand")
+	cmd, ok := lookupCommand("plan-define")
+	if !ok {
+		t.Fatal("plan-define is not a registered subcommand")
 	}
+	required := cmd.required
 	only := map[string]string{"GOOGLE_CLOUD_PROJECT": "p"}
 	if _, err := loadEnv(func(k string) string { return only[k] }, required...); err != nil {
 		t.Fatalf("an owner command needs the project alone: %v", err)
@@ -59,7 +61,11 @@ func TestLoadEnvNeedsOnlyTheProjectForAnOwnerCommand(t *testing.T) {
 // TestRecordNeedsTheRunsIdentity asserts record, which checks the attempt id
 // against its own run, still refuses to start without that run's identity.
 func TestRecordNeedsTheRunsIdentity(t *testing.T) {
-	required, _ := requiredEnv("record")
+	cmd, ok := lookupCommand("record")
+	if !ok {
+		t.Fatal("record is not a registered subcommand")
+	}
+	required := cmd.required
 	only := map[string]string{"GOOGLE_CLOUD_PROJECT": "p"}
 	_, err := loadEnv(func(k string) string { return only[k] }, required...)
 	if err == nil || !strings.Contains(err.Error(), "GITHUB_RUN_ID GITHUB_RUN_ATTEMPT") {

@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("fix-await",
+		"-pr <n> -sha <sha> -started <RFC3339>  wait, bounded, for the review of a head and print whether the loop continues",
+		nil, runWithGetenv(fixAwait))
+}
+
 const (
 	// defaultFixAwaitTimeout is how long a fix round waits for the review of the
 	// head it pushed: long enough for the review job's own model pass, short

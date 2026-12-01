@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("egress-proxy",
+		"-allow <host,...>  serve the proxy that lets the agent container reach only those hosts",
+		nil, runBare(egressProxy))
+}
+
 const egressShutdownTimeout = 5 * time.Second
 
 // egressServer serves h on addr, dropping a connection that stays silent before

@@ -11,6 +11,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("plan-smoke",
+		"-plan-models <list>  prove the plan agent refuses edit, a new file and bash on the list's first and last model",
+		nil, runWithGetenv(planSmoke))
+}
+
 // smokeModels is the models plan-smoke proves: the list's first and last, so the
 // main model and the last backup are both covered.
 func smokeModels(list []string) []string {

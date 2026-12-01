@@ -22,24 +22,6 @@ type env struct {
 	identity  runner.Identity
 }
 
-// requiredEnv names the variables a subcommand cannot run without. Only the
-// ones that act on a workflow run itself need its identity and temp directory; the
-// owner commands need the project alone, so they run from a terminal with no
-// Actions environment.
-func requiredEnv(command string) ([]string, bool) {
-	switch command {
-	case "ticket", "pr-meta", "enable-provider", "reset-breaker", "peak-mode", "auto-merge", "requeue", "backfill-queued-at",
-		"plan-define", "plan-optin", "plan-verdict", "plan-reply", "plan-list", "plans-refresh", "project-add", "project-remove",
-		"project-stop", "project-resume":
-		return []string{"GOOGLE_CLOUD_PROJECT"}, true
-	case "record", "record-plan-stage", "record-fix-rounds":
-		return []string{"GOOGLE_CLOUD_PROJECT", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}, true
-	case "build", "plan-stage", "fix-round", "rebase-repair":
-		return []string{"GOOGLE_CLOUD_PROJECT", "RUNNER_TEMP", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}, true
-	}
-	return nil, false
-}
-
 func loadEnv(getenv func(string) string, required ...string) (env, error) {
 	e := env{
 		project:  getenv("GOOGLE_CLOUD_PROJECT"),

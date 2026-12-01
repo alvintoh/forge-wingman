@@ -13,6 +13,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("agent-probe",
+		"-agent-image <ref> [-egress] -- <command...>  run a command in the agent container, to prove what it cannot reach",
+		nil, runWithStdio(agentProbe))
+}
+
 // agentProbe runs the command after "--" in the agent container, over a scratch
 // worktree and home, and fails when the command does: the agent-probe
 // workflow's way of trying what the container must not allow.

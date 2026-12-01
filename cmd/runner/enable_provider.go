@@ -13,6 +13,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("enable-provider",
+		"-provider <name>  admit a halted provider back to dispatch (AC5)",
+		envProject, runWithEnv(enableProvider))
+}
+
 // enableProvider clears a halted provider's stop count, admitting it to
 // dispatch again (AC5) — a manual operator action, never automatic.
 func enableProvider(ctx context.Context, logger *slog.Logger, e env, args []string) error {

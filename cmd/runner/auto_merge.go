@@ -15,6 +15,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("auto-merge",
+		"[-mode on|off]  print the auto-merge switch, or set it",
+		envProject, runWithEnv(autoMergeSwitch))
+}
+
 const (
 	modeOn  = "on"
 	modeOff = "off"
