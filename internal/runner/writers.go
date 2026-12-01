@@ -398,23 +398,24 @@ func callName(fun ast.Expr) (string, bool) {
 	return "", false
 }
 
-// capChecks is each comparison a branch that leaves the body makes between a
-// value's length or count and a named constant, in source order. A len or cap
-// call is a length; a field or element is a count only against a max…, Max… or
-// Default… constant, so a status compared with an ordinary constant is no cap.
+// capChecks is each comparison a branch that leaves the body makes that a
+// value's length or count is above a named constant, in source order. A len or
+// cap call is a length; a field or element is a count only against a max…, Max…
+// or Default… constant, so a status compared with an ordinary constant is no
+// cap, and a value below a constant is a floor, not a cap.
 func (p *packageParse) capChecks(body *ast.BlockStmt) []capCheck {
 	var out []capCheck
 	for _, cond := range rejectingConds(body) {
 		ast.Inspect(cond, func(n ast.Node) bool {
 			bin, ok := n.(*ast.BinaryExpr)
-			if !ok || !orderingOp(bin.Op) {
+			if !ok {
 				return true
 			}
 			var value, limit ast.Expr
 			switch {
-			case countValue(bin.X):
+			case countValue(bin.X) && (bin.Op == token.GTR || bin.Op == token.GEQ):
 				value, limit = bin.X, bin.Y
-			case countValue(bin.Y):
+			case countValue(bin.Y) && (bin.Op == token.LSS || bin.Op == token.LEQ):
 				value, limit = bin.Y, bin.X
 			default:
 				return true
@@ -456,13 +457,6 @@ func rejectingConds(body *ast.BlockStmt) []ast.Node {
 		return true
 	})
 	return out
-}
-
-// orderingOp reports whether op bounds a value, so a check with it rejects
-// everything past a limit. Equality is left out: it names a value a field must
-// be, not a cap on a count.
-func orderingOp(op token.Token) bool {
-	return op == token.LSS || op == token.LEQ || op == token.GTR || op == token.GEQ
 }
 
 // countValue reports whether expr reads a length or a count: len or cap of
@@ -725,29 +719,30 @@ type testCase struct {
 	funcs []*ast.FuncDecl
 }
 
-// roundTrips reports whether the test builds the writer's output from capName
-// and passes it to one of parsers, directly or through a name it binds.
+// roundTrips reports whether the test passes one of parsers a value the writer
+// returned from a call built from capName, directly or through a name it binds
+// and the test-file helpers it calls. A call at the cap whose result is never
+// parsed, or a parsed result of a call below it, is no round trip.
 func (c testCase) roundTrips(writer, capName string, parsers []string) bool {
 	binds := c.binds()
-	if !c.buildsAtCap(writer, capName, binds) {
-		return false
-	}
+	atCap := func(n ast.Node) bool { return c.writtenAtCap(n, writer, capName, binds, 0) }
 	derived := map[string]bool{}
 	for progress := true; progress; {
 		progress = false
+		names := slices.Collect(maps.Keys(derived))
 		for name, expr := range binds {
 			if derived[name] {
 				continue
 			}
-			if mentionsWriter(expr, writer) || c.builds(expr, writer) || namesAnyIdent(expr, slices.Collect(maps.Keys(derived))) {
+			if atCap(expr) || namesAnyIdent(expr, names) {
 				derived[name] = true
 				progress = true
 			}
 		}
 	}
+	names := slices.Collect(maps.Keys(derived))
 	for _, fn := range c.funcs {
 		found := false
-		derivedNames := slices.Collect(maps.Keys(derived))
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if found {
 				return false
@@ -761,34 +756,8 @@ func (c testCase) roundTrips(writer, capName string, parsers []string) bool {
 				return true
 			}
 			found = slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
-				return mentionsWriter(arg, writer) || c.builds(arg, writer) || namesAnyIdent(arg, derivedNames)
+				return atCap(arg) || namesAnyIdent(arg, names)
 			})
-			return !found
-		})
-		if found {
-			return true
-		}
-	}
-	return false
-}
-
-// buildsAtCap reports whether the test or a helper it calls hands the writer an
-// input built from capName.
-func (c testCase) buildsAtCap(writer, capName string, binds map[string]ast.Expr) bool {
-	for _, fn := range c.funcs {
-		found := false
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if found {
-				return false
-			}
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if name, ok := callName(call.Fun); !ok || name != writer {
-				return true
-			}
-			found = slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return fromCap(arg, capName, binds) })
 			return !found
 		})
 		if found {
@@ -809,39 +778,10 @@ func (c testCase) binds() map[string]ast.Expr {
 	return binds
 }
 
-// fromCap reports whether expr is built from capName: it mentions it, or names a
-// value that does.
-func fromCap(expr ast.Expr, capName string, binds map[string]ast.Expr) bool {
-	if namesIdent(expr, capName) {
-		return true
-	}
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if found {
-			return false
-		}
-		id, ok := n.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		if bound, ok := binds[id.Name]; ok && namesIdent(bound, capName) {
-			found = true
-		}
-		return !found
-	})
-	return found
-}
-
-// builds reports whether expr reaches the writer through a helper of the test,
-// directly or through another helper, so a test binding the call's result holds
-// the writer's output.
-func (c testCase) builds(expr ast.Expr, writer string) bool {
-	return c.reachesWriter(expr, writer, 0)
-}
-
-// reachesWriter is builds one call deep: a helper whose own body reaches the
-// writer counts, so a two-level chain still holds it.
-func (c testCase) reachesWriter(n ast.Node, writer string, depth int) bool {
+// writtenAtCap reports whether n calls the writer with an input built from
+// capName, or calls a helper of the test whose body does. A method writer's
+// receiver is its input too. depth bounds a helper that calls itself.
+func (c testCase) writtenAtCap(n ast.Node, writer, capName string, binds map[string]ast.Expr, depth int) bool {
 	if depth > len(c.funcs) {
 		return false
 	}
@@ -859,30 +799,43 @@ func (c testCase) reachesWriter(n ast.Node, writer string, depth int) bool {
 			return true
 		}
 		if name == writer {
-			found = true
-			return false
+			found = calledAtCap(call, capName, binds)
+			return !found
 		}
 		found = slices.ContainsFunc(c.funcs, func(fn *ast.FuncDecl) bool {
-			return fn.Name.Name == name && fn.Body != nil && c.reachesWriter(fn.Body, writer, depth+1)
+			return fn.Name.Name == name && c.writtenAtCap(fn.Body, writer, capName, binds, depth+1)
 		})
 		return !found
 	})
 	return found
 }
 
-// mentionsWriter reports whether n calls the writer.
-func mentionsWriter(n ast.Node, writer string) bool {
+// calledAtCap reports whether one of call's arguments, or the receiver of a
+// method call, is built from capName.
+func calledAtCap(call *ast.CallExpr, capName string, binds map[string]ast.Expr) bool {
+	if slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return fromCap(arg, capName, binds) }) {
+		return true
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	return ok && fromCap(sel.X, capName, binds)
+}
+
+// fromCap reports whether expr is built from capName: it mentions it, or names a
+// value that does.
+func fromCap(expr ast.Expr, capName string, binds map[string]ast.Expr) bool {
+	if namesIdent(expr, capName) {
+		return true
+	}
 	found := false
-	ast.Inspect(n, func(node ast.Node) bool {
+	ast.Inspect(expr, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		call, ok := node.(*ast.CallExpr)
+		id, ok := n.(*ast.Ident)
 		if !ok {
 			return true
 		}
-		name, ok := callName(call.Fun)
-		if ok && name == writer {
+		if bound, ok := binds[id.Name]; ok && namesIdent(bound, capName) {
 			found = true
 		}
 		return !found

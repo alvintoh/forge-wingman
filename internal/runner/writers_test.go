@@ -765,3 +765,343 @@ func TestMutantScanReportsAWriterNoAddedTestRoundTripsAtItsCap(t *testing.T) {
 		})
 	}
 }
+
+// scanWriters is the writer findings for files, with every line of each named
+// file added.
+func scanWriters(t *testing.T, files map[string]string, changed ...string) []pendingFinding {
+	t.Helper()
+	dir := edgeDir(t, files)
+	return writerFindings(edgeDeps(), dir, edgeAdded(t, dir, changed...))
+}
+
+func TestWriterFindingsReportsAtMostThreeAcrossDirectories(t *testing.T) {
+	const change = `package x
+
+func ARecord(values []string) Record { return Record{Values: values} }
+
+func BRecord(values []string) Record { return Record{Values: values} }
+`
+	findings := scanWriters(t, map[string]string{
+		"a/base.go": writerBase, "a/change.go": change,
+		"b/base.go": writerBase, "b/change.go": change,
+	}, "a/change.go", "b/change.go")
+	if len(findings) != maxWriterFindings {
+		t.Fatalf("findings = %+v, want %d: two per directory, capped across them", findings, maxWriterFindings)
+	}
+}
+
+func TestWriterFindingsReadsACapDeclaredByAnImplicitRepeat(t *testing.T) {
+	const src = `package x
+
+const maxItems = 2
+
+const (
+	maxValues = maxItems + 1
+	maxCopies
+)
+
+type Record struct {
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	if len(raw) > maxCopies {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(values []string) Record {
+	if len(values) > maxItems {
+		values = values[:maxItems]
+	}
+	return Record{Values: values}
+}
+`
+	if findings := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none: maxCopies repeats maxItems + 1, which NewRecord names", findings)
+	}
+}
+
+func TestWriterFindingsReadsAConstantListShorterThanItsNames(t *testing.T) {
+	const src = `package x
+
+const maxItems, maxCopies = 2
+
+type Record struct {
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	if len(raw) > maxItems {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	if findings := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the finding from source that does not compile", findings)
+	}
+}
+
+func TestWriterFindingsEndsAConstantCycle(t *testing.T) {
+	const src = `package x
+
+const (
+	maxItems  = maxValues
+	maxValues = maxItems
+)
+
+type Record struct {
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	if len(raw) > maxItems {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	if findings := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the finding: a cycle in source that does not compile ends", findings)
+	}
+}
+
+func TestWriterFindingsFollowsAGenericCallOnThePath(t *testing.T) {
+	const src = `package x
+
+const maxItems = 2
+
+type Record struct {
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	return check[string](raw)
+}
+
+func check[T any](raw string) (Record, error) {
+	if len(raw) > maxItems {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	if findings := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the finding: the cap sits in a generic function the parser calls", findings)
+	}
+}
+
+func TestWriterFindingsReadsOnlyACapAboveANamedConstant(t *testing.T) {
+	tests := []struct {
+		name, check string
+		want        int
+	}{
+		{"above", "len(raw) > maxItems", 1},
+		{"above, reversed", "maxItems < len(raw)", 1},
+		{"a literal", "len(raw) > 5", 0},
+		{"a floor", "len(raw) < maxItems", 0},
+		{"a floor, reversed", "maxItems >= len(raw)", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package x\n\nconst maxItems = 2\n\ntype Record struct {\n\tValues []string\n}\n\n" +
+				"func ParseRecord(raw string) (Record, error) {\n\tif " + tt.check + " {\n\t\treturn Record{}, nil\n\t}\n\treturn Record{}, nil\n}\n\n" +
+				"func NewRecord(values []string) Record {\n\treturn Record{Values: values}\n}\n"
+			if findings := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(findings) != tt.want {
+				t.Fatalf("findings = %+v, want %d for %s", findings, tt.want, tt.check)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReadsACapInASwitchCase(t *testing.T) {
+	const src = `package x
+
+const maxItems = 2
+
+type Record struct {
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	switch {
+	case raw == "":
+		return Record{}, nil
+	case len(raw) > maxItems:
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	findings := scanWriters(t, map[string]string{"change.go": src}, "change.go")
+	if len(findings) != 1 || !strings.Contains(findings[0].text, "over maxItems") {
+		t.Fatalf("findings = %+v, want the cap a case rejects", findings)
+	}
+}
+
+func TestWriterFindingsWidensOnlyTheTypeWhosePathChanged(t *testing.T) {
+	const base = `package x
+
+const maxNotes = 2
+
+type Note struct {
+	Lines []string
+}
+
+func ParseNote(raw string) (Note, error) {
+	if len(raw) > maxNotes {
+		return Note{}, nil
+	}
+	return Note{}, nil
+}
+
+func OldNote(lines []string) Note {
+	return Note{Lines: lines}
+}
+
+type Record struct {
+	Values []string
+}
+
+func OldRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	const change = `package x
+
+const maxItems = 2
+
+func ParseRecord(raw string) (Record, error) {
+	if len(raw) > maxItems {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+`
+	findings := scanWriters(t, map[string]string{"base.go": base, "change.go": change}, "change.go")
+	if len(findings) != 1 || !strings.Contains(findings[0].text, "function OldRecord") {
+		t.Fatalf("findings = %+v, want only OldRecord: Note's path is unchanged", findings)
+	}
+}
+
+// writerRoundTrip is the finding count for writerBase and writerChange with an
+// added test file holding test.
+func writerRoundTrip(t *testing.T, test string) int {
+	t.Helper()
+	return len(scanWriters(t, map[string]string{"base.go": writerBase, "change.go": writerChange, "change_test.go": test}, "change.go", "change_test.go"))
+}
+
+func TestWriterFindingsNeedsTheParsedValueToComeFromTheCall(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       int
+	}{
+		{"parsed at the cap", `record := NewRecord(make([]string, maxItems+1))
+	_, _ = ParseRecord(strings.Join(record.Values, ","))`, 0},
+		{"through a bound input", `values := make([]string, maxItems+1)
+	record := NewRecord(values)
+	_, _ = ParseRecord(strings.Join(record.Values, ","))`, 0},
+		{"the cap call discarded", `_ = NewRecord(make([]string, maxItems+1))
+	record := NewRecord(nil)
+	_, _ = ParseRecord(strings.Join(record.Values, ","))`, 1},
+		{"the cap in another call", `_ = make([]string, maxItems+1)
+	record := NewRecord(nil)
+	_, _ = ParseRecord(strings.Join(record.Values, ","))`, 1},
+		{"handed to no parser", `record := NewRecord(make([]string, maxItems+1))
+	_ = strings.Join(record.Values, ",")`, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test := "package x\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestNewRecord(t *testing.T) {\n\t" + tt.body + "\n}\n"
+			if got := writerRoundTrip(t, test); got != tt.want {
+				t.Fatalf("findings = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReadsAMethodWritersReceiverAsItsInput(t *testing.T) {
+	const change = `package x
+
+func (r Record) Copy() Record {
+	return Record{Values: append([]string(nil), r.Values...)}
+}
+`
+	const test = `package x
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCopyAtItsCap(t *testing.T) {
+	big := Record{Values: make([]string, maxItems+1)}
+	copied := big.Copy()
+	if _, err := ParseRecord(strings.Join(copied.Values, ",")); err == nil {
+		t.Fatal("ParseRecord accepted a copy over maxItems")
+	}
+}
+`
+	findings := scanWriters(t, map[string]string{"base.go": writerBase, "change.go": change, "change_test.go": test}, "change.go", "change_test.go")
+	if len(findings) != 0 {
+		t.Fatalf("findings = %+v, want none: the receiver is built at the cap", findings)
+	}
+}
+
+func TestWriterFindingsEndsAHelperThatCallsItself(t *testing.T) {
+	const test = `package x
+
+import (
+	"strings"
+	"testing"
+)
+
+func again(n int) Record {
+	if n > 0 {
+		return again(n - 1)
+	}
+	return Record{}
+}
+
+func TestNewRecord(t *testing.T) {
+	_, _ = ParseRecord(strings.Join(again(1).Values, ","))
+}
+`
+	if got := writerRoundTrip(t, test); got != 1 {
+		t.Fatalf("findings = %d, want the finding: a recursive helper never reaches the writer", got)
+	}
+}
+
+func TestWriterFindingsLogsATestFileItCannotRead(t *testing.T) {
+	dir := edgeDir(t, map[string]string{"base.go": writerBase, "change.go": writerChange})
+	if err := os.Symlink("/nonexistent/host/change_test.go", filepath.Join(dir, "change_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	added := edgeAdded(t, dir, "change.go")
+	added["change_test.go"] = []int{1}
+	deps, logs := loggedDeps(t)
+	if findings := writerFindings(deps, dir, added); len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the writer finding: no test file was read", findings)
+	}
+	if !strings.Contains(logs.String(), "file=change_test.go") || !strings.Contains(logs.String(), "reason=unreadable") {
+		t.Fatalf("logs = %q, want the test file it could not read logged", logs.String())
+	}
+}
