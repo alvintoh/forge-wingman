@@ -46,6 +46,9 @@ func bringBehindUpToDate(ctx context.Context, d Deps, repos []string, byRepo map
 			batch := refs[start:min(start+MaxSummaryRefs, len(refs))]
 			summaries, err := d.Branches.PullSummaries(ctx, batch)
 			if err != nil {
+				if stopped(ctx, d) {
+					return
+				}
 				d.Logger.Warn("pullSummariesUnread", "repo", repo, "prs", len(batch), "err", err.Error())
 				continue
 			}
@@ -58,6 +61,9 @@ func bringBehindUpToDate(ctx context.Context, d Deps, repos []string, byRepo map
 					continue
 				}
 				if err := d.Branches.UpdateBranch(ctx, ref.Repo, ref.Number, summary.HeadSHA); err != nil {
+					if stopped(ctx, d) {
+						return
+					}
 					d.Logger.Warn("pullUpdateRefused", "repo", ref.Repo, "pr", ref.Number, "err", err.Error())
 					continue
 				}
@@ -68,7 +74,9 @@ func bringBehindUpToDate(ctx context.Context, d Deps, repos []string, byRepo map
 }
 
 // stopped reports whether the phase's budget is spent, naming it once so the
-// phase returns rather than logging a timeout as a refusal.
+// phase returns rather than logging a timeout as a refusal or an unread summary.
+// A call that fails because the budget ran out while it waited is checked here
+// before its failure is logged.
 func stopped(ctx context.Context, d Deps) bool {
 	err := ctx.Err()
 	if err == nil {

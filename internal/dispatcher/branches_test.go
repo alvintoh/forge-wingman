@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // updateCall is one branch update the fake GitHub received.
@@ -157,17 +159,18 @@ func TestPollBringsEligiblePullsBehindTheirBaseUpToDate(t *testing.T) {
 		wantUpdates []int
 		wantRead    []int
 		wantLogs    []string
+		wantUpdated []int
 	}{
-		"eligible and behind its base":      {behind, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil},
-		"up to date":                        {behind, branchAnswers{summaries: withMergeState("CLEAN")}, nil, []int{7, 8}, nil},
-		"conflicting with its base":         {behind, branchAnswers{summaries: withMergeState("DIRTY")}, nil, []int{7, 8}, nil},
-		"a draft in the listing":            {drafted, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil},
-		"without the label":                 {unlabelled, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil},
-		"turned a draft while the poll ran": {behind, branchAnswers{summaries: turnedDraft}, []int{8}, []int{7, 8}, nil},
-		"closed while the poll ran":         {behind, branchAnswers{summaries: closed}, []int{8}, []int{7, 8}, nil},
-		"a refused update":                  {behind, refused, []int{7, 8}, []int{7, 8}, refusal},
-		"a summary read GitHub refuses":     {behind, branchAnswers{summaries: openBehind, graphErr: true}, nil, []int{7, 8}, []string{"pullSummariesUnread", "Bad credentials"}},
-		"no summary answered":               {behind, branchAnswers{summaries: openBehind, omitAll: true}, nil, []int{7, 8}, nil},
+		"eligible and behind its base":      {behind, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil, []int{7, 8}},
+		"up to date":                        {behind, branchAnswers{summaries: withMergeState("CLEAN")}, nil, []int{7, 8}, nil, nil},
+		"conflicting with its base":         {behind, branchAnswers{summaries: withMergeState("DIRTY")}, nil, []int{7, 8}, nil, nil},
+		"a draft in the listing":            {drafted, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil, []int{7, 8}},
+		"without the label":                 {unlabelled, branchAnswers{summaries: openBehind}, []int{7, 8}, []int{7, 8}, nil, []int{7, 8}},
+		"turned a draft while the poll ran": {behind, branchAnswers{summaries: turnedDraft}, []int{8}, []int{7, 8}, nil, []int{8}},
+		"closed while the poll ran":         {behind, branchAnswers{summaries: closed}, []int{8}, []int{7, 8}, nil, []int{8}},
+		"a refused update":                  {behind, refused, []int{7, 8}, []int{7, 8}, refusal, []int{8}},
+		"a summary read GitHub refuses":     {behind, branchAnswers{summaries: openBehind, graphErr: true}, nil, []int{7, 8}, []string{"pullSummariesUnread", "Bad credentials"}, nil},
+		"no summary answered":               {behind, branchAnswers{summaries: openBehind, omitAll: true}, nil, []int{7, 8}, nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			updates, read, summaryReads, logs := branchPull(t, tt.pulls, tt.answers)
@@ -177,6 +180,9 @@ func TestPollBringsEligiblePullsBehindTheirBaseUpToDate(t *testing.T) {
 			}
 			if summaryReads != 1 {
 				t.Fatalf("summary reads = %d, want one batch", summaryReads)
+			}
+			if got := updatedPulls(logs); !slices.Equal(got, tt.wantUpdated) {
+				t.Fatalf("pullUpdated logged for %v, want %v", got, tt.wantUpdated)
 			}
 			for _, want := range tt.wantLogs {
 				if !strings.Contains(logs, want) {
@@ -188,6 +194,20 @@ func TestPollBringsEligiblePullsBehindTheirBaseUpToDate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// updatedPulls is the pull requests logs report brought up to date, in order.
+func updatedPulls(logs string) []int {
+	var out []int
+	for _, line := range strings.Split(logs, "\n") {
+		var number int
+		if i := strings.Index(line, "msg=pullUpdated "); i >= 0 {
+			if _, err := fmt.Sscanf(line[i:], "msg=pullUpdated repo=octo/scratch pr=%d", &number); err == nil {
+				out = append(out, number)
+			}
+		}
+	}
+	return out
 }
 
 func TestPollBatchesBranchUpdatesPastOneSummaryRead(t *testing.T) {
@@ -209,26 +229,62 @@ func TestPollBatchesBranchUpdatesPastOneSummaryRead(t *testing.T) {
 	assertBranchUpdates(t, updates, want)
 }
 
-// branchRecorder records the calls a branch update makes, and can spend the
-// phase's budget from inside a summary read.
+// branchRecorder records the calls a branch update makes and the deadline the
+// first read was given, and can spend the phase's budget from inside a summary
+// read or an update. With failOnSpent, a call made while the budget runs out
+// fails with the context's error, as GitHub's client does.
 type branchRecorder struct {
 	summaries    map[PullRef]PullSummary
 	onSummaries  func()
+	onUpdate     func()
+	failOnSpent  bool
 	summaryCalls int
 	updates      int
+	deadline     time.Time
+	hasDeadline  bool
 }
 
-func (b *branchRecorder) PullSummaries(context.Context, []PullRef) (map[PullRef]PullSummary, error) {
+func (b *branchRecorder) PullSummaries(ctx context.Context, _ []PullRef) (map[PullRef]PullSummary, error) {
+	if b.summaryCalls == 0 {
+		b.deadline, b.hasDeadline = ctx.Deadline()
+	}
 	b.summaryCalls++
 	if b.onSummaries != nil {
 		b.onSummaries()
 	}
+	if b.failOnSpent && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return b.summaries, nil
 }
 
-func (b *branchRecorder) UpdateBranch(context.Context, string, int, string) error {
+func (b *branchRecorder) UpdateBranch(ctx context.Context, _ string, _ int, _ string) error {
 	b.updates++
+	if b.onUpdate != nil {
+		b.onUpdate()
+	}
+	if b.failOnSpent && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return nil
+}
+
+// behindAt is an open, non-draft summary behind its base for each of numbers.
+func behindAt(numbers ...int) map[PullRef]PullSummary {
+	out := make(map[PullRef]PullSummary, len(numbers))
+	for _, number := range numbers {
+		out[PullRef{scratch, number}] = openBehind(number)
+	}
+	return out
+}
+
+// eligibleListing is an open listing of labelled, non-draft pull requests.
+func eligibleListing(numbers ...int) []ClosedPR {
+	out := make([]ClosedPR, 0, len(numbers))
+	for _, number := range numbers {
+		out = append(out, ClosedPR{Number: number, Labels: []string{AutoMergeEligibleLabel}})
+	}
+	return out
 }
 
 func TestBringBehindUpToDateStopsWhenItsBudgetIsSpent(t *testing.T) {
@@ -267,5 +323,70 @@ func TestBringBehindUpToDateStopsBetweenPullsWhenTheBudgetRunsOut(t *testing.T) 
 	}
 	if !strings.Contains(logs.String(), "pullUpdatesStopped") || strings.Contains(logs.String(), "pullUpdateRefused") {
 		t.Fatalf("logs = %s, want the spent budget named and no refusal", logs.String())
+	}
+}
+
+func TestBringBehindUpToDateNamesABudgetSpentDuringAnUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	branches := &branchRecorder{summaries: behindAt(7, 8), onUpdate: cancel, failOnSpent: true}
+	logs := &bytes.Buffer{}
+	bringBehindUpToDate(ctx, Deps{Branches: branches, Logger: slog.New(slog.NewTextHandler(logs, nil))},
+		[]string{scratch}, map[string][]ClosedPR{scratch: eligibleListing(7, 8)})
+	if branches.updates != 1 {
+		t.Fatalf("updates = %d, want the phase stopped after the one the budget ran out in", branches.updates)
+	}
+	if !strings.Contains(logs.String(), "pullUpdatesStopped") || strings.Contains(logs.String(), "pullUpdateRefused") {
+		t.Fatalf("logs = %s, want the spent budget named and no refusal", logs.String())
+	}
+}
+
+func TestBringBehindUpToDateNamesABudgetSpentDuringASummaryRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pulls []ClosedPR
+	for number := 1; number <= MaxSummaryRefs+1; number++ {
+		pulls = append(pulls, eligibleListing(number)...)
+	}
+	branches := &branchRecorder{onSummaries: cancel, failOnSpent: true}
+	logs := &bytes.Buffer{}
+	bringBehindUpToDate(ctx, Deps{Branches: branches, Logger: slog.New(slog.NewTextHandler(logs, nil))},
+		[]string{scratch}, map[string][]ClosedPR{scratch: pulls})
+	if branches.summaryCalls != 1 || branches.updates != 0 {
+		t.Fatalf("branches = %+v, want the phase stopped after the read the budget ran out in", branches)
+	}
+	if !strings.Contains(logs.String(), "pullUpdatesStopped") || strings.Contains(logs.String(), "pullSummariesUnread") {
+		t.Fatalf("logs = %s, want the spent budget named and no unread summary", logs.String())
+	}
+}
+
+func TestPollBoundsTheBranchUpdatesByTheirOwnBudget(t *testing.T) {
+	branches := &branchRecorder{summaries: behindAt(7)}
+	deps := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	deps.OpenPRs = fakeOpenPRs{pulls: map[string][]ClosedPR{scratch: eligibleListing(7)}}
+	deps.Branches = branches
+	before := time.Now()
+	if _, err := Poll(context.Background(), deps, Config{Repos: []string{scratch}}); err != nil {
+		t.Fatalf("Poll = %v", err)
+	}
+	if !branches.hasDeadline || branches.deadline.Before(before) || branches.deadline.After(time.Now().Add(pullUpdateTimeout)) {
+		t.Fatalf("deadline = %v (set %v), want one at most %v after the phase began", branches.deadline, branches.hasDeadline, pullUpdateTimeout)
+	}
+	if branches.updates != 1 {
+		t.Fatalf("updates = %d, want the one eligible pull brought up to date", branches.updates)
+	}
+}
+
+func TestPollBringsUpToDateTheReposItCouldListWhenAnotherFails(t *testing.T) {
+	branches := &branchRecorder{summaries: behindAt(7)}
+	deps := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	deps.OpenPRs = fakeOpenPRs{
+		err: errors.New("listing refused"), failOnly: "octo/a",
+		pulls: map[string][]ClosedPR{scratch: eligibleListing(7)},
+	}
+	deps.Branches = branches
+	_, _ = Poll(context.Background(), deps, Config{Repos: []string{"octo/a", scratch}})
+	if branches.updates != 1 {
+		t.Fatalf("updates = %d, want the listed repository's eligible pull brought up to date", branches.updates)
 	}
 }
