@@ -135,72 +135,6 @@ func TestSnippetTruncatesAndFlattens(t *testing.T) {
 	}
 }
 
-func TestGitHubCountsEveryOpenPullRequestAwaitingTheOwner(t *testing.T) {
-	var got struct{ path, state string }
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.path, got.state = r.URL.Path, r.URL.Query().Get("state")
-		_, _ = io.WriteString(w, `[
-			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}},
-			{"user":{"login":"octocat"},"draft":true,"head":{"ref":"hotfix/typo"}},
-			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
-			{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-18-1-1"}},
-			{"head":{"ref":"feature/no-author"}}
-		]`)
-	}))
-	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The two human PRs, the draft included, the run's own and the one the
-	// listing carries no author for; the dependency bot's is left out.
-	if got.path != "/repos/octo/scratch/pulls" || got.state != "open" || n != 4 {
-		t.Fatalf("path %q, state %q, count %d", got.path, got.state, n)
-	}
-}
-
-func TestGitHubCountsARunPullRequestItsBotOpened(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `[{"user":{"login":"forge-wingman-runner[bot]"},"head":{"ref":"wingman/frg-19-1-1"}}]`)
-	}))
-	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err != nil || n != 1 {
-		t.Fatalf("count %d, err %v, want the run's bot-opened PR counted", n, err)
-	}
-}
-
-func TestGitHubLeavesOutAPullRequestABotOpened(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `[
-			{"user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm/react"}},
-			{"user":{"login":"Renovate[Bot]"},"head":{"ref":"renovate/react"}},
-			{"user":{"login":"octocat"},"head":{"ref":"feature/interactive"}}
-		]`)
-	}))
-	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err != nil || n != 1 {
-		t.Fatalf("count %d, err %v, want the human PR alone counted", n, err)
-	}
-}
-
-func TestGitHubReportsARefusalCountingPullRequests(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, `{"message":"Resource not accessible by personal access token"}`)
-	}))
-	defer srv.Close()
-	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err == nil || !strings.Contains(err.Error(), "403") {
-		t.Fatalf("err = %v, want the refusal", err)
-	}
-}
-
 func TestGitHubPullOpenReadsThePullRequestState(t *testing.T) {
 	for state, want := range map[string]bool{"open": true, "closed": false} {
 		var path string
@@ -248,7 +182,7 @@ func pullsPageBody(n int) string {
 	return "[" + strings.Join(items, ",") + "]"
 }
 
-func TestGitHubCountsPullRequestsAcrossPages(t *testing.T) {
+func TestGitHubListsPullRequestsAcrossPages(t *testing.T) {
 	var pages []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pages = append(pages, r.URL.Query().Get("page"))
@@ -259,13 +193,13 @@ func TestGitHubCountsPullRequestsAcrossPages(t *testing.T) {
 		_, _ = io.WriteString(w, pullsPageBody(3))
 	}))
 	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != pullsPerPage+3 || len(pages) != 2 {
-		t.Fatalf("count %d over pages %v, want %d over two", n, pages, pullsPerPage+3)
+	if len(open) != pullsPerPage+3 || len(pages) != 2 {
+		t.Fatalf("pulls %d over pages %v, want %d over two", len(open), pages, pullsPerPage+3)
 	}
 }
 
@@ -276,10 +210,10 @@ func TestGitHubFailsWhenThePullRequestsOutrunTheirPages(t *testing.T) {
 		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 	}))
 	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err == nil || n != 0 {
-		t.Fatalf("count %d, err %v, want no count that may be short", n, err)
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
+	if err == nil || open != nil {
+		t.Fatalf("pulls %v, err %v, want no listing that may be short", open, err)
 	}
 	if pages != maxPullsPages {
 		t.Fatalf("read %d pages, want %d", pages, maxPullsPages)
@@ -295,10 +229,10 @@ func TestGitHubReadsTheLastPageItWalks(t *testing.T) {
 		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
 	}))
 	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if want := pullsPerPage*(maxPullsPages-1) + 3; err != nil || n != want {
-		t.Fatalf("count %d, err %v, want %d from the last permitted page", n, err, want)
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
+	if want := pullsPerPage*(maxPullsPages-1) + 3; err != nil || len(open) != want {
+		t.Fatalf("pulls %d, err %v, want %d from the last permitted page", len(open), err, want)
 	}
 }
 
@@ -309,14 +243,14 @@ func TestGitHubStopsAtAPageThatIsNotFull(t *testing.T) {
 		_, _ = io.WriteString(w, pullsPageBody(pullsPerPage-1))
 	}))
 	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err != nil || n != pullsPerPage-1 || pages != 1 {
-		t.Fatalf("count %d over %d pages, err %v, want %d over one", n, pages, err, pullsPerPage-1)
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
+	if err != nil || len(open) != pullsPerPage-1 || pages != 1 {
+		t.Fatalf("pulls %d over %d pages, err %v, want %d over one", len(open), pages, err, pullsPerPage-1)
 	}
 }
 
-func TestGitHubReportsNoCountWhenALaterPageFails(t *testing.T) {
+func TestGitHubReportsNoListingWhenALaterPageFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page") == "1" {
 			_, _ = io.WriteString(w, pullsPageBody(pullsPerPage))
@@ -325,10 +259,10 @@ func TestGitHubReportsNoCountWhenALaterPageFails(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	n, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch")
-	if err == nil || n != 0 {
-		t.Fatalf("count %d, err %v, want no partial count", n, err)
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
+	if err == nil || open != nil {
+		t.Fatalf("pulls %v, err %v, want no partial listing", open, err)
 	}
 }
 
@@ -338,7 +272,7 @@ func TestGitHubRefusesAPullRequestPageLargerThanItsBound(t *testing.T) {
 	}))
 	defer srv.Close()
 	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		OpenReviewPRs(context.Background(), "octo/scratch"); err == nil {
+		OpenPulls(context.Background(), "octo/scratch"); err == nil {
 		t.Fatal("an oversized page was read whole")
 	}
 }
@@ -625,7 +559,7 @@ func TestGitHubRefusalCarriesItsStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).OpenReviewPRs(context.Background(), "octo/scratch")
+	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).OpenPulls(context.Background(), "octo/scratch")
 	var api *APIError
 	if !errors.As(err, &api) || api.Status != 404 {
 		t.Fatalf("err = %v, want an APIError with status 404", err)
@@ -775,18 +709,18 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 			t.Errorf("decoding the request: %v", err)
 		}
 		_, _ = io.WriteString(w, `{"data":{
-		"r0":{"pullRequest":{"title":"feat: a","state":"OPEN","isDraft":false,"headRefOid":"abc123","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[
+		"r0":{"pullRequest":{"title":"feat: a","state":"OPEN","isDraft":false,"headRefOid":"abc123","mergeStateStatus":"BEHIND","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[
 			{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},
 			{"__typename":"CheckRun","name":"web","status":"COMPLETED","conclusion":"SKIPPED"}]}}}}]}}},
-		"r1":{"pullRequest":{"title":"fix: b","state":"OPEN","isDraft":true,"headRefOid":"def456","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+		"r1":{"pullRequest":{"title":"fix: b","state":"OPEN","isDraft":true,"headRefOid":"def456","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
 			{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},
 			{"__typename":"CheckRun","name":"web","status":"COMPLETED","conclusion":"FAILURE"},
 			{"__typename":"StatusContext","context":"lint","state":"ERROR"}]}}}}]}}},
-		"r4":{"pullRequest":{"title":"feat: d","state":"MERGED","isDraft":false,"headRefOid":"9f9f9f","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[
+		"r4":{"pullRequest":{"title":"feat: d","state":"MERGED","isDraft":false,"headRefOid":"9f9f9f","mergeStateStatus":"UNSTABLE","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[
 			{"__typename":"CheckRun","name":"go","status":"IN_PROGRESS","conclusion":null},
 			{"__typename":"StatusContext","context":"lint","state":"PENDING"},
 			{"__typename":"CheckRun","name":"web","status":"COMPLETED","conclusion":"SUCCESS"}]}}}}]}}},
-		"r2":{"pullRequest":{"title":"chore: c","state":"CLOSED","isDraft":false,"headRefOid":"0a0a0a","commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}},
+		"r2":{"pullRequest":{"title":"chore: c","state":"CLOSED","isDraft":false,"headRefOid":"0a0a0a","mergeStateStatus":"DIRTY","commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}},
 		"r3":null}}`)
 	}))
 	defer srv.Close()
@@ -805,11 +739,14 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 	if !regexp.MustCompile(`pullRequest\(number: \$p0\) \{[^{]*\bstate\b`).MatchString(req.Query) {
 		t.Fatalf("query %q, want the pull request's own state read", req.Query)
 	}
+	if !strings.Contains(req.Query, "mergeStateStatus") {
+		t.Fatalf("query %q, want the merge state read", req.Query)
+	}
 	want := map[PullRef]PullSummary{
-		{"octo/scratch", 7}:  {Title: "feat: a", State: "OPEN", HeadSHA: "abc123", Checks: CheckGreen, ChecksSummary: "go and web"},
-		{"octo/scratch", 8}:  {Title: "fix: b", State: "OPEN", Draft: true, HeadSHA: "def456", Checks: CheckFailing, ChecksSummary: "web and lint"},
-		{"octo/scratch", 10}: {Title: "feat: d", State: "MERGED", HeadSHA: "9f9f9f", Checks: CheckPending, ChecksSummary: "go and lint"},
-		{"octo/other", 9}:    {Title: "chore: c", State: "CLOSED", HeadSHA: "0a0a0a", Checks: CheckPending, ChecksSummary: "no checks yet"},
+		{"octo/scratch", 7}:  {Title: "feat: a", State: "OPEN", HeadSHA: "abc123", MergeState: "BEHIND", Checks: CheckGreen, ChecksSummary: "go and web"},
+		{"octo/scratch", 8}:  {Title: "fix: b", State: "OPEN", Draft: true, HeadSHA: "def456", MergeState: "CLEAN", Checks: CheckFailing, ChecksSummary: "web and lint"},
+		{"octo/scratch", 10}: {Title: "feat: d", State: "MERGED", HeadSHA: "9f9f9f", MergeState: "UNSTABLE", Checks: CheckPending, ChecksSummary: "go and lint"},
+		{"octo/other", 9}:    {Title: "chore: c", State: "CLOSED", HeadSHA: "0a0a0a", MergeState: "DIRTY", Checks: CheckPending, ChecksSummary: "no checks yet"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
