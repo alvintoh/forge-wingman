@@ -30,6 +30,9 @@ const (
 	ConditionCircuitBreaker = "circuit-breaker"
 	// ConditionOwnerPaused withholds a new claim of a project the owner has paused.
 	ConditionOwnerPaused = "owner-paused"
+	// ConditionHoldLabel withholds a waiting run whose ticket carries the
+	// owner's hold label.
+	ConditionHoldLabel = "hold-label"
 	// ConditionPeakHours withholds a candidate that would run in its model's peak-price hours.
 	ConditionPeakHours = "peak-hours"
 	// ConditionPrivateOptIn withholds a private candidate whose ticket named a

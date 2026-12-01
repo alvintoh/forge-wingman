@@ -234,12 +234,14 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     below the daily bar it was configured with and the
     review WIP limit has room. Eligible means an open ticket in the earliest milestone that
     still has open tickets, ordered by Linear priority: a `[BE]`, `[FE]` or `[SLICE]` title,
-    a `repo:` label on the runner's allowlist and a `size:` label, no `.github/workflows/`
-    path in its body, no `wingman:hold` label, and no run row that has ended (step 6
+    a `repo:` label on the runner's allowlist and a `size:` label, ~~no `.github/workflows/`
+    path in its body~~, no `wingman:hold` label, and no run row that has ended (step 6
     requeues a transient stop itself; every other ended run needs an operator's
     `runner requeue`). A ticket with an open blocker is delegated, since the dispatcher
     holds it anyway. It runs last in the poll, and the agent session a delegation opens
-    wakes the poll that admits it.
+    wakes the poll that admits it. *Updated (2026-12-01, FRG-391):* the workflow-path
+    exclusion is gone, so a body naming `.github/workflows/` or a file under it changes
+    nothing, and START delegates such a ticket like any other.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

@@ -30,6 +30,11 @@ func claimStage(cand Candidate, twoStage bool) string {
 // Admit lets start and recording each one it withholds as a deferral naming
 // the condition that bound it.
 //
+// A candidate whose ticket carries the owner's hold label is withheld ahead of
+// every other condition but the circuit breaker; a run whose ticket this poll
+// did not read carries no hold and is walked as before. A planned run withheld
+// this way has its build's wait told to its ticket, as any deferred build does.
+//
 // On an error it returns the claims already booked beside it, so the caller can
 // dispatch or release them. The breaker and the owner's paused projects are the
 // poll's own, read once before this walk (an unreadable set holds every
@@ -47,7 +52,7 @@ func claimStage(cand Candidate, twoStage bool) string {
 // queued (AC1), and a walk whose candidates a non-budget limit withholds reads
 // no history at all (AC5). The OpenCode Go plan's live usage is read at most
 // once too, and only when a candidate's tier is that plan.
-func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
+func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, heldOnLabel map[string]bool, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
 	candidates, err := d.Queue.Candidates(ctx)
 	if err != nil {
 		return nil, err
@@ -118,18 +123,33 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	chooser := newModelChooser(ctx, d, c)
 	var claims []Claim
 	noticed := map[string]bool{}
-	// recordDeferral keeps the withheld claim, with the words its ticket's
-	// session is told and the condition it was already told.
-	recordDeferral := func(cand Candidate, stage, binding, body string) {
+	// deferClaim keeps the withheld claim — with the words its ticket's session
+	// is told and the condition it was already told — and counts the hold the
+	// ceiling stands for under budget; a ceiling no hold reason covers is
+	// counted as none.
+	deferClaim := func(cand Candidate, stage, ceiling string, budget BudgetConfig, body string) {
 		res.Deferrals = append(res.Deferrals, Deferral{
-			RunID: cand.RunID, Ceiling: binding, At: d.Now(), Stage: stage, Words: body, Told: cand.DeferralTold,
+			RunID: cand.RunID, Ceiling: ceiling, At: d.Now(), Stage: stage, Words: body, Told: cand.DeferralTold,
 		})
+		recordHold(ctx, d, cand, ceiling, budget)
 	}
 	for _, cand := range candidates {
 		stage := claimStage(cand, c.TwoStage)
+		held, known := heldOnLabel[cand.RunID]
+		if !known {
+			// A run whose ticket is no longer delegated — completed, canceled, or
+			// taken back by the owner — is expected here, and its labels are
+			// unknown, so it is claimed as before.
+			d.Logger.Info("holdLabelUnread", "run", cand.RunID)
+		}
+		if held && !tripped {
+			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionHoldLabel)
+			deferClaim(cand, stage, ConditionHoldLabel, c.Budget, holdLabelWords)
+			continue
+		}
 		if res.unchecked[cand.RunID] {
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionModelsUnchecked)
-			recordDeferral(cand, stage, ConditionModelsUnchecked, "")
+			deferClaim(cand, stage, ConditionModelsUnchecked, c.Budget, "")
 			continue
 		}
 		est, err := estimateOf(cand.Size)
@@ -140,8 +160,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			// block a lower-priority candidate whose own estimate would
 			// have succeeded.
 			d.Logger.Info("estimateFailed", "run", cand.RunID, "size", cand.Size, "err", err.Error())
-			recordDeferral(cand, stage, ConditionEstimateFailed, "")
-			recordHold(ctx, d, cand, ConditionEstimateFailed, c.Budget)
+			deferClaim(cand, stage, ConditionEstimateFailed, c.Budget, "")
 			continue
 		}
 		if stage == StagePlan {
@@ -150,8 +169,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			est, err = planEstimateOf(cand.Size)
 			if err != nil {
 				d.Logger.Info("planEstimateFailed", "run", cand.RunID, "size", cand.Size, "err", err.Error())
-				recordDeferral(cand, stage, ConditionEstimateFailed, "")
-				recordHold(ctx, d, cand, ConditionEstimateFailed, c.Budget)
+				deferClaim(cand, stage, ConditionEstimateFailed, c.Budget, "")
 				continue
 			}
 		}
@@ -172,8 +190,8 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		candPlan := runner.Provider(candModel)
 		if cand.Private && slices.ContainsFunc(c.namedFreeModels(cand), func(m string) bool { return !privateOptIn(runner.Provider(m)) }) {
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionPrivateOptIn)
-			recordDeferral(cand, stage, ConditionPrivateOptIn, deferralBody(ConditionPrivateOptIn, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
-			recordHold(ctx, d, cand, ConditionPrivateOptIn, budget)
+			deferClaim(cand, stage, ConditionPrivateOptIn, budget,
+				deferralBody(ConditionPrivateOptIn, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
 			continue
 		}
 		var (
@@ -206,8 +224,8 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		}
 		ceiling, attrs := goUsageDeferral(binding, goWindow, goSpent)
 		d.Logger.Info("runDeferred", append([]any{"run", cand.RunID, "ceiling", ceiling}, attrs...)...)
-		recordDeferral(cand, stage, ceiling, deferralBody(ceiling, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
-		recordHold(ctx, d, cand, binding, budget)
+		deferClaim(cand, stage, ceiling, budget,
+			deferralBody(ceiling, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
 		if !noticed[binding] {
 			choices := deferralChoices(budget, binding, tier.plan, c.LastResortPlans)
 			noticed[binding] = noticeDeferral(ctx, d, budget, facts.Model, reservation, binding, links[cand.RunID], choices, history)
