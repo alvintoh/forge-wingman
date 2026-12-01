@@ -1,17 +1,32 @@
 import type { Read } from "../stats/use-read";
 import { InfoButton } from "./info-button";
 import { PollEvery } from "./poll-every";
+import {
+  MAX_REVIEW_WIP,
+  MIN_REVIEW_WIP,
+  belowRunsWords,
+  correctionWords,
+  inReviewWipRange,
+  parsedReviewWip,
+} from "./review-wip";
+import { Stepper } from "./stepper";
 import type { ConfigView, PollIntervalView, RunsPerRepoView } from "./types";
 
 const POLL_LABEL_ID = "config-poll-every";
+const REVIEW_WIP_LABEL_ID = "config-review-wip";
+const REVIEW_WIP_HELP_ID = "config-review-wip-help";
+const REVIEW_WIP_NOTE_ID = "config-review-wip-note";
 
 type ConcurrencySectionProps = {
   config: Read<ConfigView>;
   runsPerRepo: Read<RunsPerRepoView>;
   pollInterval: Read<PollIntervalView>;
+  // The Review WIP text the stepper shows, null until it is read.
+  reviewWip: string | null;
   // The minutes the Poll every control shows, null until the interval is read.
   pollMinutes: number | null;
   disabled: boolean;
+  onReviewWip: (text: string) => void;
   onPollChoose: (minutes: number) => void;
 };
 
@@ -30,11 +45,6 @@ type Row = {
 
 const ROWS: readonly Row[] = [
   {
-    label: "Review WIP",
-    value: ({ view }) => `${view.concurrency.review_wip}`,
-    note: "open PRs before new runs wait",
-  },
-  {
     label: "Runs per repo",
     value: ({ runsPerRepo }) => `${runsPerRepo}`,
     about:
@@ -48,17 +58,19 @@ const ROWS: readonly Row[] = [
 ];
 
 /**
- * ConcurrencySection shows the limits admission runs under. Poll every is the owner's, a choice of
- * 10 or 15 minutes the page's SAVE saves; the rest are read-only. Runs per repo and Review WIP are
- * saved in the surface's settings, the dispatcher's value while none is saved; the GitHub job limit
- * is the dispatcher's own.
+ * ConcurrencySection shows the limits admission runs under. Review WIP and Poll every are the
+ * owner's, saved by the page's SAVE. Runs per repo is saved in the owner database but read-only
+ * on this page, and the GitHub job limit is the dispatcher's own. A Review WIP below Runs per
+ * repo is a warning, not a refusal; one outside its bounds is refused.
  */
 export function ConcurrencySection({
   config,
   runsPerRepo,
   pollInterval,
+  reviewWip,
   pollMinutes,
   disabled,
+  onReviewWip,
   onPollChoose,
 }: ConcurrencySectionProps) {
   const reads = [config, runsPerRepo, pollInterval];
@@ -69,6 +81,23 @@ export function ConcurrencySection({
   const failed = reads.some((read) => read.status === "error");
   // A failed read is the answer, even while another is still pending.
   const loading = !failed && reads.some((read) => read.status === "loading");
+  const parsed = reviewWip === null ? null : parsedReviewWip(reviewWip);
+  const inRange = reviewWip !== null && inReviewWipRange(reviewWip);
+  const correction = reviewWip === null ? null : correctionWords(reviewWip);
+  const perRepo = limits?.runsPerRepo ?? null;
+  const below =
+    parsed !== null && perRepo !== null && inRange && parsed < perRepo
+      ? belowRunsWords(parsed, perRepo)
+      : null;
+  const describedBy =
+    correction === null && below === null
+      ? REVIEW_WIP_HELP_ID
+      : `${REVIEW_WIP_HELP_ID} ${REVIEW_WIP_NOTE_ID}`;
+
+  // stepReviewWip steps the field by one, staging the number as text.
+  function stepReviewWip(n: number) {
+    onReviewWip(String(n));
+  }
   return (
     <section
       aria-labelledby="config-concurrency"
@@ -92,10 +121,46 @@ export function ConcurrencySection({
         </p>
       )}
       {!failed && !loading && (
-        <p className="text-ink2">Set on the dispatcher, except Review WIP and Poll every.</p>
+        <p className="text-ink2">Review WIP, Runs per repo and Poll every are saved settings.</p>
       )}
       {!failed && (
         <dl className="mt-1.5 space-y-1.5">
+          {/* Review WIP is the owner's stepper; its helper and any warning sit under the row. */}
+          <div className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4">
+            <dt id={REVIEW_WIP_LABEL_ID} className="text-ink2">
+              Review WIP
+            </dt>
+            <dd className="justify-self-end">
+              {reviewWip !== null && (
+                <Stepper
+                  value={parsed}
+                  text={reviewWip}
+                  min={MIN_REVIEW_WIP}
+                  max={MAX_REVIEW_WIP}
+                  labelledBy={REVIEW_WIP_LABEL_ID}
+                  describedBy={describedBy}
+                  moreName="More open PRs"
+                  fewerName="Fewer open PRs"
+                  disabled={disabled}
+                  onChange={stepReviewWip}
+                  onType={onReviewWip}
+                />
+              )}
+            </dd>
+            <dd id={REVIEW_WIP_HELP_ID} className="col-span-2 text-muted">
+              open PRs before new runs wait
+            </dd>
+            {below !== null && (
+              <dd id={REVIEW_WIP_NOTE_ID} className="col-span-2 text-defer">
+                {below}
+              </dd>
+            )}
+            {correction !== null && (
+              <dd id={REVIEW_WIP_NOTE_ID} className="col-span-2 text-stop">
+                {correction}
+              </dd>
+            )}
+          </div>
           {ROWS.map((row) => (
             <div key={row.label} className="relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-4">
               <dt className="text-ink2">{row.label}</dt>
