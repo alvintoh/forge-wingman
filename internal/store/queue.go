@@ -67,6 +67,10 @@ const (
 	// waitingOnField names the condition that withheld a queued run at its
 	// last claim attempt; a claim clears it.
 	waitingOnField = "waiting_on"
+	// deferralToldField is the deferral condition a run's ticket agent session
+	// was last told it waits on, so a later poll does not tell it again. A
+	// claim and every requeue clear it.
+	deferralToldField = "deferral_told"
 	// claimConcurrencyField is how many runs were in flight, this one
 	// included, when the run was claimed.
 	claimConcurrencyField = "claim_concurrency"
@@ -567,15 +571,16 @@ func (q *Queue) Candidates(ctx context.Context) ([]dispatcher.Candidate, error) 
 		named := modelLabelsOf(data)
 		cand := dispatcher.Candidate{
 			RunID: snap.Ref.ID, Repo: repo, Size: size, Private: private, Priority: int(priority),
-			Model:       buildModel(data),
-			ReviewModel: named.Review,
-			PlanModels:  named.Plan,
-			ModelsNamed: named.Build != "" || named.Review != "" || len(named.Plan) > 0,
-			Stage:       stage,
-			PlanFiles:   stringList(data, planFilesField),
-			Plan:        str(data, planField),
-			Attempt:     rowAttempt(data),
-			Held:        heldOn(data),
+			Model:        buildModel(data),
+			ReviewModel:  named.Review,
+			PlanModels:   named.Plan,
+			ModelsNamed:  named.Build != "" || named.Review != "" || len(named.Plan) > 0,
+			Stage:        stage,
+			PlanFiles:    stringList(data, planFilesField),
+			Plan:         str(data, planField),
+			Attempt:      rowAttempt(data),
+			Held:         heldOn(data),
+			DeferralTold: str(data, deferralToldField),
 		}
 		if n, _ := data[supersededPRField].(int64); n > 0 {
 			cand.SupersededPR = int(n)
@@ -1092,6 +1097,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 			{Path: updatedAtField, Value: at},
 			{Path: claimConcurrencyField, Value: len(running) + 1},
 			{Path: waitingOnField, Value: firestore.Delete},
+			{Path: deferralToldField, Value: firestore.Delete},
 		}
 		if _, recorded := data[decisionModeField]; !recorded {
 			updates = append(updates, firestore.Update{Path: decisionModeField, Value: string(facts.DecisionMode)})
@@ -1699,6 +1705,7 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 			{Path: updatedAtField, Value: at},
 			{Path: claimedAtField, Value: firestore.Delete},
 			{Path: waitingOnField, Value: firestore.Delete},
+			{Path: deferralToldField, Value: firestore.Delete},
 			{Path: outcomeField, Value: firestore.Delete},
 			{Path: buildOutcomeField, Value: firestore.Delete},
 			{Path: stopReasonField, Value: firestore.Delete},
@@ -1817,6 +1824,33 @@ func (q *Queue) RecordVerdict(ctx context.Context, runID string, verdict prov.Ve
 	_, err := q.client.Collection(runsCollection).Doc(runID).Update(ctx, []firestore.Update{{Path: verdictField, Value: verdict}})
 	if err != nil {
 		return fmt.Errorf("recording the provider verdict on run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// RecordDeferralTold records on runID's row the deferral condition its ticket's
+// agent session was told, so a later poll tells it no more. It writes only while
+// the row waits for a claim: a run claimed or requeued since the poll read it is
+// left as it is, its claim having cleared the condition.
+func (q *Queue) RecordDeferralTold(ctx context.Context, runID, condition string) error {
+	rowRef := q.client.Collection(runsCollection).Doc(runID)
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(rowRef)
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch str(snap.Data(), stateField) {
+		case stateQueued, statePlanned:
+		default:
+			return nil
+		}
+		return tx.Update(rowRef, []firestore.Update{{Path: deferralToldField, Value: condition}})
+	})
+	if err != nil {
+		return fmt.Errorf("recording what run %s was told: %w", runID, err)
 	}
 	return nil
 }

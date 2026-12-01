@@ -105,17 +105,46 @@ func (r Rates) At(t time.Time) Rates {
 
 // Covers reports whether t falls inside one of the peak windows.
 func (p Peak) Covers(t time.Time) bool {
+	_, ok := p.windowAt(t)
+	return ok
+}
+
+// windowAt returns the peak window covering t, and whether one does.
+func (p Peak) windowAt(t time.Time) (HourRange, bool) {
 	t = t.UTC()
 	if wd := t.Weekday(); wd == time.Saturday || wd == time.Sunday {
-		return false
+		return HourRange{}, false
 	}
 	h := t.Hour()
 	for _, w := range p.Hours {
 		if h >= w.From && h < w.To {
-			return true
+			return w, true
 		}
 	}
-	return false
+	return HourRange{}, false
+}
+
+// WindowEnd returns the end of the last peak window the span of length d from
+// from touches, and whether any part of the span falls in one. The windows are
+// whole hours, so walking the hours the span touches finds each one it crosses
+// and the span's own end, and the end is the instant that last window closes.
+func (p Peak) WindowEnd(from time.Time, d time.Duration) (time.Time, bool) {
+	if from.IsZero() {
+		return time.Time{}, false
+	}
+	end := from.Add(d)
+	var last time.Time
+	found := false
+	for at := from.Truncate(time.Hour); !at.After(end); at = at.Add(time.Hour) {
+		w, ok := p.windowAt(at)
+		if !ok {
+			continue
+		}
+		u := at.UTC()
+		found = true
+		last = time.Date(u.Year(), u.Month(), u.Day(), w.To, 0, 0, 0, time.UTC)
+	}
+	return last, found
 }
 
 // Spans reports whether any part of the span of length d from from falls in one
@@ -126,13 +155,8 @@ func (p Peak) Spans(from time.Time, d time.Duration) bool {
 	if from.IsZero() {
 		return true
 	}
-	end := from.Add(d)
-	for at := from.Truncate(time.Hour); !at.After(end); at = at.Add(time.Hour) {
-		if p.Covers(at) {
-			return true
-		}
-	}
-	return false
+	_, ok := p.WindowEnd(from, d)
+	return ok
 }
 
 // CostUSD is the USD cost of a usage of tokens at these rates.

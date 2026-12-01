@@ -206,6 +206,15 @@ type fakeQueue struct {
 	// ticket, and reopenErr fails that requeue.
 	reopened  []string
 	reopenErr error
+
+	// tolds records each deferral condition a poll recorded as told, and
+	// toldsErr fails that write.
+	tolds    []deferralToldCall
+	toldsErr error
+}
+
+type deferralToldCall struct {
+	runID, condition string
 }
 
 func (q *fakeQueue) StuckRuns(_ context.Context, before, since time.Time) ([]Stuck, error) {
@@ -321,6 +330,16 @@ func (q *fakeQueue) RecordTicketState(_ context.Context, runID, stateID string) 
 func (q *fakeQueue) RecordTicketChanges(_ context.Context, tickets map[string]string, _ time.Time) ([]string, error) {
 	q.ticketReads = append(q.ticketReads, tickets)
 	return q.ticketChanges, q.ticketChangeErr
+}
+
+// RecordDeferralTold records the condition a poll told a run's ticket it waits
+// on.
+func (q *fakeQueue) RecordDeferralTold(_ context.Context, runID, condition string) error {
+	if q.toldsErr != nil {
+		return q.toldsErr
+	}
+	q.tolds = append(q.tolds, deferralToldCall{runID: runID, condition: condition})
+	return nil
 }
 
 func (q *fakeQueue) UpdateQueuedPriority(_ context.Context, runID string, rank int) (bool, error) {
@@ -584,6 +603,7 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 		OpenPoster:   func(context.Context) (Poster, error) { return &fakePoster{}, nil },
 		Elicit:       &fakeElicitor{},
 		Decisions:    &fakeDecisions{},
+		Teller:       &fakeTeller{},
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:          func() time.Time { return pollAt },
 		// The rewrite measurement reads GitHub and the run rows; a poll with no
@@ -630,6 +650,40 @@ func (e *fakeElicitor) Elicit(_ context.Context, sessionID string, d runner.Deci
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, elicitCall{sessionID: sessionID, decision: d})
 	return e.err
+}
+
+// fakeTeller records each thought a poll told a ticket's session.
+type fakeTeller struct {
+	mu    sync.Mutex
+	err   error
+	calls []tellCall
+	// budget is how long the last post's context had left to run, zero when it
+	// had no deadline.
+	budget time.Duration
+	// before runs as a post begins, so a test can assert what the poll had
+	// already done by then.
+	before func()
+}
+
+type tellCall struct {
+	sessionID, body string
+}
+
+func (t *fakeTeller) Tell(ctx context.Context, sessionID, body string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.budget = 0
+	if deadline, ok := ctx.Deadline(); ok {
+		t.budget = time.Until(deadline)
+	}
+	if t.before != nil {
+		t.before()
+	}
+	if t.err != nil {
+		return t.err
+	}
+	t.calls = append(t.calls, tellCall{sessionID: sessionID, body: body})
+	return nil
 }
 
 // fakeDecisions is the store's decision surface as a poll uses it.
@@ -838,6 +892,7 @@ func TestPollNamesTheDependencyItWasNotGiven(t *testing.T) {
 		"ModelPlans": func(d *Deps) { d.ModelPlans = nil },
 		"Elicit":     func(d *Deps) { d.Elicit = nil },
 		"Decisions":  func(d *Deps) { d.Decisions = nil },
+		"Teller":     func(d *Deps) { d.Teller = nil },
 		"Logger":     func(d *Deps) { d.Logger = nil },
 		"Now":        func(d *Deps) { d.Now = nil },
 		// The rewrite measurement's own reads.

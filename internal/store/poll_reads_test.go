@@ -128,8 +128,14 @@ func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
 		OpenPoster:   func(context.Context) (dispatcher.Poster, error) { return pollPoster{}, nil },
 		Elicit:       pollElicit{},
 		Decisions:    q,
+		Teller:       pollTeller{},
 	}
 }
+
+// pollTeller posts nothing: this file asserts the poll's reads, not its posts.
+type pollTeller struct{}
+
+func (pollTeller) Tell(context.Context, string, string) error { return nil }
 
 // pollReadConfig is the boundary the polls here admit inside.
 func pollReadConfig() dispatcher.Config {

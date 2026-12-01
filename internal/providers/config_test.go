@@ -420,6 +420,44 @@ func TestPeakSpans(t *testing.T) {
 	}
 }
 
+// TestPeakWindowEnd asserts a span's end is the hour the last peak window it
+// touches closes at: an open window, one reached at its start, a span
+// crossing the gap into the next one, and one running through a window into
+// the next.
+func TestPeakWindowEnd(t *testing.T) {
+	peak := Peak{Multiplier: 2, Hours: []HourRange{{From: 1, To: 4}, {From: 6, To: 10}}}
+	// 2026-10-07 is a Wednesday.
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 10, day, hour, minute, 0, 0, time.UTC) }
+	for name, tt := range map[string]struct {
+		from  time.Time
+		d     time.Duration
+		want  time.Time
+		found bool
+	}{
+		"inside a window":            {at(7, 2, 0), 30 * time.Minute, at(7, 4, 0), true},
+		"reaching a window's start":  {at(7, 0, 45), 15 * time.Minute, at(7, 4, 0), true},
+		"across the gap into one":    {at(7, 4, 0), 2 * time.Hour, at(7, 10, 0), true},
+		"through one into the next":  {at(7, 3, 0), 3 * time.Hour, at(7, 10, 0), true},
+		"inside the gap":             {at(7, 4, 0), 90 * time.Minute, time.Time{}, false},
+		"a weekend":                  {at(10, 0, 0), 12 * time.Hour, time.Time{}, false},
+		"an unknown start":           {time.Time{}, 0, time.Time{}, false},
+		"another zone, same instant": {at(7, 7, 0).In(time.FixedZone("AEDT", 11*3600)), 0, at(7, 10, 0), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, found := peak.WindowEnd(tt.from, tt.d)
+			if found != tt.found || !got.Equal(tt.want) {
+				t.Fatalf("WindowEnd(%v, %v) = %v, %v, want %v, %v", tt.from, tt.d, got, found, tt.want, tt.found)
+			}
+		})
+	}
+	// An unknown start names no end even when a window covers midnight, which
+	// is what the zero time is if it is walked like any other instant.
+	midnight := Peak{Hours: []HourRange{{From: 0, To: 4}}}
+	if got, found := midnight.WindowEnd(time.Time{}, time.Hour); found || !got.IsZero() {
+		t.Fatalf("WindowEnd(unknown start) = %v, %v, want no end", got, found)
+	}
+}
+
 // tierRates is an above tier's document with every rate set, after threshold.
 func tierRates(threshold string) string {
 	return `{` + threshold + `,"input_usd_per_mtok":0.5,"output_usd_per_mtok":2.5,"cache_read_usd_per_mtok":0.05,"cache_write_usd_per_mtok":0.625}`

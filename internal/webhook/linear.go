@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -23,6 +24,23 @@ type Linear struct {
 // Acknowledge posts a thought activity on the session, which Linear needs
 // within ten seconds of creating it or it shows the agent as unresponsive.
 func (l Linear) Acknowledge(ctx context.Context, sessionID string) error {
+	if err := l.thought(ctx, sessionID, acknowledgement); err != nil {
+		return fmt.Errorf("acknowledging session %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// Tell posts a thought activity on the session saying what the dispatcher
+// waits on.
+func (l Linear) Tell(ctx context.Context, sessionID, body string) error {
+	if err := l.thought(ctx, sessionID, body); err != nil {
+		return fmt.Errorf("telling session %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// thought posts body as a thought activity in the session.
+func (l Linear) thought(ctx context.Context, sessionID, body string) error {
 	var data struct {
 		AgentActivityCreate struct {
 			Success bool `json:"success"`
@@ -30,16 +48,15 @@ func (l Linear) Acknowledge(ctx context.Context, sessionID string) error {
 	}
 	input := map[string]any{
 		"agentSessionId": sessionID,
-		"content":        map[string]string{"type": "thought", "body": acknowledgement},
+		"content":        map[string]string{"type": "thought", "body": body},
 	}
-	err := linear.DoRefreshing(ctx, l.Tokens, func(token string) error {
+	if err := linear.DoRefreshing(ctx, l.Tokens, func(token string) error {
 		return linear.Client{Endpoint: l.Endpoint, Token: token}.Do(ctx, activityMutation, map[string]any{"input": input}, &data)
-	})
-	if err != nil {
-		return fmt.Errorf("acknowledging session %s: %w", sessionID, err)
+	}); err != nil {
+		return err
 	}
 	if !data.AgentActivityCreate.Success {
-		return fmt.Errorf("acknowledging session %s: Linear reported no success", sessionID)
+		return errors.New("Linear reported no success")
 	}
 	return nil
 }
