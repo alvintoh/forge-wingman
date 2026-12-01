@@ -554,11 +554,12 @@ func (p fakeProviders) Halted(_ context.Context, provider string) (bool, error) 
 	return p.halted[provider], nil
 }
 
-// fakeOpenPRs reports the open PR count configured for each repository,
-// and counts the reads made of each. calls is a pointer for the same reason
+// fakeOpenPRs reports the open PRs configured for each repository, and counts
+// the reads made of each. calls is a pointer for the same reason
 // fakeVisibility's is.
 type fakeOpenPRs struct {
 	open     map[string]int
+	pulls    map[string][]ClosedPR
 	err      error
 	failOnly string
 	calls    map[string]int
@@ -576,15 +577,34 @@ func (p fakeOpenPRs) PullOpen(_ context.Context, _ string, number int) (bool, er
 	return p.pullOpen[number], p.pullErr
 }
 
-func (p fakeOpenPRs) OpenReviewPRs(_ context.Context, repo string) (int, error) {
+func (p fakeOpenPRs) OpenPulls(_ context.Context, repo string) ([]ClosedPR, error) {
 	if p.calls != nil {
 		p.calls[repo]++
 	}
 	if p.err != nil && (p.failOnly == "" || p.failOnly == repo) {
-		return 0, p.err
+		return nil, p.err
 	}
-	return p.open[repo], nil
+	if p.pulls != nil {
+		return p.pulls[repo], nil
+	}
+	// A configured count is that many human PRs, which is what the review WIP
+	// count tests vary.
+	pulls := make([]ClosedPR, p.open[repo])
+	for i := range pulls {
+		pulls[i] = ClosedPR{Number: i + 1, Author: "octocat", Head: "feature/x"}
+	}
+	return pulls, nil
 }
+
+// fakeBranches brings no branch up to date: the branch update is exercised
+// against a fake GitHub that records its requests.
+type fakeBranches struct{}
+
+func (fakeBranches) PullSummaries(context.Context, []PullRef) (map[PullRef]PullSummary, error) {
+	return nil, nil
+}
+
+func (fakeBranches) UpdateBranch(context.Context, string, int, string) error { return nil }
 
 func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 	return Deps{
@@ -597,6 +617,7 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 		Phases:       fakePhases{},
 		PeakModes:    fakePeakModes{mode: PeakOffPeakOnly},
 		OpenPRs:      fakeOpenPRs{},
+		Branches:     fakeBranches{},
 		Overrides:    LabelOverrides{},
 		ModelPlans:   &fakeModelPlans{},
 		Notices:      &fakeNotices{},
@@ -887,6 +908,7 @@ func TestPollNamesTheDependencyItWasNotGiven(t *testing.T) {
 		"Notices":    func(d *Deps) { d.Notices = nil },
 		"OpenPoster": func(d *Deps) { d.OpenPoster = nil },
 		"OpenPRs":    func(d *Deps) { d.OpenPRs = nil },
+		"Branches":   func(d *Deps) { d.Branches = nil },
 		"Workflow":   func(d *Deps) { d.Workflow = nil },
 		"Overrides":  func(d *Deps) { d.Overrides = nil },
 		"ModelPlans": func(d *Deps) { d.ModelPlans = nil },
@@ -1383,6 +1405,8 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 	d.GoUsage = reader
 	notices := &fakeNotices{}
 	d.Notices = notices
+	holds := &fakeHolds{}
+	d.Holds = holds
 	var logged bytes.Buffer
 	d.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	res, err := Poll(context.Background(), d, goPollConfig)
@@ -1413,6 +1437,19 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 	if len(notices.raised) != 0 {
 		t.Fatalf("raised %+v, want none: the binding carries its own reset time and needs no owner decision", notices.raised)
 	}
+	// Each held run counts once as a budget hold in the statistics.
+	if got := heldReasons(holds.recorded); !slices.Equal(got, []string{HoldBudget, HoldBudget}) {
+		t.Fatalf("recorded holds under %v, want both under %q", got, HoldBudget)
+	}
+}
+
+// heldReasons lists the reason of each recorded hold, in order.
+func heldReasons(calls []heldCall) []string {
+	reasons := make([]string, len(calls))
+	for i, c := range calls {
+		reasons[i] = c.reason
+	}
+	return reasons
 }
 
 // A status the route has not carried is logged once per read, however many

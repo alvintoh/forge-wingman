@@ -16,8 +16,15 @@ import (
 // ticket's own lane tag. [INFRA] and [OPS] never match.
 var delegateLane = regexp.MustCompile(`(?i)^\[(BE|FE|SLICE)\]`)
 
-// holdLabel takes a ticket out of every start: the owner's hold.
-const holdLabel = "wingman:hold"
+// holdTicketLabel takes a ticket out of every start and withholds the claim of
+// a run already waiting for one: the owner's hold.
+const holdTicketLabel = "wingman:hold"
+
+// carriesHoldLabel reports whether labels carry the owner's hold, in any letter
+// case.
+func carriesHoldLabel(labels []string) bool {
+	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, holdTicketLabel) })
+}
 
 // The stages a run in flight shows, and the reasons a start request is refused.
 const (
@@ -388,15 +395,14 @@ func phaseProgress(issues []Issue) (progress []PhaseProgress, current string) {
 
 // phaseEligible reports whether a start may delegate issue: a code-lane ticket
 // the dispatcher sizes within the ceiling, with the project's repository label,
-// that nobody has begun, carries no hold label, has no delegate yet and no run
-// row that has ended, is queued or is in flight. A workflow path in its body
-// changes nothing.
+// that nobody has begun, carries no hold label — which also withholds the claim
+// of a run already waiting — has no delegate yet and no run row that has ended,
+// is queued or is in flight. A workflow path in its body changes nothing.
 func phaseEligible(issue Issue, repo string, run TicketRun) bool {
 	if !delegateLane.MatchString(issue.Title) ||
 		// An unknown state reads as started.
 		!slices.Contains(unstartedStates, issue.StateType) ||
-		issue.DelegatedTo != "" || run.Ended || run.Queued || run.Stage != "" ||
-		slices.ContainsFunc(issue.Labels, func(l string) bool { return strings.EqualFold(l, holdLabel) }) {
+		issue.DelegatedTo != "" || run.Ended || run.Queued || run.Stage != "" || carriesHoldLabel(issue.Labels) {
 		return false
 	}
 	if _, reason, _ := repository(issue.Labels, []string{repo}); reason != "" {

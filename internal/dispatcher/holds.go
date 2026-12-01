@@ -26,6 +26,7 @@ const (
 	HoldBudget       = "budget"
 	HoldJobLimit     = "job-limit"
 	HoldBreaker      = "breaker"
+	HoldLabel        = "hold-label"
 	HoldPaused       = "paused"
 	HoldPeakHours    = "peak-hours"
 	HoldProviderDown = "provider-down"
@@ -36,7 +37,7 @@ const (
 // HoldReasons are the reasons a hold is recorded under, in tie order.
 var HoldReasons = []string{
 	HoldConcurrency, HoldRepoBusy, HoldReviewWIP, HoldLargeCap, HoldBlocked, HoldBudget,
-	HoldJobLimit, HoldBreaker, HoldPaused, HoldPeakHours, HoldProviderDown, HoldNoEstimate, HoldPrivateOptIn,
+	HoldJobLimit, HoldBreaker, HoldLabel, HoldPaused, HoldPeakHours, HoldProviderDown, HoldNoEstimate, HoldPrivateOptIn,
 }
 
 // holdZone is the owner's zone, whose calendar days a hold is counted on.
@@ -91,12 +92,14 @@ func holdReason(binding string, budget BudgetConfig) string {
 		return HoldLargeCap
 	case ConditionBlocked:
 		return HoldBlocked
-	case CeilingCash, CeilingRunnerMinutes:
+	case CeilingCash, CeilingGoUsage, CeilingRunnerMinutes:
 		return HoldBudget
 	case ConditionPlatformCap:
 		return HoldJobLimit
 	case ConditionCircuitBreaker:
 		return HoldBreaker
+	case ConditionHoldLabel:
+		return HoldLabel
 	case ConditionOwnerPaused:
 		return HoldPaused
 	case ConditionPeakHours:
