@@ -654,10 +654,12 @@ func (e *fakeElicitor) Elicit(_ context.Context, sessionID string, d runner.Deci
 
 // fakeTeller records each thought a poll told a ticket's session.
 type fakeTeller struct {
-	mu       sync.Mutex
-	err      error
-	calls    []tellCall
-	deadline bool
+	mu    sync.Mutex
+	err   error
+	calls []tellCall
+	// budget is how long the last post's context had left to run, zero when it
+	// had no deadline.
+	budget time.Duration
 	// before runs as a post begins, so a test can assert what the poll had
 	// already done by then.
 	before func()
@@ -670,7 +672,10 @@ type tellCall struct {
 func (t *fakeTeller) Tell(ctx context.Context, sessionID, body string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, t.deadline = ctx.Deadline()
+	t.budget = 0
+	if deadline, ok := ctx.Deadline(); ok {
+		t.budget = time.Until(deadline)
+	}
 	if t.before != nil {
 		t.before()
 	}

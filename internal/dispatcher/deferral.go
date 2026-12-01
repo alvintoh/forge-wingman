@@ -26,12 +26,12 @@ type Teller interface {
 
 // conditionWords names, in the ticket's words, a condition that withholds a
 // build and is not a budget ceiling. A failed read and a blocker are answered
-// before the lookup, so neither has an entry.
+// before the lookup, so neither has an entry, and neither has a paused project,
+// which never holds a planned ticket's build.
 var conditionWords = map[string]string{
 	ConditionCircuitBreaker: "the circuit breaker to clear",
 	ConditionConcurrency:    "a concurrency slot",
 	ConditionLargeCap:       "a size-L run slot",
-	ConditionOwnerPaused:    "its project to resume",
 	ConditionPlatformCap:    "the platform's concurrent-job limit to free up",
 	ConditionPrivateOptIn:   "the plan's private-repository opt-in to be granted",
 	ConditionRepoCap:        "a run slot in its repository",
@@ -53,10 +53,12 @@ var conditionWords = map[string]string{
 // condition.
 func tellDeferrals(ctx context.Context, d Deps, deferrals []Deferral) {
 	for _, dfr := range deferrals {
-		if ctx.Err() != nil {
-			return
-		}
 		if dfr.Stage != StageBuild || dfr.Words == "" || dfr.Ceiling == dfr.Told {
+			continue
+		}
+		if ctx.Err() != nil {
+			// The phase's budget is spent: this run is told on a later poll.
+			d.Logger.Info("deferralUntold", "run", dfr.RunID, "condition", dfr.Ceiling)
 			continue
 		}
 		tellDeferral(ctx, d, dfr)
@@ -124,7 +126,7 @@ func deferralBody(binding string, tier claimTier, rel Relations, model string, n
 	case ConditionEstimateFailed, ConditionModelsUnchecked:
 		return ""
 	case ConditionBlocked:
-		return "Build held: blocked by " + blockerNames(rel) + "."
+		return blockerWords(rel)
 	case ConditionPeakHours:
 		if end, ok := peakWindowEnd(model, now, minutes); ok {
 			return "Build held: waiting for peak hours to end at " + end.UTC().Format("15:04") + " UTC."
@@ -140,16 +142,17 @@ func deferralBody(binding string, tier claimTier, rel Relations, model string, n
 	return "Build held: waiting on " + binding + "."
 }
 
-// blockerNames names the ticket's blockers: the open blocked-by issues when the
-// poll read them, else the related tickets an in-flight run holds it on.
-func blockerNames(rel Relations) string {
+// blockerWords names what blocks the build: the open blocked-by issues when the
+// poll read them, else the related tickets, in either direction, one of whose
+// runs is in flight and holds it.
+func blockerWords(rel Relations) string {
 	if len(rel.BlockedByOpen) > 0 {
-		return strings.Join(rel.BlockedByOpen, ", ")
+		return "Build held: blocked by " + strings.Join(rel.BlockedByOpen, ", ") + "."
 	}
 	if ids := append(append([]string{}, rel.BlockedBy...), rel.Blocks...); len(ids) > 0 {
-		return strings.Join(ids, ", ")
+		return "Build held: waiting for the run in flight on a related ticket (" + strings.Join(ids, ", ") + ") to finish."
 	}
-	return "a related ticket whose run is in flight"
+	return "Build held: waiting for the run in flight on a related ticket to finish."
 }
 
 // peakWindowEnd is the end of the last peak window the run's estimate touches,

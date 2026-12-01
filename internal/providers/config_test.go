@@ -421,8 +421,9 @@ func TestPeakSpans(t *testing.T) {
 }
 
 // TestPeakWindowEnd asserts a span's end is the hour the last peak window it
-// touches closes at: an open window, one reached at its start, and a span
-// crossing the gap into the next one.
+// touches closes at: an open window, one reached at its start, a span
+// crossing the gap into the next one, and one running through a window into
+// the next.
 func TestPeakWindowEnd(t *testing.T) {
 	peak := Peak{Multiplier: 2, Hours: []HourRange{{From: 1, To: 4}, {From: 6, To: 10}}}
 	// 2026-10-07 is a Wednesday.
@@ -436,6 +437,7 @@ func TestPeakWindowEnd(t *testing.T) {
 		"inside a window":            {at(7, 2, 0), 30 * time.Minute, at(7, 4, 0), true},
 		"reaching a window's start":  {at(7, 0, 45), 15 * time.Minute, at(7, 4, 0), true},
 		"across the gap into one":    {at(7, 4, 0), 2 * time.Hour, at(7, 10, 0), true},
+		"through one into the next":  {at(7, 3, 0), 3 * time.Hour, at(7, 10, 0), true},
 		"inside the gap":             {at(7, 4, 0), 90 * time.Minute, time.Time{}, false},
 		"a weekend":                  {at(10, 0, 0), 12 * time.Hour, time.Time{}, false},
 		"an unknown start":           {time.Time{}, 0, time.Time{}, false},

@@ -155,13 +155,8 @@ func (p Peak) Spans(from time.Time, d time.Duration) bool {
 	if from.IsZero() {
 		return true
 	}
-	end := from.Add(d)
-	for at := from.Truncate(time.Hour); !at.After(end); at = at.Add(time.Hour) {
-		if p.Covers(at) {
-			return true
-		}
-	}
-	return false
+	_, ok := p.WindowEnd(from, d)
+	return ok
 }
 
 // CostUSD is the USD cost of a usage of tokens at these rates.

@@ -56,8 +56,8 @@ func TestPollTellsAPlannedBuildTheCeilingAndRecordsIt(t *testing.T) {
 	if len(q.tolds) != 1 || q.tolds[0] != (deferralToldCall{runID: "FRG-1", condition: CeilingCash}) {
 		t.Fatalf("told = %+v, want the condition recorded once it was told", q.tolds)
 	}
-	if !teller.deadline {
-		t.Fatal("the post had no deadline, want it bounded by a timeout")
+	if teller.budget <= 0 || teller.budget > deferralCallTimeout {
+		t.Fatalf("the post had %v to run, want it bounded by its own timeout of %v", teller.budget, deferralCallTimeout)
 	}
 }
 
@@ -130,7 +130,6 @@ func TestDeferralBody(t *testing.T) {
 		"the circuit breaker":                     {binding: ConditionCircuitBreaker, want: "Build held: waiting for the circuit breaker to clear."},
 		"a concurrency slot":                      {binding: ConditionConcurrency, want: "Build held: waiting for a concurrency slot."},
 		"a size-L run slot":                       {binding: ConditionLargeCap, want: "Build held: waiting for a size-L run slot."},
-		"a paused project":                        {binding: ConditionOwnerPaused, want: "Build held: waiting for its project to resume."},
 		"the platform job limit":                  {binding: ConditionPlatformCap, want: "Build held: waiting for the platform's concurrent-job limit to free up."},
 		"a private opt-in":                        {binding: ConditionPrivateOptIn, want: "Build held: waiting for the plan's private-repository opt-in to be granted."},
 		"a repository run slot":                   {binding: ConditionRepoCap, want: "Build held: waiting for a run slot in its repository."},
@@ -139,8 +138,8 @@ func TestDeferralBody(t *testing.T) {
 		"the go usage window":                     {binding: CeilingGoUsage, want: "Build held: waiting for the plan's usage window to reset."},
 		"a halted provider":                       {binding: CeilingProviderHalted, want: "Build held: waiting for the provider to be enabled."},
 		"a blocker with the ticket the poll read": {binding: ConditionBlocked, rel: open, want: "Build held: blocked by FRG-9."},
-		"a blocker held by an in-flight run":      {binding: ConditionBlocked, rel: Relations{Known: true, BlockedBy: []string{"FRG-2"}, Blocks: []string{"FRG-3"}}, want: "Build held: blocked by FRG-2, FRG-3."},
-		"a blocker it cannot name":                {binding: ConditionBlocked, rel: Relations{Known: true}, want: "Build held: blocked by a related ticket whose run is in flight."},
+		"a blocker held by an in-flight run":      {binding: ConditionBlocked, rel: Relations{Known: true, BlockedBy: []string{"FRG-2"}, Blocks: []string{"FRG-3"}}, want: "Build held: waiting for the run in flight on a related ticket (FRG-2, FRG-3) to finish."},
+		"a blocker it cannot name":                {binding: ConditionBlocked, rel: Relations{Known: true}, want: "Build held: waiting for the run in flight on a related ticket to finish."},
 		"a peak window it reaches":                {binding: ConditionPeakHours, model: peakModel, minutes: 15, want: "Build held: waiting for peak hours to end at 04:00 UTC."},
 		"a peak with no rate card":                {binding: ConditionPeakHours, model: flatModel, minutes: 15, want: "Build held: waiting for peak hours to pass."},
 		"an unmapped condition":                   {binding: "mystery", want: "Build held: waiting on mystery."},
@@ -375,10 +374,15 @@ func TestPollRepeatsAPostWhoseRecordFailed(t *testing.T) {
 func TestTellDeferralsStopsOnceItsBudgetIsSpent(t *testing.T) {
 	q := &fakeQueue{}
 	d, teller := deferralPollDeps(q, map[string]string{"FRG-1": "session-1"})
+	logs := captureLogs(&d)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	tellDeferrals(ctx, d, []Deferral{{RunID: "FRG-1", Ceiling: CeilingCash, Stage: StageBuild, Words: "Build held."}})
 	if len(teller.calls) != 0 || len(q.tolds) != 0 {
 		t.Fatalf("posted %+v, told %+v, want nothing once the phase's budget is spent", teller.calls, q.tolds)
+	}
+	if !strings.Contains(logs.String(), "deferralUntold") ||
+		!strings.Contains(logs.String(), "run=FRG-1") || !strings.Contains(logs.String(), "condition="+CeilingCash) {
+		t.Fatalf("logs = %s, want the untold run logged with its condition", logs.String())
 	}
 }

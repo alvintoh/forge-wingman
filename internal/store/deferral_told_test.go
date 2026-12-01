@@ -124,6 +124,25 @@ func TestCandidatesReadTheDeferralTold(t *testing.T) {
 	t.Fatalf("candidate %s was not listed", id)
 }
 
+// A run parked on a decision or withdrawn since the poll read it waits for no
+// claim, so it takes no condition.
+func TestRecordDeferralToldRefusesARunNotWaitingForAClaim(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	for _, state := range []string{stateWaiting, stateWithdrawn} {
+		id := fresh("deferral-told-" + state)
+		seedRow(t, client, id, map[string]any{
+			stateField: state, priorityField: int64(1), queuedAtField: queueAt, repoField: "octo/scratch",
+		})
+		if err := q.RecordDeferralTold(ctx, id, dispatcher.CeilingCash); err != nil {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if _, told := readRow(t, client, id)[deferralToldField]; told {
+			t.Fatalf("a %s row took a deferral told condition", state)
+		}
+	}
+}
+
 // A run no row exists for is left alone rather than failing the post.
 func TestRecordDeferralToldLeavesAMissingRunAlone(t *testing.T) {
 	q, _ := queue(t)
