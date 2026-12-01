@@ -132,7 +132,15 @@ func TestWithdrawWorkflowDisablesAutoMergeOnAPushToARunsBranch(t *testing.T) {
 		"APP_BOT: ${{ steps.app.outputs.app-slug }}[bot]",
 		// A failed mint must not skip the withdrawal.
 		"      - id: app\n        continue-on-error: true\n",
-		`if [[ "$labelled" == true && "$PUSHER" != "$APP_BOT" ]]; then`,
+		`if [[ "$labelled" == true && "$PUSHER" != "$APP_BOT" && "$update" != true ]]; then`,
+		// A branch update keeps the label only when it is main's code, byte for byte,
+		// and a failed read counts as not an update.
+		"BEFORE_SHA: ${{ github.event.before }}",
+		`[[ "$BASE_REF" == main ]] || return 1`,
+		`[[ -n "$second" && -z "$extra" && "$first" == "$BEFORE_SHA" ]] || return 1`,
+		`any($b[]; .filename == $f and .sha == $s)`,
+		`.status != "renamed"`,
+		"update=false\n          if is_update; then update=true; fi",
 	} {
 		if !strings.Contains(string(yml), want) {
 			t.Errorf("automerge-withdraw.yml lacks %q", want)
