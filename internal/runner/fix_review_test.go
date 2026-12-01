@@ -81,6 +81,16 @@ func fixReviewRun(t *testing.T, muse, fix func(context.Context, int, io.Writer, 
 	return reported.last(t), agent, script, logs.String()
 }
 
+// assertFindingsOnly fails unless the run is not ready and its open findings are
+// all that hold it, which is the summary the PR opens ready from.
+func assertFindingsOnly(t *testing.T, rec Summary) {
+	t.Helper()
+	if rec.Ready || !rec.FindingsOnly {
+		t.Fatalf("ready = %v, findings only = %v, want not ready with its findings alone holding it",
+			rec.Ready, rec.FindingsOnly)
+	}
+}
+
 func TestFixReviewFailureIsLoggedAndTheReviewPassStillDecides(t *testing.T) {
 	failWith := func(stderr string) func(context.Context, int, io.Writer, io.Writer) error {
 		return func(_ context.Context, _ int, _, errOut io.Writer) error {
@@ -110,9 +120,9 @@ func TestFixReviewFailureIsLoggedAndTheReviewPassStillDecides(t *testing.T) {
 			rec, agent, _, logs := fixReviewRun(t, findingsPerCall(""), tc.reply, func(_ *BuildDeps, c *BuildConfig) {
 				c.AgentTimeout = 500 * time.Millisecond
 			})
-			if !rec.Ready || rec.LoopDetail != "" || rec.Outcome != OutcomeBuilt || rec.StopReason != "" {
-				t.Fatalf("record ready %v, detail %q, %s/%s; want ready and built: the review pass was clean",
-					rec.Ready, rec.LoopDetail, rec.Outcome, rec.StopReason)
+			if !rec.Ready || rec.FindingsOnly || rec.LoopDetail != "" || rec.Outcome != OutcomeBuilt || rec.StopReason != "" {
+				t.Fatalf("record ready %v, findings only %v, detail %q, %s/%s; want ready and built: the review pass was clean",
+					rec.Ready, rec.FindingsOnly, rec.LoopDetail, rec.Outcome, rec.StopReason)
 			}
 			if agent.calls != 1 {
 				t.Fatalf("build agent ran %d times, want 1: a failed fix-review starts no round", agent.calls)
@@ -141,6 +151,7 @@ func TestFixReviewFindingsJoinTheReviewPassesDeduplicatedAndSourced(t *testing.T
 	}; !slices.Equal(rec.ReviewFindings, want) {
 		t.Fatalf("findings = %+v, want %+v", rec.ReviewFindings, want)
 	}
+	assertFindingsOnly(t, rec)
 }
 
 func TestFixReviewFindingsAreCappedBeforeTheMerge(t *testing.T) {
@@ -148,7 +159,8 @@ func TestFixReviewFindingsAreCappedBeforeTheMerge(t *testing.T) {
 	for i := range lines {
 		lines[i] = fmt.Sprintf("finding %02d", i)
 	}
-	_, agent, _, logs := fixReviewRun(t, findingsPerCall(""), findingsPerCall(strings.Join(lines, "\n")), nil)
+	rec, agent, _, logs := fixReviewRun(t, findingsPerCall(""), findingsPerCall(strings.Join(lines, "\n")), nil)
+	assertFindingsOnly(t, rec)
 	fix := agent.prompts[1]
 	if !strings.Contains(fix, "finding 23") || strings.Contains(fix, "finding 24") {
 		t.Fatalf("fix prompt = %q, want the first 24 findings and none after", fix)
@@ -185,6 +197,9 @@ func TestFixReviewFindingAloneRunsAFixRoundAndTheReviewPassDecidesReady(t *testi
 			if rec.Ready != tc.wantReady {
 				t.Fatalf("ready = %v, want %v: the re-review decides", rec.Ready, tc.wantReady)
 			}
+			if !tc.wantReady {
+				assertFindingsOnly(t, rec)
+			}
 			if rec.ReviewFindings[0].Source != testFixReviewModel || rec.ReviewFindingsOpen == 0 {
 				t.Fatalf("findings = %+v, open %d; want the fix-review's finding sourced and counted open",
 					rec.ReviewFindings, rec.ReviewFindingsOpen)
@@ -199,8 +214,9 @@ func TestFixReviewFindingAloneRunsAFixRoundAndTheReviewPassDecidesReady(t *testi
 func TestFixReviewFindingsNeverMakeTheRunReadyOverTheReviewPass(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	rec, _, _, _ := fixReviewRun(t, findingsPerCall(finding), findingsPerCall(""), nil)
-	if rec.Ready || !strings.Contains(rec.LoopDetail, finding) {
-		t.Fatalf("ready = %v, detail %q; want a draft naming the review pass's finding", rec.Ready, rec.LoopDetail)
+	assertFindingsOnly(t, rec)
+	if !strings.Contains(rec.LoopDetail, finding) {
+		t.Fatalf("detail %q; want it naming the review pass's finding", rec.LoopDetail)
 	}
 }
 
@@ -307,8 +323,9 @@ func TestAFindingNoRoundCouldActOnKeepsItsSource(t *testing.T) {
 	rec, _, _, logs := fixReviewRun(t, museThenSpendAll, findingsPerCall(""), func(d *BuildDeps, _ *BuildConfig) {
 		d.Now = func() time.Time { return clock }
 	})
-	if want := []ReviewFinding{{Finding: finding, Resolution: "still open", Source: "p/r"}}; rec.Ready || !slices.Equal(rec.ReviewFindings, want) {
-		t.Fatalf("ready %v, findings = %+v; want a draft holding %+v", rec.Ready, rec.ReviewFindings, want)
+	if want := []ReviewFinding{{Finding: finding, Resolution: "still open", Source: "p/r"}}; rec.Ready || !rec.FindingsOnly || !slices.Equal(rec.ReviewFindings, want) {
+		t.Fatalf("ready %v, findings only %v, findings = %+v; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, want)
 	}
 	if !strings.Contains(logs, "msg=fixReviewSkipped") {
 		t.Fatalf("logs = %s\nwant the fix-review skipped", logs)
@@ -445,8 +462,8 @@ func TestBuildDropsAFixReviewModelTheHarnessRefuses(t *testing.T) {
 
 // TestATicketFindingIsNeverGivenToAFixRound covers the routing: a finding that
 // disputes the ticket is listed as waiting for the owner, never handed to a fix
-// round, and holds the run as a draft while the diff's own finding is fixed and
-// re-checked.
+// round, and keeps the run not ready while the diff's own finding is fixed and
+// re-checked — so the PR opens ready with its findings alone holding it.
 func TestATicketFindingIsNeverGivenToAFixRound(t *testing.T) {
 	const (
 		diffFinding   = "the retry never bounds its attempts"
@@ -463,28 +480,29 @@ func TestATicketFindingIsNeverGivenToAFixRound(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "fixed in round 2", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 	if !strings.Contains(rec.LoopDetail, ticketFinding) {
 		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
 	}
 }
 
-// TestATicketFindingAloneRunsNoFixRoundAndHoldsTheDraft is the case with
+// TestATicketFindingAloneRunsNoFixRoundAndLeavesTheRunNotReady is the case with
 // nothing a round could act on: no fix round runs, and the run is still not
-// ready because the owner has a question to answer.
-func TestATicketFindingAloneRunsNoFixRoundAndHoldsTheDraft(t *testing.T) {
+// ready because the owner has a question to answer, so its PR opens ready with
+// the question listed.
+func TestATicketFindingAloneRunsNoFixRoundAndLeavesTheRunNotReady(t *testing.T) {
 	const ticketFinding = "ticket: AC2 and AC4 contradict each other"
 	rec, agent, _, _ := fixReviewRun(t, findingsPerCall(ticketFinding), findingsPerCall(""), nil)
 	if agent.calls != 1 {
 		t.Fatalf("build agent ran %d times, want once: a ticket finding buys no fix round", agent.calls)
 	}
 	want := []ReviewFinding{{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"}}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 	if !strings.Contains(rec.LoopDetail, ticketFinding) {
 		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
@@ -510,9 +528,9 @@ func TestAReReviewsTicketFindingIsNotGivenToTheNextRound(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: first, Resolution: "fixed in round 2", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 }
 
@@ -533,9 +551,9 @@ func TestATicketFindingRepeatedInTheSameWordsIsListedOnce(t *testing.T) {
 			}
 		}
 	}
-	if listed != 1 || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("listed %d times, ready %v, open %d; want once, a draft, and counted open",
-			listed, rec.Ready, rec.ReviewFindingsOpen)
+	if listed != 1 || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("listed %d times, ready %v, findings only %v, open %d; want once, not ready with its findings alone, and counted open",
+			listed, rec.Ready, rec.FindingsOnly, rec.ReviewFindingsOpen)
 	}
 }
 
@@ -581,9 +599,9 @@ func TestAFixReviewTicketFindingIsNotGivenToAFixRound(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: testFixReviewModel},
 		{Finding: diffFinding, Resolution: "addressed in round 2, not re-checked", Source: testFixReviewModel},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 2 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 }
 
@@ -612,9 +630,9 @@ func TestAReserveRechecksTicketFindingGoesToTheOwner(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "fixed in round 2", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 	if !strings.Contains(rec.LoopDetail, ticketFinding) {
 		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
@@ -645,9 +663,9 @@ func TestATicketFindingWithNoRoundForTheBudgetIsStillListedOpen(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "still open", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 2 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 	if !strings.Contains(rec.LoopDetail, "fix round skipped") ||
 		!strings.Contains(rec.LoopDetail, ticketFinding) || !strings.Contains(rec.LoopDetail, diffFinding) {
@@ -683,9 +701,9 @@ func TestATicketFindingSurvivesTheNotReReviewedBranch(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "addressed in round 2, not re-checked", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 2 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 	if !strings.Contains(rec.LoopDetail, "addressed by a fix round, not re-reviewed") ||
 		!strings.Contains(rec.LoopDetail, ticketFinding) {
@@ -702,9 +720,9 @@ func TestATicketFindingRepeatedInOneBlockIsListedOnce(t *testing.T) {
 		t.Fatalf("build agent ran %d times, want the build round alone", agent.calls)
 	}
 	want := []ReviewFinding{{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"}}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 1 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v once",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want once, not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 }
 
@@ -718,8 +736,9 @@ func TestAListedTicketLineIsAnOrdinaryFinding(t *testing.T) {
 		t.Fatalf("build agent ran %d times, prompt %q; want a fix round given the listed line", agent.calls, agent.prompts)
 	}
 	want := []ReviewFinding{{Finding: finding, Resolution: "fixed in round 2", Source: "p/r"}}
-	if !slices.Equal(rec.ReviewFindings, want) || !rec.Ready {
-		t.Fatalf("ready %v, findings = %+v; want a ready run holding %+v", rec.Ready, rec.ReviewFindings, want)
+	if !slices.Equal(rec.ReviewFindings, want) || !rec.Ready || rec.FindingsOnly {
+		t.Fatalf("ready %v, findings only %v, findings = %+v; want a ready run holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, want)
 	}
 }
 
@@ -746,9 +765,9 @@ func TestATicketFindingIsPublishedWhenTheFixRoundFails(t *testing.T) {
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "still open", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 2 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.FindingsOnly || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready, held by the fix round's error rather than its findings, holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 }
 
@@ -777,9 +796,9 @@ func TestAFailedSecondRoundKeepsTheFirstRoundsRows(t *testing.T) {
 		{Finding: first, Resolution: "addressed in round 2; the re-review still reported findings", Source: "p/r"},
 		{Finding: second, Resolution: "still open", Source: "p/r"},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.ReviewFindingsOpen != 3 {
-		t.Fatalf("ready %v, findings = %+v, open %d; want a draft holding %+v",
-			rec.Ready, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || rec.FindingsOnly || rec.ReviewFindingsOpen != 3 {
+		t.Fatalf("ready %v, findings only %v, findings = %+v, open %d; want not ready, held by the fix round's error rather than its findings, holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, rec.ReviewFindingsOpen, want)
 	}
 }
 
@@ -808,8 +827,9 @@ func TestATicketFindingHoldsTheRunWhenOnlyAFixReviewFindingHadNoRound(t *testing
 		{Finding: ticketFinding, Resolution: "waiting for the owner", Source: "p/r"},
 		{Finding: diffFinding, Resolution: "not acted on: no fix round had room", Source: testFixReviewModel},
 	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready {
-		t.Fatalf("ready %v, findings = %+v; want a draft holding %+v", rec.Ready, rec.ReviewFindings, want)
+	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly {
+		t.Fatalf("ready %v, findings only %v, findings = %+v; want not ready with its findings alone holding %+v",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, want)
 	}
 	if !strings.Contains(rec.LoopDetail, ticketFinding) {
 		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
@@ -828,7 +848,8 @@ func TestATicketFindingIsNamedWhenTheFixRoundsRunOut(t *testing.T) {
 	if agent.calls != 1+maxFixRounds {
 		t.Fatalf("build agent ran %d times, want the build round and %d fix rounds", agent.calls, maxFixRounds)
 	}
-	if rec.Ready || !strings.Contains(rec.LoopDetail, ticketFinding) || !strings.Contains(rec.LoopDetail, diffFinding) {
-		t.Fatalf("ready %v, detail = %q; want a draft naming both findings", rec.Ready, rec.LoopDetail)
+	if rec.Ready || !rec.FindingsOnly || !strings.Contains(rec.LoopDetail, ticketFinding) || !strings.Contains(rec.LoopDetail, diffFinding) {
+		t.Fatalf("ready %v, findings only %v, detail = %q; want not ready with its findings alone, naming both",
+			rec.Ready, rec.FindingsOnly, rec.LoopDetail)
 	}
 }

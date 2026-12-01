@@ -65,7 +65,9 @@ type OpenFindings int
 // verdict for because its budget or its per-run cap ran out or a probe could
 // not run, zero for a run that gave every guard one. findingsOpen is
 // how many of the review's findings the run left unfixed, the ones reviewOmitted
-// counts included, which the Verification row reports. provisional are
+// counts included, which the Verification row reports. findingsOnlyReady is set
+// when the PR opens ready with findings open, so the notes say so rather than
+// claiming the loop kept it a draft. provisional are
 // the decisions auto-pilot took the recommended option on, empty for a run that
 // took none. supersedes is the number of the PR an owner's choice replaced, zero
 // when none, and retried says that choice was a retry with a note. autoMergeHold
@@ -75,7 +77,7 @@ type OpenFindings int
 // which holds nothing. drift is the
 // ticket change the run found after it read its ticket, nil when the ticket did
 // not change.
-func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift) (string, error) {
+func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, findingsOnlyReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift) (string, error) {
 	summary := plainText(prSummary)
 	if summary == "" {
 		summary = "`" + t.ID + "`: " + t.Title
@@ -122,7 +124,11 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				}
 			}
 			if loopDetail != "" {
-				notes = append(notes, "", "**Pre-PR loop:** kept this a draft — "+plainText(loopDetail))
+				note := "**Pre-PR loop:** kept this a draft — " + plainText(loopDetail)
+				if findingsOnlyReady {
+					note = "**Pre-PR loop:** this PR opens ready — " + plainText(loopDetail)
+				}
+				notes = append(notes, "", note)
 			}
 			if overlap != "" {
 				notes = append(notes, "", "**Concurrent run:** kept this a draft — "+
@@ -166,7 +172,11 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			if len(review) > 0 || reviewOmitted > 0 {
 				notes = append(notes, "", "**Pre-open review:** every finding it made, and how the run left it")
 				for _, f := range review {
-					line := "- " + plainText(f.Finding) + " — " + plainText(f.Resolution)
+					line := "- " + plainText(f.Finding)
+					if strings.HasPrefix(f.Finding, ticketFindingPrefix) {
+						line += " (disputes the ticket)"
+					}
+					line += " — " + plainText(f.Resolution)
 					if f.Source != "" {
 						line += " (" + codeSpan(f.Source) + ")"
 					}

@@ -157,8 +157,10 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	}
 	logger.Info("autoMergeDecided", append(verdict.attrs(), "run", *runID, "sampled", runner.Sampled(*runID),
 		"draft", draft, "frontEnd", len(check.FrontEnd), "changed", len(check.Changed), "outOfPlan", len(check.OutOfPlan), "overlap", check.Overlap, "planned", check.Planned)...)
-	if err := writeOutputs(e.output, prOutputs(*runID, title, rec.Ticket(), sum, runner.FailedGate(*checkReport), verdict.Merge, draft, check)); err != nil {
-		return err
+	// The step outputs and the body share one file, so this error names which
+	// write failed.
+	if err := writeOutputs(e.output, prOutputs(title, rec.Ticket(), sum, runner.FailedGate(*checkReport), verdict.Merge, draft, check)); err != nil {
+		return fmt.Errorf("writing the step outputs: %w", err)
 	}
 	return writeMultilineOutput(e.output, "body", body)
 }
@@ -166,13 +168,13 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 // prOutputs is the single-line step outputs pr-meta reports: the title and
 // branch segment, whether the PR requests auto-merge, opens as a draft and gets
 // fix rounds, the PR it supersedes and the review's open findings.
-func prOutputs(runID, title string, t runner.Ticket, sum runner.Summary, failedGate string, merge, draft bool, check prCheck) map[string]string {
+func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate string, merge, draft bool, check prCheck) map[string]string {
 	return map[string]string{
 		"title":          title,
 		"branch_segment": t.BranchSegment(),
 		"auto_merge":     strconv.FormatBool(merge),
 		"draft":          strconv.FormatBool(draft),
-		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(runID, t, sum, failedGate, check)),
+		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
 		"findings_open":  openFindingsOutput(sum.ReviewFindingsOpen),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
@@ -364,32 +366,40 @@ func writeSetsTouch(planned, changed []string) bool {
 }
 
 // draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop found
-// something open, the run's write set is not clear — an edit outside the plan, a
-// concurrent run's plan these files touch, or a write set that could not be
-// read — or the run's ticket changed after it read it.
+// something open that is not its findings alone, the run's write set is not
+// clear — an edit outside the plan, a concurrent run's plan these files touch,
+// or a write set that could not be read — or the run's ticket changed after it
+// read it. A run held back by its open findings alone opens ready, with them
+// listed in its body.
 func draftPR(sum runner.Summary, check prCheck) bool {
-	return !sum.Ready || !check.clear() || check.ticketChanged()
+	return !runReady(sum) || !check.clear() || check.ticketChanged()
 }
 
+// runReady reports whether the build left the run ready to open its PR: the
+// checks passed and the review found nothing, or the review left findings open
+// and nothing else holds the run.
+func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly }
+
 // ownerAttention reports whether the run's PR must wait for the owner rather
-// than merge itself (FR-5, FR-17): a draft — which includes a ticket that
-// changed after the run read it — sized L, in the review sample, touching a
-// workflow, failing a check gate, changing front-end code, holding a
-// provisional decision the owner has not confirmed, a size-M or L run with no
-// recorded plan, or an auto-merge hold — the switch, its settings or the escape
-// latch. A size-S run needs no plan: its write set is never trusted, so the
-// absence of one holds nothing. The rewrite rate is a guideline and holds
+// than merge itself (FR-5): a draft — which includes a ticket that changed after
+// the run read it — touching a workflow, failing a check gate, changing
+// front-end code, holding a provisional decision the owner has not confirmed, a
+// size-M or L run with no recorded plan, or an auto-merge hold — the switch, its
+// settings or the escape latch. A size-S run needs no plan: its write set is
+// never trusted, so the absence of one holds nothing. Neither the size nor the
+// review sample holds a PR, and the rewrite rate is a guideline and holds
 // nothing.
-func ownerAttention(runID string, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
-	return waitReason(runID, t, sum, check, hold.Reason) != "" ||
+func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
+	return waitReason(sum, check, hold.Reason) != "" ||
 		sum.StopReason == runner.StopWorkflowChange || failedGate != "" || (!check.Planned && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
 // none holds. The reasons that block a merge come first, so the merge route sees
 // them whatever else holds the PR; the auto-merge hold comes last, so it names
-// only a PR that would otherwise merge itself.
-func waitReason(runID string, t runner.Ticket, sum runner.Summary, check prCheck, hold runner.WaitReason) runner.WaitReason {
+// only a PR that would otherwise merge itself. The run's size and its place in
+// the review sample name no reason: neither holds a PR.
+func waitReason(sum runner.Summary, check prCheck, hold runner.WaitReason) runner.WaitReason {
 	switch {
 	case check.unconfirmed():
 		return runner.WaitUnconfirmedDecision
@@ -397,10 +407,6 @@ func waitReason(runID string, t runner.Ticket, sum runner.Summary, check prCheck
 		return runner.WaitDraft
 	case len(check.FrontEnd) > 0:
 		return runner.WaitFrontEnd
-	case t.Size != "S" && t.Size != "M":
-		return runner.WaitSizeL
-	case runner.Sampled(runID):
-		return runner.WaitSampled
 	}
 	return hold
 }
@@ -476,15 +482,14 @@ func rateAttrs(d dispatcher.AutoMergeDecision) []any {
 }
 
 // fixRoundsEligible reports whether the run's PR gets fix rounds after its
-// review: size S or M, not front-end, not in the review sample, not a draft, no
-// failed check gate, and a recorded plan unless it is size S. It reads none of
+// review: not front-end, not a draft, no failed check gate, and a recorded plan
+// unless it is size S. Neither the run's size nor the review sample holds a PR
+// any more, so a size-L or sampled PR is fixed like any other. It reads none of
 // the auto-merge decision — the switch, a hold, the rewrite rate or an
 // unconfirmed decision — so whether a PR is fixed and whether it merges itself
 // stay separate answers.
-func fixRoundsEligible(runID string, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) bool {
-	return (t.Size == "S" || t.Size == "M") &&
-		len(check.FrontEnd) == 0 &&
-		!runner.Sampled(runID) &&
+func fixRoundsEligible(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) bool {
+	return len(check.FrontEnd) == 0 &&
 		!draftPR(sum, check) &&
 		failedGate == "" &&
 		(check.Planned || t.Size == "S")
@@ -494,8 +499,8 @@ func fixRoundsEligible(runID string, t runner.Ticket, sum runner.Summary, failed
 // which pr-review.yml acts on once its review is clean or ends on an exhausted
 // allowance: the owner's switch is on and readable, and neither the run nor an
 // auto-merge hold needs the owner.
-func autoMerge(switchOn bool, runID string, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
-	return switchOn && !ownerAttention(runID, t, sum, failedGate, check, hold)
+func autoMerge(switchOn bool, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
+	return switchOn && !ownerAttention(t, sum, failedGate, check, hold)
 }
 
 // autoMergeVerdict is what pr-meta settles about auto-merge for a run's PR.
@@ -533,12 +538,12 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID string, swi
 	switchOn := err == nil && setting.Enabled
 	rate := autoMergeRate(ctx, logger, runID, rewrites)
 	return autoMergeVerdict{
-		Merge:      autoMerge(switchOn, runID, t, sum, failedGate, check, hold),
+		Merge:      autoMerge(switchOn, t, sum, failedGate, check, hold),
 		SwitchOn:   switchOn,
 		Rate:       rate,
 		RateWords:  rateWords(rate),
 		Hold:       hold,
-		WaitReason: waitReason(runID, t, sum, check, hold.Reason),
+		WaitReason: waitReason(sum, check, hold.Reason),
 	}
 }
 
@@ -584,11 +589,16 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // summary: the record gains the build's fields only after the PR opens.
 // loopDetail is the pre-PR loop's report of why it is a draft, and check names
 // what pr-meta established about the write set — each of which also keeps it
-// a draft. The summary's own findings travel with it: the pre-open review's
+// a draft, except the loop's findings, which the body lists while the PR opens
+// ready. The summary's own findings travel with it: the pre-open review's
 // report is part of the body whether or not they kept it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
-	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail, check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd, !check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound, sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried, check.Rate, check.Hold.Detail, check.ticketDrift(t.Body))
+	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,
+		sum.FindingsOnly && !draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
+		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
+		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body))
 	if err != nil {
 		return "", "", err
 	}

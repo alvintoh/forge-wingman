@@ -283,6 +283,18 @@ func TestParseSummaryRejects(t *testing.T) {
 		{"a peak context over the ceiling", func(s *Summary) { s.PeakContextTokens = maxCount + 1 }},
 		{"a negative omitted review finding count", func(s *Summary) { s.ReviewFindingsOmitted = -1 }},
 		{"a negative open review finding count", func(s *Summary) { s.ReviewFindingsOpen = -1 }},
+		{"findings-only beside a ready run", func(s *Summary) {
+			s.Ready, s.FindingsOnly = true, true
+			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
+			s.ReviewFindingsOpen = 1
+		}},
+		{"findings-only with no finding open", func(s *Summary) { s.FindingsOnly = true }},
+		{"findings-only beside a stop", func(s *Summary) {
+			s.FindingsOnly = true
+			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
+			s.ReviewFindingsOpen = 1
+			s.Outcome, s.StopReason = OutcomeStopped, StopWorkflowChange
+		}},
 		{"more open review findings than findings", func(s *Summary) {
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
 			s.ReviewFindingsOmitted = 1
@@ -740,6 +752,28 @@ func TestEncodeCountsTheFindingsItDropsToFit(t *testing.T) {
 	}
 	if kept := len(got.ReviewFindings); kept == maxReviewFindings || kept+got.ReviewFindingsOmitted != maxReviewFindings {
 		t.Fatalf("kept %d, omitted %d, want some dropped and all %d accounted for", kept, got.ReviewFindingsOmitted, maxReviewFindings)
+	}
+}
+
+// TestParseSummaryKeepsTheFindingsOnlyVerdict holds the flag a PR opens ready
+// from: a run whose open findings alone hold it records the flag, and the parse
+// hands it back beside the findings, never as ready.
+func TestParseSummaryKeepsTheFindingsOnlyVerdict(t *testing.T) {
+	s := validSummary()
+	s.FindingsOnly = true
+	s.ReviewFindings = []ReviewFinding{{Finding: "the retry never bounds its attempts", Resolution: "still open"}}
+	s.ReviewFindingsOpen = 1
+	raw, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow)
+	if err != nil {
+		t.Fatalf("a run held by its findings alone was refused: %v", err)
+	}
+	if !got.FindingsOnly || got.Ready {
+		t.Fatalf("findings only = %v, ready = %v, want the flag kept beside a run that is not ready",
+			got.FindingsOnly, got.Ready)
 	}
 }
 

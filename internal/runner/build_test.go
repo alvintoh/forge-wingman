@@ -153,6 +153,21 @@ func (r *reports) last(t *testing.T) Summary {
 // behavior is checks_test.go's concern, not this file's.
 func alwaysPassChecks(context.Context, string, []string) (string, string, error) { return "", "", nil }
 
+// assertRecordable reports sum as one the record job can read: the build and the
+// job that reads its summary apply the same validation, so a field the build sets
+// outside it loses the whole summary, findings and all.
+func assertRecordable(t *testing.T, c BuildConfig, sum Summary) {
+	t.Helper()
+	raw, err := sum.Encode()
+	if err != nil {
+		t.Fatalf("encoding the summary: %v", err)
+	}
+	if _, err := ParseSummary(raw, c.AttemptID, c.Ticket, sum.StartedAt.Add(time.Hour)); err != nil {
+		t.Fatalf("the record job rejects the summary: %v (findings only = %v, open = %d)",
+			err, sum.FindingsOnly, sum.ReviewFindingsOpen)
+	}
+}
+
 // alwaysCoversGuards is the PackageTests fake most tests use: breaking any
 // guard fails a test in its package, so the guard scan reports nothing and a
 // test that wants a finding scripts its own runner. The scan's own behaviour is
@@ -1408,8 +1423,9 @@ func TestPrePRLoopOpensReadyWhenChecksAndReviewPassFirstTry(t *testing.T) {
 		t.Fatalf("build agent ran %d times, want 1", agent.calls)
 	}
 	rec := reported.last(t)
-	if !rec.Ready || rec.LoopDetail != "" {
-		t.Fatalf("ready = %v, detail = %q, want ready with no detail", rec.Ready, rec.LoopDetail)
+	if !rec.Ready || rec.FindingsOnly || rec.LoopDetail != "" {
+		t.Fatalf("ready = %v, findings only = %v, detail = %q, want ready with no detail",
+			rec.Ready, rec.FindingsOnly, rec.LoopDetail)
 	}
 	var phases []Phase
 	for _, st := range rec.Steps {
@@ -1605,10 +1621,10 @@ func assertSettingDraft(t *testing.T, res BuildResult, rec Summary, setting stri
 	if _, err := os.Stat(res.BundlePath); err != nil {
 		t.Fatalf("bundle: %v", err)
 	}
-	if rec.Ready || rec.Phase != PhaseReview || rec.Outcome != OutcomeStopped || rec.StopReason != StopProviderSetting ||
+	if rec.Ready || rec.FindingsOnly || rec.Phase != PhaseReview || rec.Outcome != OutcomeStopped || rec.StopReason != StopProviderSetting ||
 		!strings.Contains(rec.StopDetail, strconv.Quote(setting)) {
-		t.Fatalf("record = ready %v %s %s/%s %q, want a draft stopped at review naming %q",
-			rec.Ready, rec.Phase, rec.Outcome, rec.StopReason, rec.StopDetail, setting)
+		t.Fatalf("record = ready %v, findings only %v, %s %s/%s %q, want a draft stopped at review naming %q",
+			rec.Ready, rec.FindingsOnly, rec.Phase, rec.Outcome, rec.StopReason, rec.StopDetail, setting)
 	}
 }
 
@@ -1972,7 +1988,7 @@ func TestPrePRLoopStillGetsThreeRebuildRoundsAfterAMidRoundModelSubstitution(t *
 	}
 }
 
-func TestPrePRLoopReviewFindingsForceADraftAndTwoFixRounds(t *testing.T) {
+func TestPrePRLoopReviewFindingsGetTwoFixRoundsAndStayOpen(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	agent := &fakeAgent{
 		edit:   edit("version.go", "package x\n"),
@@ -2016,6 +2032,13 @@ func TestPrePRLoopReviewFindingsForceADraftAndTwoFixRounds(t *testing.T) {
 	if rec.Ready {
 		t.Fatal("ready = true, want false: the review left a finding open after both fix rounds")
 	}
+	// The open finding is the only thing holding the run, so the summary says so
+	// and the PR opens ready with the finding listed.
+	if !rec.FindingsOnly {
+		t.Fatalf("findings only = false with %d open, want true: nothing but the findings holds the run",
+			rec.ReviewFindingsOpen)
+	}
+	assertRecordable(t, c, rec)
 	if !strings.Contains(rec.LoopDetail, finding) {
 		t.Fatalf("loop detail = %q, want it to name the finding", rec.LoopDetail)
 	}
@@ -2028,6 +2051,141 @@ func TestPrePRLoopReviewFindingsForceADraftAndTwoFixRounds(t *testing.T) {
 		rec.Steps[5].Phase != PhaseReview || rec.Steps[5].Round != 3 {
 		t.Fatalf("steps = %+v, want [build round1] [review round1] [fix round2] [re-review round2] [fix round3] [re-review round3]", rec.Steps)
 	}
+}
+
+// TestPrePRLoopRecordsFindingsOnlyForATicketFinding covers a finding that
+// disputes the ticket: it is still only a finding, so the summary records that
+// findings alone hold the run and the PR opens ready with the owner's question
+// listed.
+func TestPrePRLoopRecordsFindingsOnlyForATicketFinding(t *testing.T) {
+	const finding = "ticket: AC3 would stop counting the runner's own pull requests"
+	agent := &fakeAgent{
+		edit:   edit("version.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.ReviewAgent = &fakeAgent{events: reviewEvent(finding)}
+	c := testConfig(t, initRepo(t))
+
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	if sum.Ready || !sum.FindingsOnly || sum.ReviewFindingsOpen != 1 {
+		t.Fatalf("ready = %v, findings only = %v, open = %d, want the ticket finding alone holding the run",
+			sum.Ready, sum.FindingsOnly, sum.ReviewFindingsOpen)
+	}
+	if len(sum.ReviewFindings) != 1 || sum.ReviewFindings[0].Resolution != waitingForOwnerText {
+		t.Fatalf("findings = %+v, want the question waiting for the owner", sum.ReviewFindings)
+	}
+	assertRecordable(t, c, sum)
+}
+
+// TestPrePRLoopRecordsNoFindingsOnlyForAReviewThatErrored holds the other side:
+// a review stage that reached no verdict leaves the run a draft, so its summary
+// says nothing about findings alone.
+func TestPrePRLoopRecordsNoFindingsOnlyForAReviewThatErrored(t *testing.T) {
+	agent := &fakeAgent{
+		edit:   edit("version.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.ReviewAgent = &fakeAgent{errFn: func(int) error { return errors.New("exit status 1") }}
+	c := testConfig(t, initRepo(t))
+
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	if sum.Ready || sum.FindingsOnly {
+		t.Fatalf("ready = %v, findings only = %v, want a draft: the review reached no verdict",
+			sum.Ready, sum.FindingsOnly)
+	}
+	if !strings.Contains(sum.LoopDetail, "review:") {
+		t.Fatalf("loop detail = %q, want the failed review named", sum.LoopDetail)
+	}
+	assertRecordable(t, c, sum)
+}
+
+// TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing holds the same for a
+// gate the fix round left failing: a failing check, not the findings, is what
+// keeps the run from being ready.
+func TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	review := &fakeAgent{eventsFn: func(call int) string {
+		if call == 1 {
+			return reviewEvent(finding)
+		}
+		return reviewEvent("")
+	}}
+
+	rec, _, _ := reserveRecheckRunAt(t, review, nfr1RunCap-nfr1CommitReserve, checkVet)
+
+	if rec.Ready || rec.FindingsOnly {
+		t.Fatalf("ready = %v, findings only = %v, want a draft: the gate failed after the fix round",
+			rec.Ready, rec.FindingsOnly)
+	}
+	if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after the fix round") {
+		t.Fatalf("loop detail = %q, want the failing gate named", rec.LoopDetail)
+	}
+}
+
+// TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit holds that an edit
+// outside the run's plan keeps the draft whatever the review found: the write
+// set, not the findings, is what holds that PR.
+func TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	agent := &fakeAgent{
+		edit:   edit("extra.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.ReviewAgent = &fakeAgent{events: reviewEvent(finding)}
+	c := testConfig(t, initRepo(t))
+	c.Ticket.Size = "M"
+	c.Ticket.PlanFiles = []string{"version.go"}
+
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	if sum.Ready || sum.FindingsOnly || sum.ReviewFindingsOpen == 0 {
+		t.Fatalf("ready = %v, findings only = %v, open = %d, want a draft with the findings listed",
+			sum.Ready, sum.FindingsOnly, sum.ReviewFindingsOpen)
+	}
+	assertRecordable(t, c, sum)
+}
+
+// TestPrePRLoopRecordsNoFindingsOnlyForAStop holds that a stop reason clears the
+// flag: the summary carries the stop instead, and stays one the record job
+// accepts rather than losing its findings to a refused summary.
+func TestPrePRLoopRecordsNoFindingsOnlyForAStop(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	agent := &fakeAgent{
+		edit: func(dir string) error {
+			if err := edit("version.go", "package x\n")(dir); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
+				return err
+			}
+			return edit(".github/workflows/ci.yml", "on: push\n")(dir)
+		},
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.ReviewAgent = &fakeAgent{events: reviewEvent(finding)}
+	c := testConfig(t, initRepo(t))
+
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	if sum.StopReason != StopWorkflowChange || sum.Ready || sum.FindingsOnly {
+		t.Fatalf("stop = %q, ready = %v, findings only = %v, want the workflow stop and no findings-only flag",
+			sum.StopReason, sum.Ready, sum.FindingsOnly)
+	}
+	assertRecordable(t, c, sum)
 }
 
 // TestPrePRLoopReReviewListsOnlyTheFindingsStillOpen is FR-59's first
@@ -2803,8 +2961,9 @@ func TestPrePRLoopReScanSkipsAGuardTheBuildScanProvedCovered(t *testing.T) {
 	if want := []string{"e0 != nil", "e1 != nil", "e0 != nil", "e0 != nil"}; !slices.Equal(probed, want) {
 		t.Fatalf("probed %v, want %v: both guards once, then only the finding after each fix round", probed, want)
 	}
-	if rec := reported.last(t); rec.Ready || rec.GuardsUntested != 0 {
-		t.Fatalf("ready = %v, guards untested = %d, want a draft with every guard probed", rec.Ready, rec.GuardsUntested)
+	if rec := reported.last(t); rec.Ready || !rec.FindingsOnly || rec.GuardsUntested != 0 {
+		t.Fatalf("ready = %v, findings only = %v, guards untested = %d, want the one uncovered guard open and every guard probed",
+			rec.Ready, rec.FindingsOnly, rec.GuardsUntested)
 	}
 	if strings.Contains(logs.String(), "msg=guardsUntested") {
 		t.Fatalf("logs = %q, want no guardsUntested line for a run that probed every guard", logs.String())
@@ -3193,8 +3352,9 @@ func TestPrePRLoopReportsWhatTheReserveRecheckFinds(t *testing.T) {
 
 	rec, _, _ := reserveRecheckRun(t, review)
 
-	if rec.Ready || rec.ReviewFindingsOpen != 2 {
-		t.Fatalf("ready = %v, open = %d, want a draft with the original and the new finding open", rec.Ready, rec.ReviewFindingsOpen)
+	if rec.Ready || !rec.FindingsOnly || rec.ReviewFindingsOpen != 2 {
+		t.Fatalf("ready = %v, findings only = %v, open = %d, want the original and the new finding open and nothing else holding the run",
+			rec.Ready, rec.FindingsOnly, rec.ReviewFindingsOpen)
 	}
 	if !strings.Contains(rec.LoopDetail, "a new finding only the re-check makes") {
 		t.Fatalf("loop detail = %q, want the re-check's own finding", rec.LoopDetail)

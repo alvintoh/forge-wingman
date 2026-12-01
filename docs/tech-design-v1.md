@@ -263,7 +263,7 @@ language. A reusable workflow living in each target repo, called with the run id
 | the harness's read-only profile for the plan phase, edit and shell refused (omp: `--approval-mode always-ask`) | FR-3 |
 | the harness's build profile for the build phase (omp: `--approval-mode yolo`) | FR-4 — an edit outside the plan's list drafts the PR and is listed in it |
 | the repo's checks, fed back to the builder for up to 3 rounds; then one review by a different model against the ACs | FR-28 — same tier throughout, so never FR-13 escalation |
-| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks or open findings make it a draft |
+| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks make it a draft. *Updated (2026-12-01):* open findings no longer do — a review that ended without error, with no gate failing after a fix round and no stop, opens the PR ready with each finding and how the run left it listed (FRG-386) |
 | write the run record and upload completions | FR-6, and NFR-7's stdout prohibition |
 
 ~~*Updated (2026-10-05):* the two phase rows named `opencode run`; the harness is
@@ -368,7 +368,9 @@ way leave it for the next poll. The dispatcher's GitHub token needs Contents and
 requests write for the revert.
 
 **Front-end hold — *Updated (2026-10-13)*, forge-wingman #115.** Eligibility for auto-merge
-(`FR-5`) excludes an S or M PR that touches the front end, which stays ready, not a draft.
+(`FR-5`) excludes a PR that touches the front end, which stays ready, not a draft. *Updated
+(2026-12-01):* any size is held, and size no longer takes part in the decision at all
+(FRG-386).
 It is held when the ticket carries the `area:fe` Linear label (carried on the ticket and
 the run record, set only by the dispatcher) or a changed file falls under a prefix
 declared for its repository in `WINGMAN_FRONT_END_PATHS`, a JSON object of repository to
@@ -385,17 +387,19 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 | Review ended | Today | Decided |
 |---|---|---|
 | clean | auto-merge requested | unchanged |
-| findings | waits for the owner | unchanged |
+| findings | waits for the owner | *Updated (2026-12-01):* the PR opens ready and requests auto-merge when nothing else holds it, its open findings listed on the PR (FRG-386) |
 | no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible, its `go` and `web` checks pass at the reviewed head, the owner's switch is on with no escaped PR, and the trailing rewrite rate is measured and at or under the guideline |
 | no verdict — **failed or timed out** | waits for the owner | unchanged, still waits |
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
 reviewer, and holding every eligible PR behind it stalls the unattended loop for
-hours. **What it accepts:** an S/M PR with zero open boxes merges having had no
+hours. **What it accepts:** a PR with zero open boxes merges having had no
 review beyond its own checks and the build's pre-PR review (`FR-28`), so a defect
 those cannot see ships. The comment states it plainly (*merged without review:
 reviewer allowance exhausted*), and the eligibility rules and the `FR-17` sample bound
-how often it applies. *(Judgment call, the owner's; no authority prescribes it.
+how often it applies. *Updated (2026-12-01):* the sample no longer holds a PR from
+merging, and it no longer withholds post-open fix rounds either; it stays a recorded
+mark on the run row for the owner's own reading (FRG-386). *(Judgment call, the owner's; no authority prescribes it.
 Revisit when review models fall through the ordered plan list, `FR-14`, which would
 make the case rarer.)*
 

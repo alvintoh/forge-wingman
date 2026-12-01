@@ -23,7 +23,8 @@ const checkFeedbackLimit = 8 << 10
 
 // maxFixRounds is FR-28's fix-round ceiling for the pre-open review: a fix
 // round and, when its re-check still reports a finding, one more. A finding
-// still open after the last stays open and holds the PR as a draft.
+// still open after the last stays open and is listed on the PR, which opens
+// ready when nothing else holds it.
 const maxFixRounds = 2
 
 const (
@@ -843,16 +844,22 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 //
 // A re-check that still reports a finding, the round's own or one it newly
 // made, starts one more fix round on the same session, up to maxFixRounds in
-// all: a finding the last round still leaves open stays open and holds the PR
-// as a draft. So the detail lists only what the last re-check reports. A clean
-// re-check with the checks passing leaves the run ready (FR-5), and a run whose
-// review found nothing is untouched by any of this (AC6).
+// all: a finding the last round still leaves open stays open and is listed on
+// the PR, which still opens ready when the findings are all that is open. So
+// the detail lists only what the last re-check reports. A clean re-check with
+// the checks passing leaves the run ready (FR-5), and a run whose review found
+// nothing is untouched by any of this (AC6).
 //
 // A finding that disputes the ticket — its line beginning ticketFindingPrefix —
 // is a question for the owner, never one a round acts on: it is left out of
-// every fix round, published with waitingForOwnerText, counted as open, and
-// holds the PR as a draft. A run whose only open findings are those runs no
-// further round.
+// every fix round, published with waitingForOwnerText, and counted as open. A
+// run whose only open findings are those runs no further round; it opens ready
+// like any other run its findings alone hold.
+//
+// Open findings alone never draft a PR: a stage that ends without an error,
+// with no gate failing after a fix round, sets findings_only so the PR opens
+// ready with the findings listed. A review that errored, a failing gate and any
+// stop each still leave it a draft.
 //
 // The review's budget runs from when the review begins, after the guard scan,
 // and is what the run cap still leaves once the time the run has spent and the
@@ -870,6 +877,14 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // with the same rules it was built under — dropping them there would change the
 // resumed session's system prompt mid-conversation.
 func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, session string, buildRound int, msg *CommitMessage) (ready bool, detail string, err error) {
+	// checksDetail names a gate still failing after a fix round, which holds the
+	// run whatever its findings say. It is declared here so the verdict below
+	// reads it however the stage ends.
+	checksDetail := ""
+	// A stage that ends not ready on its findings alone records it, so pr-meta
+	// opens the PR ready with them listed (FR-5). Every return below records the
+	// verdict, so a review that errored or left a gate failing never sets it.
+	defer func() { sum.FindingsOnly = findingsOnlyVerdict(sum, ready, checksDetail, err) }()
 	// The guard scan is charged to the build stage: it probes the diff the
 	// review reads, so it stops once the build's budget is spent and its time
 	// stays outside the review's own budget, which begins below.
@@ -908,7 +923,6 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	}
 
 	rounds := make([]fixRoundResult, 0, maxFixRounds)
-	checksDetail := ""
 	round := buildRound
 	skipped := ""
 	// publish records the PR's findings rows: the ticket findings first, so the
@@ -1053,4 +1067,13 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	}
 	publish(reviewRows(rounds))
 	return false, detailParts("findings open: "+openText(findings, tickets), skipped, checksDetail), nil
+}
+
+// findingsOnlyVerdict reports whether a review stage that did not leave the run
+// ready is held back by its open findings alone: it ended without an error, left
+// at least one finding open and no gate failing after a fix round. A stop is not
+// part of it, because no stop is recorded while the review runs — Build clears
+// the flag for any stop it records, so the two never travel together (FR-5).
+func findingsOnlyVerdict(sum *Summary, ready bool, checksDetail string, err error) bool {
+	return !ready && err == nil && checksDetail == "" && sum.ReviewFindingsOpen > 0
 }
