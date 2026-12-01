@@ -16,6 +16,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("plans-refresh",
+		"[-provider <name>]  read each configured plan's own pages and model list, and the leaderboard's scores, into a dated facts document",
+		envProject, runWithEnv(plansRefresh))
+}
+
 // planFactsStore is everything plans-refresh reads and the one document it
 // writes: the plans themselves, the facts last recorded for one, and the facts
 // this read produces. It holds no method that writes a plan, so a refresh can

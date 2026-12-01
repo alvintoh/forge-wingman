@@ -16,6 +16,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("record",
+		"-run-id <id> -summary ...  validate the build's summary and merge it into the run record",
+		envRun, record)
+}
+
 const maxRebaseConflictRetries = 1
 
 func record(ctx context.Context, logger *slog.Logger, getenv func(string) string, e env, args []string) error {

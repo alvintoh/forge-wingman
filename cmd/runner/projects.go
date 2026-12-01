@@ -13,6 +13,21 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("project-add",
+		"-linear-project <name> -repo <owner/name>  list a project and its repository in the owner database",
+		envProject, runWithEnv(projectAdd))
+	registerCommand("project-remove",
+		"-repo <owner/name>  unlist a project's repository",
+		envProject, runWithEnv(projectRemove))
+	registerCommand("project-stop",
+		"-repo <owner/name>  pause a project, so the next poll withholds its new claims",
+		envProject, runWithEnv(projectStop))
+	registerCommand("project-resume",
+		"-repo <owner/name>  clear a project's pause",
+		envProject, runWithEnv(projectResume))
+}
+
 // projectStore is the owner's project allowlist the subcommands write.
 type projectStore interface {
 	Add(ctx context.Context, linearProject, repository string, at time.Time) error

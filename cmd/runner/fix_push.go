@@ -12,6 +12,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("fix-push",
+		"-pr <n> -branch <b> -expected <sha> -bundle <path> [-repo <dir>] [-remote <name>]  check a fix round's bundle and push its one commit to the PR's branch under a lease",
+		nil, runWithGetenv(fixPush))
+}
+
 // fixPushTimeout bounds the whole push: the checks, the head read and git.
 const fixPushTimeout = 5 * time.Minute
 

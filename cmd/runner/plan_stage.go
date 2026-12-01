@@ -20,6 +20,15 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/webhook"
 )
 
+func init() {
+	registerCommand("plan-stage",
+		"-ticket-file <path> -out <path>  run the plan phase alone and write its file list for the record job",
+		envStage, runWithEnv(planStage))
+	registerCommand("record-plan-stage",
+		"-run-id <id> -plan-file <path>  re-check the plan, record it, settle it and wake the dispatcher",
+		envRun, runWithEnv(recordPlanStage))
+}
+
 // cloudPlatform is the OAuth scope the runner's own Cloud Run calls need.
 const cloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
 

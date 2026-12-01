@@ -13,6 +13,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("record-fix-rounds",
+		"-run-id <id> [-state <path>] [-await-findings <text>] ...  record why a stopped fix-round loop leaves the PR to the owner and merge its rounds, the last with the await's review, into the run record",
+		envRun, runWithEnv(recordFixRounds))
+}
+
 // maxFixStateBytes is the most of a fix-state.json the record step reads: the
 // state's own caps keep a record it wrote far below this.
 const maxFixStateBytes = 4 << 20

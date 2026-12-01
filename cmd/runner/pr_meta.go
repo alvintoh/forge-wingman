@@ -19,6 +19,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("pr-meta",
+		"-run-id <id> ...  render the PR's title and body from the run record",
+		envProject, runWithEnv(prMeta))
+}
+
 // workRepo is where the workflow's own steps run, and the repository the pr-meta
 // job checked out: the bundle is fetched into it.
 const workRepo = "."
