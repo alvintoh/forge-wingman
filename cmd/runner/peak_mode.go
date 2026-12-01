@@ -16,6 +16,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("peak-mode",
+		"[-mode off-peak-only|always]  print the peak mode, or set whether a run waits out its model's peak-price hours",
+		envProject, runWithEnv(peakMode))
+}
+
 // peakModeStore is the stored peak mode the subcommand reads and sets.
 type peakModeStore interface {
 	Mode(ctx context.Context) (dispatcher.PeakMode, error)

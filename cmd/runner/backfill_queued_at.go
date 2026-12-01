@@ -12,6 +12,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("backfill-queued-at",
+		"[-dry-run]  stamp queued_at on the queued and planned runs that lack it",
+		envProject, runWithEnv(backfillQueuedAt))
+}
+
 // backfillQueuedAt stamps queued_at on the queued and planned runs written
 // before the field existed — a manual operator action, safe to repeat. Its
 // account check only guards against a run on the wrong account by mistake:

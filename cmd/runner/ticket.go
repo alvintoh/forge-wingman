@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("ticket",
+		"-run-id <id> -out <path>  write the run record's ticket to a file for the model job",
+		envProject, runWithEnv(ticket))
+}
+
 // ticket writes the run record's ticket to the file -out names — carrying the
 // plan stage's file list when one is recorded, so the build skips planning, and
 // the owner's note when this attempt is a retry —

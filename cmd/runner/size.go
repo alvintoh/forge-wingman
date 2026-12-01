@@ -12,6 +12,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("size",
+		"-ticket-file <path>  print the size the sizer gives a ticket and the signals that set it",
+		nil, runToStdout(sizeTicket))
+}
+
 // sizeTicket prints the size the sizer gives the ticket in -ticket-file and the
 // signals that set it, one per line, so an author can see both before the run
 // exists. The file need carry no size, which is what this answers. A size label

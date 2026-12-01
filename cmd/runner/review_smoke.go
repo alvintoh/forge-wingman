@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
+func init() {
+	registerCommand("review-smoke",
+		"-review-models <list>  try the review agent on a fixture diff with each model, passing those whose findings parse on a priced run",
+		nil, runWithGetenv(reviewSmoke))
+}
+
 const (
 	defaultReviewSmokeTimeout = 8 * time.Minute
 	reviewSmokePass           = "pass"

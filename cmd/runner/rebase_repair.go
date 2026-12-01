@@ -14,6 +14,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("rebase-repair",
+		"-bundle <p> -branch <b> -out <dir> -started <RFC3339> -model <m> -agent-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle",
+		envStage, runWithEnv(rebaseRepair))
+}
+
 // rebaseRepairJob is the job a rebase-repair step runs, a variable so a test can
 // see the input the step builds without an agent container.
 var rebaseRepairJob = runner.RebaseRepairJob

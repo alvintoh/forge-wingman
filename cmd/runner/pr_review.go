@@ -26,6 +26,18 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("pr-review-context",
+		"-pr <n> -out <path>  write a pull request's diff and the ticket it names, read from Linear",
+		nil, runWithGetenv(prReviewContext))
+	registerCommand("pr-review",
+		"-context <path> ...  review the context on each model in turn and write the verdict",
+		nil, runWithGetenv(prReview))
+	registerCommand("pr-review-post",
+		"-pr <n> -verdict <path>  post the review comment and status, and decide the auto-merge request",
+		nil, runWithGetenv(prReviewPost))
+}
+
 const (
 	defaultPRReviewTimeout = 8 * time.Minute
 	prReviewRequestTimeout = 30 * time.Second

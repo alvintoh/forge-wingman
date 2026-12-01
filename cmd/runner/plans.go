@@ -19,6 +19,24 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("plan-define",
+		"-provider <name> ...  record a provider plan's price, billing, limit behaviour, pages and harnesses",
+		envProject, runWithEnv(planDefine))
+	registerCommand("plan-optin",
+		"-provider <name>  record the owner's consent to a per-token provider's spend, or with -private to private repos on its free tier, or with -harness to a harness that is not open-source",
+		envProject, runWithEnv(planOptIn))
+	registerCommand("plan-verdict",
+		"-provider <name> ...  record the verdict on a plan's terms with its wording and source",
+		envProject, runWithEnv(planVerdict))
+	registerCommand("plan-reply",
+		"-provider <name> ...  record a vendor reply and the verdict it leads to",
+		envProject, runWithEnv(planReply))
+	registerCommand("plan-list",
+		"print every plan side by side with its harnesses, their licences and its trailing runs' cached share per phase, flagging the ones to look at, then each plan's latest ranking against its ladder: rung 1 against the top ranked model, the other rungs by their place in the ranking (-h gives the rule)",
+		envProject, runWithEnv(planList))
+}
+
 // listFlag collects a repeatable flag's values.
 type listFlag []string
 

@@ -9,6 +9,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("requeue",
+		"-run-id <id>  return a stopped, abandoned or withdrawn run to the queue for another attempt",
+		envProject, runWithEnv(requeue))
+}
+
 // requeue returns a run that has ended to the queue, so its ticket is attempted
 // again — a manual operator action, never automatic. Its account check only
 // guards against a run on the wrong account by mistake: Firestore IAM decides

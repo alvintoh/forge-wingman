@@ -12,6 +12,12 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func init() {
+	registerCommand("reset-breaker",
+		"clear the breaker a systemic stop tripped, admitting dispatch again",
+		envProject, runWithEnv(resetBreaker))
+}
+
 // resetBreaker clears the breaker a systemic stop tripped, admitting dispatch
 // again — a manual operator action, never automatic. Its account check only
 // guards against a run on the wrong account by mistake: Firestore IAM decides
