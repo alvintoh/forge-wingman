@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,6 +169,9 @@ func TestRequeueReplanPlansTheRunAgainFromTheCurrentTicket(t *testing.T) {
 	if data["ticket_body"] != body {
 		t.Fatalf("ticket_body = %v, want the new body", data["ticket_body"])
 	}
+	if data["attempt"] != int64(1) {
+		t.Fatalf("attempt = %v, want the next attempt, 1", data["attempt"])
+	}
 	for _, field := range []string{
 		"plan_files", "plan_base_sha", "plan_model",
 		"decisions", "provisional_unposted", "provisional_replied",
@@ -194,35 +198,34 @@ func TestRequeueReplanPlansTheRunAgainFromTheCurrentTicket(t *testing.T) {
 
 func TestRequeueReplanRefusesARunWaitingOnADecision(t *testing.T) {
 	_, ref, env := replanClient(t, map[string]any{"state": "waiting"})
+	before := replanRowAfter(t, ref)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] })
 	if !errors.Is(err, store.ErrRunWaiting) {
 		t.Fatalf("err = %v, want ErrRunWaiting", err)
 	}
-	if data := replanRowAfter(t, ref); data["plan_files"] == nil {
-		t.Fatalf("plan_files = %v, want it left on the row", data["plan_files"])
-	}
+	assertRowUnchanged(t, ref, before)
 }
 
 func TestRequeueReplanRefusesARunStillInFlight(t *testing.T) {
 	_, ref, env := replanClient(t, map[string]any{
 		"state": "claimed", "claimed_at": time.Now().UTC(),
 	})
+	before := replanRowAfter(t, ref)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] })
 	if !errors.Is(err, store.ErrRunInFlight) {
 		t.Fatalf("err = %v, want ErrRunInFlight", err)
 	}
-	if data := replanRowAfter(t, ref); data["plan_files"] == nil {
-		t.Fatalf("plan_files = %v, want it left on the row", data["plan_files"])
-	}
+	assertRowUnchanged(t, ref, before)
 }
 
 func TestRequeueReplanRefusesARunWithAPRAndNamesIt(t *testing.T) {
 	const url = "https://github.com/octo/scratch/pull/7"
 	_, ref, env := replanClient(t, map[string]any{"state": "stopped", "pr_url": url})
+	before := replanRowAfter(t, ref)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] })
@@ -232,13 +235,10 @@ func TestRequeueReplanRefusesARunWithAPRAndNamesIt(t *testing.T) {
 	if !strings.Contains(err.Error(), url) {
 		t.Fatalf("err = %v, want it to name %s", err, url)
 	}
-	if data := replanRowAfter(t, ref); data["plan_files"] == nil {
-		t.Fatalf("plan_files = %v, want it left on the row", data["plan_files"])
-	}
+	assertRowUnchanged(t, ref, before)
 }
 
-// replanRowAfter reads the row a refused replan was handed, which must be
-// unchanged.
+// replanRowAfter reads the row a replan test wrote.
 func replanRowAfter(t *testing.T, ref *firestore.DocumentRef) map[string]any {
 	t.Helper()
 	snap, err := ref.Get(context.Background())
@@ -246,4 +246,49 @@ func replanRowAfter(t *testing.T, ref *firestore.DocumentRef) map[string]any {
 		t.Fatal(err)
 	}
 	return snap.Data()
+}
+
+// assertRowUnchanged fails unless the row still reads as it did before a refused
+// replan, plan_files included.
+func assertRowUnchanged(t *testing.T, ref *firestore.DocumentRef, before map[string]any) {
+	t.Helper()
+	after := replanRowAfter(t, ref)
+	if after["plan_files"] == nil {
+		t.Fatalf("plan_files = %v, want it left on the row", after["plan_files"])
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("row = %v, want it unchanged from %v", after, before)
+	}
+}
+
+// Without -replan a stopped run whose plan settled returns to planned with its
+// plan, as it did before -replan existed.
+func TestRequeueWithoutReplanKeepsASettledPlan(t *testing.T) {
+	_, ref, env := replanClient(t, map[string]any{"state": "stopped"})
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID}, func(k string) string { return env[k] }); err != nil {
+		t.Fatal(err)
+	}
+	data := replanRowAfter(t, ref)
+	if data["state"] != "planned" {
+		t.Fatalf("state = %v, want planned", data["state"])
+	}
+	if data["plan_files"] == nil || data["decisions"] == nil {
+		t.Fatalf("plan_files = %v, decisions = %v, want the plan kept", data["plan_files"], data["decisions"])
+	}
+}
+
+// Without -replan a planned run still to be dispatched is refused as before, so
+// the flag is what admits it.
+func TestRequeueWithoutReplanRefusesAPlannedRun(t *testing.T) {
+	_, ref, env := replanClient(t, nil)
+	before := replanRowAfter(t, ref)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID}, func(k string) string { return env[k] })
+	if !errors.Is(err, store.ErrRunDispatchable) {
+		t.Fatalf("err = %v, want ErrRunDispatchable", err)
+	}
+	assertRowUnchanged(t, ref, before)
 }
