@@ -86,16 +86,19 @@ function FailedInbox({ children }: { children: React.ReactNode }) {
   );
 }
 
-// One page-title style, on every screen.
-const TITLE_CLASSES = ["text-title", "font-semibold", "text-ink"];
+// One page-title style, on every screen: 22px/600 ink on a 30px line, so the capitals start where a
+// section caption's did.
+const TITLE_CLASSES = ["text-title", "leading-7.5", "font-semibold", "text-ink"];
 
 const SCREENS = [
-  { path: "/", title: "Overview", page: <Inbox /> },
-  { path: "/stats", title: "Statistics", page: <Stats /> },
-  { path: "/autonomy", title: "Autonomy", page: <Autonomy /> },
-  { path: "/plans", title: "Plans", page: <Plans /> },
-  { path: "/config", title: "Configuration", page: <Configuration /> },
-  { path: "/projects", title: "Projects", page: <Projects /> },
+  // The Overview's columns sit 16px off the menu; its title keeps the header's gutter, as the
+  // other screens' do.
+  { path: "/", title: "Overview", page: <Inbox />, classes: ["px-padx", ...TITLE_CLASSES] },
+  { path: "/stats", title: "Statistics", page: <Stats />, classes: TITLE_CLASSES },
+  { path: "/autonomy", title: "Autonomy", page: <Autonomy />, classes: TITLE_CLASSES },
+  { path: "/plans", title: "Plans", page: <Plans />, classes: TITLE_CLASSES },
+  { path: "/config", title: "Configuration", page: <Configuration />, classes: TITLE_CLASSES },
+  { path: "/projects", title: "Projects", page: <Projects />, classes: TITLE_CLASSES },
 ];
 
 // The h1s a page draws, each with its text and classes. A server render marks where one text node
@@ -172,7 +175,7 @@ async function failed(path: string, page: React.ReactNode, Box: InboxHolder = In
 }
 
 describe("the page titles", () => {
-  for (const { path, title, page } of SCREENS) {
+  for (const { path, title, page, classes } of SCREENS) {
     it(`heads ${path} with one h1, ${title}, in the page-title style`, async () => {
       const heads = headings(await screen(path, page));
       expect(heads).toHaveLength(1);
@@ -180,7 +183,7 @@ describe("the page titles", () => {
       expect(head?.text).toBe(title);
       // One title style on every screen, and never a caption's: its mono label, tracking and caps
       // would arrive here as extra tokens.
-      expect(head?.classes).toEqual(TITLE_CLASSES);
+      expect(head?.classes).toEqual(classes);
     });
   }
 

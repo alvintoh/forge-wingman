@@ -19,6 +19,7 @@ import {
   type ProjectsState,
   useProjects,
 } from "./project-list";
+import { pageTitleClass } from "./page-title";
 
 export const NO_PROJECT_LISTED = "No project is listed.";
 
@@ -632,7 +633,7 @@ export function Projects() {
   const { state, refresh, retry } = useProjects();
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className="text-title font-semibold text-ink">Projects</h1>
+      <h1 className={pageTitleClass}>Projects</h1>
       <ProjectsPanels state={state} retry={retry}>
         <ProjectsCard
           projects={state.projects}

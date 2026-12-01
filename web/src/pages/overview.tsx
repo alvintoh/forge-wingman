@@ -6,10 +6,11 @@ import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
 import { useRunning } from "../running/read";
 import { RunningSection } from "../running/section";
+import { pageTitleClass } from "../page-title";
 
-// The page's padding and its title. The title starts where the columns' heading row started, and the
-// columns follow it 16px on, the page's own rhythm.
-const PAGE = "px-padx pt-4 pb-band lg:pl-4";
+// The page's top and bottom padding. The title takes the header's 26px gutter, as every screen's
+// does, and the columns follow it 16px on, the page's own rhythm.
+const PAGE = "pt-4 pb-band";
 // Two columns once the page's width holds the 368px Projects card, the 32px gap, the header's 26px
 // gutter on both sides and an Actions card at least as wide as Projects: 51.25rem (`MENU_ROOM` in
 // menu.tsx adds the expanded menu to this). The Projects card ends on the header's right edge; beside
@@ -20,7 +21,7 @@ const PAGE = "px-padx pt-4 pb-band lg:pl-4";
 // left, so the Projects card follows the Running now card down when a failed read puts a line under
 // its heading.
 const COLUMNS =
-  "mt-4 grid grid-cols-1 gap-y-[calc(var(--spacing-band)*2)] @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto_1fr] @[51.25rem]:items-start @[51.25rem]:gap-x-8 @[51.25rem]:gap-y-0";
+  "mt-4 px-padx lg:pl-4 grid grid-cols-1 gap-y-[calc(var(--spacing-band)*2)] @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto_1fr] @[51.25rem]:items-start @[51.25rem]:gap-x-8 @[51.25rem]:gap-y-0";
 // Running now above Actions in the left column: the band between them on the desktop, the sections'
 // own 104px apart on a phone.
 const LEFT =
@@ -68,7 +69,7 @@ export function Inbox() {
 
   return (
     <div className={PAGE}>
-      <h1 className="text-title font-semibold text-ink">Overview</h1>
+      <h1 className={`px-padx ${pageTitleClass}`}>Overview</h1>
       <div className={COLUMNS}>
         <div className={LEFT}>
           <RunningSection

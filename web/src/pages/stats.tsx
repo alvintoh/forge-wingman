@@ -7,6 +7,7 @@ import { ConcurrencyCard } from "../stats/concurrency-card";
 import { isComparison, type RunsState } from "../stats/comparison";
 import { RewriteRate } from "../stats/rewrite-rate";
 import { RunSuccessCard } from "../stats/run-success-card";
+import { pageTitleClass } from "../page-title";
 
 // Statistics shows the run success against its target with the recent runs as the card's last
 // section, the rewrite rate, the concurrency and the share of each phase's input the provider served
@@ -59,7 +60,7 @@ export function Stats() {
 
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className="text-title font-semibold text-ink">Statistics</h1>
+      <h1 className={pageTitleClass}>Statistics</h1>
       {/* Two columns once the page's width holds the filter card beside a run history, at the
           Overview's 51.25rem. Side by side the projects caption takes the first row alone and each
           column's body starts level in the second, 16px under it; narrower, the bodies stack under

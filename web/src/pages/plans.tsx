@@ -7,6 +7,7 @@ import { usePlansPage } from "../plans/use-plans-page";
 import type { PlansPageProps } from "../plans/use-plans-page";
 import { listedShapes, modelGroups, statusLine } from "../plans/view";
 import { useRead } from "../stats/use-read";
+import { pageTitleClass } from "../page-title";
 
 /**
  * PlansPageView draws the page for the reads it is given: the price-a-request card, once the plans
@@ -37,7 +38,7 @@ export function PlansPageView({
 
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className="text-title font-semibold text-ink">Plans</h1>
+      <h1 className={pageTitleClass}>Plans</h1>
       <p role="status" className="sr-only">
         {statusLine(catalogue.status, figures)}
       </p>

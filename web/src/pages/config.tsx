@@ -21,6 +21,7 @@ import {
 import type { ConfigView, PeakView, PollIntervalView, RunsPerRepoView } from "../config/types";
 import { useRead } from "../stats/use-read";
 import type { Read } from "../stats/use-read";
+import { pageTitleClass } from "../page-title";
 
 type SettingsCardProps = {
   autonomy: Read<AutonomyView>;
@@ -159,7 +160,7 @@ export function Configuration() {
   return (
     <section aria-labelledby="config-title" className="px-padx pt-4 pb-band lg:pl-4">
       <div className="mx-auto max-w-[37.375rem]">
-        <h1 id="config-title" className="text-title font-semibold text-ink">
+        <h1 id="config-title" className={pageTitleClass}>
           Configuration
         </h1>
         <SettingsCard
