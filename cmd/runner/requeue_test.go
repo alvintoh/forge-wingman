@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,20 +225,136 @@ func TestRequeueReplanRefusesARunStillInFlight(t *testing.T) {
 	assertRowUnchanged(t, ref, before)
 }
 
-func TestRequeueReplanRefusesARunWithAPRAndNamesIt(t *testing.T) {
-	const url = "https://github.com/octo/scratch/pull/7"
-	_, ref, env := replanClient(t, map[string]any{"state": "stopped", "pr_url": url})
-	before := replanRowAfter(t, ref)
-	ctx := context.Background()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	err := run(ctx, logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] })
-	if !errors.Is(err, store.ErrRunHasPR) {
-		t.Fatalf("err = %v, want ErrRunHasPR", err)
+// replanPR is the pull request a replan test's row names, and replanPullPath
+// the exact REST path a replan must read its state at.
+const (
+	replanPR       = "https://github.com/octo/scratch/pull/7"
+	replanPullPath = "/repos/octo/scratch/pulls/7"
+)
+
+// fakePull serves one pull request's state at replanPullPath, answering status
+// with body, and fails the test on any other request. It returns the API root
+// and a count of the reads it served.
+func fakePull(t *testing.T, status int, body string) (string, *atomic.Int32) {
+	t.Helper()
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != replanPullPath || r.URL.RawQuery != "" {
+			t.Errorf("request %s %s, want GET %s", r.Method, r.URL.RequestURI(), replanPullPath)
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer gh-token" {
+			t.Errorf("Authorization = %q, want the GH_TOKEN bearer", got)
+		}
+		reads.Add(1)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &reads
+}
+
+// A replan of a run naming a pull request reads its state from GitHub: it
+// proceeds when the pull request is closed or merged.
+func TestRequeueReplanProceedsOnceTheRunsPRIsClosedOrMerged(t *testing.T) {
+	for _, tt := range []struct{ name, body string }{
+		{"closed", `{"state":"closed","merged":false}`},
+		{"merged", `{"state":"closed","merged":true}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ref, env := replanClient(t, map[string]any{"state": "stopped", "pr_url": replanPR})
+			api, reads := fakePull(t, http.StatusOK, tt.body)
+			env["GITHUB_API_URL"], env["GH_TOKEN"] = api, "gh-token"
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			if err := run(context.Background(), logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] }); err != nil {
+				t.Fatal(err)
+			}
+			if reads.Load() != 1 {
+				t.Fatalf("reads = %d, want one", reads.Load())
+			}
+			data := replanRowAfter(t, ref)
+			if data["state"] != "queued" || data["plan_files"] != nil {
+				t.Fatalf("state = %v, plan_files = %v, want queued with the plan cleared", data["state"], data["plan_files"])
+			}
+		})
 	}
-	if !strings.Contains(err.Error(), url) {
-		t.Fatalf("err = %v, want it to name %s", err, url)
+}
+
+// An open pull request, one GitHub will not answer for, and a missing token each
+// refuse the replan naming the URL, and leave the row as it was.
+func TestRequeueReplanRefusesWhileTheRunsPRIsOpenOrUnread(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		token  string
+		want   error
+		detail string
+	}{
+		{"open", http.StatusOK, `{"state":"open"}`, "gh-token", store.ErrPullOpen, ""},
+		{"unreadable", http.StatusBadGateway, `{"message":"upstream down"}`, "gh-token", store.ErrPullUnread, "upstream down"},
+		{"no token", http.StatusOK, `{"state":"closed"}`, "", store.ErrPullUnread, "GH_TOKEN is not set"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ref, env := replanClient(t, map[string]any{"state": "stopped", "pr_url": replanPR})
+			api, _ := fakePull(t, tt.status, tt.body)
+			env["GITHUB_API_URL"], env["GH_TOKEN"] = api, tt.token
+			before := replanRowAfter(t, ref)
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			err := run(context.Background(), logger, []string{"requeue", "-run-id", ref.ID, "-replan"}, func(k string) string { return env[k] })
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if !strings.Contains(err.Error(), replanPR) || !strings.Contains(err.Error(), tt.detail) {
+				t.Fatalf("err = %v, want it to name %s and %q", err, replanPR, tt.detail)
+			}
+			assertRowUnchanged(t, ref, before)
+		})
 	}
-	assertRowUnchanged(t, ref, before)
+}
+
+// A GitHub that never answers refuses within the deadline rather than holding
+// the operator's command.
+func TestPullOpenGivesUpAtItsDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Cleanups run last-in first, so a read that ignored its deadline is let go
+	// before the server waits on it.
+	t.Cleanup(func() { close(release) })
+	read := pullOpen(srv.URL, "gh-token", 50*time.Millisecond)
+	done := make(chan error, 1)
+	go func() {
+		_, err := read(context.Background(), replanPR)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want the deadline", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the read outlived its deadline")
+	}
+}
+
+// A row whose pr_url names no pull request is refused as unread, with no
+// request sent.
+func TestPullOpenRefusesAURLNamingNoPullRequest(t *testing.T) {
+	api, reads := fakePull(t, http.StatusOK, `{"state":"closed"}`)
+	_, err := pullOpen(api, "gh-token", time.Second)(context.Background(), "https://github.com/octo/scratch/issues/7")
+	if err == nil {
+		t.Fatal("err = nil, want a refusal of a URL naming no pull request")
+	}
+	if reads.Load() != 0 {
+		t.Fatalf("reads = %d, want none", reads.Load())
+	}
 }
 
 // replanRowAfter reads the row a replan test wrote.

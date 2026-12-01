@@ -156,7 +156,7 @@ export GITHUB_REPOSITORY_OWNER=<owner>  # the account the repository belongs to
 | `runner enable-provider -provider <name>` | admits a halted provider back to dispatch |
 | `runner reset-breaker` | clears the breaker a systemic stop tripped, admitting dispatch again |
 | `runner peak-mode [-mode off-peak-only\|always]` | prints the peak mode, or sets whether a run waits out its model's peak-price hours |
-| `runner requeue -run-id <id> [-replan]` | returns a stopped, abandoned or withdrawn run to the queue for another attempt; with `-replan` a planned or queued run still to be dispatched is accepted, and it plans the run again from the ticket as it reads now |
+| `runner requeue -run-id <id> [-replan]` | returns a stopped, abandoned or withdrawn run to the queue for another attempt; with `-replan` a planned or queued run still to be dispatched is accepted too, it plans the run again from the ticket as it reads now, and a run naming a pull request is replanned only once `GH_TOKEN` reads that pull request closed or merged |
 | `runner backfill-queued-at [-dry-run]` | stamps `queued_at` on the queued and planned runs written before the field existed |
 | `runner plan-define -provider <name> …` | records a provider plan's price, billing, limit behaviour, pages and harnesses |
 | `runner plan-optin -provider <name> [-private]` | records the owner's consent to a per-token provider's spend, or with `-private` to private repositories' runs on its free tier |

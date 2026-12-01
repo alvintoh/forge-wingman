@@ -31,7 +31,7 @@ usage: runner agent-probe|auto-merge|backfill-queued-at|build|egress-proxy|enabl
   record               -run-id <id> -summary ...  validate the build's summary and merge it into the run record
   record-fix-rounds    -run-id <id> [-state <path>] [-await-findings <text>] ...  record why a stopped fix-round loop leaves the PR to the owner and merge its rounds, the last with the await's review, into the run record
   record-plan-stage    -run-id <id> -plan-file <path>  re-check the plan, record it, settle it and wake the dispatcher
-  requeue              -run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; with -replan a planned or queued run still to be dispatched is accepted too, and the run is planned again from the ticket as it reads now
+  requeue              -run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; with -replan a planned or queued run still to be dispatched is accepted too, the run is planned again from the ticket as it reads now, and a run naming a pull request is replanned only once GH_TOKEN reads it closed or merged
   reset-breaker        clear the breaker a systemic stop tripped, admitting dispatch again
   review-smoke         -review-models <list>  try the review agent on a fixture diff with each model, passing those whose findings parse on a priced run
   size                 -ticket-file <path>  print the size the sizer gives a ticket and the signals that set it
