@@ -22,6 +22,13 @@ type env struct {
 	identity  runner.Identity
 }
 
+// requiredEnv names the variables a subcommand cannot run without, as its
+// registration declares them, and reports whether the subcommand exists.
+func requiredEnv(command string) ([]string, bool) {
+	c, ok := lookupCommand(command)
+	return c.required, ok
+}
+
 func loadEnv(getenv func(string) string, required ...string) (env, error) {
 	e := env{
 		project:  getenv("GOOGLE_CLOUD_PROJECT"),

@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,16 +24,59 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden files under te
 // claiming one name would leave dispatch answering for only one of them, and a
 // command with no usage line would print as a blank entry.
 func TestCommandsRegisterOnceWithAUsageLine(t *testing.T) {
-	seen := make(map[string]bool, len(registry))
-	for _, c := range registry {
-		if seen[c.name] {
-			t.Errorf("%q is registered by more than one file", c.name)
+	for _, problem := range registryProblems(registry) {
+		t.Error(problem)
+	}
+}
+
+// TestRegistryProblemsNameBothFiles asserts a duplicate is reported with the
+// two files that registered it, and a blank usage line with its file.
+func TestRegistryProblemsNameBothFiles(t *testing.T) {
+	got := registryProblems([]command{
+		{name: "ticket", usage: "-run-id <id>", source: "ticket.go"},
+		{name: "size", usage: "  ", source: "size.go"},
+		{name: "ticket", usage: "-out <path>", source: "other.go"},
+	})
+	want := []string{
+		`"size" in size.go has no usage line`,
+		`"ticket" is registered by both ticket.go and other.go`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+	if got := registryProblems([]command{{name: "ticket", usage: "-run-id <id>", source: "ticket.go"}}); len(got) != 0 {
+		t.Errorf("problems = %q for a sound registry", got)
+	}
+}
+
+// TestRegisterCommandRecordsItsFile asserts a registration carries the file
+// that made it, which the duplicate report names.
+func TestRegisterCommandRecordsItsFile(t *testing.T) {
+	c, ok := lookupCommand("ticket")
+	if !ok {
+		t.Fatal("ticket is not registered")
+	}
+	if c.source != "ticket.go" {
+		t.Errorf("source = %q, want ticket.go", c.source)
+	}
+}
+
+// registryProblems names each subcommand registered twice, with both files,
+// and each with no usage line.
+func registryProblems(cs []command) []string {
+	first := make(map[string]string, len(cs))
+	var problems []string
+	for _, c := range cs {
+		if src, dup := first[c.name]; dup {
+			problems = append(problems, fmt.Sprintf("%q is registered by both %s and %s", c.name, src, c.source))
+		} else {
+			first[c.name] = c.source
 		}
-		seen[c.name] = true
 		if strings.TrimSpace(c.usage) == "" {
-			t.Errorf("%q has no usage line", c.name)
+			problems = append(problems, fmt.Sprintf("%q in %s has no usage line", c.name, c.source))
 		}
 	}
+	return problems
 }
 
 // TestEverySubcommandAWorkflowInvokesIsRegistered reads the names the workflow
@@ -174,5 +219,39 @@ func TestACommandMissingItsEnvironmentFailsThroughDispatch(t *testing.T) {
 	}
 	if got := exitCode(err); got != 1 {
 		t.Fatalf("exit %d for a command that could not start, want the job red", got)
+	}
+}
+
+// TestEachSubcommandRequiresItsEnvironment pins the environment every
+// subcommand loads before its handler runs: an owner command needs the project
+// alone, a record command the run's identity, a stage the temp directory too,
+// and the rest none, so they run with no environment at all.
+func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
+	project := []string{"GOOGLE_CLOUD_PROJECT"}
+	run := []string{"GOOGLE_CLOUD_PROJECT", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}
+	stage := []string{"GOOGLE_CLOUD_PROJECT", "RUNNER_TEMP", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}
+	want := map[string][]string{
+		"agent-probe": nil, "egress-proxy": nil, "fix-await": nil, "fix-push": nil, "plan-smoke": nil,
+		"pr": nil, "pr-review": nil, "pr-review-context": nil, "pr-review-post": nil, "review-smoke": nil, "size": nil,
+		"auto-merge": project, "backfill-queued-at": project, "enable-provider": project, "peak-mode": project,
+		"plan-define": project, "plan-list": project, "plan-optin": project, "plan-reply": project,
+		"plan-verdict": project, "plans-refresh": project, "pr-meta": project, "project-add": project,
+		"project-remove": project, "project-resume": project, "project-stop": project, "requeue": project,
+		"reset-breaker": project, "ticket": project,
+		"record": run, "record-fix-rounds": run, "record-plan-stage": run,
+		"build": stage, "fix-round": stage, "plan-stage": stage, "rebase-repair": stage,
+	}
+	if len(registry) != len(want) {
+		t.Errorf("%d subcommands registered, want %d", len(registry), len(want))
+	}
+	for _, c := range registry {
+		w, ok := want[c.name]
+		if !ok {
+			t.Errorf("%q is registered but has no expected environment here", c.name)
+			continue
+		}
+		if !slices.Equal(c.required, w) || (c.required == nil) != (w == nil) {
+			t.Errorf("%q requires %q, want %q", c.name, c.required, w)
+		}
 	}
 }

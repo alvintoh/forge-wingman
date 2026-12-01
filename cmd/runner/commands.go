@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -17,13 +19,15 @@ type commandFunc func(ctx context.Context, logger *slog.Logger, getenv func(stri
 
 // command is one runner subcommand: the name dispatch matches, the usage line
 // printed for it, the environment it cannot run without (nil when it reads no
-// environment, so none is loaded), and its handler. Each subcommand's file
-// registers its own, so adding one touches nothing else.
+// environment, so none is loaded), its handler and the file that registered
+// it. Each subcommand's file registers its own, so adding one touches nothing
+// else.
 type command struct {
 	name     string
 	usage    string
 	required []string
 	run      commandFunc
+	source   string
 	// envFailure handles a failed environment load where returning the error is
 	// not enough: build reports it as a setup failure its record job judges.
 	envFailure func(logger *slog.Logger, output string, err error) error
@@ -43,9 +47,14 @@ var (
 var registry []command
 
 // registerCommand adds a subcommand. The common case passes no option; one
-// that handles its own failed environment load passes onEnvFailure.
+// that handles its own failed environment load passes onEnvFailure. A second
+// registration of a name is recorded with its file rather than refused, so the
+// registry test can name both files.
 func registerCommand(name, usage string, required []string, run commandFunc, opts ...commandOption) {
 	c := command{name: name, usage: usage, required: required, run: run}
+	if _, file, _, ok := runtime.Caller(1); ok {
+		c.source = filepath.Base(file)
+	}
 	for _, opt := range opts {
 		opt(&c)
 	}

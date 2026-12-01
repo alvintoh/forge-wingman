@@ -48,7 +48,7 @@ func printUsage(w io.Writer, err error) bool {
 	if !errors.As(err, &usage) {
 		return false
 	}
-	fmt.Fprintln(w, usage)
+	_, _ = fmt.Fprintln(w, usage)
 	return true
 }
 
