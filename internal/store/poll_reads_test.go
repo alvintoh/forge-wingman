@@ -113,6 +113,7 @@ func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
 		Phases:       pollPhases{},
 		PeakModes:    pollPeakModes{},
 		OpenPRs:      pollOpenPRs{count: openPRs},
+		Branches:     pollBranches{},
 		PullRequests: pollPullRequests{},
 		Rewrites:     pollRewrites{},
 		Escapes:      pollEscapes{},
@@ -239,9 +240,24 @@ func (pollPeakModes) Mode(context.Context) (dispatcher.PeakMode, error) {
 // pollOpenPRs reports the configured count of open PRs, the review WIP.
 type pollOpenPRs struct{ count int }
 
-func (p pollOpenPRs) OpenReviewPRs(context.Context, string) (int, error) { return p.count, nil }
+func (p pollOpenPRs) OpenPulls(context.Context, string) ([]dispatcher.ClosedPR, error) {
+	pulls := make([]dispatcher.ClosedPR, p.count)
+	for i := range pulls {
+		pulls[i] = dispatcher.ClosedPR{Number: i + 1, Author: "octocat", Head: "feature/x"}
+	}
+	return pulls, nil
+}
 
 func (p pollOpenPRs) PullOpen(context.Context, string, int) (bool, error) { return false, nil }
+
+// pollBranches brings no branch up to date.
+type pollBranches struct{}
+
+func (pollBranches) PullSummaries(context.Context, []dispatcher.PullRef) (map[dispatcher.PullRef]dispatcher.PullSummary, error) {
+	return nil, nil
+}
+
+func (pollBranches) UpdateBranch(context.Context, string, int, string) error { return nil }
 
 // pollPullRequests reports no closed pull request, so no merge is measured.
 type pollPullRequests struct{}

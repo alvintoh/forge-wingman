@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestReviewCountCountsEveryPullAwaitingTheOwner(t *testing.T) {
+	humans := []ClosedPR{
+		{Author: "octocat", Head: "feature/interactive"},
+		{Author: "octocat", Head: "hotfix/typo", Draft: true},
+		{Author: "forge-wingman-runner[bot]", Head: "wingman/frg-18-1-1"},
+		{Head: "feature/no-author"},
+	}
+	bots := []ClosedPR{
+		{Author: "dependabot[bot]", Head: "dependabot/npm/react"},
+		{Author: "Renovate[Bot]", Head: "renovate/react"},
+		{Author: "octocat", Head: "feature/interactive"},
+	}
+	for name, tt := range map[string]struct {
+		pulls []ClosedPR
+		want  int
+	}{
+		"the humans, the draft, the run's own and one with no author": {humans, 4},
+		"a dependency bot's is left out":                              {bots, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := reviewCount(tt.pulls); got != tt.want {
+				t.Fatalf("reviewCount = %d over %+v, want %d", got, tt.pulls, tt.want)
+			}
+		})
+	}
+}
+
 func TestPollNamesTheOpenPRCountItCannotRead(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/a", Size: "S", Priority: 1}}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})

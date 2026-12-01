@@ -57,7 +57,10 @@ type Deps struct {
 	Breaker   Breaker
 	Phases    Phases
 	PeakModes PeakModes
-	OpenPRs   OpenPRCounter
+	OpenPRs   OpenPRs
+	// Branches reads the merge state of an auto-merge pull request and asks
+	// GitHub to bring it up to date.
+	Branches BranchUpdater
 	// PullRequests reads the merged run PRs the rewrite rate is measured from,
 	// and Rewrites records each measurement on its run row and reads the samples
 	// the rate is read over.
@@ -129,6 +132,7 @@ func (d Deps) missing() string {
 		{"Phases", d.Phases != nil},
 		{"PeakModes", d.PeakModes != nil},
 		{"OpenPRs", d.OpenPRs != nil},
+		{"Branches", d.Branches != nil},
 		{"PullRequests", d.PullRequests != nil},
 		{"Rewrites", d.Rewrites != nil},
 		{"Escapes", d.Escapes != nil},
@@ -153,10 +157,11 @@ func (d Deps) missing() string {
 	return ""
 }
 
-// OpenPRCounter counts the open pull requests a repository holds that await the
-// owner's review, the figure review WIP admission limits.
-type OpenPRCounter interface {
-	OpenReviewPRs(ctx context.Context, repo string) (int, error)
+// OpenPRs lists a repository's open pull requests: the ones review WIP
+// admission counts, and the ones a branch update considers.
+type OpenPRs interface {
+	// OpenPulls returns repo's open pull requests.
+	OpenPulls(ctx context.Context, repo string) ([]ClosedPR, error)
 	// PullOpen reports whether pull request number in repo is still open.
 	PullOpen(ctx context.Context, repo string, number int) (bool, error)
 }

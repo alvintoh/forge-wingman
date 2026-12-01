@@ -44,7 +44,7 @@ const (
 	prReviewMarker         = "<!-- wingman-review -->"
 	prReviewStatusContext  = "wingman-review"
 	prReviewCommentAuthor  = "github-actions[bot]"
-	autoMergeEligibleLabel = "wingman:auto-merge-eligible"
+	autoMergeEligibleLabel = dispatcher.AutoMergeEligibleLabel
 	maxStatusDescription   = 140
 	// costFooterScale rounds a footer's summed cost to millionths of a dollar.
 	costFooterScale          = 1e6
