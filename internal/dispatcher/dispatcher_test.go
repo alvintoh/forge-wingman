@@ -1383,6 +1383,8 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 	d.GoUsage = reader
 	notices := &fakeNotices{}
 	d.Notices = notices
+	holds := &fakeHolds{}
+	d.Holds = holds
 	var logged bytes.Buffer
 	d.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	res, err := Poll(context.Background(), d, goPollConfig)
@@ -1413,6 +1415,19 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 	if len(notices.raised) != 0 {
 		t.Fatalf("raised %+v, want none: the binding carries its own reset time and needs no owner decision", notices.raised)
 	}
+	// Each held run counts once as a budget hold in the statistics.
+	if got := heldReasons(holds.recorded); !slices.Equal(got, []string{HoldBudget, HoldBudget}) {
+		t.Fatalf("recorded holds under %v, want both under %q", got, HoldBudget)
+	}
+}
+
+// heldReasons lists the reason of each recorded hold, in order.
+func heldReasons(calls []heldCall) []string {
+	reasons := make([]string, len(calls))
+	for i, c := range calls {
+		reasons[i] = c.reason
+	}
+	return reasons
 }
 
 // A status the route has not carried is logged once per read, however many
