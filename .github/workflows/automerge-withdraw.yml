@@ -3,7 +3,8 @@
 # eligibility label, so no later review can request a merge. A push by the App is a
 # fix round's (fix-round.yml), so it keeps the label: pr-review re-reviews that head
 # and requests the merge only when the review is clean, or when the reviewer's allowance
-# ended the review while the go and web checks pass.
+# ended the review while the go and web checks pass. A branch update, merging the base
+# into the reviewed head and nothing else, keeps the label for the same reason.
 # pull_request_target runs this file as it is on main, so a branch cannot rewrite
 # it; it never checks the branch out.
 name: automerge-withdraw
@@ -47,15 +48,43 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           PUSHER: ${{ github.event.sender.login }}
           APP_BOT: ${{ steps.app.outputs.app-slug }}[bot]
         run: |
+          # A branch update is a merge into a PR on main whose first parent is the head before
+          # the push and whose second is already on main, and in which every file it changes
+          # is byte for byte main's version: it brings in main's code only, so the label stays
+          # and the re-review of the new head decides the merge. A rename, a file list GitHub
+          # cuts at 300, and any read that fails count as not an update.
+          is_update() {
+            [[ "$BASE_REF" == main ]] || return 1
+            local first second extra on_base merged based
+            read -r first second extra <<<"$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}" --jq '[.parents[].sha] | join(" ")')" || return 1
+            [[ -n "$second" && -z "$extra" && "$first" == "$BEFORE_SHA" ]] || return 1
+            on_base="$(gh api "repos/${GH_REPO}/compare/main...${second}" --jq '.status')" || return 1
+            [[ "$on_base" == identical || "$on_base" == behind ]] || return 1
+            merged="$(gh api "repos/${GH_REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" --jq '.files')" || return 1
+            based="$(gh api "repos/${GH_REPO}/compare/${BEFORE_SHA}...${second}" --jq '.files')" || return 1
+            jq -en --argjson m "$merged" --argjson b "$based" '
+              ($m | length) < 300 and ($b | length) < 300
+              and all($m[]; .status != "renamed"
+                and (.filename as $f | .sha as $s | any($b[]; .filename == $f and .sha == $s)))' >/dev/null
+          }
+          update=false
+          if is_update; then update=true; fi
+          echo "branch update: ${update}"
           # An assignment fails the step when gh does, so an API error is never read as "not labelled".
           labelled="$(gh pr view "$PR" --json labels --jq 'any(.labels[]; .name == "wingman:auto-merge-eligible")')"
-          if [[ "$labelled" == true && "$PUSHER" != "$APP_BOT" ]]; then
+          if [[ "$labelled" == true && "$PUSHER" != "$APP_BOT" && "$update" != true ]]; then
             gh pr edit "$PR" --remove-label wingman:auto-merge-eligible
           fi
           requested="$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')"
           [[ "$requested" == true ]] || { echo "auto-merge is not requested"; exit 0; }
           gh pr merge "$PR" --disable-auto
-          gh pr comment "$PR" --body "Auto-merge withdrawn: ${PUSHER} pushed ${HEAD_SHA:0:12} after the run requested it. Merge by hand once reviewed."
+          if [[ "$update" == true ]]; then
+            gh pr comment "$PR" --body "Auto-merge paused: ${PUSHER} brought the branch up to date with ${BASE_REF} at ${HEAD_SHA:0:12}. The review runs again on the new head and requests the merge as it does for any reviewed head."
+          else
+            gh pr comment "$PR" --body "Auto-merge withdrawn: ${PUSHER} pushed ${HEAD_SHA:0:12} after the run requested it. Merge by hand once reviewed."
+          fi
