@@ -1580,9 +1580,9 @@ var ErrRunHasPR = errors.New("run already has a pull request")
 // write set, base, model and parked decisions cleared and the cost that plan
 // stage booked kept.
 //
-// Unlike Requeue it accepts a planned or queued row, the plan it holds being the
-// one replaced, and it refuses a run whose row names a pull request, naming the
-// URL.
+// Unlike Requeue it also accepts a planned or queued row still to be dispatched,
+// the plan it holds being the one replaced, and it refuses a run whose row names
+// a pull request, naming the URL.
 func (q *Queue) RequeueForReplan(ctx context.Context, runID string, at time.Time) (RequeueResult, error) {
 	return q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, _ int) (string, []firestore.Update, error) {
 		return replanState(row)
@@ -1825,21 +1825,14 @@ func planStamped(row map[string]any) bool {
 }
 
 // replanState is the state RequeueForReplan returns the run to — always queued —
-// with the plan fields it clears, or the refusal that says why it will not: a
-// waiting run is resumed by answering it, one claimed and not ended would run its
-// ticket twice, and one whose row names a pull request has work a fresh plan
-// would leave outside it. A planned or queued row is taken ended or not.
+// with the plan fields it clears, or the refusal that says why it will not. It
+// takes every run Requeue takes, with Requeue's refusals, and also a planned or
+// queued run still to be dispatched, the plan it holds being the one replaced.
+// It refuses a run whose row names a pull request, whose work a fresh plan would
+// leave outside it.
 func replanState(row map[string]any) (string, []firestore.Update, error) {
-	switch state := str(row, stateField); state {
-	case stateWaiting:
-		return "", nil, ErrRunWaiting
-	case stateClaimed:
-		if !hasEnded(row) {
-			return "", nil, ErrRunInFlight
-		}
-	case stateQueued, statePlanned, stateStopped, stateAbandoned, stateWithdrawn:
-	default:
-		return "", nil, fmt.Errorf("run is in state %q, which cannot be requeued", state)
+	if _, err := requeueState(row); err != nil && !errors.Is(err, ErrRunDispatchable) {
+		return "", nil, err
 	}
 	if url := str(row, prURLField); url != "" {
 		return "", nil, fmt.Errorf("%w (%s)", ErrRunHasPR, url)
