@@ -124,6 +124,12 @@ this file as project memory, so the rules below reach the run.
   `forge-wingman-dispatcher`). *(Judgment call. Verified 2026-10-15 on FRG-135.)*
 
 - **Quote every string a drawing shows in the ticket's acceptance criteria.** The runner reads only the title and description, so a string the criteria do not quote is improvised: #259's build worded Statistics' definition and key from memory and was corrected to the drawn text. The screenshot run checks each straight or curly double-quoted string of a criterion with no negation cue against the text of the pages it shoots (`tools/shots/criteria.ts`), so double quotes mean "this text is on screen"; backticks and single quotes are never checked, and the page text is `innerText`, so screen-reader-only text counts and case is ignored. *(Judgment call. Verified 2026-10-27.)*
+  *Updated (2026-12-01):* the check skips every criterion that contains no, not,
+  never or without, and a string shown only after an action (a staged or saving
+  state) never appears in the at-rest shots. Give such a string its own criterion
+  without the negation, or put it in backticks and assert it in a unit test.
+  *(Verified 2026-12-01 on #433: "Change not saved yet." and "Saving…" were
+  reported missing.)*
 
 - **Rewriting a ticket: diff the new text against the old before posting, and carry every sentence over.** FRG-234's rewrite dropped "on the phone the caption stays" and the build then removed the caption. *(Judgment call. Verified 2026-10-27.)*
 
@@ -192,6 +198,11 @@ this file as project memory, so the rules below reach the run.
   are code. Verified 2026-11-16: an 8-criteria ticket labelled M was sized L when unlabelled, built
   11 files and stopped on a workflow edit. Updated (2026-11-19): FRG-342's 5 criteria were sized L
   because "price" counted as a money doubt.)*
+  *Updated (2026-12-01):* the doubt words reach further than they look:
+  `permission` counts as auth, `endpoint` and a route such as `PUT /` as API,
+  `budget` as money, and a criterion naming `.github/workflows/` beside
+  `dispatcher`, `runner`, `web` or `inbox` names two modules. Put the closing
+  workflows sentence under a `## Constraints` heading, outside the criteria.
 
 - **Before delegating a ticket you wrote, an independent agent reviews it against the code.** It
   gets the ticket text and the repository, never your reasoning, and answers per acceptance
@@ -209,6 +220,12 @@ this file as project memory, so the rules below reach the run.
   for the row to read `stopped`, then `runner requeue`; the next poll refreshes the copy.
   *(Judgment call. Verified 2026-11-10 on FRG-319: a 10% to 20% edit never reached the plan
   already running; FRG-317 will make the runner flag such a change.)*
+  *Updated (2026-12-01):* a run whose plan stage finished keeps its plan and its
+  old ticket copy through a requeue (`RefreshQueuedTicket` refreshes only a queued
+  run with no plan), so re-plan it with `runner requeue -replan` once that exists.
+  Put `wingman:hold` on a delegated ticket before editing it; the label stops a
+  queued or planned run only once FRG-389 merges. *(Verified 2026-12-01 on FRG-376
+  and FRG-377, each claimed mid-edit.)*
 
 ## Fixing a runner PR: add commits, never rewrite the agent's
 
@@ -286,6 +303,26 @@ allow `Bash(gh pr merge:*)` for this repo only. Without the rule I print the
 commands instead.
 
 *(Judgment call, owner-confirmed 2026-10-01: "why keep asking me to do it".)*
+
+- **Merge two ready PRs one at a time.** Merge one, run `gh pr update-branch` on
+  the other, and merge it only once go and web are green on its new head; the
+  `protect-main` ruleset requires checks run on the current `main` (strict since
+  2026-12-01). *(Established: the "not rocket science rule", keep `main` always
+  passing by testing each merge against the current `main`, which merge queues
+  and GitHub's up-to-date requirement enforce. Verified 2026-12-01: #426 and #428
+  each passed alone, and together declared `captureLogs` twice in one package.)*
+
+## What waits for the owner
+
+Only a front-end runner PR waits for the owner's merge. Open review findings, a
+finding that disputes the ticket, size L, the review sample and a workflow edit
+merge themselves once go and web pass; a failing check, a changed ticket and an
+unconfirmed decision still hold, because none can merge safely. The code still
+holds the older set until the tickets that remove those holds merge (FRG-386,
+FRG-387, FRG-390). The owner accepted the trade-off that `ci.yml` runs from the
+PR's own copy, so a PR that edits it runs its own required checks.
+*(Owner's decision 2026-12-01, against GitHub's security-hardening guidance and
+the OpenSSF Scorecard, which both want a human review of workflow changes.)*
 
 ## Reviews in this repo
 
