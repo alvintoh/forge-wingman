@@ -10,7 +10,8 @@ import { ModelsSection } from "../config/models-section";
 import { isRunsAtOnceView } from "../config/runs-at-once";
 import type { RunsAtOnceView } from "../config/runs-at-once";
 import { RunsAtOnceSection } from "../config/runs-at-once-section";
-import { useConfigSave } from "../config/save-state";
+import { canSave, useConfigSave } from "../config/save-state";
+import type { ConfigForm } from "../config/save-state";
 import {
   avoidsPeak,
   isConfigView,
@@ -30,8 +31,8 @@ type SettingsCardProps = {
   runsAtOnce: Read<RunsAtOnceView>;
   pollInterval: Read<PollIntervalView>;
   form: Pick<
-    ReturnType<typeof useConfigSave>,
-    "shown" | "saved" | "saving" | "toggle" | "setRunsAtOnce" | "setPollMinutes"
+    ConfigForm,
+    "shown" | "saved" | "saving" | "toggle" | "setRunsAtOnce" | "setReviewWip" | "setPollMinutes"
   >;
 };
 
@@ -79,20 +80,48 @@ export function SettingsCard({
         config={config}
         runsPerRepo={runsPerRepo}
         pollInterval={pollInterval}
+        reviewWip={form.shown.reviewWip}
         pollMinutes={form.shown.pollMinutes}
         disabled={form.saving}
+        onReviewWip={form.setReviewWip}
         onPollChoose={form.setPollMinutes}
       />
     </div>
   );
 }
 
+type SavePairProps = {
+  form: Pick<ConfigForm, "changed" | "valid" | "saving">;
+  statusId: string;
+  onBack: () => void;
+  onSave: () => void;
+};
+
+/** SavePair is the page's one BACK / SAVE pair; SAVE is inactive unless the form may be saved. */
+export function SavePair({ form, statusId, onBack, onSave }: SavePairProps) {
+  return (
+    <ButtonPair
+      margin="mt-2.5"
+      back={<ActionButton label="BACK" kind="secondary" disabled={form.saving} onClick={onBack} />}
+      action={
+        <ActionButton
+          label="SAVE"
+          kind="primary"
+          aria-disabled={!canSave(form)}
+          aria-describedby={statusId}
+          onClick={onSave}
+        />
+      }
+    />
+  );
+}
+
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
  * the models by phase with the Avoid peak hours switch, runs at once (N), then the concurrency
- * limits: Review WIP and runs per repo from the owner database beside the dispatcher's GitHub job
- * limit, read-only but for the Poll every control. One BACK / SAVE pair ends the page and saves
- * whatever changed.
+ * limits: the Review WIP stepper and Poll every beside Runs per repo, saved in the owner database
+ * but read-only on this page, and the dispatcher's GitHub job limit. One BACK / SAVE pair ends
+ * the page and saves whatever changed.
  */
 export function Configuration() {
   const autonomy = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");
@@ -106,6 +135,7 @@ export function Configuration() {
       autoMerge: autonomy.status === "ready" ? autonomy.body.auto_merge.switch_on : null,
       avoidPeak: peak.status === "ready" ? avoidsPeak(peak.body.mode) : null,
       runsAtOnce: runsAtOnce.status === "ready" ? runsAtOnce.body : null,
+      reviewWip: config.status === "ready" ? config.body.concurrency.review_wip : null,
       pollMinutes: pollInterval.status === "ready" ? pollInterval.body.poll_minutes : null,
     },
     autonomy.reload,
@@ -157,21 +187,7 @@ export function Configuration() {
             {form.failure}
           </p>
         )}
-        <ButtonPair
-          margin="mt-2.5"
-          back={
-            <ActionButton label="BACK" kind="secondary" disabled={form.saving} onClick={back} />
-          }
-          action={
-            <ActionButton
-              label="SAVE"
-              kind="primary"
-              aria-disabled={!form.changed || form.saving}
-              aria-describedby={statusId}
-              onClick={save}
-            />
-          }
-        />
+        <SavePair form={form} statusId={statusId} onBack={back} onSave={save} />
       </div>
     </section>
   );

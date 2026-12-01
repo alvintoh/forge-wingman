@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, mock } from "bun:test";
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Recommendation, RunsAtOnceView } from "./runs-at-once";
-import { RunsAtOnceSection, Stepper } from "./runs-at-once-section";
+import { RunsAtOnceSection } from "./runs-at-once-section";
 import { isChanged, restage, statusWords } from "./save-state";
+import { Stepper } from "./stepper";
 
 const RULE = { stable_runs: 5, rise_within: 1.25, halve_beyond: 1.5 };
 
@@ -41,8 +42,25 @@ function propsOf(node: ReactNode, key: string, value: unknown): Found[] {
   return [...own, ...propsOf(node.props.children as ReactNode, key, value)];
 }
 
-function stepper(value: number, onChange: (n: number) => void, disabled = false) {
-  const tree = Stepper({ value, max: 15, disabled, onChange });
+function stepper(
+  value: number | null,
+  onChange: (n: number) => void,
+  disabled = false,
+  onType?: (text: string) => void,
+) {
+  const tree = Stepper({
+    value,
+    text: "",
+    min: 1,
+    max: 15,
+    labelledBy: "config-runs-at-once",
+    describedBy: "config-runs-at-once-says",
+    moreName: "More runs at once",
+    fewerName: "Fewer runs at once",
+    disabled,
+    onChange,
+    onType,
+  });
   const [more] = propsOf(tree, "name", "More runs at once");
   const [fewer] = propsOf(tree, "name", "Fewer runs at once");
   const [spin] = propsOf(tree, "role", "spinbutton");
@@ -59,6 +77,10 @@ function stepper(value: number, onChange: (n: number) => void, disabled = false)
         },
       });
       return prevented;
+    },
+    // type is the text a change event would deliver.
+    type: (value: string) => {
+      (spin.onChange as (e: { target: { value: string } }) => void)({ target: { value } });
     },
   };
 }
@@ -149,6 +171,37 @@ describe("the words under the row", () => {
     expect(html).not.toContain("Fill in");
     expect(html).not.toContain("USE ");
     expect(html).not.toContain("Enter a whole number");
+  });
+});
+
+describe("the typed stepper", () => {
+  it("reports the typed text verbatim, so the page can correct a value that is not whole", () => {
+    const onType = mock((_text: string) => {});
+    const s = stepper(3, () => {}, false, onType);
+    s.type("4");
+    s.type("1.5");
+    s.type("");
+    s.type("25");
+    expect(onType.mock.calls.map(([text]) => text)).toEqual(["4", "1.5", "", "25"]);
+  });
+
+  it("steps a whole number with its halves and the arrow keys", () => {
+    const onChange = mock((_n: number) => {});
+    const s = stepper(3, onChange, false, () => {});
+    s.more.onStep();
+    s.fewer.onStep();
+    expect([s.key("ArrowUp"), s.key("ArrowDown"), s.key("Enter")]).toEqual([true, true, false]);
+    expect(onChange.mock.calls.map(([n]) => n)).toEqual([4, 2, 4, 2]);
+  });
+
+  it("leaves both halves inactive while the text is not a whole number", () => {
+    const onChange = mock((_n: number) => {});
+    const s = stepper(null, onChange, false, () => {});
+    s.more.onStep();
+    s.fewer.onStep();
+    s.key("ArrowUp");
+    expect([s.more.live, s.fewer.live]).toEqual([false, false]);
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 

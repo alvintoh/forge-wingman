@@ -382,9 +382,9 @@ Where each dispatcher setting lives decides how it changes:
 | Setting | Changed in | Takes effect |
 |---|---|---|
 | `WINGMAN_TWO_STAGE`, `WINGMAN_DECISION_TIMEOUT` and the other `dispatcher_settings` keys | `settings.auto.tfvars`, in a pull request | after the two applies below |
-| the Review WIP limit (API-only until the Configuration page offers a control) | the owner database: `POST /api/review-wip` writes `settings/review-wip` (the `WINGMAN_REVIEW_WIP` value stands until one is saved) | the next poll, no deploy |
+| the Review WIP limit | the owner database: the surface's Configuration page, or `POST /api/review-wip`, writing `settings/review-wip` (the `WINGMAN_REVIEW_WIP` value stands until one is saved) | the next poll, no deploy |
 | the repository allowlist (once `WINGMAN_REPOS`, then the `linear_repositories` variable) | the owner database: the surface's Projects card, or `runner project-add` / `project-remove` ([Owner database](#owner-database)) | the next poll, no deploy |
-| the runs-per-repo cap | the owner database: the surface's Configuration page (`settings/runs-per-repo`) | the next poll, no deploy |
+| the runs-per-repo cap | the owner database: `POST /api/runs-per-repo` writes `settings/runs-per-repo` (no Configuration-page control yet) | the next poll, no deploy |
 | peak-hour mode | `runner peak-mode`, or the surface's Avoid peak hours switch | the next poll, no deploy |
 
 A `settings.auto.tfvars` change is applied by hand once merged, the job and the surface each

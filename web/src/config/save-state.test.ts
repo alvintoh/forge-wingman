@@ -3,10 +3,13 @@ import type { SavedAnswer } from "./save-state";
 import {
   EMPTY_FORM,
   afterSave,
+  canSave,
   formView,
   isChanged,
+  isSavable,
   restage,
   saveStaged,
+  saveWhenAllowed,
   statusWords,
   withStaged,
 } from "./save-state";
@@ -84,7 +87,13 @@ describe("saveStaged", () => {
   });
 });
 
-const SAVED = { autoMerge: true, avoidPeak: true, runsAtOnce: null, pollMinutes: 15 };
+const SAVED = {
+  autoMerge: true,
+  avoidPeak: true,
+  runsAtOnce: null,
+  reviewWip: null,
+  pollMinutes: 15,
+};
 
 describe("a save of Poll every", () => {
   it("leaves nothing staged, shows the saved interval and says what it saved", async () => {
@@ -109,6 +118,119 @@ describe("a save of Poll every", () => {
     expect(formView(SAVED, withStaged(next, "pollMinutes", 10, 10), false).status).toBe(
       "No changes to save.",
     );
+  });
+});
+
+describe("a save of Review WIP", () => {
+  it("posts the typed whole number and says what it saved", async () => {
+    const fetchSpy = answering(200, { review_wip: 4 });
+    const on = handlers();
+    const result = await saveStaged({ reviewWip: "4" }, on);
+    expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      ["/api/review-wip", "POST", '{"review_wip":4}'],
+    ]);
+    expect(on.mock.calls).toEqual([[{ setting: "reviewWip", reviewWip: 4 }]]);
+    expect(result).toEqual({ failed: [], done: ["reviewWip"] });
+
+    const form = afterSave(withStaged(EMPTY_FORM, "reviewWip", "4", "3"), {
+      setting: "reviewWip",
+      reviewWip: 4,
+    });
+    const view = formView({ ...SAVED, reviewWip: 3 }, form, false);
+    expect(view.status).toBe("Saved. Review WIP is now 4.");
+    expect(view.shown.reviewWip).toBe("4");
+    expect(view.saved.reviewWip).toBe(4);
+  });
+
+  it("refuses text that is not a whole number without posting it", async () => {
+    const fetchSpy = answering(200, { review_wip: 4 });
+    const on = handlers();
+    expect(await saveStaged({ reviewWip: "1.5" }, on)).toEqual({
+      failed: ["reviewWip"],
+      done: [],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(on).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledWith("configNotSaved", "reviewWip", expect.any(Error));
+  });
+
+  it("fails an empty Review WIP without posting it", async () => {
+    const fetchSpy = answering(200, { review_wip: 4 });
+    const on = handlers();
+    expect(await saveStaged({ reviewWip: "" }, on)).toEqual({
+      failed: ["reviewWip"],
+      done: [],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(on).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledWith("configNotSaved", "reviewWip", expect.any(Error));
+  });
+
+  it("keeps a whole number the endpoint refuses failed, without adopting it", async () => {
+    const fetchSpy = answering(400, {});
+    const on = handlers();
+    expect(await saveStaged({ reviewWip: "25" }, on)).toEqual({
+      failed: ["reviewWip"],
+      done: [],
+    });
+    expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.body])).toEqual([
+      ["/api/review-wip", '{"review_wip":25}'],
+    ]);
+    expect(on).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledWith("configNotSaved", "reviewWip", expect.any(Error));
+  });
+
+  it("stages a value outside 1 to 20 or not whole as a change the page refuses to save", () => {
+    const staged = restage({}, "reviewWip", "25", "3");
+    expect(staged).toEqual({ reviewWip: "25" });
+    expect(isSavable(staged)).toBe(false);
+    expect(isChanged(staged)).toBe(true);
+    expect(isSavable({ reviewWip: "" })).toBe(false);
+    expect(isSavable({ reviewWip: "1.5" })).toBe(false);
+    expect(isSavable({ reviewWip: "0" })).toBe(false);
+    expect(isSavable({ reviewWip: "1" })).toBe(true);
+    expect(isSavable({ reviewWip: "20" })).toBe(true);
+    expect(isSavable({})).toBe(true);
+    expect(isSavable({ pollMinutes: 10 })).toBe(true);
+  });
+
+  it("shows a typed value outside 1 to 20 as changed but not savable", () => {
+    const form = withStaged(EMPTY_FORM, "reviewWip", "25", "3");
+    const view = formView({ ...SAVED, reviewWip: 3 }, form, false);
+    expect(view.shown.reviewWip).toBe("25");
+    expect(view.changed).toBe(true);
+    expect(view.valid).toBe(false);
+    expect(view.status).toBe("Change not saved yet.");
+  });
+
+  it("keeps an emptied field as typed text rather than snapping back", () => {
+    const form = withStaged(EMPTY_FORM, "reviewWip", "", "3");
+    const view = formView({ ...SAVED, reviewWip: 3 }, form, false);
+    expect(view.shown.reviewWip).toBe("");
+    expect(view.valid).toBe(false);
+  });
+});
+
+describe("canSave", () => {
+  const ready = { changed: true, valid: true, saving: false };
+
+  it("allows a save only when something changed, everything is valid and none is running", () => {
+    expect(canSave(ready)).toBe(true);
+    expect(canSave({ ...ready, changed: false })).toBe(false);
+    expect(canSave({ ...ready, valid: false })).toBe(false);
+    expect(canSave({ ...ready, saving: true })).toBe(false);
+  });
+});
+
+describe("saveWhenAllowed", () => {
+  it("runs the save only when the form may be saved, so an inactive SAVE does nothing", async () => {
+    const run = mock(async () => {});
+    expect(await saveWhenAllowed({ changed: true, valid: true, saving: false }, run)).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await saveWhenAllowed({ changed: true, valid: false, saving: false }, run)).toBe(false);
+    expect(await saveWhenAllowed({ changed: false, valid: true, saving: false }, run)).toBe(false);
+    expect(await saveWhenAllowed({ changed: true, valid: true, saving: true }, run)).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });
 
