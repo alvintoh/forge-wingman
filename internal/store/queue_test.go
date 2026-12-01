@@ -2910,6 +2910,7 @@ func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
 			}
 			if err := NewRecords(client).WritePlan(ctx, run.RunID, runner.PlanRecord{
 				Files: []string{"a.go"}, BaseSHA: "abcdef0123456789abcdef0123456789abcdef01", Model: "command-code/x",
+				SettledAt: queueAt,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -2955,8 +2956,8 @@ func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
 			if data[planSpendMinutesField] != res.RunnerMinutes {
 				t.Errorf("plan_spend_minutes = %v, want %d", data[planSpendMinutesField], res.RunnerMinutes)
 			}
-			if stamped, ok := data[planSettledAtField].(time.Time); !ok || stamped.IsZero() {
-				t.Errorf("plan_settled_at = %v, want the plan stage's stamp kept", data[planSettledAtField])
+			if stamped, ok := data[planSettledAtField].(time.Time); !ok || !stamped.Equal(queueAt) {
+				t.Errorf("plan_settled_at = %v, want the plan stage's stamp %v kept", data[planSettledAtField], queueAt)
 			}
 			if data[supersededPRField] != int64(7) {
 				t.Errorf("superseded_pr = %v, want 7 kept", data[supersededPRField])
