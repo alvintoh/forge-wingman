@@ -2876,8 +2876,8 @@ func TestReplanClearsExactlyThePlanItReplaces(t *testing.T) {
 		got[u.Path] = true
 	}
 	want := []string{
-		planFilesField, planBaseSHAField, planModelField,
-		decisionsField, provisionalUnpostedField, provisionalRepliedField,
+		"plan_files", "plan_base_sha", "plan_model",
+		"decisions", "provisional_unposted", "provisional_replied",
 	}
 	for _, field := range want {
 		if !got[field] {
@@ -2959,27 +2959,27 @@ func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
 				t.Fatalf("attempt = %v, want 1", data[attemptField])
 			}
 			for _, field := range []string{
-				planFilesField, planBaseSHAField, planModelField,
-				decisionsField, provisionalUnpostedField, provisionalRepliedField,
+				"plan_files", "plan_base_sha", "plan_model",
+				"decisions", "provisional_unposted", "provisional_replied",
 			} {
 				if _, ok := data[field]; ok {
 					t.Errorf("field %s survived the replan: %v", field, data[field])
 				}
 			}
-			if data[planSpendMicrosField] != int64(res.ProviderCost) {
-				t.Errorf("plan_spend_micros = %v, want %d", data[planSpendMicrosField], int64(res.ProviderCost))
+			if data["plan_spend_micros"] != int64(res.ProviderCost) {
+				t.Errorf("plan_spend_micros = %v, want %d", data["plan_spend_micros"], int64(res.ProviderCost))
 			}
-			if data[planSpendMinutesField] != res.RunnerMinutes {
-				t.Errorf("plan_spend_minutes = %v, want %d", data[planSpendMinutesField], res.RunnerMinutes)
+			if data["plan_spend_minutes"] != res.RunnerMinutes {
+				t.Errorf("plan_spend_minutes = %v, want %d", data["plan_spend_minutes"], res.RunnerMinutes)
 			}
-			if stamped, ok := data[planSettledAtField].(time.Time); !ok || !stamped.Equal(queueAt) {
-				t.Errorf("plan_settled_at = %v, want the plan stage's stamp %v kept", data[planSettledAtField], queueAt)
+			if stamped, ok := data["plan_settled_at"].(time.Time); !ok || !stamped.Equal(queueAt) {
+				t.Errorf("plan_settled_at = %v, want the plan stage's stamp %v kept", data["plan_settled_at"], queueAt)
 			}
-			if data[supersededPRField] != int64(7) {
-				t.Errorf("superseded_pr = %v, want 7 kept", data[supersededPRField])
+			if data["superseded_pr"] != int64(7) {
+				t.Errorf("superseded_pr = %v, want 7 kept", data["superseded_pr"])
 			}
-			if data[chosenModelField] != "command-code/build" {
-				t.Errorf("chosen_build_model = %v, want the claim's model kept", data[chosenModelField])
+			if data["chosen_build_model"] != "command-code/build" {
+				t.Errorf("chosen_build_model = %v, want the claim's model kept", data["chosen_build_model"])
 			}
 		})
 	}
