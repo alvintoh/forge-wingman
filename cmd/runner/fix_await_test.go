@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // awaitClock is a clock a wait drives: Now returns its time and Sleep moves it
