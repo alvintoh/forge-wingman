@@ -35,7 +35,7 @@ func postedWith(t *testing.T, f *fakePulls, v runner.PRVerdict, record reviewRec
 	t.Helper()
 	getenv := f.start(t)
 	args := append([]string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, v), "-context-result", "success"}, extra...)
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, record, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, record, args); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -84,7 +84,7 @@ func TestAPostedReviewRecordsEachSpecialistsCallsRiskAndNames(t *testing.T) {
 }
 
 func TestAPostedReviewThatSpentItsAllowanceRecordsItsCallsAtNoCost(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	var got []store.ReviewRecord
 	postedWith(t, f, spentAllowance(), capturing(&got, nil))
 	want := store.ReviewRecord{PR: 7, HeadSHA: headSHA, Risk: "low", Specialists: []string{}, Calls: []store.ReviewCall{
@@ -111,7 +111,7 @@ func TestAFailedRecordWriteStillPostsAndDecidesTheMerge(t *testing.T) {
 	}
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict(runner.PRReviewClean, "", museModel)), "-context-result", "success"}
 	var logs bytes.Buffer
-	if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, rateUnder, record, args); err != nil {
+	if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, record, args); err != nil {
 		t.Fatal(err)
 	}
 	if seen.comments != 1 || seen.statuses != 1 || !strings.Contains(seen.output, "merge=true") {
@@ -126,7 +126,7 @@ func TestAPostWithNoRecorderStillPostsAndDecidesTheMerge(t *testing.T) {
 	f := eligiblePull()
 	getenv := f.start(t)
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict(runner.PRReviewClean, "", museModel)), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, nil, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, nil, args); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") || len(f.created) != 1 {
@@ -164,7 +164,7 @@ func TestAPostWithNoReadVerdictRecordsNothing(t *testing.T) {
 			}
 			args := append([]string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", path, "-context-result", "success"}, tt.extra...)
 			var got []store.ReviewRecord
-			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, capturing(&got, nil), args); err != nil {
+			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, capturing(&got, nil), args); err != nil {
 				t.Fatal(err)
 			}
 			if len(got) != 0 {

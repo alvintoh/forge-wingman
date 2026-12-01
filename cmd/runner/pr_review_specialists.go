@@ -24,15 +24,6 @@ const (
 	specialistFindingsCutNote = "Findings cut here: the comment is at GitHub's size limit."
 	// specialistFindingsOmittedNote stands for a block with no room left at all.
 	specialistFindingsOmittedNote = "Findings not shown: the comment is at GitHub's size limit."
-	// specialistFindingsHoldReason is the gate that keeps an allowance-exhausted
-	// review from requesting the merge once a specialist reported findings.
-	specialistFindingsHoldReason = "specialist-findings"
-	// specialistNotReviewedHoldReason is the gate that keeps a review from
-	// requesting the merge while a specialist it asked for never reviewed.
-	specialistNotReviewedHoldReason = "specialist-not-reviewed"
-	// riskHighHoldReason is the gate that keeps a review whose risk is high from
-	// requesting the merge.
-	riskHighHoldReason = "risk-high"
 )
 
 // specialistHeadingLine is the heading renderSpecialist opens a section with, and
@@ -96,23 +87,6 @@ func specialistsNotReviewed(v runner.PRVerdict) []string {
 	return names
 }
 
-// verdictHold is what the verdict alone holds a merge on: a specialist's
-// findings, a specialist no model reviewed, or a high risk, in that order, the
-// zero note when it holds nothing. It reads no state outside the verdict, so a
-// review that cannot merge never reads the pull request or the owner's settings.
-func verdictHold(v runner.PRVerdict) mergeNote {
-	if len(specialistsWithFindings(v)) > 0 {
-		return mergeNote{Reason: specialistFindingsHoldReason, Words: "a specialist reported findings"}
-	}
-	if names := specialistsNotReviewed(v); len(names) > 0 {
-		return mergeNote{Reason: specialistNotReviewedHoldReason, Words: "a specialist was not reviewed: " + strings.Join(names, ", ")}
-	}
-	if risk := v.Risk(); risk.High() {
-		return mergeNote{Reason: riskHighHoldReason, Words: "the risk is high", Detail: strings.Join(risk.Reasons, "; ")}
-	}
-	return mergeNote{}
-}
-
 // riskLine is the one line a review comment states its risk on.
 func riskLine(r runner.ReviewRisk) string {
 	if !r.High() {
@@ -121,16 +95,13 @@ func riskLine(r runner.ReviewRisk) string {
 	return "Risk: " + runner.RiskHigh + " (" + strings.Join(r.Reasons, "; ") + ")"
 }
 
-// heldStatusDescription is base followed by what hold says the verdict holds the
-// merge on. The specialists not reviewed are named last, so a long list is cut
-// first: names are dropped for a count until the description fits, and a base
-// too long even for the count is cut on its own tail, so the hold words and the
-// prefix at the base's start survive whatever the model's name is. Any other
-// hold, or none, leaves base as it is.
-func heldStatusDescription(base string, v runner.PRVerdict, hold mergeNote) string {
-	if hold.Reason != specialistNotReviewedHoldReason && hold.Reason != riskHighHoldReason {
-		return base
-	}
+// reviewStatusDescription is base followed by what the review itself has to say
+// about its reading: a high risk, and the specialists that never reviewed. The
+// specialists are named last, so a long list is cut first: names are dropped for
+// a count until the description fits, and a base too long even for the count is
+// cut on its own tail, so the words at the base's start survive whatever the
+// model's name is. A review with nothing to add keeps base.
+func reviewStatusDescription(base string, v runner.PRVerdict) string {
 	risk := ""
 	if v.Risk().High() {
 		risk = "; risk high"

@@ -1,15 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
-	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
 // unfencedRiskLines are the lines of body that state a risk outside every code
@@ -32,108 +29,21 @@ func unfencedRiskLines(body string) []string {
 	return found
 }
 
-// TestPRReviewPostHoldsTheMergeOnTheVerdict posts each state a review can be in
-// with every gate outside the verdict open: the pull request eligible at the
-// reviewed head, the switch on, the checks green and the rate under the
-// guideline. Only the verdict can hold the merge.
-func TestPRReviewPostHoldsTheMergeOnTheVerdict(t *testing.T) {
-	const (
-		clean     = "Clean: no findings from " + museModel
-		exhausted = "No verdict: allowance exhausted; waits for the owner"
-	)
-	for name, tt := range map[string]struct {
-		v                runner.PRVerdict
-		wantMerge        bool
-		wantReason       string
-		wantRisk         string
-		wantState, wantD string
-		wantComment      string
-	}{
-		"clean, no specialist": {verdict("clean", "", museModel), true, "", "Risk: low", "success", clean, ""},
-		"clean, a low-risk specialist found nothing": {withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "", 0.1)),
-			true, "", "Risk: low", "success", clean, "No findings in this area."},
-		"clean, a high-when-run specialist found nothing": {withSpecialists(verdict("clean", "", museModel), reviewedBy("cloud", "", 0.1)),
-			false, riskHighHoldReason, "Risk: high (cloud ran in a high-risk area)", "success", clean + "; risk high",
-			"waits for the owner: the risk is high."},
-		"clean, a specialist found something": {withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.1)),
-			false, "", "Risk: high (findings from data)", "failure", "Findings from data; see the review comment", ""},
-		"clean, a low-risk specialist was not reviewed": {withSpecialists(verdict("clean", "", museModel), missedBy("infra", runner.SpecialistReasonDeadline)),
-			false, specialistNotReviewedHoldReason, "Risk: low", "success", clean + "; not reviewed: infra",
-			"waits for the owner: a specialist was not reviewed: infra."},
-		"clean, a high-when-run specialist was not reviewed": {withSpecialists(verdict("clean", "", museModel), missedBy("data", runner.SpecialistReasonDeadline), missedBy("cloud", runner.SpecialistReasonDeadline)),
-			false, specialistNotReviewedHoldReason, "Risk: high (cloud ran in a high-risk area)", "success", clean + "; risk high; not reviewed: data, cloud",
-			"waits for the owner: a specialist was not reviewed: data, cloud."},
-		"exhausted, no specialist": {spentAllowance(), true, "", "Risk: low", "failure", "No verdict: allowance exhausted; merges without review", "merged without review"},
-		"exhausted, a low-risk specialist found nothing": {withSpecialists(spentAllowance(), reviewedBy("data", "", 0.1)),
-			true, "", "Risk: low", "failure", "No verdict: allowance exhausted; merges without review", "merged without review"},
-		"exhausted, a low-risk specialist was not reviewed": {withSpecialists(spentAllowance(), missedBy("infra", runner.SpecialistReasonDeadline)),
-			false, specialistNotReviewedHoldReason, "Risk: low", "failure", exhausted + "; not reviewed: infra",
-			"waits for the owner: a specialist was not reviewed: infra."},
-		"exhausted, a high-when-run specialist found nothing": {withSpecialists(spentAllowance(), reviewedBy("security", "", 0.1)),
-			false, riskHighHoldReason, "Risk: high (security ran in a high-risk area)", "failure", exhausted + "; risk high",
-			"waits for the owner: the risk is high."},
-		"exhausted, a specialist found something": {withSpecialists(spentAllowance(), reviewedBy("data", "d1", 0.1)),
-			false, specialistFindingsHoldReason, "Risk: high (findings from data)", "failure", exhausted,
-			"waits for the owner: a specialist reported findings."},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
-			getenv := f.start(t)
-			var logs bytes.Buffer
-			settingsReads := 0
-			settings := func(ctx context.Context) (store.AutoMergeSetting, error) {
-				settingsReads++
-				return switchedOn(ctx)
-			}
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, tt.v), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, settings, rateUnder, recordNothing, args); err != nil {
-				t.Fatal(err)
-			}
-			wantOutput := "merge=false"
-			if tt.wantMerge {
-				wantOutput = "merge=true"
-			}
-			if got := readOutput(t, getenv); !strings.Contains(got, wantOutput) {
-				t.Fatalf("output = %q, want %q", got, wantOutput)
-			}
-			if tt.wantReason != "" {
-				if got := logs.String(); !strings.Contains(got, "prReviewMergeDeclined") || !strings.Contains(got, "reason="+tt.wantReason) {
-					t.Fatalf("log = %q, want the decline and reason %s", got, tt.wantReason)
-				}
-				if tt.v.Outcome == runner.PRReviewClean && settingsReads != 0 {
-					t.Fatalf("the settings were read %d times for a review the verdict holds", settingsReads)
-				}
-			}
-			if len(f.created) != 1 {
-				t.Fatalf("comments = %v, want one", f.created)
-			}
-			if got := unfencedRiskLines(f.created[0]); len(got) != 1 || got[0] != tt.wantRisk {
-				t.Fatalf("risk lines = %q, want %q alone", got, tt.wantRisk)
-			}
-			if !strings.Contains(f.created[0], tt.wantComment) {
-				t.Fatalf("comment = %q, want %q", f.created[0], tt.wantComment)
-			}
-			if s := f.statuses[headSHA]; s.State != tt.wantState || s.Description != tt.wantD {
-				t.Fatalf("status = %+v, want %s %q", s, tt.wantState, tt.wantD)
-			}
-		})
-	}
-}
-
 // A verdict naming a specialist outside the configuration is refused at the
-// reader, so the review is a failed one and requests nothing.
+// reader, so the review is a failed one: it requests the merge like any other
+// review state, and its comment still states the derived risk.
 func TestPRReviewPostRefusesASpecialistOutsideTheConfiguration(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
 	v := withSpecialists(verdict("clean", "", museModel), reviewedBy("not-an-area", "", 0.1))
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, v), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
-	if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
-		t.Fatalf("output = %q, want no merge requested", got)
+	if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
+		t.Fatalf("output = %q, want the merge requested", got)
 	}
-	if s := f.statuses[headSHA]; s.Description != noVerdictFailedStatusDescription {
+	if s := f.statuses[headSHA]; s.Description != noVerdictFailedMergeStatusDescription {
 		t.Fatalf("status = %+v, want the verdict read as a failed review", s)
 	}
 	if len(f.created) != 1 || len(unfencedRiskLines(f.created[0])) != 1 || unfencedRiskLines(f.created[0])[0] != "Risk: low" {
@@ -145,15 +55,12 @@ func TestPRReviewPostRefusesASpecialistOutsideTheConfiguration(t *testing.T) {
 // cannot lower the risk: it reads as high, without its name reaching the comment.
 func TestAVerdictWithASpecialistOutsideTheConfigurationIsHighRisk(t *testing.T) {
 	v := withSpecialists(verdict("clean", "", museModel), reviewedBy("<b>@octocat</b>", "", 0.1))
-	plan := planPost("", "success", v, nil, headSHA, "")
+	plan := planPost("", "success", v, nil, headSHA, "", mergeNote{})
 	if got := unfencedRiskLines(plan.comment); len(got) != 1 || got[0] != "Risk: high (a specialist outside the review configuration ran)" {
 		t.Fatalf("risk lines = %q", got)
 	}
 	if plan.status.Description != "Clean: no findings from "+museModel+"; risk high" || strings.Contains(plan.comment, "octocat") {
 		t.Fatalf("plan = %+v", plan)
-	}
-	if hold := verdictHold(v); hold.Reason != riskHighHoldReason {
-		t.Fatalf("hold = %+v, want the risk to hold the merge", hold)
 	}
 }
 
@@ -211,10 +118,11 @@ func TestParseReviewCommentReadsCommentsWithAndWithoutTheRiskLine(t *testing.T) 
 	}
 }
 
-// TestAHeldStatusDescriptionFitsGitHubsLimit: the specialists not reviewed are the
-// part cut when the description would pass the limit, and neither the prefix
-// fix-await reads nor the hold words are cut, however long the model's name.
-func TestAHeldStatusDescriptionFitsGitHubsLimit(t *testing.T) {
+// TestAReviewStatusDescriptionFitsGitHubsLimit: the specialists not reviewed
+// are the part cut when the description would pass the limit, and neither the
+// prefix fix-await reads nor the risk words are cut, however long the model's
+// name.
+func TestAReviewStatusDescriptionFitsGitHubsLimit(t *testing.T) {
 	all := []runner.SpecialistVerdict{missedBy("data", runner.SpecialistReasonDeadline), missedBy("infra", runner.SpecialistReasonDeadline),
 		missedBy("cloud", runner.SpecialistReasonDeadline), missedBy("security", runner.SpecialistReasonDeadline)}
 	for name, tt := range map[string]struct {
@@ -228,13 +136,13 @@ func TestAHeldStatusDescriptionFitsGitHubsLimit(t *testing.T) {
 		"no room for the specialists": {400, ("Clean: no findings from " + strings.Repeat("m", 400))[:140-len("; risk high; not reviewed: 4 specialists")] + "; risk high; not reviewed: 4 specialists"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := planPost("", "success", withSpecialists(verdict("clean", "", strings.Repeat("m", tt.modelLen)), all...), nil, headSHA, "")
+			plan := planPost("", "success", withSpecialists(verdict("clean", "", strings.Repeat("m", tt.modelLen)), all...), nil, headSHA, "", mergeNote{})
 			got := plan.status.Description
 			if len(got) > maxStatusDescription || !utf8.ValidString(got) || !strings.HasPrefix(got, cleanStatusDescription) {
 				t.Fatalf("description = %q (%d bytes)", got, len(got))
 			}
 			if !strings.Contains(got, "; risk high; not reviewed: ") {
-				t.Fatalf("description = %q lost the hold words", got)
+				t.Fatalf("description = %q lost the risk and the specialists", got)
 			}
 			if tt.want != "" && got != tt.want {
 				t.Fatalf("description = %q, want %q", got, tt.want)

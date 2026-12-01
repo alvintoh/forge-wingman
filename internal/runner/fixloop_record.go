@@ -17,8 +17,11 @@ type FixLoopEnd struct {
 	// RoundReason is fix-round's reason output: a StopReason for an agent or
 	// commit stop, "error" for any other failure.
 	RoundReason string
-	// PushReason is fix-push's refusal reason, empty when it pushed. It is taken
-	// as it came, so a reason this runner does not list still names its stop.
+	// PushReason is fix-push's refusal reason, empty when it pushed, and empty too
+	// when the pull request had already merged: that stop writes no reason, so a
+	// later step reading one does not fail the run, and PushNote names it with
+	// FixPushMergedNote. It is taken as it came, so a reason this runner does not
+	// list still names its stop.
 	PushReason string
 	// AwaitReason is fix-await's reason output.
 	AwaitReason string
@@ -29,6 +32,11 @@ type FixLoopEnd struct {
 	// stopping one's is appended to the detail.
 	RoundNote, PushNote, AwaitNote string
 }
+
+// AwaitReasonMerged is fix-await's reason for a pull request that merged before
+// the review of the awaited head: there is nothing left to fix, and stopping on
+// it is the loop working rather than a failure.
+const AwaitReasonMerged = "merged"
 
 // The fix-await reasons that end the loop, as fix-await writes them.
 const (
@@ -43,7 +51,9 @@ const (
 // for a loop that ended with the review clean.
 //
 // A round reason that is not a StopReason is reported as "error", a stop that is
-// not a FixStop as "unknown", and a push reason, taken as it came, on one line.
+// not a FixStop as "unknown", and a push reason, taken as it came, on one line. A
+// pull request that merged before the loop finished is a stop of its own, named
+// from the push's merged note or the await's own reason.
 func FixRoundsWait(end FixLoopEnd) (reason WaitReason, detail string, ok bool) {
 	var what, note string
 	switch {
@@ -51,6 +61,10 @@ func FixRoundsWait(end FixLoopEnd) (reason WaitReason, detail string, ok bool) {
 		what, note = "fix round stopped: "+knownOr(end.RoundReason, stopReasons, roundStopError), end.RoundNote
 	case end.PushReason != "":
 		what, note = "fix push refused: "+oneLine(end.PushReason), end.PushNote
+	case strings.HasPrefix(end.PushNote, FixPushMergedNote):
+		what = "fix push stopped: the pull request merged"
+	case end.AwaitReason == AwaitReasonMerged:
+		what = "review wait stopped: the pull request merged"
 	case slices.Contains([]string{awaitStopTimeout, awaitStopNoVerdict, awaitStopError}, end.AwaitReason):
 		what, note = "review not posted: "+end.AwaitReason, end.AwaitNote
 	case end.Stop != "":
