@@ -1,4 +1,4 @@
-import { captionClass } from "../caption";
+import { pageTitleClass } from "../page-title";
 import { compareColumns } from "../plans/compare";
 import { CompareCard } from "../plans/compare-card";
 import { ModelPricesCard } from "../plans/model-prices-card";
@@ -38,7 +38,7 @@ export function PlansPageView({
 
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className={`${captionClass} py-[3.25px] text-ink2`}>plans</h1>
+      <h1 className={pageTitleClass}>Plans</h1>
       <p role="status" className="sr-only">
         {statusLine(catalogue.status, figures)}
       </p>

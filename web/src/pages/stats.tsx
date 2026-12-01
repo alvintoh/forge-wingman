@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { captionClass } from "../caption";
+import { pageTitleClass } from "../page-title";
 import { useKnownProject, useProjectFilter } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { useProjects } from "../project-list";
@@ -60,17 +60,13 @@ export function Stats() {
 
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
+      <h1 className={pageTitleClass}>Statistics</h1>
       {/* Two columns once the page's width holds the filter card beside a run history, at the
-          Overview's 51.25rem. Side by side the page's caption and the projects caption share a row,
-          level on that caption's own 3.25px inset, and each column's body starts level under it;
-          narrower, the bodies stack with the filter column last. */}
-      <div className="mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto] @[51.25rem]:gap-x-8">
-        <h1
-          className={`${captionClass} py-[3.25px] text-ink2 @[51.25rem]:col-start-1 @[51.25rem]:row-start-1`}
-        >
-          statistics
-        </h1>
-        <div className="mt-4 flex min-w-0 flex-col gap-y-2 @[51.25rem]:gap-y-4 @[51.25rem]:col-start-1 @[51.25rem]:row-start-2">
+          Overview's 51.25rem. Side by side the projects caption takes the first row alone and each
+          column's body starts level in the second, 16px under it; narrower, the bodies stack under
+          the title with the filter column last. */}
+      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto] @[51.25rem]:gap-x-8">
+        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:mt-4 @[51.25rem]:gap-y-4 @[51.25rem]:col-start-1 @[51.25rem]:row-start-2">
           <RunSuccessCard project={narrowed} />
           <RewriteRate />
           <ConcurrencyCard />

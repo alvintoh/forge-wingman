@@ -1,0 +1,289 @@
+import { describe, expect, it, mock } from "bun:test";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { renderToString } from "react-dom/server";
+import { PageHeader } from "../header";
+import { type Inbox, InboxProvider } from "../inbox";
+import { InboxContext } from "../inbox-context";
+import { useCancels } from "../inbox/cancel-state";
+import { useMerges } from "../inbox/merge-state";
+import { useRetries } from "../inbox/retry-state";
+import * as projectList from "../project-list";
+import type { ProjectsRead } from "../project-list";
+import { validateProjectSearch } from "../project-search";
+import * as readHook from "../stats/use-read";
+import { Run } from "./run";
+
+// No server render runs a read's effects, and the Overview's dialogs portal into a document body it
+// has none of: the reads a screen can fail through hand back their failure, and the dialogs are left
+// out of the tree. bun does not hoist mock.module, so the screens are imported once these are in
+// place.
+mock.module("../inbox/merge-dialog", () => ({ MergeDialog: () => null }));
+mock.module("../inbox/retry-dialog", () => ({ RetryDialog: () => null }));
+mock.module("../inbox/cancel-dialog", () => ({ CancelDialog: () => null }));
+mock.module("../inbox/row-sheet", () => ({ RowSheet: () => null }));
+
+const realUseProjects = projectList.useProjects;
+const realUseRead = readHook.useRead;
+
+// failing draws every stubbed read as the failure it can be.
+let failing = false;
+
+const FAILED_PROJECTS: ProjectsRead = {
+  state: { status: "error", total: 0, projects: [], readAt: 0, stale: false },
+  fetching: false,
+  refresh: () => {},
+  retry: () => {},
+};
+
+mock.module("../project-list", () => ({
+  ...projectList,
+  useProjects: () => (failing ? FAILED_PROJECTS : realUseProjects()),
+}));
+
+mock.module("../stats/use-read", () => ({
+  ...readHook,
+  useRead: <T,>(url: string | null, guard: (body: unknown) => body is T, token: string) =>
+    failing
+      ? { status: "error" as const, url: String(url), reload: () => {} }
+      : realUseRead(url, guard, token),
+}));
+
+const { Projects } = await import("../projects");
+const { Autonomy } = await import("./autonomy");
+const { Configuration } = await import("./config");
+const { Inbox } = await import("./overview");
+const { Plans, PlansPageView } = await import("./plans");
+const { Stats } = await import("./stats");
+
+const FAILED_INBOX: Inbox["state"] = { status: "error", runs: [], readAt: 0, stale: false };
+
+// FailedInbox provides the inbox as a failed read, which a server render never reaches: it holds no
+// effects, so the read it would have made is handed in.
+function FailedInbox({ children }: { children: React.ReactNode }) {
+  const merges = useMerges(() => {});
+  const retries = useRetries(() => {}, merges.announce);
+  const cancels = useCancels(() => {}, merges.announce);
+  return (
+    <InboxContext
+      value={{
+        state: FAILED_INBOX,
+        fetching: false,
+        refresh: () => {},
+        retry: () => {},
+        ...merges,
+        ...retries,
+        ...cancels,
+      }}
+    >
+      {children}
+    </InboxContext>
+  );
+}
+
+// One page-title style, on every screen: 22px/600 ink on a 30px line, so the capitals start where a
+// section caption's did.
+const TITLE_CLASSES = ["text-title", "leading-7.5", "font-semibold", "text-ink"];
+
+const SCREENS = [
+  // The Overview's columns sit 16px off the menu; its title keeps the header's gutter, as the
+  // other screens' do.
+  { path: "/", title: "Overview", page: <Inbox />, classes: ["px-padx", ...TITLE_CLASSES] },
+  { path: "/stats", title: "Statistics", page: <Stats />, classes: TITLE_CLASSES },
+  { path: "/autonomy", title: "Autonomy", page: <Autonomy />, classes: TITLE_CLASSES },
+  { path: "/plans", title: "Plans", page: <Plans />, classes: TITLE_CLASSES },
+  { path: "/config", title: "Configuration", page: <Configuration />, classes: TITLE_CLASSES },
+  { path: "/projects", title: "Projects", page: <Projects />, classes: TITLE_CLASSES },
+];
+
+// The h1s a page draws, each with its text and classes. A server render marks where one text node
+// meets another with an empty comment, which is not part of the text.
+function headings(html: string): { text: string; classes: string[] }[] {
+  return [...html.matchAll(/<h1([^>]*)>(.*?)<\/h1>/g)].map((m) => {
+    const className = (m[1] ?? "").match(/class="([^"]*)"/)?.[1] ?? "";
+    return { text: (m[2] ?? "").replaceAll("<!-- -->", ""), classes: className.split(" ") };
+  });
+}
+
+// The header's name, with the tag it is drawn in and its classes.
+function name(html: string): { tag: string; classes: string[] } {
+  const match = html.match(/<(p|h1)([^>]*)>Forge Wingman<\/(?:p|h1)>/);
+  if (match === null) {
+    throw new Error("the header draws no name");
+  }
+  const [, tag = "", attributes = ""] = match;
+  const className = attributes.match(/class="([^"]*)"/)?.[1] ?? "";
+  return { tag, classes: className.split(" ") };
+}
+
+// screenAt is the screen the menu names at a path.
+function screenAt(path: string) {
+  const found = SCREENS.find((screen) => screen.path === path);
+  if (found === undefined) {
+    throw new Error(`no screen is drawn at ${path}`);
+  }
+  return found;
+}
+
+type InboxHolder = (props: { children: React.ReactNode }) => React.ReactElement;
+
+// screen is the header and the page at one route, as every screen is drawn, opened at url: a route
+// with a parameter is declared by its pattern and opened at one address that fills it.
+async function screen(
+  path: string,
+  page: React.ReactNode,
+  Box: InboxHolder = InboxProvider,
+  url: string = path,
+): Promise<string> {
+  const root = createRootRoute();
+  const route = createRoute({
+    getParentRoute: () => root,
+    path,
+    validateSearch: validateProjectSearch,
+    component: () => (
+      <>
+        <PageHeader menu={null} />
+        {page}
+      </>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([route]),
+    history: createMemoryHistory({ initialEntries: [url] }),
+  });
+  await router.load();
+  return renderToString(
+    <Box>
+      <RouterProvider router={router} />
+    </Box>,
+  );
+}
+
+// failed is a screen drawn as it is when its reads fail.
+async function failed(path: string, page: React.ReactNode, Box: InboxHolder = InboxProvider) {
+  failing = true;
+  try {
+    return await screen(path, page, Box);
+  } finally {
+    failing = false;
+  }
+}
+
+describe("the page titles", () => {
+  for (const { path, title, page, classes } of SCREENS) {
+    it(`heads ${path} with one h1, ${title}, in the page-title style`, async () => {
+      const heads = headings(await screen(path, page));
+      expect(heads).toHaveLength(1);
+      const head = heads[0];
+      expect(head?.text).toBe(title);
+      // One title style on every screen, and never a caption's: its mono label, tracking and caps
+      // would arrive here as extra tokens.
+      expect(head?.classes).toEqual(classes);
+    });
+  }
+
+  it("keeps the Configuration title's id, which its section is labelled by", async () => {
+    const html = await screen("/config", screenAt("/config").page);
+    expect(html).toContain('aria-labelledby="config-title"');
+    expect(headings(html).map((head) => head.text)).toEqual(["Configuration"]);
+    expect(html).toContain('<h1 id="config-title"');
+  });
+
+  it("keeps the Overview's title while its reads fail", async () => {
+    const html = await failed("/", <Inbox />, FailedInbox);
+    expect(headings(html).map((head) => head.text)).toEqual(["Overview"]);
+    expect(html).toContain("The inbox could not be read.");
+    expect(html).toContain("The projects could not be read.");
+  });
+
+  it("keeps the Statistics title while its reads fail", async () => {
+    const html = await failed("/stats", <Stats />);
+    expect(headings(html).map((head) => head.text)).toEqual(["Statistics"]);
+    expect(html).toContain("The projects could not be read.");
+  });
+
+  it("keeps the Autonomy title while its reads fail", async () => {
+    const html = await failed("/autonomy", <Autonomy />);
+    expect(headings(html).map((head) => head.text)).toEqual(["Autonomy"]);
+    expect(html).toContain("The auto-merge state could not be read.");
+  });
+
+  it("keeps the Configuration title while its reads fail", async () => {
+    const html = await failed("/config", <Configuration />);
+    expect(headings(html).map((head) => head.text)).toEqual(["Configuration"]);
+    expect(html).toContain("The auto-merge state could not be read.");
+  });
+
+  it("keeps the Plans title over a view drawn from a failed read", () => {
+    const html = renderToString(
+      <PlansPageView
+        catalogue={{ status: "error", url: "/api/plans" }}
+        figures="none"
+        choice={null}
+        compared={null}
+        onPick={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    expect(headings(html).map((head) => head.text)).toEqual(["Plans"]);
+  });
+});
+
+describe("the header", () => {
+  for (const path of ["/", "/stats"]) {
+    it(`names the app in a paragraph on ${path}, leaving the page's title as the only h1`, async () => {
+      const { title, page } = screenAt(path);
+      const html = await screen(path, page);
+      expect(name(html).tag).toBe("p");
+      expect(headings(html).map((head) => head.text)).toEqual([title]);
+    });
+  }
+
+  it("draws the Overview's title above the running now label", async () => {
+    const html = await screen("/", screenAt("/").page);
+    expect(html.indexOf(">Overview</h1>")).toBeLessThan(html.indexOf("running now"));
+  });
+
+  it("starts the Statistics run history level with the filter card, the projects caption above", async () => {
+    const html = await screen("/stats", screenAt("/stats").page);
+    // The classes of every block after the title, in the order the page draws them.
+    const tags = [
+      ...html
+        .slice(html.indexOf(">Statistics</h1>"))
+        .matchAll(/<(div|section)[^>]*class="([^"]*)"/g),
+    ].map((m) => m[2] ?? "");
+    const columns = tags.find((c) => c.includes("grid-cols-[minmax(0,1fr)_23rem]"))?.split(" ");
+    const body = tags.find((c) => c.includes("@[51.25rem]:col-start-1"))?.split(" ");
+    const filter = tags.find((c) => c.includes("@[51.25rem]:col-start-2"))?.split(" ");
+    // Two rows: the projects caption alone in the first, both bodies 16px into the second.
+    expect(columns).toContain("@[51.25rem]:grid-rows-[auto_auto]");
+    expect(body).toEqual(expect.arrayContaining(["@[51.25rem]:row-start-2", "@[51.25rem]:mt-4"]));
+    expect(filter).toEqual(
+      expect.arrayContaining([
+        "@[51.25rem]:row-start-1",
+        "@[51.25rem]:row-span-2",
+        "@[51.25rem]:grid-rows-subgrid",
+      ]),
+    );
+  });
+
+  it("sets the name at 17px under md and the 34px hero from md up", async () => {
+    const classes = name(await screen("/stats", screenAt("/stats").page)).classes;
+    expect(classes).toContain("text-head");
+    expect(classes).toContain("md:text-hero");
+    expect(classes).not.toContain("text-title");
+  });
+});
+
+describe("the run screen", () => {
+  it("keeps its own heading, the only h1 under the header", async () => {
+    const html = await screen("/runs/$runId", <Run />, InboxProvider, "/runs/abc");
+    expect(name(html).tag).toBe("p");
+    expect(headings(html).map((head) => head.text)).toEqual(["Run abc"]);
+  });
+});
