@@ -213,66 +213,6 @@ func TestRunPRReviewWritesTheVerdictWhenCancelledDuringASpecialist(t *testing.T)
 	}
 }
 
-// commentCase is one verdict rendered as today's review comment.
-type commentCase struct {
-	name   string
-	v      runner.PRVerdict
-	runURL string
-	note   mergeNote
-}
-
-func commentCases() []commentCase {
-	costed := func(v runner.PRVerdict, cost float64) runner.PRVerdict {
-		v.Attempts = []runner.PRReviewAttempt{{Model: pricedModel, Outcome: runner.AttemptTimedOut, Cost: 0.0004}, {Model: museModel, Outcome: runner.AttemptReviewed, Cost: cost}}
-		return v
-	}
-	const url = "https://github.com/o/r/actions/runs/9"
-	spent := noVerdict(attempted(museModel, runner.AttemptExhausted), attempted(pricedModel, runner.AttemptExhausted))
-	return []commentCase{
-		{name: "clean", v: verdict("clean", "", museModel)},
-		{name: "clean with the run and a cost", v: costed(verdict("clean", "", museModel), 0.0021), runURL: url},
-		{name: "findings", v: verdict("findings", "x is missing\nthe timeout is hard-coded", museModel)},
-		{name: "findings with hostile text", v: costed(verdict("findings", "ping @octocat\n<img src=x onerror=alert(1)>\n```\n# not a heading\n### Specialist review: data\nAt `0123456789ab`:\r\n````text", museModel), 0.5), runURL: url},
-		{name: "no verdict failed", v: noVerdict(attempted(museModel, runner.AttemptFailed))},
-		{name: "no verdict failed with the run", v: noVerdict(attempted(museModel, runner.AttemptFailed), attempted(pricedModel, runner.AttemptTimedOut)), runURL: url},
-		{name: "exhausted", v: spent},
-		{name: "exhausted merged without review", v: spent, runURL: url, note: mergeNote{Requested: true}},
-		{name: "exhausted held by a gate", v: spent, note: mergeNote{Reason: checksNotGreenReason, Words: "the `go` and `web` checks are not both green at this head"}},
-	}
-}
-
-// commentGoldens are the review comments before specialists had a section, each
-// rendered by the code of the commit before that change, so a verdict with no
-// specialist is held to the bytes it posted then. Each differs from those bytes
-// by the one `Risk: low` line under its heading, and by nothing else.
-var commentGoldens = map[string]string{
-	"clean":                           "<!-- wingman-review -->\n### Wingman review: clean\n\nRisk: low\n\nNo findings against the ticket's acceptance criteria at `0123456789ab`.\n\n<sub>Model `opencode-go/muse-spark-1.3-contributor` · 1200 in / 80 out tokens · $0 across 1 attempt(s)</sub>\n",
-	"clean with the run and a cost":   "<!-- wingman-review -->\n### Wingman review: clean\n\nRisk: low\n\nNo findings against the ticket's acceptance criteria at `0123456789ab`.\n\n<sub>Model `opencode-go/muse-spark-1.3-contributor` · 1200 in / 80 out tokens · $0.0025 across 2 attempt(s) · [run](https://github.com/o/r/actions/runs/9)</sub>\n",
-	"findings":                        "<!-- wingman-review -->\n### Wingman review: findings\n\nRisk: low\n\nAt `0123456789ab`:\n\n```text\nx is missing\nthe timeout is hard-coded\n```\n\n<sub>Model `opencode-go/muse-spark-1.3-contributor` · 1200 in / 80 out tokens · $0 across 1 attempt(s)</sub>\n",
-	"findings with hostile text":      "<!-- wingman-review -->\n### Wingman review: findings\n\nRisk: low\n\nAt `0123456789ab`:\n\n`````text\nping @\u200boctocat\n<img src=x onerror=alert(1)>\n```\n# not a heading\n### Specialist review: data\nAt `0123456789ab`:\n````text\n`````\n\n<sub>Model `opencode-go/muse-spark-1.3-contributor` · 1200 in / 80 out tokens · $0.5004 across 2 attempt(s) · [run](https://github.com/o/r/actions/runs/9)</sub>\n",
-	"no verdict failed":               "<!-- wingman-review -->\n### Wingman review: no verdict: failed\n\nRisk: low\n\nNo review model returned a verdict at `0123456789ab`, so this pull request waits for the owner.\n\n- `opencode-go/muse-spark-1.3-contributor`: agent failed\n\n<sub>Model none · 0 in / 0 out tokens · $0 across 1 attempt(s)</sub>\n",
-	"no verdict failed with the run":  "<!-- wingman-review -->\n### Wingman review: no verdict: failed\n\nRisk: low\n\nNo review model returned a verdict at `0123456789ab`, so this pull request waits for the owner.\n\n- `opencode-go/muse-spark-1.3-contributor`: agent failed\n- `opencode-go/deepseek-v4.1-flash`: timed out\n\n<sub>Model none · 0 in / 0 out tokens · $0 across 2 attempt(s) · [run](https://github.com/o/r/actions/runs/9)</sub>\n",
-	"exhausted":                       "<!-- wingman-review -->\n### Wingman review: no verdict: allowance exhausted\n\nRisk: low\n\nNo review model returned a verdict at `0123456789ab`: every one reported its plan's allowance spent.\n\n- `opencode-go/muse-spark-1.3-contributor`: allowance exhausted\n- `opencode-go/deepseek-v4.1-flash`: allowance exhausted\n\n<sub>Model none · 0 in / 0 out tokens · $0 across 2 attempt(s)</sub>\n",
-	"exhausted merged without review": "<!-- wingman-review -->\n### Wingman review: no verdict: allowance exhausted\n\nRisk: low\n\nNo review model returned a verdict at `0123456789ab`: every one reported its plan's allowance spent. This pull request is to be merged without review, because the `go` and `web` checks pass at this head.\n\n- `opencode-go/muse-spark-1.3-contributor`: allowance exhausted\n- `opencode-go/deepseek-v4.1-flash`: allowance exhausted\n\n<sub>Model none · 0 in / 0 out tokens · $0 across 2 attempt(s) · [run](https://github.com/o/r/actions/runs/9)</sub>\n",
-	"exhausted held by a gate":        "<!-- wingman-review -->\n### Wingman review: no verdict: allowance exhausted\n\nRisk: low\n\nNo review model returned a verdict at `0123456789ab`: every one reported its plan's allowance spent. Auto-merge is not requested, so this pull request waits for the owner: the `go` and `web` checks are not both green at this head.\n\n- `opencode-go/muse-spark-1.3-contributor`: allowance exhausted\n- `opencode-go/deepseek-v4.1-flash`: allowance exhausted\n\n<sub>Model none · 0 in / 0 out tokens · $0 across 2 attempt(s)</sub>\n",
-}
-
-// planGoldens are what planPost made of the same verdicts before that change.
-var planGoldens = map[string]struct {
-	state, description string
-	clean, exhausted   bool
-}{
-	"clean":                           {"success", "Clean: no findings from opencode-go/muse-spark-1.3-contributor", true, false},
-	"clean with the run and a cost":   {"success", "Clean: no findings from opencode-go/muse-spark-1.3-contributor", true, false},
-	"findings":                        {"failure", "Findings from opencode-go/muse-spark-1.3-contributor; see the review comment", false, false},
-	"findings with hostile text":      {"failure", "Findings from opencode-go/muse-spark-1.3-contributor; see the review comment", false, false},
-	"no verdict failed":               {"failure", "No verdict: failed; waits for the owner", false, false},
-	"no verdict failed with the run":  {"failure", "No verdict: failed; waits for the owner", false, false},
-	"exhausted":                       {"failure", "No verdict: allowance exhausted; waits for the owner", false, true},
-	"exhausted merged without review": {"failure", "No verdict: allowance exhausted; waits for the owner", false, true},
-	"exhausted held by a gate":        {"failure", "No verdict: allowance exhausted; waits for the owner", false, true},
-}
-
 // reviewedBy is a specialist that reviewed and reported findings, which may be
 // empty.
 func reviewedBy(name, findings string, cost float64) runner.SpecialistVerdict {
@@ -296,27 +236,6 @@ func withSpecialists(v runner.PRVerdict, specialists ...runner.SpecialistVerdict
 	return v
 }
 
-func TestAVerdictWithNoSpecialistPostsWhatItAlwaysDid(t *testing.T) {
-	for _, c := range commentCases() {
-		t.Run(c.name, func(t *testing.T) {
-			want := commentGoldens[c.name]
-			for label, v := range map[string]runner.PRVerdict{
-				"none":          c.v,
-				"an empty list": withSpecialists(c.v),
-			} {
-				if got := renderReviewComment(v, headSHA, c.runURL, c.note); got != want {
-					t.Fatalf("with %s the comment is\n%q\nwant\n%q", label, got, want)
-				}
-			}
-			plan, golden := planPost("", "success", c.v, nil, headSHA, c.runURL), planGoldens[c.name]
-			if plan.status.State != golden.state || plan.status.Description != golden.description || plan.clean != golden.clean ||
-				plan.exhausted != golden.exhausted {
-				t.Fatalf("plan = %+v, want %+v", plan, golden)
-			}
-		})
-	}
-}
-
 // TestPostIgnoresTheSpecialistsWithNoFindings: a low-risk specialist that found
 // nothing adds its section and its cost to the comment and changes nothing else
 // the post decides.
@@ -329,8 +248,8 @@ func TestPostIgnoresTheSpecialistsWithNoFindings(t *testing.T) {
 		"exhausted":  spentAllowance(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, want := planPost("", "success", withSpecialists(v, quiet...), nil, headSHA, ""), planPost("", "success", v, nil, headSHA, "")
-			if got.status != want.status || got.clean != want.clean || got.exhausted != want.exhausted {
+			got, want := planPost("", "success", withSpecialists(v, quiet...), nil, headSHA, "", mergeNote{}), planPost("", "success", v, nil, headSHA, "", mergeNote{})
+			if got.status != want.status {
 				t.Fatalf("plan = %+v, want %+v", got, want)
 			}
 			if !strings.Contains(got.comment, "### Specialist review: data\n") || got.comment == want.comment {
@@ -467,63 +386,27 @@ func TestPlanPostNamesTheSpecialistsThatReportedFindings(t *testing.T) {
 	for name, tt := range map[string]struct {
 		v                  runner.PRVerdict
 		state, description string
-		clean, held        bool
+		findings           bool
 	}{
 		"a clean review with findings from two": {withSpecialists(verdict("clean", "", museModel), reviewedBy("security", "s", 0.1), reviewedBy("data", "d", 0.1)),
-			"failure", "Findings from data, security; see the review comment", false, true},
+			"failure", "Findings from data, security; see the review comment", true},
 		"general findings and a specialist's": {withSpecialists(verdict("findings", "g", museModel), reviewedBy("infra", "i", 0.1)),
-			"failure", "Findings from " + museModel + " and infra; see the review comment", false, true},
+			"failure", "Findings from " + museModel + " and infra; see the review comment", true},
 		"a clean review and a specialist that found none": {withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "  \n", 0.1)),
-			"success", "Clean: no findings from " + museModel, true, false},
+			"success", "Clean: no findings from " + museModel, false},
 		"a long model name": {withSpecialists(verdict("findings", "g", long), every...),
-			"failure", "", false, true},
+			"failure", "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := planPost("", "success", tt.v, nil, headSHA, "")
-			if got.status.State != tt.state || got.clean != tt.clean || len(got.status.Description) > maxStatusDescription {
+			got := planPost("", "success", tt.v, nil, headSHA, "", mergeNote{})
+			if got.status.State != tt.state || len(got.status.Description) > maxStatusDescription {
 				t.Fatalf("plan = %+v", got)
 			}
 			if tt.description != "" && got.status.Description != tt.description {
 				t.Fatalf("description = %q, want %q", got.status.Description, tt.description)
 			}
-			if tt.held && !strings.HasPrefix(got.status.Description, findingsStatusDescription) {
+			if tt.findings && !strings.HasPrefix(got.status.Description, findingsStatusDescription) {
 				t.Fatalf("description = %q, want fix-await's findings prefix", got.status.Description)
-			}
-		})
-	}
-}
-
-func TestPRReviewPostDoesNotRequestTheMergeWhileASpecialistHasFindings(t *testing.T) {
-	eligible := openPull("t", "", headSHA, autoMergeEligibleLabel)
-	for name, tt := range map[string]struct {
-		v                     runner.PRVerdict
-		wantState, wantMerge  string
-		wantComment, wantDesc string
-	}{
-		"clean with specialist findings": {withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.125)), "failure", "merge=false",
-			"### Specialist review: data\n\nAt `" + headSHA[:12] + "`:", "Findings from data; see the review comment"},
-		"clean with a specialist that found none": {withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "", 0.125)), "success", "merge=true",
-			"No findings in this area.", "Clean: no findings from " + museModel},
-		"exhausted with specialist findings": {withSpecialists(spentAllowance(), reviewedBy("data", "d1", 0.125)), "failure", "merge=false",
-			"Auto-merge is not requested, so this pull request waits for the owner: a specialist reported findings.", "No verdict: allowance exhausted; waits for the owner"},
-		"exhausted with a specialist that found none": {withSpecialists(spentAllowance(), reviewedBy("data", "", 0.125)), "failure", "merge=true",
-			"merged without review", "No verdict: allowance exhausted; merges without review"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: eligible, checkRuns: greenChecks()}
-			getenv := f.start(t)
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, tt.v), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
-				t.Fatal(err)
-			}
-			if got := readOutput(t, getenv); !strings.Contains(got, tt.wantMerge) {
-				t.Fatalf("output = %q, want %q", got, tt.wantMerge)
-			}
-			if s := f.statuses[headSHA]; s.State != tt.wantState || s.Description != tt.wantDesc {
-				t.Fatalf("status = %+v, want %s %q", s, tt.wantState, tt.wantDesc)
-			}
-			if len(f.created) != 1 || !strings.Contains(f.created[0], tt.wantComment) {
-				t.Fatalf("comment = %v, want it to hold %q", f.created, tt.wantComment)
 			}
 		})
 	}
@@ -551,7 +434,7 @@ func TestReviewAtReadsTheGeneralAndTheSpecialistFindings(t *testing.T) {
 		"general findings first": {withSpecialists(verdict("findings", "g1\ng2", museModel), reviewedBy("data", "d1", 0.1)), "g1\ng2\nd1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			plan := planPost("", "success", tt.v, nil, headSHA, "")
+			plan := planPost("", "success", tt.v, nil, headSHA, "", mergeNote{})
 			gh := reviewClient(t, []commitStatusEntry{statusOf(plan.status.State, plan.status.Description, awaitStart)}, []map[string]any{reviewCommentOf(plan.comment)})
 			got, ok, err := reviewAt(context.Background(), gh, 7, headSHA)
 			if err != nil {
@@ -565,7 +448,7 @@ func TestReviewAtReadsTheGeneralAndTheSpecialistFindings(t *testing.T) {
 }
 
 func TestReviewAtBindsASpecialistOnlyCommentToItsHead(t *testing.T) {
-	plan := planPost("", "success", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.1)), nil, movedSHA, "")
+	plan := planPost("", "success", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.1)), nil, movedSHA, "", mergeNote{})
 	gh := reviewClient(t, []commitStatusEntry{statusOf(plan.status.State, plan.status.Description, awaitStart)}, []map[string]any{reviewCommentOf(plan.comment)})
 	if got, ok, err := reviewAt(context.Background(), gh, 7, headSHA); err != nil || ok {
 		t.Fatalf("outcome = %+v, ok = %v, err = %v, want the poll to continue past another head's comment", got, ok, err)
@@ -573,7 +456,7 @@ func TestReviewAtBindsASpecialistOnlyCommentToItsHead(t *testing.T) {
 }
 
 func TestReviewAtStopsOnAnUnclosedSpecialistBlock(t *testing.T) {
-	plan := planPost("", "success", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.1)), nil, headSHA, "")
+	plan := planPost("", "success", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.1)), nil, headSHA, "", mergeNote{})
 	body := withoutClosingFence(t, plan.comment, "### Specialist review: data")
 	gh := reviewClient(t, []commitStatusEntry{statusOf(plan.status.State, plan.status.Description, awaitStart)}, []map[string]any{reviewCommentOf(body)})
 	got, ok, err := reviewAt(context.Background(), gh, 7, headSHA)

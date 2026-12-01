@@ -160,9 +160,10 @@ type WaitReason string
 //
 // The auto-merge holds are what the switch and the escape latch add to a PR that
 // would otherwise merge itself; the wait detail set beside them names the switch,
-// its settings or the escaped PR; WaitFixRoundsStopped's detail names the stop
-// that ended the fix-round loop. The rewrite rate is a guideline: it is shown
-// against a fixed figure and holds nothing, so it names no wait reason.
+// its settings or the escaped PR. WaitFixRoundsStopped's detail names the stop
+// that ended the fix-round loop, a pull request that merged before the loop
+// finished included. The rewrite rate is a guideline: it is shown against a
+// fixed figure and holds nothing, so it names no wait reason.
 const (
 	WaitAutoMergeOff        WaitReason = "auto-merge-off"
 	WaitAutoMergeUnread     WaitReason = "auto-merge-unread"

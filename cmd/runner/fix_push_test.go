@@ -118,6 +118,68 @@ func TestFixPushRefusalFailsTheStepAfterWritingItsOutputs(t *testing.T) {
 	}
 }
 
+// A pull request that merged before the push stops the loop without failing the
+// run: nothing is pushed, the reason stays empty so no wait is recorded, and the
+// merge is named in the detail.
+func TestFixPushStopsOnAMergedPullRequest(t *testing.T) {
+	s := newPushSetup(t, "x\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := openPull("t", "", s.expected, autoMergeEligibleLabel)
+		body["merged"] = true
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+	getenv := envFor(t, srv.URL)
+	if err := runFixPush(t, getenv, s.args()); err != nil {
+		t.Fatalf("err = %v, want the merge to stop the step without failing it", err)
+	}
+	if got := gitIn(t, s.origin, "rev-parse", "refs/heads/"+fixPushBranchName); got != s.expected {
+		t.Fatalf("origin moved to %s, want %s", got, s.expected)
+	}
+	out := readOutput(t, getenv)
+	for _, want := range []string{"pushed=false\n", "sha=\n", "reason=\n", "merged: the pull request merged at " + s.expected} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("outputs %q lack %q", out, want)
+		}
+	}
+}
+
+// A step that cannot write its outputs fails, so a result the workflow never read
+// is not taken for a push or a refusal.
+func TestFinishFixPushFailsWhenItCannotWriteItsOutputs(t *testing.T) {
+	unwritable := filepath.Join(t.TempDir(), "missing", "output")
+	refusal := func(reason runner.FixPushReason) error {
+		return &runner.FixPushRefusal{Reason: reason, Detail: "the pull request merged at abc"}
+	}
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"a pushed step", nil},
+		{"a refused push", refusal(runner.FixPushHeadMoved)},
+		{"a merged stop", refusal(runner.FixPushMerged)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := finishFixPush(quietLogger(), unwritable, "abc", c.err)
+			if err == nil || !strings.Contains(err.Error(), "missing") {
+				t.Fatalf("err = %v, want the failed write named", err)
+			}
+		})
+	}
+}
+
+// A step with no $GITHUB_OUTPUT reports nothing and is not failed by it: outside
+// Actions there is no file to write.
+func TestFinishFixPushAcceptsNoOutputFile(t *testing.T) {
+	if err := finishFixPush(quietLogger(), "", "abc", nil); err != nil {
+		t.Fatalf("err = %v, want a pushed step with no output file to succeed", err)
+	}
+	if err := finishFixPush(quietLogger(), "", "abc", &runner.FixPushRefusal{Reason: runner.FixPushHeadMoved, Detail: "the head moved"}); err == nil {
+		t.Fatal("a refused push with no output file was reported as a success")
+	}
+}
+
 func TestFixPushNeedsAPullRequest(t *testing.T) {
 	s := newPushSetup(t, "x\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)

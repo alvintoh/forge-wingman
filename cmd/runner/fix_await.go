@@ -149,10 +149,20 @@ func fixAwaitTimeoutDetail(timeout, budget time.Duration) string {
 	return fmt.Sprintf("no review posted within %s", timeout.Round(time.Second))
 }
 
-// reviewAt reads the review of sha: its latest wingman-review status and, for a
-// findings status, the comment at the head the review names. ok is false while
-// no review of sha has posted, which is the poll continuing.
+// reviewAt reads the review of sha: the pull request's merged state first, then
+// its latest wingman-review status and, for a findings status, the comment at the
+// head the review names. A merged pull request is a stop of its own, before any
+// status is read. ok is false while no review of sha has posted, which is the poll
+// continuing.
 func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fixAwaitOutcome, bool, error) {
+	p, err := gh.pull(ctx, number)
+	if err != nil {
+		return fixAwaitOutcome{}, false, err
+	}
+	if p.Merged {
+		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonMerged,
+			Detail: "the pull request merged at `" + shortSHA(p.Head.SHA) + "`"}, true, nil
+	}
 	statuses, err := gh.statuses(ctx, sha)
 	if err != nil {
 		return fixAwaitOutcome{}, false, err
