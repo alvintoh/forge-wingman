@@ -8,9 +8,14 @@ type StepHalfProps = {
   onStep: () => void;
 };
 
+// Each half's 44x44 hit area, undrawn: it starts at the half's left edge, so it never covers the
+// typed value, and runs outward from the seam, up for "+" and down for "−", so the two never overlap.
+const HIT_AREA = "before:absolute before:left-0 before:size-11 before:content-['']";
+const HIT_FROM_SEAM = { "+": "before:bottom-0", "−": "before:top-0" } as const;
+
 /**
- * StepHalf is one half of the stepper: visibly 24x13, with a 24x24 tap area that extends past the
- * unit's top ("+") or bottom ("−") and meets the other half's at the seam.
+ * StepHalf is one half of the stepper: visibly 24x13, in a 44x44 hit area that extends past the
+ * unit's top ("+") or bottom ("−") and its right edge, and meets the other half's at the seam.
  */
 function StepHalf({ sign, name, live, disabled, onStep }: StepHalfProps) {
   const top = sign === "+";
@@ -21,7 +26,7 @@ function StepHalf({ sign, name, live, disabled, onStep }: StepHalfProps) {
       aria-label={name}
       disabled={!live || disabled}
       onClick={onStep}
-      className={`flex h-6 w-full cursor-pointer disabled:cursor-not-allowed ${top ? "items-end" : "items-start"}`}
+      className={`relative flex h-6 w-full cursor-pointer disabled:cursor-not-allowed ${HIT_AREA} ${HIT_FROM_SEAM[sign]} ${top ? "items-end" : "items-start"}`}
     >
       <span
         aria-hidden="true"

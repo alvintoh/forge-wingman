@@ -44,7 +44,7 @@ function draw(
 describe("the Concurrency section", () => {
   it("names the saved settings and the controls by their labels", () => {
     const html = draw(poll(10), 10);
-    expect(html).toContain("Review WIP, Runs per repo and Poll every are saved here.");
+    expect(html).toContain("Review WIP, Runs per repo and Poll every are saved settings.");
     expect(html).not.toContain("Set on the dispatcher");
     expect(html).toMatch(/<dt id="config-poll-every"[^>]*>Poll every<\/dt>/);
     expect(html).toContain('aria-labelledby="config-poll-every"');
@@ -61,6 +61,13 @@ describe("the Concurrency section", () => {
     expect(html).toMatch(
       /aria-labelledby="config-review-wip"[^>]*aria-valuemin="1" aria-valuemax="20" aria-valuenow="3"/,
     );
+    // Each half sits in a 44x44 hit area running outward from the seam, never over the value.
+    expect(html).toMatch(
+      /aria-label="More open PRs"[^>]*class="relative [^"]*before:absolute before:left-0 before:size-11 [^"]*before:bottom-0/,
+    );
+    expect(html).toMatch(
+      /aria-label="Fewer open PRs"[^>]*class="relative [^"]*before:absolute before:left-0 before:size-11 [^"]*before:top-0/,
+    );
     // 17px as drawn, and at least 16px so iOS does not zoom the page when the field takes focus.
     expect(html).toMatch(/<input[^>]*role="spinbutton"[^>]*class="[^"]*text-head /);
   });
@@ -68,7 +75,6 @@ describe("the Concurrency section", () => {
   it("holds an emptied field rather than snapping back to the saved value", () => {
     const html = draw(poll(10), 10, "");
     expect(html).toMatch(/role="spinbutton"[^>]*value=""/);
-    expect(html).not.toContain("Enter a whole number.");
     expect(html).not.toContain("Between 1 and 20.");
   });
 
@@ -93,11 +99,11 @@ describe("the Concurrency section", () => {
     expect(zero).not.toContain("runs will wait behind reviews");
   });
 
-  it("corrects text that is not a whole number instead of stripping it", () => {
+  it("corrects a decimal with the bounds, as every other value it cannot save", () => {
     const html = draw(poll(10), 10, "1.5");
-    expect(html).toContain("Enter a whole number.");
+    expect(html).toContain("Between 1 and 20.");
     expect(html).toMatch(/value="1\.5"/);
-    expect(html).not.toContain("Between 1 and 20.");
+    expect(draw(poll(10), 10, "abc")).toContain("Between 1 and 20.");
   });
 
   it("hides the stepper while Review WIP is unread", () => {
@@ -123,7 +129,7 @@ describe("the Concurrency section", () => {
     const html = draw({ status: "loading" }, null, null);
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain("Reading the concurrency…");
-    expect(html).not.toContain("saved here");
+    expect(html).not.toContain("saved settings");
     expect(html).toContain(
       'role="radiogroup" aria-labelledby="config-poll-every" aria-disabled="true"',
     );

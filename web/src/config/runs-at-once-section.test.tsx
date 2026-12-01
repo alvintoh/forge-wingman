@@ -97,6 +97,13 @@ describe("the stepper", () => {
     expect(html).toMatch(
       /role="spinbutton"[^>]*aria-valuemin="1" aria-valuemax="15" aria-valuenow="3"[^>]*class="[^"]*text-head font-semibold[^>]*>3</,
     );
+    // Each half sits in a 44x44 hit area running outward from the seam, never over the value.
+    expect(html).toMatch(
+      /aria-label="More runs at once"[^>]*class="relative [^"]*before:absolute before:left-0 before:size-11 [^"]*before:bottom-0/,
+    );
+    expect(html).toMatch(
+      /aria-label="Fewer runs at once"[^>]*class="relative [^"]*before:absolute before:left-0 before:size-11 [^"]*before:top-0/,
+    );
     expect(html).toContain("h-6.5 w-14");
     const more = html.indexOf('aria-label="More runs at once"');
     expect(more).toBeGreaterThan(html.indexOf('role="spinbutton"'));

@@ -31,11 +31,8 @@ export function inReviewWipRange(text: string): boolean {
   return n !== null && n >= MIN_REVIEW_WIP && n <= MAX_REVIEW_WIP;
 }
 
-/** RANGE_WORDS is the correction for a whole number outside the bounds. */
+/** RANGE_WORDS is the correction for any text that is not a whole number within the bounds. */
 const RANGE_WORDS = `Between ${MIN_REVIEW_WIP} and ${MAX_REVIEW_WIP}.`;
-
-/** WHOLE_WORDS is the correction for text that is not a whole number. */
-const WHOLE_WORDS = "Enter a whole number.";
 
 /**
  * correctionWords is the message under the field for text that cannot be saved, or null when it
@@ -44,9 +41,6 @@ const WHOLE_WORDS = "Enter a whole number.";
 export function correctionWords(text: string): string | null {
   if (text === "") {
     return null;
-  }
-  if (!isWhole(text)) {
-    return WHOLE_WORDS;
   }
   return inReviewWipRange(text) ? null : RANGE_WORDS;
 }

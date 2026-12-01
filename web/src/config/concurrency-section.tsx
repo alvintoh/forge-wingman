@@ -121,7 +121,7 @@ export function ConcurrencySection({
         </p>
       )}
       {!failed && !loading && (
-        <p className="text-ink2">Review WIP, Runs per repo and Poll every are saved here.</p>
+        <p className="text-ink2">Review WIP, Runs per repo and Poll every are saved settings.</p>
       )}
       {!failed && (
         <dl className="mt-1.5 space-y-1.5">
