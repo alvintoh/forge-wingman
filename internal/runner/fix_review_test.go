@@ -81,6 +81,16 @@ func fixReviewRun(t *testing.T, muse, fix func(context.Context, int, io.Writer, 
 	return reported.last(t), agent, script, logs.String()
 }
 
+// assertReadyNotFindingsOnly fails unless the run is ready and the summary does
+// not also claim findings alone hold it: a summary carrying both is refused.
+func assertReadyNotFindingsOnly(t *testing.T, rec Summary) {
+	t.Helper()
+	if !rec.Ready || rec.FindingsOnly {
+		t.Fatalf("ready = %v, findings only = %v, want ready and not findings only: the review pass's re-check was clean",
+			rec.Ready, rec.FindingsOnly)
+	}
+}
+
 // assertFindingsOnly fails unless the run is not ready and its open findings are
 // all that hold it, which is the summary the PR opens ready from.
 func assertFindingsOnly(t *testing.T, rec Summary) {
@@ -151,7 +161,7 @@ func TestFixReviewFindingsJoinTheReviewPassesDeduplicatedAndSourced(t *testing.T
 	}; !slices.Equal(rec.ReviewFindings, want) {
 		t.Fatalf("findings = %+v, want %+v", rec.ReviewFindings, want)
 	}
-	assertFindingsOnly(t, rec)
+	assertReadyNotFindingsOnly(t, rec)
 }
 
 func TestFixReviewFindingsAreCappedBeforeTheMerge(t *testing.T) {
@@ -160,7 +170,7 @@ func TestFixReviewFindingsAreCappedBeforeTheMerge(t *testing.T) {
 		lines[i] = fmt.Sprintf("finding %02d", i)
 	}
 	rec, agent, _, logs := fixReviewRun(t, findingsPerCall(""), findingsPerCall(strings.Join(lines, "\n")), nil)
-	assertFindingsOnly(t, rec)
+	assertReadyNotFindingsOnly(t, rec)
 	fix := agent.prompts[1]
 	if !strings.Contains(fix, "finding 23") || strings.Contains(fix, "finding 24") {
 		t.Fatalf("fix prompt = %q, want the first 24 findings and none after", fix)

@@ -2112,21 +2112,31 @@ func TestPrePRLoopRecordsNoFindingsOnlyForAReviewThatErrored(t *testing.T) {
 // keeps the run from being ready.
 func TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
-	review := &fakeAgent{eventsFn: func(call int) string {
-		if call == 1 {
-			return reviewEvent(finding)
-		}
-		return reviewEvent("")
-	}}
+	for name, reReview := range map[string]string{
+		"a clean re-review":                     "",
+		"a finding the re-review still reports": finding,
+	} {
+		t.Run(name, func(t *testing.T) {
+			review := &fakeAgent{eventsFn: func(call int) string {
+				if call == 1 {
+					return reviewEvent(finding)
+				}
+				return reviewEvent(reReview)
+			}}
 
-	rec, _, _ := reserveRecheckRunAt(t, review, nfr1RunCap-nfr1CommitReserve, checkVet)
+			rec, _, _ := reserveRecheckRunAt(t, review, nfr1RunCap-nfr1CommitReserve, checkVet)
 
-	if rec.Ready || rec.FindingsOnly {
-		t.Fatalf("ready = %v, findings only = %v, want a draft: the gate failed after the fix round",
-			rec.Ready, rec.FindingsOnly)
-	}
-	if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after the fix round") {
-		t.Fatalf("loop detail = %q, want the failing gate named", rec.LoopDetail)
+			if rec.Ready || rec.FindingsOnly {
+				t.Fatalf("ready = %v, findings only = %v, want a draft: the gate failed after the fix round",
+					rec.Ready, rec.FindingsOnly)
+			}
+			if reReview != "" && rec.ReviewFindingsOpen == 0 {
+				t.Fatalf("open = 0, want the finding the re-review still reports counted open beside the failing gate")
+			}
+			if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after the fix round") {
+				t.Fatalf("loop detail = %q, want the failing gate named", rec.LoopDetail)
+			}
+		})
 	}
 }
 

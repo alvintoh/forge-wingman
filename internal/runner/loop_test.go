@@ -257,3 +257,31 @@ func TestRunBudgetLeft(t *testing.T) {
 		}
 	}
 }
+
+// TestFindingsOnlyVerdictNeedsEveryCondition calls the verdict with each of its
+// conditions broken in turn: only a stage that is not ready, ended without an
+// error, left no gate failing and left a finding open is held by its findings
+// alone.
+func TestFindingsOnlyVerdictNeedsEveryCondition(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		ready        bool
+		open         int
+		checksDetail string
+		err          error
+		want         bool
+	}{
+		{"findings alone", false, 1, "", nil, true},
+		{"a ready run", true, 1, "", nil, false},
+		{"no finding open", false, 0, "", nil, false},
+		{"a gate still failing", false, 1, "checks: vet failing after the fix round", nil, false},
+		{"a review that errored", false, 1, "", errors.New("exit status 1"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sum := &Summary{ReviewFindingsOpen: tt.open}
+			if got := findingsOnlyVerdict(sum, tt.ready, tt.checksDetail, tt.err); got != tt.want {
+				t.Fatalf("findingsOnlyVerdict = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
