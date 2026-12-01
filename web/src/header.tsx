@@ -1,4 +1,4 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { Account } from "./account";
 
 type PageHeaderProps = {
@@ -8,13 +8,10 @@ type PageHeaderProps = {
 
 /**
  * PageHeader is every page's header: the menu button under lg, the app's icon and name
- * (one link to Overview), with the signed-in account at the right end of the title row. The name is the
- * page's heading only on the inbox, which has no title of its own; every other
- * page keeps its own h1 below it.
+ * (one link to Overview), with the signed-in account at the right end of the title row. The
+ * name is the app's, not a heading: every page opens with its own h1 below the header.
  */
 export function PageHeader({ menu }: PageHeaderProps) {
-  const onInbox = useLocation({ select: (location) => location.pathname === "/" });
-  const Title = onInbox ? "h1" : "p";
   return (
     <header className="px-padx pt-6">
       {/* The row is the account menu's anchor. Its 44px height is the avatar's hit
@@ -22,8 +19,8 @@ export function PageHeader({ menu }: PageHeaderProps) {
           centres them on the title's capitals, which sit 0.026em below the row's
           middle in this font, so the title is lifted by that much. Under lg the
           menu button's 32px tile takes the icon's place (the drawer shows the
-          icon), mirroring the avatar tile at the row's other end. The name is the 22px
-          title on every phone width and the 34px hero from md (the tablet, 768px) up
+          icon), mirroring the avatar tile at the row's other end. The name is the 17px
+          head on every phone width and the 34px hero from md (the tablet, 768px) up
           (the hero is too wide beside the menu button and the avatar on a phone). The
           title's line box is 1.25 tall, not 1: truncate clips at that box, and a
           1.0 box cut the g's descenders off. */}
@@ -34,11 +31,11 @@ export function PageHeader({ menu }: PageHeaderProps) {
             {menu === null && (
               <img src="/icon.svg" alt="" width={32} height={32} className="size-8 shrink-0" />
             )}
-            <Title
-              className={`relative -top-[0.026em] truncate ${menu === null ? "ml-3" : "ml-1.5"} font-sans text-title leading-tight font-semibold md:text-hero`}
+            <p
+              className={`relative -top-[0.026em] truncate ${menu === null ? "ml-3" : "ml-1.5"} font-sans text-head leading-tight font-semibold md:text-hero`}
             >
               Forge Wingman
-            </Title>
+            </p>
           </Link>
         </div>
         <Account />

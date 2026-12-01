@@ -44,9 +44,9 @@ function status(html: string): string {
 }
 
 describe("the Plans page", () => {
-  it("is headed PLANS above the price-a-request card", () => {
+  it("is headed Plans above the price-a-request card", () => {
     const html = markup();
-    expect(html).toMatch(/<h1[^>]*>plans<\/h1>/);
+    expect(html).toMatch(/<h1[^>]*>Plans<\/h1>/);
     expect(html.indexOf("<h1")).toBeLessThan(html.indexOf("price a request"));
   });
 

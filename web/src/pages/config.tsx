@@ -3,7 +3,6 @@ import { useId } from "react";
 import { ActionButton, ButtonPair } from "../action-button";
 import { isAutonomy } from "../autonomy/guard";
 import type { AutonomyView } from "../autonomy/types";
-import { captionClass } from "../caption";
 import { AutoMergeSection } from "../config/auto-merge-section";
 import { ConcurrencySection } from "../config/concurrency-section";
 import { ModelsSection } from "../config/models-section";
@@ -160,8 +159,8 @@ export function Configuration() {
   return (
     <section aria-labelledby="config-title" className="px-padx pt-4 pb-band lg:pl-4">
       <div className="mx-auto max-w-[37.375rem]">
-        <h1 id="config-title" className={`${captionClass} py-2 text-ink2`}>
-          configuration
+        <h1 id="config-title" className="text-title font-semibold text-ink">
+          Configuration
         </h1>
         <SettingsCard
           autonomy={autonomy}
