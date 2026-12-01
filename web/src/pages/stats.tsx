@@ -61,20 +61,23 @@ export function Stats() {
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
       <h1 className="text-title font-semibold text-ink">Statistics</h1>
       {/* Two columns once the page's width holds the filter card beside a run history, at the
-          Overview's 51.25rem. Side by side the run history starts on the projects caption's row, so
-          the two begin level; narrower, the bodies stack with the filter column last. */}
-      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
-        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:gap-y-4 @[51.25rem]:col-start-1 @[51.25rem]:row-start-1">
+          Overview's 51.25rem. Side by side the projects caption takes the first row alone and each
+          column's body starts level in the second, 16px under it; narrower, the bodies stack under
+          the title with the filter column last. */}
+      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto] @[51.25rem]:gap-x-8">
+        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:mt-4 @[51.25rem]:gap-y-4 @[51.25rem]:col-start-1 @[51.25rem]:row-start-2">
           <RunSuccessCard project={narrowed} />
           <RewriteRate />
           <ConcurrencyCard />
         </div>
+        {/* The filter column's caption and its card take the page's two rows, so the card's top is
+            the run history's however the card grows and shrinks. */}
         <ProjectFilterColumn
           state={list}
           retry={retry}
           known={known}
           onChoose={choose}
-          className="mt-6 min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:mt-0"
+          className="mt-6 min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:row-span-2 @[51.25rem]:mt-0 @[51.25rem]:grid @[51.25rem]:grid-cols-1 @[51.25rem]:grid-rows-subgrid @[51.25rem]:items-start"
         />
       </div>
       {settled && <CacheTable state={state} project={project} />}

@@ -246,6 +246,29 @@ describe("the header", () => {
     expect(html.indexOf(">Overview</h1>")).toBeLessThan(html.indexOf("running now"));
   });
 
+  it("starts the Statistics run history level with the filter card, the projects caption above", async () => {
+    const html = await screen("/stats", screenAt("/stats").page);
+    // The classes of every block after the title, in the order the page draws them.
+    const tags = [
+      ...html
+        .slice(html.indexOf(">Statistics</h1>"))
+        .matchAll(/<(div|section)[^>]*class="([^"]*)"/g),
+    ].map((m) => m[2] ?? "");
+    const columns = tags.find((c) => c.includes("grid-cols-[minmax(0,1fr)_23rem]"))?.split(" ");
+    const body = tags.find((c) => c.includes("@[51.25rem]:col-start-1"))?.split(" ");
+    const filter = tags.find((c) => c.includes("@[51.25rem]:col-start-2"))?.split(" ");
+    // Two rows: the projects caption alone in the first, both bodies 16px into the second.
+    expect(columns).toContain("@[51.25rem]:grid-rows-[auto_auto]");
+    expect(body).toEqual(expect.arrayContaining(["@[51.25rem]:row-start-2", "@[51.25rem]:mt-4"]));
+    expect(filter).toEqual(
+      expect.arrayContaining([
+        "@[51.25rem]:row-start-1",
+        "@[51.25rem]:row-span-2",
+        "@[51.25rem]:grid-rows-subgrid",
+      ]),
+    );
+  });
+
   it("sets the name at 17px under md and the 34px hero from md up", async () => {
     const classes = name(await screen("/stats", screenAt("/stats").page)).classes;
     expect(classes).toContain("text-head");
