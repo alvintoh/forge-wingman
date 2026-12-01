@@ -203,7 +203,8 @@ start without `WINGMAN_AGENT_IMAGE`, and `build` without its checks image. The r
 verdict comes from its own job, and pr-meta derives the write set from the branch's bundle and measures it against the plan in the run record.
 The summary's `ready` flag, which decides whether a PR is a draft when the pre-PR loop
 left something open, is still the model's verdict, so the agent's diff can steer it: it is
-advisory, not trusted. The gates that cover it are the plan's write set, the check gates,
+advisory, not trusted. A ready run whose summary still counts an open review finding
+(`review_findings_open`) opens as a draft all the same. The gates that cover it are the plan's write set, the check gates,
 the required `go` and `web` checks and the pr-review verdict.
 
 The review itself is not proof against the build agent either: the agent writes the

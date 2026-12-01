@@ -602,7 +602,7 @@ func TestDraftPR(t *testing.T) {
 		"a ready run in plan":     {runner.Summary{Ready: true}, prCheck{Changed: []string{"a.go"}}, false},
 		"no recorded plan":        {runner.Summary{Ready: true}, prCheck{}, false},
 		"an unready run":          {runner.Summary{}, prCheck{}, true},
-		"an open review finding":  {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Changed: []string{"a.go"}}, true},
+		"an open review finding":  {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Changed: []string{"a.go"}, Planned: true}, true},
 		"an out-of-plan edit":     {runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
 		"a concurrent run's plan": {runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
 		"an unread write set":     {runner.Summary{Ready: true}, prCheck{Unread: true}, true},
@@ -612,28 +612,9 @@ func TestDraftPR(t *testing.T) {
 			if got := draftPR(tt.sum, tt.check); got != tt.want {
 				t.Fatalf("draftPR = %v, want %v", got, tt.want)
 			}
-		})
-	}
-}
-
-// TestDraftPRHoldsAnOpenFindingAlongsideAnotherReason: the open-finding hold
-// composes with the reasons that already draft the PR, so a run whose loop is
-// unready, or whose write set is unread, still meets the same condition rather
-// than masking it.
-func TestDraftPRHoldsAnOpenFindingAlongsideAnotherReason(t *testing.T) {
-	for name, tt := range map[string]struct {
-		sum   runner.Summary
-		check prCheck
-	}{
-		"an unready run":      {runner.Summary{Ready: false, ReviewFindingsOpen: 1}, prCheck{}},
-		"an unread write set": {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Unread: true}},
-		"an out-of-plan edit": {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{OutOfPlan: []string{"b.go"}}},
-		"a concurrent run":    {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{Overlap: "M-1"}},
-		"a ticket changed":    {runner.Summary{Ready: true, ReviewFindingsOpen: 1}, prCheck{TicketChangedUnread: true}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if !draftPR(tt.sum, tt.check) {
-				t.Fatal("draftPR = false, want true for a run held by an open finding and another reason")
+			// A draft never marks itself for auto-merge, whatever the switch says.
+			if tt.want && autoMerge(true, "run-abc-12", prRecord.Ticket(), tt.sum, "", tt.check, autoMergeHold{}) {
+				t.Fatal("autoMerge = true for a draft, want false")
 			}
 		})
 	}

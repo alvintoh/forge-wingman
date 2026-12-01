@@ -153,19 +153,43 @@ func TestPRMetaHoldsAReadyRunWithAnOpenFindingAsADraft(t *testing.T) {
 	dir := t.TempDir()
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
 		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+	t.Chdir(repo)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// The same run with nothing left open opens ready: the harness holds nothing
+	// else, and a PR that opens ready names no open finding.
+	clean := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
+		s.Ready = true
+		s.ReviewFindings = []runner.ReviewFinding{{Finding: "a guard no test breaks", Resolution: "fixed in round 1"}}
+	})
+	env["GITHUB_OUTPUT"] = filepath.Join(dir, "output-clean")
+	if err := run(ctx, logger, []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", clean,
+		"-bundle", bundle, "-branch", branch, "-template", template}, func(k string) string { return env[k] }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(env["GITHUB_OUTPUT"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"draft=false", "fix_rounds=true"} {
+		if !strings.Contains(string(out), want+"\n") {
+			t.Fatalf("GITHUB_OUTPUT = %q, want %q for a ready summary with no open finding", out, want)
+		}
+	}
+	if strings.Contains(string(out), "review findings still open") {
+		t.Fatalf("GITHUB_OUTPUT = %q, want no open-finding count for a PR that opens ready", out)
+	}
 	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
 		s.Ready = true
 		s.ReviewFindings = []runner.ReviewFinding{{Finding: "a guard no test breaks", Resolution: "not acted on: no fix round had room"}}
 		s.ReviewFindingsOpen = 1
 	})
-	t.Chdir(repo)
+	env["GITHUB_OUTPUT"] = filepath.Join(dir, "output")
 	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
 		"-bundle", bundle, "-branch", branch, "-template", template}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err := run(ctx, logger, args, func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
 	}
-	out, err := os.ReadFile(env["GITHUB_OUTPUT"])
+	out, err = os.ReadFile(env["GITHUB_OUTPUT"])
 	if err != nil {
 		t.Fatal(err)
 	}

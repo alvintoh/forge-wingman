@@ -51,8 +51,8 @@ type OpenFindings int
 // body, fenced, in the notes. The screenshots section becomes the one line a
 // run that captured none says, which the pr step replaces with the shots it
 // pushed. failedGate is empty when the check reported a pass. loopDetail is the
-// pre-PR loop's report of why the PR opened as a draft (FR-5), empty when it
-// did not. overlap names the in-flight run whose plan these files touch, empty
+// pre-PR loop's report of why the PR opened as a draft (FR-5), empty when the
+// loop reported the run ready, which an open review finding still drafts. overlap names the in-flight run whose plan these files touch, empty
 // when none does. outOfPlan are the edited files the run's plan did not name,
 // which also keep it a draft. frontEnd names what held a front-end change for
 // the owner, empty when nothing did. noPlan is set for a run no plan stage
