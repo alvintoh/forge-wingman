@@ -660,9 +660,11 @@ func TestNewRecordAtItsCapParses(t *testing.T) {
 // the writer findings come after the mutants, take no probe, and leave the
 // mutant cap and the untested count alone.
 func TestMutantScanReportsWriterFindingsAfterTheMutantsWithoutCountingThem(t *testing.T) {
+	// One guard short of the cap, plus ParseRecord's, fills the cap exactly, so a
+	// writer finding that took a probe slot would leave a mutant unprobed.
 	var src strings.Builder
 	src.WriteString("package x\n")
-	for i := range maxMutantsPerScan - 2 {
+	for i := range maxMutantsPerScan - 1 {
 		fmt.Fprintf(&src, "\nfunc f%d(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n", i)
 	}
 	src.WriteString(`
