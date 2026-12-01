@@ -222,7 +222,8 @@ this file as project memory, so the rules below reach the run.
   already running; FRG-317 will make the runner flag such a change.)*
   *Updated (2026-12-01):* a run whose plan stage finished keeps its plan and its
   old ticket copy through a requeue (`RefreshQueuedTicket` refreshes only a queued
-  run with no plan), so re-plan it with `runner requeue -replan` once that exists.
+  run with no plan), so re-plan it with `runner requeue -run-id <id> -replan`,
+  which clears the plan and lets the next poll refresh the copy.
   Put `wingman:hold` on a delegated ticket before editing it; the label stops a
   queued or planned run only once FRG-389 merges. *(Verified 2026-12-01 on FRG-376
   and FRG-377, each claimed mid-edit.)*

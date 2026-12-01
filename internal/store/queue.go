@@ -79,6 +79,9 @@ const (
 	// planFilesField is the write set the run's plan stage recorded, outside
 	// Record, read here to build a Candidate without a second query.
 	planFilesField = "plan_files"
+	// planBaseSHAField is the commit the plan was taken against, written by the
+	// plan stage with planFilesField.
+	planBaseSHAField = "plan_base_sha"
 	// planSettledAtField, planSpendMicrosField and planSpendMinutesField are
 	// the plan stage's own settlement: when it settled and what its reserved
 	// estimate cost it, summed by the budget windows beside a run's own and
@@ -1567,6 +1570,25 @@ func (q *Queue) Requeue(ctx context.Context, runID string, at time.Time) (Requeu
 	})
 }
 
+// ErrRunHasPR is the refusal of a replan for a run whose row already names a
+// pull request: the plan it had built that PR's work, and a fresh plan would
+// leave the PR outside it.
+var ErrRunHasPR = errors.New("run already has a pull request")
+
+// RequeueForReplan returns a run to the queue so its plan stage runs again
+// against the ticket as it reads now, as the next attempt with the old plan's
+// write set, base, model and parked decisions cleared and the cost that plan
+// stage booked kept.
+//
+// Unlike Requeue it accepts a planned or queued row, the plan it holds being the
+// one replaced, and it refuses a run whose row names a pull request, naming the
+// URL.
+func (q *Queue) RequeueForReplan(ctx context.Context, runID string, at time.Time) (RequeueResult, error) {
+	return q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, _ int) (string, []firestore.Update, error) {
+		return replanState(row)
+	})
+}
+
 // ErrRetriesExhausted reports that a run has already been put back as many
 // times as the automatic retry allows.
 var ErrRetriesExhausted = errors.New("run has no automatic retries left")
@@ -1800,6 +1822,43 @@ func requeueState(row map[string]any) (string, error) {
 func planStamped(row map[string]any) bool {
 	at, ok := row[planSettledAtField].(time.Time)
 	return ok && !at.IsZero()
+}
+
+// replanState is the state RequeueForReplan returns the run to — always queued —
+// with the plan fields it clears, or the refusal that says why it will not: a
+// waiting run is resumed by answering it, one claimed and not ended would run its
+// ticket twice, and one whose row names a pull request has work a fresh plan
+// would leave outside it. A planned or queued row is taken ended or not.
+func replanState(row map[string]any) (string, []firestore.Update, error) {
+	switch state := str(row, stateField); state {
+	case stateWaiting:
+		return "", nil, ErrRunWaiting
+	case stateClaimed:
+		if !hasEnded(row) {
+			return "", nil, ErrRunInFlight
+		}
+	case stateQueued, statePlanned, stateStopped, stateAbandoned, stateWithdrawn:
+	default:
+		return "", nil, fmt.Errorf("run is in state %q, which cannot be requeued", state)
+	}
+	if url := str(row, prURLField); url != "" {
+		return "", nil, fmt.Errorf("%w (%s)", ErrRunHasPR, url)
+	}
+	return stateQueued, replanClears(), nil
+}
+
+// replanClears deletes what a replan replaces — the plan's write set, base and
+// model, and the decisions parked on it — but not its settle stamp or spend,
+// which keep the cost the stage already booked in the budget windows.
+func replanClears() []firestore.Update {
+	return []firestore.Update{
+		{Path: planFilesField, Value: firestore.Delete},
+		{Path: planBaseSHAField, Value: firestore.Delete},
+		{Path: planModelField, Value: firestore.Delete},
+		{Path: decisionsField, Value: firestore.Delete},
+		{Path: provisionalUnpostedField, Value: firestore.Delete},
+		{Path: provisionalRepliedField, Value: firestore.Delete},
+	}
 }
 
 // dropReservations removes the ledger reservations runID holds at attempt, in
