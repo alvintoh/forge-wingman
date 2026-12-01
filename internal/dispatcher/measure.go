@@ -13,8 +13,9 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
-// ClosedPR is one closed pull request of a target repository, as the rewrite
-// rate is measured from it.
+// ClosedPR is one pull request of a target repository: the rewrite rate is
+// measured from its closed ones, and the open listing reads the draft flag and
+// labels of its open ones.
 type ClosedPR struct {
 	Number int
 	Title  string
@@ -34,6 +35,10 @@ type ClosedPR struct {
 	MergedBy string
 	// Author is the login that opened the PR, empty when the reply carried none.
 	Author string
+	// Draft is whether the PR is a draft.
+	Draft bool
+	// Labels are the PR's label names, in GitHub's order.
+	Labels []string
 	// NodeID is the PR's GraphQL id, which a revert names it by.
 	NodeID string
 	// MergeCommit is the commit the merge made on the base branch, empty for a

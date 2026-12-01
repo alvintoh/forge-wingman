@@ -451,6 +451,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				Overrides:    dispatcher.LabelOverrides{},
 				Workflow:     gh,
 				OpenPRs:      gh,
+				Branches:     gh,
 				// The rewrite rate is measured from the same GitHub the dispatch uses,
 				// and recorded on the run rows the queue holds.
 				PullRequests: gh,
