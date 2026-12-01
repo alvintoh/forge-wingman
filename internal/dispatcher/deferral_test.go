@@ -112,9 +112,10 @@ func TestPollPostsNothingWhenTheEstimateCouldNotBeRead(t *testing.T) {
 	}
 }
 
-// TestDeferralBody covers every wording a deferral produces: each entry of
+// TestDeferralBody covers every wording deferralBody produces: each entry of
 // conditionWords, and the fallbacks — a ceiling, a model with no peak card, an
-// unmapped condition and a blocker the poll cannot name by ticket.
+// unmapped condition and a blocker the poll cannot name by ticket. A condition
+// whose wording is fixed (the hold label's) is asserted where it is deferred.
 func TestDeferralBody(t *testing.T) {
 	open := Relations{Known: true, BlockedByOpen: []string{"FRG-9"}, BlockedBy: []string{"FRG-9"}}
 	for name, tt := range map[string]struct {

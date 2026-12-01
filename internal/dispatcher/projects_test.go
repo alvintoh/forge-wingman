@@ -452,7 +452,7 @@ func TestDelegateIssueFailsUnlessLinearReportsTheDelegate(t *testing.T) {
 func TestStartIsRefusedWhenNothingIsEligible(t *testing.T) {
 	projects := &fakePhaseProjects{listed: []PhaseProject{widget("P1")}}
 	held := phaseIssue("FRG-1", "unstarted", "P1", 1, "")
-	held.Labels = append(held.Labels, holdLabel)
+	held.Labels = append(held.Labels, holdTicketLabel)
 	issues := &fakeProjectIssues{issues: []Issue{held}}
 	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach)
 	if len(issues.delegated) != 0 {
