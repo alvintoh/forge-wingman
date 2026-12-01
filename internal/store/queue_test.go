@@ -2894,7 +2894,7 @@ func TestRequeueForReplanReportsAMissingRun(t *testing.T) {
 }
 
 func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
-	for _, from := range []string{statePlanned, stateStopped} {
+	for _, from := range []string{statePlanned, stateQueued, stateStopped} {
 		t.Run(from, func(t *testing.T) {
 			q, client := queue(t)
 			ctx := context.Background()

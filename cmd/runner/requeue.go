@@ -9,13 +9,9 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// replanUsage is what -replan does, printed in the flag's own help and in the
-// command's usage line, so the pinned usage text covers both.
-const replanUsage = "plan the run again from the ticket as it reads now"
-
 func init() {
 	registerCommand("requeue",
-		"-run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; with -replan a planned or queued run still to be dispatched is accepted, and "+replanUsage,
+		"-run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; with -replan a planned or queued run still to be dispatched is accepted too, and the run is planned again from the ticket as it reads now",
 		envProject, runWithEnv(requeue))
 }
 
@@ -27,7 +23,7 @@ func init() {
 func requeue(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("requeue", flag.ContinueOnError)
 	runID := fs.String("run-id", "", "run to return to the queue")
-	replan := fs.Bool("replan", false, replanUsage)
+	replan := fs.Bool("replan", false, "plan the run again from the ticket as it reads now")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
