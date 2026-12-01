@@ -40,6 +40,7 @@ type pull struct {
 	Body   string `json:"body"`
 	State  string `json:"state"`
 	Draft  bool   `json:"draft"`
+	Merged bool   `json:"merged"`
 	Labels []struct {
 		Name string `json:"name"`
 	} `json:"labels"`

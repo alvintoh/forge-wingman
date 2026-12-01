@@ -57,7 +57,7 @@ func fixPush(ctx context.Context, logger *slog.Logger, getenv func(string) strin
 		Secrets:  fixPushSecrets(logger, getenv),
 		Head: func(ctx context.Context) (runner.FixPushHead, error) {
 			p, err := gh.pull(ctx, *number)
-			return runner.FixPushHead{Ref: p.Head.Ref, SHA: p.Head.SHA}, err
+			return runner.FixPushHead{Ref: p.Head.Ref, SHA: p.Head.SHA, Merged: p.Merged}, err
 		},
 	})
 	return finishFixPush(logger, output, sha, err)
@@ -78,32 +78,33 @@ func fixPushSecrets(logger *slog.Logger, getenv func(string) string) []string {
 }
 
 // finishFixPush reports a push to the step that reads it: pushed, the sha when
-// pushed, and the reason and detail when it was not, the reason empty when it
-// was. A refused or failed push is a failed step, logged once here.
+// pushed, and the reason and detail when it was not. A pull request that merged
+// before the push stops the loop: nothing was pushed, the reason stays empty so
+// the record step does not read a refusal, and the merge is named in the detail
+// and the log. Any other failure is a failed step, logged once here.
 func finishFixPush(logger *slog.Logger, output, sha string, err error) error {
-	reason, detail := "", ""
-	if err != nil {
-		reason, detail = fixPushReasonError, err.Error()
-		var refusal *runner.FixPushRefusal
-		if errors.As(err, &refusal) {
-			reason, detail = string(refusal.Reason), refusal.Detail
-		}
-		logger.Error("fixPushNotPushed", "reason", reason, "err", err)
-	} else {
+	var refusal *runner.FixPushRefusal
+	if errors.As(err, &refusal) && refusal.Reason == runner.FixPushMerged {
+		logger.Info("fixPushMerged", "reason", string(refusal.Reason), "detail", refusal.Detail)
+		return writeFixPushOutputs(output, false, "", "", runner.FixPushMergedNote+refusal.Detail)
+	}
+	if err == nil {
 		logger.Info("fixPushPushed", "sha", sha)
+		return writeFixPushOutputs(output, true, sha, "", "")
 	}
-	if werr := writeOutputs(output, map[string]string{
-		"pushed": fmt.Sprint(err == nil),
-		"sha":    sha,
-		"reason": reason,
-	}); werr != nil {
-		return errors.Join(err, werr)
+	reason, detail := fixPushReasonError, err.Error()
+	if refusal != nil {
+		reason, detail = string(refusal.Reason), refusal.Detail
 	}
-	if werr := writeMultilineOutput(output, "detail", detail); werr != nil {
-		return errors.Join(err, werr)
+	logger.Error("fixPushNotPushed", "reason", reason, "err", err)
+	return errors.Join(fmt.Errorf("%w: %w", errRunFailed, err), writeFixPushOutputs(output, false, "", reason, detail))
+}
+
+// writeFixPushOutputs writes the push step's outputs in one append: whether it
+// pushed, the sha when it did, and the reason and detail when it did not.
+func writeFixPushOutputs(output string, pushed bool, sha, reason, detail string) error {
+	if output == "" {
+		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("%w: %w", errRunFailed, err)
-	}
-	return nil
+	return appendFile(output, fmt.Sprintf("pushed=%t\nsha=%s\nreason=%s\n%s", pushed, sha, reason, multilineRecord("detail", detail)))
 }

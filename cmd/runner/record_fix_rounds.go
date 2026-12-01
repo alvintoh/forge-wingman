@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
@@ -150,10 +151,11 @@ func writeFixLoop(ctx context.Context, logger *slog.Logger, rec fixRoundsRecorde
 }
 
 // lastRoundAwaited reports whether a review was awaited for the last round's own
-// commit. A round that changed no file or whose push was refused has no commit to
-// review, and the workflow's await output then holds an earlier round's.
+// commit. A round that changed no file, whose push was refused, or whose pull
+// request merged before the push has no commit to review, and the workflow's
+// await output then holds an earlier round's.
 func lastRoundAwaited(end runner.FixLoopEnd) bool {
-	return end.Stop != runner.FixStopNoChange && end.PushReason == ""
+	return end.Stop != runner.FixStopNoChange && end.PushReason == "" && !strings.HasPrefix(end.PushNote, runner.FixPushMergedNote)
 }
 
 // awaitedReviewPosted reports whether fix-await reported a review of the head it

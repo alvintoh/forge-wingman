@@ -191,12 +191,15 @@ func TestWriteFixLoopFillsTheLastRoundsReviewFromTheLastAwait(t *testing.T) {
 }
 
 // TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed: the workflow's await
-// reason falls back through earlier rounds, so a last round that changed no file
-// or whose push was refused must not be filled from an await that reviewed another.
+// reason falls back through earlier rounds, so a last round that changed no file,
+// whose push was refused, or whose pull request merged before the push must not
+// be filled from an await that reviewed another. A merge is recorded as the stop
+// that ended the loop.
 func TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed(t *testing.T) {
 	for name, end := range map[string]runner.FixLoopEnd{
 		"a round that changed no file": {Stop: runner.FixStopNoChange, AwaitReason: fixAwaitReasonFindings},
 		"a push that was refused":      {PushReason: "lease-lost", AwaitReason: fixAwaitReasonFindings},
+		"a push after the merge":       {PushNote: runner.FixPushMergedNote + "the pull request merged at abc", AwaitReason: fixAwaitReasonFindings},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := time.Now()
@@ -211,6 +214,9 @@ func TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed(t *testing.T) {
 			}
 			if got := rec.merged[0]; got.Reviewed || got.Resolved != 0 || got.New != 0 {
 				t.Fatalf("round = reviewed %v, %d resolved, %d new; want it left unreviewed", got.Reviewed, got.Resolved, got.New)
+			}
+			if name == "a push after the merge" && (rec.reason != runner.WaitFixRoundsStopped || !strings.Contains(rec.detail, "the pull request merged")) {
+				t.Fatalf("wait = %q %q, want the merge named as the stop", rec.reason, rec.detail)
 			}
 		})
 	}

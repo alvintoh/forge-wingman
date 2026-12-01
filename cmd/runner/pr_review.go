@@ -79,10 +79,10 @@ const (
 	noVerdictStatusPrefix               = "No verdict: "
 	noVerdictAllowanceStatusDescription = noVerdictStatusPrefix + "allowance exhausted; waits for the owner"
 	noVerdictFailedStatusDescription    = noVerdictStatusPrefix + "failed; waits for the owner"
-	// noVerdictAllowanceMergeStatusDescription is the same cause once the review
-	// left the merge to the workflow, so the status never says it waits while the
-	// pull request is set to merge.
+	// The same causes once the merge is requested: the status then never says the
+	// pull request waits while it is set to merge.
 	noVerdictAllowanceMergeStatusDescription = noVerdictStatusPrefix + "allowance exhausted; merges without review"
+	noVerdictFailedMergeStatusDescription    = noVerdictStatusPrefix + "failed; merges without review"
 )
 
 // errReviewAppNoTeam fails a review whose ticket reads as missing because the
@@ -329,8 +329,8 @@ func openProjectStore(ctx context.Context, project string) (*firestore.Client, e
 type autoMergeSettings func(ctx context.Context) (store.AutoMergeSetting, error)
 
 // storedAutoMergeSettings reads the settings from Firestore with the job's own
-// credentials, opening the client for the one read: only a review that would
-// otherwise request the merge gets here.
+// credentials, opening the client for the one read: every review that read a
+// ticket and a diff gets here, and a skipped or failed context does not.
 func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 	return func(ctx context.Context) (store.AutoMergeSetting, error) {
 		var setting store.AutoMergeSetting
@@ -340,28 +340,6 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 			return err
 		})
 		return setting, err
-	}
-}
-
-// rewriteRate reads the trailing rewrite rate over the PRs a human merged.
-type rewriteRate func(ctx context.Context) dispatcher.AutoMergeDecision
-
-// storedRewriteRate reads the rate from Firestore with the job's own credentials,
-// opening the client for the one read: only an allowance-exhausted review of an
-// eligible PR whose checks pass gets here.
-func storedRewriteRate(logger *slog.Logger, getenv func(string) string) rewriteRate {
-	return func(ctx context.Context) dispatcher.AutoMergeDecision {
-		var d dispatcher.AutoMergeDecision
-		err := withStore(ctx, getenv, openProjectStore, func(fsc *firestore.Client) error {
-			var err error
-			d, err = autoMergeRateOf(ctx, store.NewRewrites(fsc))
-			return err
-		})
-		if err != nil {
-			logger.Warn("prReviewRateUnread", "detail", err.Error())
-			return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonEvidenceUnread}
-		}
-		return d
 	}
 }
 
@@ -401,9 +379,9 @@ const (
 	checksNotGreenReason = "checks-not-green"
 )
 
-// mergeNote is what an allowance-exhausted review decided about the merge, and
-// what its comment says about it: whether the request was made, and the gate
-// that held it when it was not.
+// mergeNote is what a review decided about the merge, and what its comment says
+// about it: whether the request was made, and the gate that held it when it was
+// not.
 type mergeNote struct {
 	// Requested is set when auto-merge was requested at the reviewed head.
 	Requested bool
@@ -415,45 +393,18 @@ type mergeNote struct {
 	Detail string
 }
 
-// cleanMerge reports whether a clean review requests the merge: the pull request
-// is eligible at the reviewed head, and the owner's switch is still on with no
-// escaped PR holding it. A pull request that cannot be read requests nothing, so
-// the review still posts.
-func cleanMerge(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, read autoMergeSettings) bool {
-	p, err := gh.pull(ctx, number)
-	if err != nil {
-		logger.Warn("prReviewMergeDeclined", "pr", number, "reason", pullUnreadReason, "detail", err.Error())
-		return false
-	}
-	if !mergeReady(p, reviewedSHA) {
-		return false
-	}
-	// The eligibility label was set when the PR opened, and the review took
-	// minutes: a switch turned off or an escape latched since must still stop it.
-	readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
-	setting, err := read(readCtx)
-	cancel()
-	if hold := settingsGate(setting, err); hold.Reason != "" {
-		logger.Warn("prReviewMergeDeclined", "pr", number, "reason", hold.Reason, "detail", hold.logDetail())
-		return false
-	}
-	return true
-}
-
-// exhaustedMerge decides whether a review whose every model reported an
-// exhausted allowance requests the merge: the owner's switch is on with no
-// escaped PR, the pull request is eligible at the reviewed head, its go and web
-// checks pass there, and the trailing rewrite rate is measured and at or under
-// the guideline. Every refusal names the gate that held it, in the words the
-// review comment carries; a rate that cannot be measured holds, because merging
-// without a review is the one case the rate must not be guessed at. A check read
-// that fails or finds no result is read as not green, and a pull request that
-// cannot be read requests nothing so the review still posts.
+// mergeDecision decides whether a review requests the merge of an eligible pull
+// request at the reviewed head: the owner's switch is on with no escaped PR, the
+// pull request is a run's, open, labelled eligible and still at the reviewed
+// head, and its go and web checks pass there. The review's verdict takes no part
+// in it. Every refusal names the gate that held it, in the words the review
+// comment carries; a check read that fails or finds no result is read as not
+// green, and a pull request that cannot be read requests nothing, so the review
+// still posts.
 //
-// The settings come first even though eligibility is also decided at pr-meta: a
-// switch turned off or an escape latched before the PR opened leaves no label, so
-// reading the label first would name the missing label and not the cause.
-func exhaustedMerge(ctx context.Context, gh pullRequests, number int, reviewedSHA string, read autoMergeSettings, rate rewriteRate) mergeNote {
+// The settings are read before the label, so a switch turned off or an escape
+// latched before the PR opened still names its own cause.
+func mergeDecision(ctx context.Context, gh pullRequests, number int, reviewedSHA string, read autoMergeSettings) mergeNote {
 	p, err := gh.pull(ctx, number)
 	if err != nil {
 		return mergeNote{Reason: pullUnreadReason, Words: "the pull request could not be read", Detail: err.Error()}
@@ -473,29 +424,27 @@ func exhaustedMerge(ctx context.Context, gh pullRequests, number int, reviewedSH
 	case state != dispatcher.CheckGreen:
 		return mergeNote{Reason: checksNotGreenReason, Words: "the `go` and `web` checks are not both green at this head"}
 	}
-	if d := rate(ctx); !d.WithinGuideline {
-		return mergeNote{Reason: d.Reason, Words: rateWords(d)}
-	}
 	return mergeNote{Requested: true}
 }
 
 // prReviewPost publishes a review: one marked comment, created or edited, and
-// the wingman-review status on the reviewed sha. It writes merge=true when the
-// review is clean, or its every model reported an exhausted allowance, and the
-// pull request is a run's, labelled eligible, open, not a draft, its head is
-// still the reviewed sha, and the verdict itself holds nothing: no specialist
-// reported findings or went unreviewed, and the risk is low. The clean review
-// then needs the owner's switch still on with no escaped PR holding it, and the
-// exhausted one its go and web checks green and a rewrite rate measured and at
-// or under the guideline. A review whose verdict was read then has its calls and
-// cost recorded, which never changes what was posted or decided.
+// the wingman-review status on the reviewed sha. It writes merge=true for a
+// review that read a ticket and a diff at the reviewed head, once the pull
+// request is a run's, labelled eligible, open, not a draft and still at the
+// reviewed sha, the owner's switch is on with no escaped PR holding it, and its
+// go and web checks pass there. What the review reports takes no part in it: a
+// clean review, findings, a high risk, a specialist that did not review and an
+// exhausted allowance all request the merge. A review that read nothing — a
+// skipped ticket or a failed context — requests nothing, because no review saw
+// the head. A review whose verdict was read then has its calls and cost
+// recorded, which never changes what was posted or decided.
 func prReviewPost(ctx context.Context, logger *slog.Logger, getenv func(string) string, args []string) error {
-	return prReviewPostWith(ctx, logger, getenv, storedAutoMergeSettings(getenv), storedRewriteRate(logger, getenv), storedReviewRecorder(getenv), args)
+	return prReviewPostWith(ctx, logger, getenv, storedAutoMergeSettings(getenv), storedReviewRecorder(getenv), args)
 }
 
-// prReviewPostWith is prReviewPost with settings and rate reading the owner's
-// auto-merge evidence and record storing the review's calls and cost.
-func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(string) string, settings autoMergeSettings, rate rewriteRate, record reviewRecorder, args []string) error {
+// prReviewPostWith is prReviewPost with settings reading the owner's auto-merge
+// switch and record storing the review's calls and cost.
+func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(string) string, settings autoMergeSettings, record reviewRecorder, args []string) error {
 	fs := flag.NewFlagSet("pr-review-post", flag.ContinueOnError)
 	number := fs.Int("pr", 0, "the reviewed pull request")
 	sha := fs.String("reviewed-sha", "", "the head sha the review read")
@@ -516,41 +465,24 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	if verdictErr != nil {
 		logger.Warn("prReviewVerdictRejected", "pr", *number, "err", verdictErr)
 	}
-	post := planPost(*skipReason, *contextResult, v, verdictErr, *sha, *runURL)
 	gh := pullRequests{API: getenv("GITHUB_API_URL"), Token: getenv("GH_TOKEN"), Repo: getenv("GITHUB_REPOSITORY"),
 		Client: &http.Client{Timeout: prReviewRequestTimeout}}
-	merge := false
-	switch {
-	case post.clean:
-		if hold := verdictHold(v); hold.Reason != "" {
-			logger.Warn("prReviewMergeDeclined", "pr", *number, "reason", hold.Reason, "detail", hold.logDetail())
-		} else {
-			merge = cleanMerge(ctx, logger, gh, *number, *sha, settings)
-		}
-	case post.exhausted:
-		// The comment and the status both state the decision, so the decision comes
-		// first: an allowance-exhausted review merges only where every gate allows it.
-		// One prReviewRequestTimeout window covers the decision's four reads — the pull
-		// request, the settings, the check runs and the rate, each a round trip, and the
-		// HTTP ones bounded again by the client's own timeout. A step that cannot
-		// finish inside it fails, which is a refusal, never a merge.
-		hold := verdictHold(v)
-		note := hold
-		if hold.Reason == "" {
-			readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
-			note = exhaustedMerge(readCtx, gh, *number, *sha, settings, rate)
-			cancel()
-		}
-		merge = note.Requested
-		if !merge {
+	// The comment and the status both state the decision, so the decision comes
+	// first. One prReviewRequestTimeout window covers its three reads — the pull
+	// request, the settings and the check runs, each a round trip, and the HTTP
+	// ones bounded again by the client's own timeout. A step that cannot finish
+	// inside it fails, which is a refusal, never a merge.
+	note := mergeNote{}
+	if *skipReason == "" && *contextResult == "success" {
+		readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
+		note = mergeDecision(readCtx, gh, *number, *sha, settings)
+		cancel()
+		if !note.Requested {
 			logger.Warn("prReviewMergeDeclined", "pr", *number, "reason", note.Reason, "detail", note.logDetail())
 		}
-		post.comment = renderReviewComment(v, *sha, *runURL, note)
-		post.status.Description = heldStatusDescription(noVerdictAllowanceStatusDescription, v, hold)
-		if merge {
-			post.status.Description = noVerdictAllowanceMergeStatusDescription
-		}
 	}
+	merge := note.Requested
+	post := planPost(*skipReason, *contextResult, v, verdictErr, *sha, *runURL, note)
 	if post.comment != "" {
 		if err := upsertComment(ctx, gh, *number, post.comment); err != nil {
 			return err
@@ -590,24 +522,21 @@ type commitStatus struct {
 	TargetURL   string `json:"target_url,omitempty"`
 }
 
-// postPlan is what pr-review-post publishes: a comment (empty for none), the
-// status, whether the review was clean, and whether it ended on an exhausted
-// allowance, which decides a merge of its own.
+// postPlan is what pr-review-post publishes: a comment (empty for none) and the
+// status.
 type postPlan struct {
-	comment   string
-	status    commitStatus
-	clean     bool
-	exhausted bool
+	comment string
+	status  commitStatus
 }
 
-// planPost decides what a review publishes. A skipped or failed context sets
-// an error status and no comment; an unreadable or absent verdict is no verdict
-// that failed, and a verdict whose every model reported an exhausted allowance
-// is no verdict that says so. A clean review whose specialist reported findings
-// is not clean: it posts a findings status naming the specialists and is not
-// eligible to merge. A clean review whose verdict holds the merge any other way,
-// a specialist not reviewed or a high risk, stays clean and says so in its status.
-func planPost(skipReason, contextResult string, v runner.PRVerdict, verdictErr error, sha, runURL string) postPlan {
+// planPost decides what a review publishes, given what the merge decision said.
+// A skipped or failed context sets an error status and no comment; an unreadable
+// or absent verdict is no verdict that failed, and a verdict whose every model
+// reported an exhausted allowance is no verdict that says so. A clean review
+// whose specialist reported findings is not clean: it posts a findings status
+// naming the specialists. A no-verdict status says what the merge decision was,
+// so it never tells the owner the pull request waits while it is set to merge.
+func planPost(skipReason, contextResult string, v runner.PRVerdict, verdictErr error, sha, runURL string, note mergeNote) postPlan {
 	status := func(state, description string) commitStatus {
 		return commitStatus{State: state, Description: truncateRunes(description, maxStatusDescription), Context: prReviewStatusContext, TargetURL: runURL}
 	}
@@ -624,14 +553,14 @@ func planPost(skipReason, contextResult string, v runner.PRVerdict, verdictErr e
 	if verdictErr != nil {
 		v = runner.PRVerdict{Outcome: runner.PRReviewNoVerdict}
 	}
-	comment := renderReviewComment(v, sha, runURL, mergeNote{})
+	comment := renderReviewComment(v, sha, runURL, note)
 	specialists := specialistsWithFindings(v)
 	switch v.Outcome {
 	case runner.PRReviewClean:
 		if len(specialists) > 0 {
 			return postPlan{comment: comment, status: status("failure", findingsStatusDescription+strings.Join(specialists, ", ")+"; see the review comment")}
 		}
-		return postPlan{comment: comment, status: status("success", heldStatusDescription(cleanStatusDescription+v.Model, v, verdictHold(v))), clean: true}
+		return postPlan{comment: comment, status: status("success", reviewStatusDescription(cleanStatusDescription+v.Model, v))}
 	case runner.PRReviewFindings:
 		from := v.Model
 		if len(specialists) > 0 {
@@ -639,10 +568,14 @@ func planPost(skipReason, contextResult string, v runner.PRVerdict, verdictErr e
 		}
 		return postPlan{comment: comment, status: status("failure", findingsStatusDescription+from+"; see the review comment")}
 	default:
+		waits, merges := noVerdictFailedStatusDescription, noVerdictFailedMergeStatusDescription
 		if v.AllowanceExhausted() {
-			return postPlan{comment: comment, status: status("failure", noVerdictAllowanceStatusDescription), exhausted: true}
+			waits, merges = noVerdictAllowanceStatusDescription, noVerdictAllowanceMergeStatusDescription
 		}
-		return postPlan{comment: comment, status: status("failure", noVerdictFailedStatusDescription)}
+		if note.Requested {
+			return postPlan{comment: comment, status: status("failure", merges)}
+		}
+		return postPlan{comment: comment, status: status("failure", reviewStatusDescription(waits, v))}
 	}
 }
 
@@ -679,12 +612,12 @@ func upsertComment(ctx context.Context, gh pullRequests, number int, body string
 }
 
 // renderReviewComment is the review comment: the marker, the outcome, the
-// risk line, the findings in a code fence, where GitHub renders no HTML, markdown
-// or mention, a section for each specialist that ran, and a footer naming the
-// model and its cost. The risk line comes before any findings and is derived from
-// the verdict, so no finding can state it. note states what an
-// allowance-exhausted review decided about the merge; it is the zero note for
-// every other review, which decides none.
+// risk line, what the merge decision was, the findings in a code fence, where
+// GitHub renders no HTML, markdown or mention, a section for each specialist
+// that ran, and a footer naming the model and its cost. The risk line comes
+// before any findings and is derived from the verdict, so no finding can state
+// it. note states what the review decided about the merge; the zero note is a
+// review that decided nothing, which says nothing about one.
 func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote) string {
 	var b strings.Builder
 	b.WriteString(prReviewMarker + "\n")
@@ -692,26 +625,21 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 	switch v.Outcome {
 	case runner.PRReviewClean:
 		opening := "No findings against the ticket's acceptance criteria at `" + shortSHA(sha) + "`."
-		// A specialist's findings are the status's and the sections' to report.
-		if hold := verdictHold(v); hold.Reason != "" && hold.Reason != specialistFindingsHoldReason {
-			opening += " Auto-merge is not requested, so this pull request waits for the owner: " + hold.Words + "."
-		}
-		fmt.Fprintf(&b, "### Wingman review: clean\n\n%s\n\n%s\n", risk, opening)
+		fmt.Fprintf(&b, "### Wingman review: clean\n\n%s\n\n%s\n", risk, sentence(opening, mergeWords(note, true)))
 	case runner.PRReviewFindings:
-		fmt.Fprintf(&b, "### Wingman review: findings\n\n%s\n\nAt `%s`:\n\n%s\n", risk, shortSHA(sha), fenced(neutralise(v.Findings)))
+		paragraph := mergeWords(note, true)
+		if paragraph != "" {
+			paragraph = "\n\n" + paragraph
+		}
+		fmt.Fprintf(&b, "### Wingman review: findings\n\n%s%s\n\nAt `%s`:\n\n%s\n",
+			risk, paragraph, shortSHA(sha), fenced(neutralise(v.Findings)))
 	default:
-		heading, opening := "no verdict: failed", "No review model returned a verdict at `"+shortSHA(sha)+"`, so this pull request waits for the owner."
+		heading, opening := "no verdict: failed", "No review model returned a verdict at `"+shortSHA(sha)+"`."
 		if v.AllowanceExhausted() {
 			heading = "no verdict: allowance exhausted"
 			opening = "No review model returned a verdict at `" + shortSHA(sha) + "`: every one reported its plan's allowance spent."
-			switch {
-			case note.Requested:
-				opening += " This pull request is to be merged without review, because the `go` and `web` checks pass at this head."
-			case note.Words != "":
-				opening += " Auto-merge is not requested, so this pull request waits for the owner: " + note.Words + "."
-			}
 		}
-		fmt.Fprintf(&b, "### Wingman review: %s\n\n%s\n\n%s\n", heading, risk, opening)
+		fmt.Fprintf(&b, "### Wingman review: %s\n\n%s\n\n%s\n", heading, risk, sentence(opening, mergeWords(note, false)))
 		for _, a := range v.Attempts {
 			fmt.Fprintf(&b, "\n- `%s`: %s", a.Model, a.Outcome)
 		}
@@ -725,6 +653,31 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 	b.WriteString(renderSpecialists(v, sha, max(0, maxReviewCommentChars-utf8.RuneCountInString(b.String()+footer))))
 	b.WriteString(footer)
 	return b.String()
+}
+
+// mergeWords is what a review comment says about the merge decision: the gate
+// that held it, or that its checks pass so it is set to merge. A review that
+// returned no verdict says it merges without one, since none happened. The zero
+// note decides nothing, so it says nothing.
+func mergeWords(note mergeNote, reviewed bool) string {
+	switch {
+	case note.Requested && reviewed:
+		return "This pull request is set to merge: the `go` and `web` checks pass at this head."
+	case note.Requested:
+		return "This pull request is to be merged without review, because the `go` and `web` checks pass at this head."
+	case note.Words != "":
+		return "Auto-merge is not requested, so this pull request waits for the owner: " + note.Words + "."
+	}
+	return ""
+}
+
+// sentence is base followed by another sentence on the same line, or base alone
+// when there is none.
+func sentence(base, next string) string {
+	if next == "" {
+		return base
+	}
+	return base + " " + next
 }
 
 // reviewComment is what a posted review comment says: the head its At line names

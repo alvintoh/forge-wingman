@@ -128,16 +128,91 @@ func TestFixAwaitFailsWhenGitHubDoes(t *testing.T) {
 func TestReviewAtFailsWhenTheCommentsCannotBeRead(t *testing.T) {
 	statuses := []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel, awaitStart)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/comments") {
+		switch {
+		case strings.Contains(r.URL.Path, "/comments"):
 			w.WriteHeader(http.StatusInternalServerError)
-			return
+		case strings.Contains(r.URL.Path, "/pulls/"):
+			_ = json.NewEncoder(w).Encode(openPull("t", "", headSHA, autoMergeEligibleLabel))
+		default:
+			_ = json.NewEncoder(w).Encode(statuses)
 		}
-		_ = json.NewEncoder(w).Encode(statuses)
 	}))
 	t.Cleanup(srv.Close)
 	gh := pullRequests{API: srv.URL, Token: "gh-token", Repo: "o/r"}
 	if _, _, err := reviewAt(context.Background(), gh, 7, headSHA); err == nil {
 		t.Fatal("a failed comment read was reported as no review yet")
+	}
+}
+
+// A pull request that cannot be read fails the poll rather than reading as no
+// review yet: the wait must not carry on over a state it could not read.
+func TestReviewAtFailsWhenThePullCannotBeRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/pulls/") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]commitStatusEntry{})
+	}))
+	t.Cleanup(srv.Close)
+	gh := pullRequests{API: srv.URL, Token: "gh-token", Repo: "o/r"}
+	if _, ok, err := reviewAt(context.Background(), gh, 7, headSHA); err == nil || ok {
+		t.Fatalf("ok = %v, err = %v, want the read's error and no outcome", ok, err)
+	}
+}
+
+// A statuses read that fails also fails the poll, with the pull request itself
+// read cleanly: the wait must not carry on over a review it could not read.
+func TestReviewAtFailsWhenTheStatusesCannotBeRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/pulls/") {
+			_ = json.NewEncoder(w).Encode(openPull("t", "", headSHA, autoMergeEligibleLabel))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	gh := pullRequests{API: srv.URL, Token: "gh-token", Repo: "o/r"}
+	if _, ok, err := reviewAt(context.Background(), gh, 7, headSHA); err == nil || ok {
+		t.Fatalf("ok = %v, err = %v, want the read's error and no outcome", ok, err)
+	}
+}
+
+// A pull request that has already merged stops the wait whatever its review says:
+// a findings status posted before the merge would otherwise start a round
+// against a branch that no longer takes commits.
+func TestReviewAtStopsOnAMergedPullRequest(t *testing.T) {
+	merged := openPull("t", "", headSHA, autoMergeEligibleLabel)
+	merged["merged"] = true
+	f := &fakePulls{pull: merged, statusList: []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel, awaitStart)},
+		comments: []map[string]any{reviewCommentOf(renderReviewComment(verdict("findings", "x is missing", museModel), headSHA, "", mergeNote{}))}}
+	gh := f.client(f.start(t))
+	got, ok, err := reviewAt(context.Background(), gh, 7, headSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || got.Decision != fixAwaitStop || got.Reason != runner.AwaitReasonMerged || got.Findings != "" {
+		t.Fatalf("outcome = %+v, ok = %v, want a stop on the merge with no findings", got, ok)
+	}
+	if !strings.Contains(got.Detail, headSHA[:12]) {
+		t.Fatalf("detail = %q, want the merged head named", got.Detail)
+	}
+}
+
+// The step reports the merged stop as a stop, and names no commit to review.
+func TestFixAwaitReportsTheMergedStop(t *testing.T) {
+	merged := openPull("t", "", headSHA, autoMergeEligibleLabel)
+	merged["merged"] = true
+	f := &fakePulls{pull: merged}
+	getenv := f.start(t)
+	args := []string{"-pr", "7", "-sha", headSHA, "-timeout", "1m", "-interval", "1ms",
+		"-started", time.Now().UTC().Format(time.RFC3339)}
+	if err := fixAwait(context.Background(), quietLogger(), getenv, args); err != nil {
+		t.Fatal(err)
+	}
+	out := readOutput(t, getenv)
+	if !strings.Contains(out, "decision=stop") || !strings.Contains(out, "reason=merged") {
+		t.Fatalf("outputs = %q, want a stop on the merge", out)
 	}
 }
 
