@@ -327,8 +327,9 @@ protection requires the `go` and `web` checks and no approval.
 *Updated (2026-12-01), `FRG-387`: the review reports and no longer holds.* The request is
 decided by `pr-review-post` from the pull request's own state — the switch, the latch and
 eligibility at the reviewed head (`open`, not a draft, a run's branch, labelled, head
-unchanged since the review read it) — plus the `go` and `web` checks green there, a read
-that fails or finds no result being read as not green. A clean review, general or
+unchanged since the review read it). It reads no check: the review often posts before
+`go` and `web` finish, and branch protection holds the requested merge until both pass,
+so a check read would only leave the PR waiting for the owner. A clean review, general or
 specialist findings, a `ticket:` finding, a high risk, a specialist that did not review,
 an exhausted allowance and a review whose verdict could not be read all request it. The
 rewrite rate is read at `pr-meta` for the PR body's line and nowhere else. Every refusal
@@ -398,7 +399,7 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 |---|---|---|
 | clean | auto-merge requested | unchanged |
 | findings | waits for the owner | requests auto-merge on the same gates as a clean review (FRG-387) |
-| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible, its `go` and `web` checks pass at the reviewed head, and the owner's switch is on with no escaped PR |
+| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch is on with no escaped PR; branch protection holds it until `go` and `web` pass |
 | no verdict — **failed or timed out** | waits for the owner | requests auto-merge on the same gates as an exhausted allowance (FRG-387) |
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
@@ -434,8 +435,8 @@ every model reported it, *no verdict: failed* otherwise — so a spent allowance
 different from a broken reviewer, and `fix-await` still stops the loop on either. The
 merge request is the one decision `pr-review-post` makes for every review alike, and
 *Updated (2026-12-01), `FRG-387`* it is no longer an exhausted allowance's own: the switch
-on with no escaped PR, the PR eligible at the reviewed head, and its `go` and `web` checks
-green there — a read that fails or finds no result is read as not green. The rewrite rate
+on with no escaped PR and the PR eligible at the reviewed head, with branch protection
+holding the merge until `go` and `web` pass there. The rewrite rate
 gates nothing here; it is quoted on the PR body and on the Autonomy page against its
 guideline. Every refusal names the gate that held it in the comment, and a review that
 returns no verdict says in the comment and the status whether the PR is to be merged

@@ -41,7 +41,7 @@ func postedWith(t *testing.T, f *fakePulls, v runner.PRVerdict, record reviewRec
 }
 
 func eligiblePull() *fakePulls {
-	return &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	return &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 }
 
 func costed(model, outcome string, cost float64) runner.PRReviewAttempt {
@@ -84,7 +84,7 @@ func TestAPostedReviewRecordsEachSpecialistsCallsRiskAndNames(t *testing.T) {
 }
 
 func TestAPostedReviewThatSpentItsAllowanceRecordsItsCallsAtNoCost(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	var got []store.ReviewRecord
 	postedWith(t, f, spentAllowance(), capturing(&got, nil))
 	want := store.ReviewRecord{PR: 7, HeadSHA: headSHA, Risk: "low", Specialists: []string{}, Calls: []store.ReviewCall{

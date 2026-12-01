@@ -375,8 +375,6 @@ const (
 	settingsUnreadReason = "settings-unread"
 	pullUnreadReason     = "pull-unread"
 	notEligibleReason    = "not-eligible"
-	checksUnreadReason   = "checks-unread"
-	checksNotGreenReason = "checks-not-green"
 )
 
 // mergeNote is what a review decided about the merge, and what its comment says
@@ -394,13 +392,13 @@ type mergeNote struct {
 }
 
 // mergeDecision decides whether a review requests the merge of an eligible pull
-// request at the reviewed head: the owner's switch is on with no escaped PR, the
-// pull request is a run's, open, labelled eligible and still at the reviewed
-// head, and its go and web checks pass there. The review's verdict takes no part
-// in it. Every refusal names the gate that held it, in the words the review
-// comment carries; a check read that fails or finds no result is read as not
-// green, and a pull request that cannot be read requests nothing, so the review
-// still posts.
+// request at the reviewed head: the owner's switch is on with no escaped PR, and
+// the pull request is a run's, open, labelled eligible and still at the reviewed
+// head. Neither the review's verdict nor the go and web checks take part in it:
+// the review often posts before the checks finish, and main's rules hold the
+// requested merge until both pass. Every refusal names the gate that held it, in
+// the words the review comment carries; a pull request that cannot be read
+// requests nothing, so the review still posts.
 //
 // The settings are read before the label, so a switch turned off or an escape
 // latched before the PR opened still names its own cause.
@@ -416,14 +414,6 @@ func mergeDecision(ctx context.Context, gh pullRequests, number int, reviewedSHA
 	if !mergeReady(p, reviewedSHA) {
 		return mergeNote{Reason: notEligibleReason, Words: "the pull request is not eligible for auto-merge"}
 	}
-	state, err := dispatcher.GitHub{Endpoint: gh.API, Token: gh.Token, Client: gh.Client}.
-		ChecksOutcome(ctx, gh.Repo, reviewedSHA, dispatcher.MergeChecks())
-	switch {
-	case err != nil:
-		return mergeNote{Reason: checksUnreadReason, Words: "the `go` and `web` check results could not be read", Detail: err.Error()}
-	case state != dispatcher.CheckGreen:
-		return mergeNote{Reason: checksNotGreenReason, Words: "the `go` and `web` checks are not both green at this head"}
-	}
 	return mergeNote{Requested: true}
 }
 
@@ -431,10 +421,11 @@ func mergeDecision(ctx context.Context, gh pullRequests, number int, reviewedSHA
 // the wingman-review status on the reviewed sha. It writes merge=true for a
 // review that read a ticket and a diff at the reviewed head, once the pull
 // request is a run's, labelled eligible, open, not a draft and still at the
-// reviewed sha, the owner's switch is on with no escaped PR holding it, and its
-// go and web checks pass there. What the review reports takes no part in it: a
-// clean review, findings, a high risk, a specialist that did not review and an
-// exhausted allowance all request the merge. A review that read nothing — a
+// reviewed sha, and the owner's switch is on with no escaped PR holding it; main's
+// rules then hold the merge until its go and web checks pass. What the review
+// reports takes no part in it: a clean review, findings, a high risk, a
+// specialist that did not review and an exhausted allowance all request the
+// merge. A review that read nothing — a
 // skipped ticket or a failed context — requests nothing, because no review saw
 // the head. A review whose verdict was read then has its calls and cost
 // recorded, which never changes what was posted or decided.
@@ -468,10 +459,10 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	gh := pullRequests{API: getenv("GITHUB_API_URL"), Token: getenv("GH_TOKEN"), Repo: getenv("GITHUB_REPOSITORY"),
 		Client: &http.Client{Timeout: prReviewRequestTimeout}}
 	// The comment and the status both state the decision, so the decision comes
-	// first. One prReviewRequestTimeout window covers its three reads — the pull
-	// request, the settings and the check runs, each a round trip, and the HTTP
-	// ones bounded again by the client's own timeout. A step that cannot finish
-	// inside it fails, which is a refusal, never a merge.
+	// first. One prReviewRequestTimeout window covers its two reads — the pull
+	// request and the settings, each a round trip, the HTTP one bounded again by
+	// the client's own timeout. A step that cannot finish inside it fails, which
+	// is a refusal, never a merge.
 	note := mergeNote{}
 	if *skipReason == "" && *contextResult == "success" {
 		readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
@@ -656,15 +647,15 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 }
 
 // mergeWords is what a review comment says about the merge decision: the gate
-// that held it, or that its checks pass so it is set to merge. A review that
+// that held it, or that it is set to merge once its checks pass. A review that
 // returned no verdict says it merges without one, since none happened. The zero
 // note decides nothing, so it says nothing.
 func mergeWords(note mergeNote, reviewed bool) string {
 	switch {
 	case note.Requested && reviewed:
-		return "This pull request is set to merge: the `go` and `web` checks pass at this head."
+		return "This pull request is set to merge once the `go` and `web` checks pass at this head."
 	case note.Requested:
-		return "This pull request is to be merged without review, because the `go` and `web` checks pass at this head."
+		return "This pull request is to be merged without review once the `go` and `web` checks pass at this head."
 	case note.Words != "":
 		return "Auto-merge is not requested, so this pull request waits for the owner: " + note.Words + "."
 	}

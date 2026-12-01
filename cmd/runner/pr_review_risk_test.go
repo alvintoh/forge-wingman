@@ -33,7 +33,7 @@ func unfencedRiskLines(body string) []string {
 // reader, so the review is a failed one: it requests the merge like any other
 // review state, and its comment still states the derived risk.
 func TestPRReviewPostRefusesASpecialistOutsideTheConfiguration(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
 	v := withSpecialists(verdict("clean", "", museModel), reviewedBy("not-an-area", "", 0.1))
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, v), "-context-result", "success"}
