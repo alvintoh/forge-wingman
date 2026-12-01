@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,6 +71,7 @@ func TestGitHubListsTheOpenPullRequests(t *testing.T) {
 		queries = append(queries, r.URL.RawQuery)
 		_, _ = io.WriteString(w, `[
 			{"number":12,"title":"Revert \"feat(x): add a file\"","body":"Reverts octo/scratch#7",
+			 "draft":true,"labels":[{"name":"wingman:auto-merge-eligible"}],
 			 "head":{"ref":"revert-7-wingman/FRG-1-9-1","repo":{"full_name":"octo/scratch"}}},
 			{"number":13,"title":"from a deleted fork","head":{"ref":"main","repo":null}}
 		]`)
@@ -86,8 +88,11 @@ func TestGitHubListsTheOpenPullRequests(t *testing.T) {
 		open[0].Head != "revert-7-wingman/FRG-1-9-1" || open[0].HeadRepo != "octo/scratch" {
 		t.Fatalf("open = %+v, want the revert with its title, body, branch and the repository the branch lives in", open)
 	}
-	if open[1].HeadRepo != "" {
-		t.Fatalf("open = %+v, want no repository for a head whose repository is gone", open[1])
+	if !open[0].Draft || !slices.Equal(open[0].Labels, []string{"wingman:auto-merge-eligible"}) {
+		t.Fatalf("open[0] = %+v, want its draft flag and labels read", open[0])
+	}
+	if open[1].HeadRepo != "" || open[1].Draft || len(open[1].Labels) != 0 {
+		t.Fatalf("open = %+v, want no repository, no draft flag and no labels from a head whose repository is gone", open[1])
 	}
 }
 

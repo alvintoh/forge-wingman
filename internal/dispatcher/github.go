@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 const (
@@ -121,27 +119,6 @@ func (g GitHub) Private(ctx context.Context, repo string) (bool, error) {
 		return false, fmt.Errorf("decoding repository %s: %w", repo, err)
 	}
 	return body.Private, nil
-}
-
-// OpenReviewPRs counts the open pull requests in repo that await the owner's
-// review: every open PR, drafts and any head branch included, leaving out one a
-// bot account opened unless its head branch is one of the runner's own. It
-// needs pull_requests: read on every repository the allowlist names, and fails
-// rather than report a count that may be short when the open PRs fill
-// maxPullsPages pages.
-func (g GitHub) OpenReviewPRs(ctx context.Context, repo string) (int, error) {
-	pulls, err := g.OpenPulls(ctx, repo)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, pr := range pulls {
-		if IsBotLogin(pr.Author) && !strings.HasPrefix(pr.Head, runner.BranchPrefix) {
-			continue
-		}
-		n++
-	}
-	return n, nil
 }
 
 // PullOpen reports whether pull request number in repo is open.
@@ -626,6 +603,19 @@ func (g GitHub) Merge(ctx context.Context, repo string, number int, sha string) 
 	return merged.SHA, nil
 }
 
+// UpdateBranch asks GitHub to bring pull request number's branch up to date with
+// its base, and refuses when the head is no longer expectedHeadSHA. An update
+// GitHub will not make comes back as a *APIError.
+func (g GitHub) UpdateBranch(ctx context.Context, repo string, number int, expectedHeadSHA string) error {
+	body, _ := json.Marshal(map[string]string{"expected_head_sha": expectedHeadSHA})
+	endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d/update-branch", g.endpoint(), repo, number)
+	res, err := g.do(ctx, http.MethodPut, endpoint, bytes.NewReader(body), fmt.Sprintf("update the branch of %s#%d", repo, number))
+	if res != nil {
+		_ = res.Body.Close()
+	}
+	return err
+}
+
 // PullRef names one pull request of a repository.
 type PullRef struct {
 	Repo   string
@@ -646,9 +636,13 @@ const (
 	PullStateOpen   = "OPEN"
 )
 
+// mergeStateBehind is GitHub's mergeStateStatus for a pull request whose base
+// moved on since its head.
+const mergeStateBehind = "BEHIND"
+
 // PullSummary is what a list of pull requests shows of one: its title, whether
-// it is open and a draft, the commit its head is at, and how that commit's
-// checks stand.
+// it is open and a draft, the commit its head is at, how that commit's checks
+// stand, and whether the pull request is behind its base or conflicts with it.
 type PullSummary struct {
 	Title   string
 	Draft   bool
@@ -660,6 +654,9 @@ type PullSummary struct {
 	Checks string
 	// ChecksSummary names the checks in that state, like "go and web".
 	ChecksSummary string
+	// MergeState is GitHub's mergeStateStatus: "BEHIND" when the base moved on,
+	// "DIRTY" when the branch conflicts with it.
+	MergeState string
 }
 
 const (
@@ -672,17 +669,17 @@ const (
 )
 
 // pullSummaryFields is read from every pull request of a batched read.
-var pullSummaryFields = fmt.Sprintf(`title state isDraft headRefOid
+var pullSummaryFields = fmt.Sprintf(`title state isDraft headRefOid mergeStateStatus
 commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: %d) { nodes {
 __typename
 ... on CheckRun { name status conclusion }
 ... on StatusContext { context state }
 } } } } } }`, summaryContexts)
 
-// PullSummaries reads title, state, draft, head and check state of every pull
-// request in refs with ONE GraphQL request. A pull request GitHub does not return is
-// absent from the result. It is a read for display: a merge reads the pull
-// request again.
+// PullSummaries reads title, state, draft, head, merge state and check state of
+// every pull request in refs with ONE GraphQL request. A pull request GitHub does
+// not return is absent from the result. It is a read for display and for the
+// branch update: a merge reads the pull request again.
 func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]PullSummary, error) {
 	if len(refs) == 0 {
 		return nil, nil
@@ -713,11 +710,12 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 	var body struct {
 		Data map[string]*struct {
 			PullRequest *struct {
-				Title      string `json:"title"`
-				State      string `json:"state"`
-				IsDraft    bool   `json:"isDraft"`
-				HeadRefOid string `json:"headRefOid"`
-				Commits    struct {
+				Title            string `json:"title"`
+				State            string `json:"state"`
+				IsDraft          bool   `json:"isDraft"`
+				HeadRefOid       string `json:"headRefOid"`
+				MergeStateStatus string `json:"mergeStateStatus"`
+				Commits          struct {
 					Nodes []struct {
 						Commit struct {
 							Rollup *struct {
@@ -748,7 +746,7 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 			continue
 		}
 		pr := repo.PullRequest
-		sum := PullSummary{Title: pr.Title, State: pr.State, Draft: pr.IsDraft, HeadSHA: pr.HeadRefOid, Checks: CheckPending, ChecksSummary: "no checks yet"}
+		sum := PullSummary{Title: pr.Title, State: pr.State, Draft: pr.IsDraft, HeadSHA: pr.HeadRefOid, MergeState: pr.MergeStateStatus, Checks: CheckPending, ChecksSummary: "no checks yet"}
 		if len(pr.Commits.Nodes) > 0 && pr.Commits.Nodes[0].Commit.Rollup != nil {
 			rollup := pr.Commits.Nodes[0].Commit.Rollup
 			sum.Checks = rollupChecks(rollup.State)
@@ -844,6 +842,10 @@ type closedPR struct {
 	User *struct {
 		Login string `json:"login"`
 	} `json:"user"`
+	Draft  bool `json:"draft"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 	Head struct {
 		Ref string `json:"ref"`
 		// Repo is null when the head's repository was deleted.
@@ -900,6 +902,10 @@ func decodeClosedPRs(body io.Reader, repo string) ([]ClosedPR, error) {
 		}
 		if p.User != nil {
 			pr.Author = p.User.Login
+		}
+		pr.Draft = p.Draft
+		for _, label := range p.Labels {
+			pr.Labels = append(pr.Labels, label.Name)
 		}
 		out = append(out, pr)
 	}
