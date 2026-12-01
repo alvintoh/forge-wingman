@@ -144,11 +144,13 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	LogPhase(d.Logger, "admit", start, d.Now())
 	relations := make(map[string]Relations, len(issues))
 	links := make(map[string]string, len(issues))
+	heldOnLabel := make(map[string]bool, len(issues))
 	for _, issue := range issues {
 		relations[issue.ID] = Relations{
 			Known: true, BlockedBy: issue.BlockedBy, Blocks: issue.Blocks, BlockedByOpen: issue.BlockedByOpen,
 		}
 		links[issue.ID] = issue.URL
+		heldOnLabel[issue.ID] = carriesHoldLabel(issue.Labels)
 	}
 	// A run that stopped on a known transient fault returns to the queue ahead
 	// of the claim walk, so the retry it earns is claimed by this same poll
@@ -171,7 +173,7 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	var claims []Claim
 	var claimErr error
 	if listed {
-		claims, claimErr = admitClaims(ctx, d, c, relations, links, &res, history, prs)
+		claims, claimErr = admitClaims(ctx, d, c, relations, links, heldOnLabel, &res, history, prs)
 	}
 	LogPhase(d.Logger, "claim", start, d.Now())
 	start = d.Now()

@@ -40,11 +40,13 @@ func TestHoldReasonCountsEachConditionUnderItsReason(t *testing.T) {
 		{ConditionLargeCap, HoldLargeCap},
 		{ConditionBlocked, HoldBlocked},
 		{CeilingCash, HoldBudget},
+		{CeilingGoUsage, HoldBudget},
 		{CeilingRunnerMinutes, HoldBudget},
 		{"5h", HoldBudget},
 		{"model-month", HoldBudget},
 		{ConditionPlatformCap, HoldJobLimit},
 		{ConditionCircuitBreaker, HoldBreaker},
+		{ConditionHoldLabel, HoldLabel},
 		{ConditionOwnerPaused, HoldPaused},
 		{ConditionPeakHours, HoldPeakHours},
 		{CeilingProviderHalted, HoldProviderDown},
@@ -55,6 +57,9 @@ func TestHoldReasonCountsEachConditionUnderItsReason(t *testing.T) {
 	} {
 		if got := holdReason(tt.binding, budget); got != tt.want {
 			t.Errorf("holdReason(%q) = %q, want %q", tt.binding, got, tt.want)
+		}
+		if tt.want != "" && !slices.Contains(HoldReasons, tt.want) {
+			t.Errorf("HoldReasons omits %q, so holds under it are dropped from the statistics", tt.want)
 		}
 	}
 }
@@ -177,12 +182,12 @@ func TestRankHoldsListsLargestFirstWithoutZeros(t *testing.T) {
 	got := RankHolds(map[string]int{
 		HoldBudget: 0, HoldBlocked: 2, HoldConcurrency: 14, HoldReviewWIP: 6,
 		HoldRepoBusy: 6, HoldLargeCap: 1, "unknown": 9,
-		HoldNoEstimate: 2, HoldBreaker: 6, HoldJobLimit: 6, HoldPaused: 0,
+		HoldNoEstimate: 2, HoldBreaker: 6, HoldJobLimit: 6, HoldPaused: 0, HoldLabel: 6,
 	})
 	want := []HeldCount{
 		{HoldConcurrency, 14},
 		// A tie keeps the reasons' own order: the ticket's six, then the rest.
-		{HoldRepoBusy, 6}, {HoldReviewWIP, 6}, {HoldJobLimit, 6}, {HoldBreaker, 6},
+		{HoldRepoBusy, 6}, {HoldReviewWIP, 6}, {HoldJobLimit, 6}, {HoldBreaker, 6}, {HoldLabel, 6},
 		{HoldBlocked, 2}, {HoldNoEstimate, 2},
 		{HoldLargeCap, 1},
 	}
