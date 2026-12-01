@@ -52,6 +52,8 @@ type capCheck struct {
 // type a Parse function returns, every function and method the package
 // declares, and the constants those declarations name.
 type packageParse struct {
+	// name is the package clause, which an external test qualifies calls by.
+	name    string
 	logger  *slog.Logger
 	fset    *token.FileSet
 	files   map[string]*ast.File
@@ -128,6 +130,7 @@ func readPackage(logger *slog.Logger, root, dir string) *packageParse {
 			continue
 		}
 		p.files[file] = parsed
+		p.name = parsed.Name.Name
 	}
 	p.index()
 	return p
@@ -365,21 +368,62 @@ func (p *packageParse) callsIn(body *ast.BlockStmt) []*ast.FuncDecl {
 	return out
 }
 
-// callNames is the name of each call body makes, in source order, a generic
-// instantiation read through to its base.
-func callNames(body *ast.BlockStmt) []string {
+// bareCallNames is the name of each call body makes by a bare name, in source
+// order, a generic instantiation read through to its base. A selector call is
+// left out: it names another package's function or a method, never a helper the
+// test file declares.
+func bareCallNames(body *ast.BlockStmt) []string {
 	var out []string
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		if name, ok := callName(call.Fun); ok && !slices.Contains(out, name) {
+		if name, ok := bareCallName(call.Fun); ok && !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 		return true
 	})
 	return out
+}
+
+// bareCallName is the name of a callee called by its bare name, read through a
+// generic instantiation.
+func bareCallName(fun ast.Expr) (string, bool) {
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		return f.Name, true
+	case *ast.IndexExpr:
+		return bareCallName(f.X)
+	case *ast.IndexListExpr:
+		return bareCallName(f.X)
+	}
+	return "", false
+}
+
+// declCalled reports whether call reaches fn of the package named pkg: a
+// function by its bare name or qualified by pkg, as an external test calls it,
+// and a method through a selector on any other value. Another package's
+// function of the same name is no call of fn.
+func declCalled(call *ast.CallExpr, fn *ast.FuncDecl, pkg string) bool {
+	if name, ok := bareCallName(call.Fun); ok {
+		return name == fn.Name.Name
+	}
+	fun := ast.Unparen(call.Fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = f.X
+	case *ast.IndexListExpr:
+		fun = f.X
+	}
+	sel, ok := ast.Unparen(fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != fn.Name.Name {
+		return false
+	}
+	if x, ok := sel.X.(*ast.Ident); ok && x.Name == pkg {
+		return fn.Recv == nil
+	}
+	return fn.Recv != nil
 }
 
 // callName is the name a callee is declared under: a bare identifier's, or a
@@ -405,6 +449,7 @@ func callName(fun ast.Expr) (string, bool) {
 // cap, and a value below a constant is a floor, not a cap.
 func (p *packageParse) capChecks(body *ast.BlockStmt) []capCheck {
 	var out []capCheck
+	lens := boundLengths(body)
 	for _, cond := range rejectingConds(body) {
 		ast.Inspect(cond, func(n ast.Node) bool {
 			bin, ok := n.(*ast.BinaryExpr)
@@ -413,9 +458,9 @@ func (p *packageParse) capChecks(body *ast.BlockStmt) []capCheck {
 			}
 			var value, limit ast.Expr
 			switch {
-			case countValue(bin.X) && (bin.Op == token.GTR || bin.Op == token.GEQ):
+			case countValue(bin.X, lens) && (bin.Op == token.GTR || bin.Op == token.GEQ):
 				value, limit = bin.X, bin.Y
-			case countValue(bin.Y) && (bin.Op == token.LSS || bin.Op == token.LEQ):
+			case countValue(bin.Y, lens) && (bin.Op == token.LSS || bin.Op == token.LEQ):
 				value, limit = bin.Y, bin.X
 			default:
 				return true
@@ -424,7 +469,7 @@ func (p *packageParse) capChecks(body *ast.BlockStmt) []capCheck {
 			if len(names) == 0 {
 				return true
 			}
-			sized := sizedCall(value)
+			sized := sizedCall(value, lens)
 			if !sized && !slices.ContainsFunc(names, boundConst) {
 				return true
 			}
@@ -435,20 +480,20 @@ func (p *packageParse) capChecks(body *ast.BlockStmt) []capCheck {
 	return out
 }
 
-// rejectingConds is every condition body tests in a branch that leaves it: an
-// if's condition when its body exits, and each case's when the case's body
-// does. Only such a check rejects a value, so a comparison elsewhere in the
-// path is no cap.
+// rejectingConds is every condition body tests in a branch that rejects: an
+// if's condition when its body returns or panics, and each case's when the
+// case's body does. A break or continue only skips, so a comparison there, or
+// anywhere else in the path, is no cap.
 func rejectingConds(body *ast.BlockStmt) []ast.Node {
 	var out []ast.Node
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.IfStmt:
-			if blockExits(s.Body) {
+			if blockRejects(s.Body) {
 				out = append(out, s.Cond)
 			}
 		case *ast.CaseClause:
-			if blockExits(&ast.BlockStmt{List: s.Body}) {
+			if blockRejects(&ast.BlockStmt{List: s.Body}) {
 				for _, cond := range s.List {
 					out = append(out, cond)
 				}
@@ -459,25 +504,54 @@ func rejectingConds(body *ast.BlockStmt) []ast.Node {
 	return out
 }
 
+// blockRejects reports whether b's own last statement rejects what reached it:
+// a return or a panic call, not a break or continue.
+func blockRejects(b *ast.BlockStmt) bool {
+	if !blockExits(b) {
+		return false
+	}
+	_, skips := b.List[len(b.List)-1].(*ast.BranchStmt)
+	return !skips
+}
+
+// boundLengths is each name body binds to a len or cap call.
+func boundLengths(body *ast.BlockStmt) map[string]bool {
+	lens := map[string]bool{}
+	for name, expr := range bindingsIn(body) {
+		if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok && builtinCall(call, "len", "cap") {
+			lens[name] = true
+		}
+	}
+	return lens
+}
+
 // countValue reports whether expr reads a length or a count: len or cap of
-// anything, a field, or an element. A plain identifier is left out, since a
-// loop's depth counter is compared with a constant too and is no part of a
-// value the parser hands on.
-func countValue(expr ast.Expr) bool {
+// anything, a name bound to one in lens, a field, or an element. Any other
+// plain identifier is left out, since a loop's depth counter is compared with a
+// constant too and is no part of a value the parser hands on.
+func countValue(expr ast.Expr, lens map[string]bool) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.CallExpr:
 		return builtinCall(e, "len", "cap")
+	case *ast.Ident:
+		return lens[e.Name]
 	case *ast.SelectorExpr, *ast.IndexExpr:
 		return true
 	}
 	return false
 }
 
-// sizedCall reports whether expr is a len or cap call, so the check bounds a
-// list's length rather than a count of rounds or calls.
-func sizedCall(expr ast.Expr) bool {
-	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	return ok && builtinCall(call, "len", "cap")
+// sizedCall reports whether expr is a len or cap call, or a name bound to one in
+// lens, so the check bounds a list's length rather than a count of rounds or
+// calls.
+func sizedCall(expr ast.Expr, lens map[string]bool) bool {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.CallExpr:
+		return builtinCall(e, "len", "cap")
+	case *ast.Ident:
+		return lens[e.Name]
+	}
+	return false
 }
 
 // constNamesIn is the name of each constant the package declares that expr
@@ -645,10 +719,10 @@ func (p *packageParse) writer(root, dir, file string, fn *ast.FuncDecl, added ma
 			break
 		}
 	}
-	if missing == nil || callsAny(fn.Body, t.parsers) {
+	if missing == nil || callsAny(fn.Body, t.parsers, p.name) {
 		return pendingFinding{}, false
 	}
-	if p.roundTripped(root, dir, added, fn.Name.Name, missing.name, t.parsers) {
+	if p.roundTripped(root, dir, added, fn, missing.name, t.parsers) {
 		return pendingFinding{}, false
 	}
 	name := edgeName(fn)
@@ -675,9 +749,9 @@ func namesIdent(n ast.Node, name string) bool {
 	return found
 }
 
-// callsAny reports whether body calls one of the parsers, so what the function
-// returns already went through their check.
-func callsAny(body *ast.BlockStmt, parsers []*ast.FuncDecl) bool {
+// callsAny reports whether body calls one of the parsers of the package named
+// pkg, so what the function returns already went through their check.
+func callsAny(body *ast.BlockStmt, parsers []*ast.FuncDecl, pkg string) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
@@ -687,11 +761,7 @@ func callsAny(body *ast.BlockStmt, parsers []*ast.FuncDecl) bool {
 		if !ok {
 			return true
 		}
-		name, ok := callName(call.Fun)
-		if !ok {
-			return true
-		}
-		found = slices.ContainsFunc(parsers, func(parser *ast.FuncDecl) bool { return parser.Name.Name == name })
+		found = slices.ContainsFunc(parsers, func(parser *ast.FuncDecl) bool { return declCalled(call, parser, pkg) })
 		return !found
 	})
 	return found
@@ -700,13 +770,9 @@ func callsAny(body *ast.BlockStmt, parsers []*ast.FuncDecl) bool {
 // roundTripped reports whether an added test in dir builds the writer's output
 // from capName and passes it to one of parsers, directly or through a name it
 // binds and the test-file helpers it calls.
-func (p *packageParse) roundTripped(root, dir string, added map[string][]int, writer, capName string, parsers []*ast.FuncDecl) bool {
-	names := make([]string, len(parsers))
-	for i, parser := range parsers {
-		names[i] = parser.Name.Name
-	}
+func (p *packageParse) roundTripped(root, dir string, added map[string][]int, writer *ast.FuncDecl, capName string, parsers []*ast.FuncDecl) bool {
 	for _, test := range p.testCases(root, dir, added) {
-		if test.roundTrips(writer, capName, names) {
+		if test.roundTrips(writer, capName, parsers) {
 			return true
 		}
 	}
@@ -716,6 +782,8 @@ func (p *packageParse) roundTripped(root, dir string, added map[string][]int, wr
 // testCase is one Test function of an added test file with the helpers it
 // calls, so a value a helper builds counts as built in the test.
 type testCase struct {
+	// pkg is the package under test, which an external test qualifies calls by.
+	pkg   string
 	funcs []*ast.FuncDecl
 }
 
@@ -723,7 +791,7 @@ type testCase struct {
 // returned from a call built from capName, directly or through a name it binds
 // and the test-file helpers it calls. A call at the cap whose result is never
 // parsed, or a parsed result of a call below it, is no round trip.
-func (c testCase) roundTrips(writer, capName string, parsers []string) bool {
+func (c testCase) roundTrips(writer *ast.FuncDecl, capName string, parsers []*ast.FuncDecl) bool {
 	binds := c.binds()
 	atCap := func(n ast.Node) bool { return c.writtenAtCap(n, writer, capName, binds, 0) }
 	derived := map[string]bool{}
@@ -751,8 +819,7 @@ func (c testCase) roundTrips(writer, capName string, parsers []string) bool {
 			if !ok {
 				return true
 			}
-			name, ok := callName(call.Fun)
-			if !ok || !slices.Contains(parsers, name) {
+			if !slices.ContainsFunc(parsers, func(parser *ast.FuncDecl) bool { return declCalled(call, parser, c.pkg) }) {
 				return true
 			}
 			found = slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
@@ -781,7 +848,7 @@ func (c testCase) binds() map[string]ast.Expr {
 // writtenAtCap reports whether n calls the writer with an input built from
 // capName, or calls a helper of the test whose body does. A method writer's
 // receiver is its input too. depth bounds a helper that calls itself.
-func (c testCase) writtenAtCap(n ast.Node, writer, capName string, binds map[string]ast.Expr, depth int) bool {
+func (c testCase) writtenAtCap(n ast.Node, writer *ast.FuncDecl, capName string, binds map[string]ast.Expr, depth int) bool {
 	if depth > len(c.funcs) {
 		return false
 	}
@@ -794,13 +861,13 @@ func (c testCase) writtenAtCap(n ast.Node, writer, capName string, binds map[str
 		if !ok {
 			return true
 		}
-		name, ok := callName(call.Fun)
-		if !ok {
-			return true
-		}
-		if name == writer {
+		if declCalled(call, writer, c.pkg) {
 			found = calledAtCap(call, capName, binds)
 			return !found
+		}
+		name, ok := bareCallName(call.Fun)
+		if !ok {
+			return true
 		}
 		found = slices.ContainsFunc(c.funcs, func(fn *ast.FuncDecl) bool {
 			return fn.Name.Name == name && c.writtenAtCap(fn.Body, writer, capName, binds, depth+1)
@@ -877,10 +944,10 @@ func (p *packageParse) testCases(root, dir string, added map[string][]int) []tes
 			if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
 				continue
 			}
-			test := testCase{funcs: []*ast.FuncDecl{fn}}
+			test := testCase{pkg: p.name, funcs: []*ast.FuncDecl{fn}}
 			seen := map[*ast.FuncDecl]bool{fn: true}
 			for i := 0; i < len(test.funcs); i++ {
-				for _, called := range callNames(test.funcs[i].Body) {
+				for _, called := range bareCallNames(test.funcs[i].Body) {
 					helper := helpers[called]
 					if helper == nil || seen[helper] {
 						continue

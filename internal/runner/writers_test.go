@@ -1105,3 +1105,173 @@ func TestWriterFindingsLogsATestFileItCannotRead(t *testing.T) {
 		t.Fatalf("logs = %q, want the test file it could not read logged", logs.String())
 	}
 }
+
+func TestWriterFindingsMatchesAParserCallByWhatItCalls(t *testing.T) {
+	tests := []struct {
+		name, writer string
+		want         int
+	}{
+		{"another package's parser", "r, _ := other.ParseRecord(\"\")\n\treturn r", 1},
+		{"the package's own parser", "r, _ := ParseRecord(\"\")\n\treturn r", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			change := "package x\n\nimport \"example.com/other\"\n\nfunc NewRecord() Record {\n\t" + tt.writer + "\n}\n"
+			if got := scanWriters(t, map[string]string{"base.go": writerBase, "change.go": change}, "change.go"); len(got) != tt.want {
+				t.Fatalf("findings = %+v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReadsAMethodParserCalledOnAValue(t *testing.T) {
+	const src = `package x
+
+const maxItems = 2
+
+type Record struct {
+	Values []string
+}
+
+type Decoder struct{}
+
+func (Decoder) ParseRecord(raw string) (Record, error) {
+	if len(raw) > maxItems {
+		return Record{}, nil
+	}
+	return Record{}, nil
+}
+
+func NewRecord(d Decoder) Record {
+	r, _ := d.ParseRecord("")
+	return r
+}
+
+func (Decoder) check(raw string) (Record, error) {
+	return Record{}, nil
+}
+
+func CheckedRecord(d Decoder) Record {
+	r, _ := d.check("")
+	return r
+}
+`
+	got := scanWriters(t, map[string]string{"change.go": src}, "change.go")
+	if len(got) != 1 || !strings.Contains(got[0].text, "function CheckedRecord") {
+		t.Fatalf("findings = %+v, want only CheckedRecord: NewRecord parses its output through the method", got)
+	}
+}
+
+func TestWriterFindingsMatchesATestsCallsByPackage(t *testing.T) {
+	tests := []struct {
+		name, pkg, qual string
+		want            int
+	}{
+		{"an external test of the package", "x_test", "x.", 0},
+		{"another package's same names", "x", "other.", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test := "package " + tt.pkg + "\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\n" +
+				"func TestNewRecord(t *testing.T) {\n\trecord := " + tt.qual + "NewRecord(make([]string, maxItems+1))\n" +
+				"\t_, _ = " + tt.qual + "ParseRecord(strings.Join(record.Values, \",\"))\n}\n"
+			if got := writerRoundTrip(t, test); got != tt.want {
+				t.Fatalf("findings = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReadsOnlyHelpersTheTestCallsByName(t *testing.T) {
+	tests := []struct{ name, helper, call string }{
+		{"a helper that builds at the cap", "func Join(_ []string, _ string) string {\n\treturn strings.Join(NewRecord(make([]string, maxItems+1)).Values, \",\")\n}\n", ""},
+		{"a helper that round-trips", "func Join(_ []string, _ string) string {\n\tr := NewRecord(make([]string, maxItems+1))\n\t_, _ = ParseRecord(strings.Join(r.Values, \",\"))\n\treturn \"\"\n}\n", ""},
+		{"a helper also called by name", "func Join(_ []string, _ string) string {\n\treturn strings.Join(NewRecord(make([]string, maxItems+1)).Values, \",\")\n}\n", "\t_ = Join(nil, \"\")\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test := "package x\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\n" + tt.helper +
+				"\nfunc TestNewRecord(t *testing.T) {\n" + tt.call + "\trecord := NewRecord(nil)\n\t_, _ = ParseRecord(strings.Join(record.Values, \",\"))\n}\n"
+			if got := writerRoundTrip(t, test); got != 1 {
+				t.Fatalf("findings = %d, want the finding: strings.Join is no call of the test's Join", got)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReadsALengthBoundToAName(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       int
+	}{
+		{"a bound length", "n := len(raw)\n\tif n > maxItems {\n\t\treturn Record{}, nil\n\t}", 1},
+		{"a plain counter", "if depth > maxItems {\n\t\treturn Record{}, nil\n\t}", 0},
+		{"a bound result of another call", "n := score(raw)\n\tif n > threshold {\n\t\treturn Record{}, nil\n\t}", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package x\n\nconst (\n\tmaxItems  = 2\n\tthreshold = 2\n)\n\nfunc score(raw string) int { return len(raw) }\n\ntype Record struct {\n\tValues []string\n}\n\n" +
+				"func ParseRecord(raw string, depth int) (Record, error) {\n\t" + tt.body + "\n\treturn Record{}, nil\n}\n\n" +
+				"func NewRecord(values []string) Record {\n\treturn Record{Values: values}\n}\n"
+			if got := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(got) != tt.want {
+				t.Fatalf("findings = %+v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsNeedsTheBranchToReturn(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       int
+	}{
+		{"a case that returns", "switch {\n\tcase len(raw) > maxItems:\n\t\treturn Record{}, nil\n\t}", 1},
+		{"a case that breaks", "switch {\n\tcase len(raw) > maxItems:\n\t\tbreak\n\t}", 0},
+		{"a loop that skips", "for range 2 {\n\t\tif len(raw) > maxItems {\n\t\t\tcontinue\n\t\t}\n\t}", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package x\n\nconst maxItems = 2\n\ntype Record struct {\n\tValues []string\n}\n\n" +
+				"func ParseRecord(raw string) (Record, error) {\n\t" + tt.body + "\n\treturn Record{}, nil\n}\n\n" +
+				"func NewRecord(values []string) Record {\n\treturn Record{Values: values}\n}\n"
+			if got := scanWriters(t, map[string]string{"change.go": src}, "change.go"); len(got) != tt.want {
+				t.Fatalf("findings = %+v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriterFindingsReportsABoundLengthBeforeACount(t *testing.T) {
+	const src = `package x
+
+const (
+	maxRounds = 2
+	maxItems  = 2
+)
+
+type Record struct {
+	Round  int
+	Values []string
+}
+
+func ParseRecord(raw string) (Record, error) {
+	record := Record{Round: 1, Values: []string{raw}}
+	if record.Round > maxRounds {
+		return Record{}, nil
+	}
+	n := len(record.Values)
+	if n > maxItems {
+		return Record{}, nil
+	}
+	return record, nil
+}
+
+func NewRecord(values []string) Record {
+	return Record{Values: values}
+}
+`
+	findings := scanWriters(t, map[string]string{"change.go": src}, "change.go")
+	if len(findings) != 1 || !strings.Contains(findings[0].text, "over maxItems") {
+		t.Fatalf("findings = %+v, want the bound length named before the count", findings)
+	}
+}
