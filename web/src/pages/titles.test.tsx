@@ -98,11 +98,12 @@ const SCREENS = [
   { path: "/projects", title: "Projects", page: <Projects /> },
 ];
 
-// The h1s a page draws, each with its text and classes.
+// The h1s a page draws, each with its text and classes. A server render marks where one text node
+// meets another with an empty comment, which is not part of the text.
 function headings(html: string): { text: string; classes: string[] }[] {
-  return [...html.matchAll(/<h1([^>]*)>([^<]*)<\/h1>/g)].map((m) => {
+  return [...html.matchAll(/<h1([^>]*)>(.*?)<\/h1>/g)].map((m) => {
     const className = (m[1] ?? "").match(/class="([^"]*)"/)?.[1] ?? "";
-    return { text: m[2] ?? "", classes: className.split(" ") };
+    return { text: (m[2] ?? "").replaceAll("<!-- -->", ""), classes: className.split(" ") };
   });
 }
 
@@ -128,11 +129,13 @@ function screenAt(path: string) {
 
 type InboxHolder = (props: { children: React.ReactNode }) => React.ReactElement;
 
-// screen is the header and the page at one route, as every screen is drawn.
+// screen is the header and the page at one route, as every screen is drawn, opened at url: a route
+// with a parameter is declared by its pattern and opened at one address that fills it.
 async function screen(
   path: string,
   page: React.ReactNode,
   Box: InboxHolder = InboxProvider,
+  url: string = path,
 ): Promise<string> {
   const root = createRootRoute();
   const route = createRoute({
@@ -148,7 +151,7 @@ async function screen(
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
-    history: createMemoryHistory({ initialEntries: [path] }),
+    history: createMemoryHistory({ initialEntries: [url] }),
   });
   await router.load();
   return renderToString(
@@ -253,8 +256,8 @@ describe("the header", () => {
 
 describe("the run screen", () => {
   it("keeps its own heading, the only h1 under the header", async () => {
-    const heads = headings(await screen("/runs/abc", <Run />));
-    expect(heads).toHaveLength(1);
-    expect(heads[0]?.text.startsWith("Run ")).toBe(true);
+    const html = await screen("/runs/$runId", <Run />, InboxProvider, "/runs/abc");
+    expect(name(html).tag).toBe("p");
+    expect(headings(html).map((head) => head.text)).toEqual(["Run abc"]);
   });
 });
