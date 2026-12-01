@@ -1,12 +1,12 @@
 import { useCallback } from "react";
 import { InboxSection } from "../inbox";
 import { useInbox } from "../inbox-context";
+import { pageTitleClass } from "../page-title";
 import { useProjects } from "../project-list";
 import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
 import { useRunning } from "../running/read";
 import { RunningSection } from "../running/section";
-import { pageTitleClass } from "../page-title";
 
 // The page's top and bottom padding. The title takes the header's 26px gutter, as every screen's
 // does, and the columns follow it 16px on, the page's own rhythm.

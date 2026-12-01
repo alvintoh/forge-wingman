@@ -1,3 +1,4 @@
+import { pageTitleClass } from "../page-title";
 import { compareColumns } from "../plans/compare";
 import { CompareCard } from "../plans/compare-card";
 import { ModelPricesCard } from "../plans/model-prices-card";
@@ -7,7 +8,6 @@ import { usePlansPage } from "../plans/use-plans-page";
 import type { PlansPageProps } from "../plans/use-plans-page";
 import { listedShapes, modelGroups, statusLine } from "../plans/view";
 import { useRead } from "../stats/use-read";
-import { pageTitleClass } from "../page-title";
 
 /**
  * PlansPageView draws the page for the reads it is given: the price-a-request card, once the plans

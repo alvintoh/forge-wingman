@@ -4,12 +4,12 @@ import { isAutonomy, isRewrite } from "../autonomy/guard";
 import { RewriteFigures } from "../autonomy/rewrite-section";
 import { scopeOf, useScopedFigures } from "../autonomy/scoped-figures";
 import { MergeStatusCard } from "../autonomy/status-card";
+import { pageTitleClass } from "../page-title";
 import { useKnownProject } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { useProjects } from "../project-list";
 import { ProjectsPanels } from "../projects";
 import { useRead } from "../stats/use-read";
-import { pageTitleClass } from "../page-title";
 
 // Every @[51.25rem] on this page is the Overview's split width (pages/overview.tsx). The gaps are
 // the drawn ones: the project card's top is the auto-merge card's top, and the rewrite section is

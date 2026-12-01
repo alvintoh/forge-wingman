@@ -3,6 +3,7 @@ import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
 import { hitAreaFocus, labelFocusRing, pillSetWidth } from "./button-style";
+import { pageTitleClass } from "./page-title";
 import { describe, projectState, type StatePill } from "./project-view";
 import { showModalOnBack } from "./show-modal-on-back";
 import { AddProjectDialog } from "./add-project";
@@ -19,7 +20,6 @@ import {
   type ProjectsState,
   useProjects,
 } from "./project-list";
-import { pageTitleClass } from "./page-title";
 
 export const NO_PROJECT_LISTED = "No project is listed.";
 

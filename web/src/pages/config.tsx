@@ -19,9 +19,9 @@ import {
   isRunsPerRepoView,
 } from "../config/types";
 import type { ConfigView, PeakView, PollIntervalView, RunsPerRepoView } from "../config/types";
+import { pageTitleClass } from "../page-title";
 import { useRead } from "../stats/use-read";
 import type { Read } from "../stats/use-read";
-import { pageTitleClass } from "../page-title";
 
 type SettingsCardProps = {
   autonomy: Read<AutonomyView>;

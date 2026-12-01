@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { pageTitleClass } from "../page-title";
 import { useKnownProject, useProjectFilter } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { useProjects } from "../project-list";
@@ -7,7 +8,6 @@ import { ConcurrencyCard } from "../stats/concurrency-card";
 import { isComparison, type RunsState } from "../stats/comparison";
 import { RewriteRate } from "../stats/rewrite-rate";
 import { RunSuccessCard } from "../stats/run-success-card";
-import { pageTitleClass } from "../page-title";
 
 // Statistics shows the run success against its target with the recent runs as the card's last
 // section, the rewrite rate, the concurrency and the share of each phase's input the provider served
