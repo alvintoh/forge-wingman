@@ -2985,6 +2985,41 @@ func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
 	}
 }
 
+// The plan stage a replan sends the run back to adds its spend to the spend the
+// replaced plan booked, and restamps the settle time.
+func TestRequeueForReplanNextPlanAddsToTheKeptSpend(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	id := fresh("queue-replan-spend")
+	seedRow(t, client, id, map[string]any{
+		stateField: stateStopped, planFilesField: []string{"a.go"},
+		"plan_spend_micros": int64(5), "plan_spend_minutes": int64(2), "plan_settled_at": queueAt,
+	})
+	got, err := q.RequeueForReplan(ctx, id, queueAt.Add(time.Hour), unreadPull(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLedger(t, client, 1, map[string]reservationEntry{
+		reservationKey(id, got.Attempt, dispatcher.StagePlan): {Stage: dispatcher.StagePlan, ProviderCostMicros: 7, RunnerMinutes: 3, ClaimedAt: queueAt},
+	})
+	replannedAt := queueAt.Add(2 * time.Hour)
+	if err := NewRecords(client).WritePlan(ctx, id, runner.PlanRecord{
+		Files: []string{"b.go"}, BaseSHA: "base", SettledAt: replannedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SettlePlan(ctx, id, attemptOf(got.Attempt)); err != nil {
+		t.Fatal(err)
+	}
+	data := readRow(t, client, id)
+	if data["plan_spend_micros"] != int64(12) || data["plan_spend_minutes"] != int64(5) {
+		t.Fatalf("plan spend = %v/%v, want 12/5 (both plans)", data["plan_spend_micros"], data["plan_spend_minutes"])
+	}
+	if stamped, _ := data["plan_settled_at"].(time.Time); !stamped.Equal(replannedAt) {
+		t.Fatalf("plan_settled_at = %v, want the new plan's %v", data["plan_settled_at"], replannedAt)
+	}
+}
+
 // unreadPull is a PullOpen for a replan that must not read a pull request: it
 // fails the test if called.
 func unreadPull(t *testing.T) PullOpen {
