@@ -278,6 +278,23 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 	}
 }
 
+// TestAutonomyScopedTilesCountASelfMergedPR asserts a repository's scoped
+// Trailing 10 tile lists every merged PR of that repository, one that merged
+// itself included, and none of the other repository's.
+func TestAutonomyScopedTilesCountASelfMergedPR(t *testing.T) {
+	merges := twoRepositories()
+	merges[2].MergedBy = "wingman[bot]"
+	var tiles []struct {
+		PRs []int `json:"prs"`
+	}
+	if err := json.Unmarshal(figuresOf(t, autonomyBody(t, merges, "/api/autonomy?repo=octo/scratch")).Tiles, &tiles); err != nil {
+		t.Fatal(err)
+	}
+	if len(tiles) == 0 || !slices.Equal(tiles[0].PRs, []int{200, 198, 196, 194, 192, 190, 188, 186, 184, 182}) {
+		t.Fatalf("tiles = %+v, want scratch's ten newest merges, the self-merged 198 among them", tiles)
+	}
+}
+
 // TestAutonomyAnUnknownRepositoryServesTheEmptyShape asserts a repository with no
 // measured merge is answered with the figures of no merges at all, a 200 and not
 // an error.
@@ -363,19 +380,19 @@ func ratedMerges(at time.Time, ownerPerPR int64) []dispatcher.Sample {
 	return measured
 }
 
-// TestAutonomyLeavesOutThePRsThatMergedThemselves asserts a PR that merged
-// itself does not lower the rate the view reports (AC6), while the figures drawn
-// beside it still list every measured merge.
-func TestAutonomyLeavesOutThePRsThatMergedThemselves(t *testing.T) {
-	// Ten PRs a human merged, plus the self-merged one whose 300% rewrite would
-	// put the trailing ten above the 20% guideline if it were counted.
+// TestAutonomyCountsThePRsThatMergedThemselvesInTheRate asserts the rate the
+// view reports reads the newest ten merges whoever merged them, and the figures
+// drawn beside it list every measured merge.
+func TestAutonomyCountsThePRsThatMergedThemselvesInTheRate(t *testing.T) {
+	// The newest merged itself with a 300% rewrite; over it and the nine human
+	// merges after it the rate is 3,000 owner lines over 10,000 agent lines.
 	merges := append([]dispatcher.Sample{{
 		PR: 150, MergedAt: measuredAt().Add(time.Hour), MergedBy: "wingman[bot]",
 		Rewrite: dispatcher.Rewrite{AgentLines: 1_000, OwnerLines: 3_000},
 	}}, ratedMerges(measuredAt(), 0)...)
 	state := readAutoMerge(t, merges, &stubAutoMerge{enabled: true})
-	if state["rate_value"] != "0.0%" || state["rate_reason"] != "on" {
-		t.Fatalf("auto_merge = %v, want the self-merged PR left out of the rate", state)
+	if state["rate_value"] != "30.0%" || state["rate_reason"] != "above-guideline" {
+		t.Fatalf("auto_merge = %v, want the self-merged PR counted in the rate", state)
 	}
 	var rewrite struct {
 		PRs []map[string]any `json:"prs"`

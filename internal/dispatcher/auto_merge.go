@@ -10,7 +10,7 @@ import (
 // guideline and holds nothing.
 const (
 	// AutoMergeReasonOn is a rate at or under the guideline over a full measured
-	// window of PRs a human merged.
+	// window of merged PRs.
 	AutoMergeReasonOn = "on"
 	// AutoMergeReasonSwitchOff is the owner's switch being off.
 	AutoMergeReasonSwitchOff = "switch-off"
@@ -23,7 +23,7 @@ const (
 	// a later merge reverted or named as fixed, which holds auto-merge off until the
 	// owner switches it on again.
 	AutoMergeReasonEscaped = "escaped"
-	// AutoMergeReasonTooFewMeasured is fewer than TrailingPRs PRs a human merged, or one with an unmeasured commit.
+	// AutoMergeReasonTooFewMeasured is fewer than TrailingPRs merged PRs, or one with an unmeasured commit.
 	AutoMergeReasonTooFewMeasured = "too-few-measured"
 	// AutoMergeReasonNoAgentLines is a window whose PRs carry no agent lines, so no rate exists.
 	AutoMergeReasonNoAgentLines = "no-agent-lines"
@@ -42,7 +42,7 @@ type AutoMergeDecision struct {
 	WithinGuideline bool
 	// Reason is one of the AutoMerge reason tokens, the rate's own where it was read.
 	Reason string
-	// PRs is how many PRs a human merged the window held.
+	// PRs is how many merged PRs the window held.
 	PRs  int
 	Rate float64
 }
@@ -67,14 +67,11 @@ func (d AutoMergeDecision) RateText() string {
 	return fmt.Sprintf("%.1f%%", d.Rate*100)
 }
 
-// AutoMergeOn reads the rate's standing over the newest TrailingPRs PRs a human
-// merged, newest first: whether they are all measured and carry agent lines, and
-// whether they rewrite at most the guideline. A PR that merged itself is left
-// out of the window, as is one whose row names no merge account, so the rate is
-// what the owner's own reading caught; a whole window of them leaves the rate
-// unmeasured rather than clean.
+// AutoMergeOn reads the rate's standing over the newest TrailingPRs merged PRs,
+// newest first, whoever merged them: whether they are all measured and carry
+// agent lines, and whether they rewrite at most the guideline.
 func AutoMergeOn(ev Evidence) AutoMergeDecision {
-	window := ev.HumanWindow(TrailingPRs)
+	window := ev.Window(TrailingPRs)
 	lines := Lines(window)
 	d := AutoMergeDecision{PRs: len(window), Rate: lines.Rate()}
 	switch {

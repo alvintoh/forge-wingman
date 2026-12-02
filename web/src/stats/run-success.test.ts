@@ -215,9 +215,7 @@ describe("RunSuccessCard while it reads", () => {
   it("names the card, defines it and says it is reading", () => {
     const html = loading(false);
     expect(html).toContain("run success</h2>");
-    expect(html).toContain(
-      "Run success is the share of runs that end in a PR with passing checks.",
-    );
+    expect(html).toContain("Run success is the share of runs whose PR merged. Higher is better.");
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('role="status"');
     expect(html).toContain("Reading the run success…");

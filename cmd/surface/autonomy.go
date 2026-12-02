@@ -124,18 +124,16 @@ type autonomyResponse struct {
 }
 
 // renderAutonomy renders the auto-merge state and the rewrite figures of the
-// measured merges as JSON. The rate reads only known human merges: a PR that
-// merged itself and one whose row names no merge account are left out of it. The
-// figures drawn beside it cover every measured merge. A repo scopes the figures
-// to its merges and never the rate, which reads every merge given.
+// measured merges as JSON. The rate and the figures drawn beside it cover every
+// measured merge, whoever merged it. A repo scopes the figures to its merges and
+// never the rate, which reads every merge given.
 func renderAutonomy(samples []dispatcher.Sample, repo string, setting store.AutoMergeSetting, readErr error) autonomyResponse {
-	human := dispatcher.Evidence{Trailing: samples}.HumanWindow(len(samples))
 	shown := samples
 	if repo != "" {
 		shown = dispatcher.ForRepo(samples, repo)
 	}
 	return autonomyResponse{
-		AutoMerge: renderAutoMerge(human, setting, readErr),
+		AutoMerge: renderAutoMerge(samples, setting, readErr),
 		Rewrite:   renderRewrite(shown),
 	}
 }
@@ -152,7 +150,7 @@ type autoMergeState struct {
 	// Guideline is the fixed figure the rate is shown against, as the view prints
 	// it: 20%. It blocks nothing.
 	Guideline string `json:"guideline"`
-	// Window is how many trailing PRs a human merged the rate covers.
+	// Window is how many trailing merged PRs the rate covers.
 	Window int `json:"window"`
 	// Effective is the switch on and readable, no escaped PR holding it. The rate
 	// does not enter it.
@@ -175,7 +173,7 @@ type autoMergeState struct {
 }
 
 // renderAutoMerge renders the auto-merge settings beside the rewrite rate's
-// standing over the PRs a human merged, each computed here so the page decides
+// standing over the merged PRs, each computed here so the page decides
 // nothing.
 func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting, readErr error) autoMergeState {
 	rate := dispatcher.AutoMergeOn(dispatcher.Evidence{Trailing: samples})
