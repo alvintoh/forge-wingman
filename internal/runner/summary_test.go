@@ -861,3 +861,15 @@ func TestMergePathsDropsPathsOutsideTheRepository(t *testing.T) {
 		t.Fatalf("paths = %q, want %q", got, want)
 	}
 }
+
+func TestParseSummaryStillReadsARetiredWorkflowChangeStop(t *testing.T) {
+	for _, phase := range []Phase{PhasePlan, PhaseCommit} {
+		raw := encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopWorkflowChange, Phase: phase,
+			Branch: BranchName(testTicket.BranchSegment(), "1-1"),
+			Steps: []Step{{Phase: PhaseBuild, Round: 1, Model: "opencode-go/x",
+				CompletionsObject: completionsObject("1-1", PhaseBuild, 1), At: finalizeNow.Add(-30 * time.Minute)}}})
+		if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
+			t.Fatalf("%s: %v", phase, err)
+		}
+	}
+}
