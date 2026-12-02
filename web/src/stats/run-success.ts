@@ -4,11 +4,11 @@ import { isNumber, isString, nullable, shape } from "../autonomy/guard";
 export const RUN_SUCCESS_TARGET_PERCENT = 90;
 
 // The runs a window holds before a rate is stated; the endpoint serves no rate under it
-// (internal/store/run_success.go).
+// (cmd/surface/run_success.go).
 export const RUN_SUCCESS_MIN_RUNS = 20;
 
 export const RUN_SUCCESS_DEFINITION =
-  "Run success is the share of runs that end in a PR with passing checks. Higher is better.";
+  "Run success is the share of runs whose PR merged. Higher is better.";
 
 type RunWindow = {
   passed: number;
