@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { captionClass } from "./caption";
 import { DisclosureRow } from "./disclosure-row";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
 import { displayName, type Project, type ProjectsState } from "./project-list";
@@ -47,19 +48,22 @@ type ProjectFilterColumnProps = {
   known: Project | undefined;
   onChoose: (repository: string | null) => void;
   className?: string;
-  // Whether the wide layout draws no PROJECTS caption, so the column starts with its first card or sentence.
-  captionless?: boolean;
+  // Whether the PROJECTS caption sits above the card, hidden from the split width so the column
+  // starts with its card or sentence; otherwise the card opens with the caption inside it.
+  captionAbove?: boolean;
 };
 
 const FILTER_PROJECTS = 3;
 const WIDE_HIDDEN = "@[51.25rem]:hidden";
 const GAP_UNDER_CAPTION = "mt-4";
 const WIDE_NO_GAP = "@[51.25rem]:mt-0";
+const UNDER_CARD_CAPTION = "mt-2";
 
 /**
- * ProjectFilterColumn is the PROJECTS caption over a radio list that narrows a page to one
- * project: All projects first, then the first three projects, with a link that opens the rest in
- * place. A chosen project is listed alone, under the unchosen All row, which is the way back.
+ * ProjectFilterColumn is a card holding a radio list that narrows a page to one project, under
+ * its PROJECTS caption: All projects first, then the first three projects, with a link that opens
+ * the rest in place. A chosen project is listed alone, under the unchosen All row, which is the
+ * way back.
  */
 export function ProjectFilterColumn({
   state,
@@ -67,10 +71,9 @@ export function ProjectFilterColumn({
   known,
   onChoose,
   className,
-  captionless = false,
+  captionAbove = false,
 }: ProjectFilterColumnProps) {
   const headingId = useId();
-  const gap = captionless ? `${GAP_UNDER_CAPTION} ${WIDE_NO_GAP}` : GAP_UNDER_CAPTION;
   const [open, setOpen] = useState(false);
   const folds = known === undefined && state.projects.length > FILTER_PROJECTS;
   if (!folds && open) {
@@ -78,39 +81,60 @@ export function ProjectFilterColumn({
   }
   const all = known === undefined ? state.projects : [known];
   const listed = folds && !open ? all.slice(0, FILTER_PROJECTS) : all;
-  return (
-    <section aria-labelledby={headingId} className={className}>
-      <ProjectsHeading id={headingId} className={captionless ? WIDE_HIDDEN : undefined} />
-      <ProjectsPanels state={state} retry={retry} className={gap}>
-        {/* The card ends 6px under its last row, less its 1px edge. */}
-        <div className={`card-frame ${gap} pb-1.25 max-sm:-mx-2.5`}>
-          {listed.length === 0 ? (
-            <p className="flex min-h-13 items-center text-body">{NO_PROJECT_LISTED}</p>
-          ) : (
-            <ul role="radiogroup" aria-label="Project filter">
-              <li role="none">
-                <AllProjectsRow checked={known === undefined} onChoose={() => onChoose(null)} />
-              </li>
-              {listed.map((project) => (
-                <ProjectRow
-                  key={project.repository}
-                  project={project}
-                  name={displayName(project.repository, state.projects)}
-                  checked={known !== undefined}
-                  onChoose={onChoose}
-                />
-              ))}
-            </ul>
-          )}
-          {folds && (
-            <DisclosureRow
-              open={open}
-              label={`Show all ${state.projects.length} projects`}
-              onClick={() => setOpen((was) => !was)}
-              className="pl-8"
+  const rows = (
+    <>
+      {listed.length === 0 ? (
+        <p className="flex min-h-13 items-center text-body">{NO_PROJECT_LISTED}</p>
+      ) : (
+        <ul role="radiogroup" aria-label="Project filter">
+          <li role="none">
+            <AllProjectsRow checked={known === undefined} onChoose={() => onChoose(null)} />
+          </li>
+          {listed.map((project) => (
+            <ProjectRow
+              key={project.repository}
+              project={project}
+              name={displayName(project.repository, state.projects)}
+              checked={known !== undefined}
+              onChoose={onChoose}
             />
-          )}
-        </div>
+          ))}
+        </ul>
+      )}
+      {folds && (
+        <DisclosureRow
+          open={open}
+          label={`Show all ${state.projects.length} projects`}
+          onClick={() => setOpen((was) => !was)}
+          className="pl-8"
+        />
+      )}
+    </>
+  );
+  if (captionAbove) {
+    const gap = `${GAP_UNDER_CAPTION} ${WIDE_NO_GAP}`;
+    return (
+      <section aria-labelledby={headingId} className={className}>
+        <ProjectsHeading id={headingId} className={WIDE_HIDDEN} />
+        <ProjectsPanels state={state} retry={retry} className={gap}>
+          {/* The card ends 6px under its last row, less its 1px edge. */}
+          <div className={`card-frame ${gap} pb-1.25 max-sm:-mx-2.5`}>{rows}</div>
+        </ProjectsPanels>
+      </section>
+    );
+  }
+  // The card holds its caption in every state, so it ends 24px under a status line or the Try
+  // again pill, as it starts 24px over the caption, and 6px under its last row, less its 1px edge.
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={["card-frame pt-6 max-sm:-mx-2.5", className].filter(Boolean).join(" ")}
+    >
+      <h2 id={headingId} className={`${captionClass} text-ink2`}>
+        projects
+      </h2>
+      <ProjectsPanels state={state} retry={retry} className={`${UNDER_CARD_CAPTION} pb-6`}>
+        <div className={`${UNDER_CARD_CAPTION} pb-1.25`}>{rows}</div>
       </ProjectsPanels>
     </section>
   );

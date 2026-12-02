@@ -62,23 +62,22 @@ export function Stats() {
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
       <h1 className={pageTitleClass}>Statistics</h1>
       {/* Two columns once the page's width holds the filter card beside a run history, at the
-          Overview's 51.25rem. Side by side the projects caption takes the first row alone and each
-          column's body starts level in the second, 16px under it; narrower, the bodies stack under
-          the title with the filter column last. */}
-      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto] @[51.25rem]:gap-x-8">
-        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:mt-4 @[51.25rem]:gap-y-4 @[51.25rem]:col-start-1 @[51.25rem]:row-start-2">
+          Overview's 51.25rem, each starting 16px under the title; narrower, the filter card comes
+          last, 16px under the Statistics cards. */}
+      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
+        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:gap-y-4">
           <RunSuccessCard project={narrowed} />
           <RewriteRate />
           <ConcurrencyCard />
         </div>
-        {/* The filter column's caption and its card take the page's two rows, so the card's top is
-            the run history's however the card grows and shrinks. */}
+        {/* The filter card keeps its own height: stretched to the row, it would run down beside
+            every Statistics card. */}
         <ProjectFilterColumn
           state={list}
           retry={retry}
           known={known}
           onChoose={choose}
-          className="mt-6 min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:row-span-2 @[51.25rem]:mt-0 @[51.25rem]:grid @[51.25rem]:grid-cols-1 @[51.25rem]:grid-rows-subgrid @[51.25rem]:items-start"
+          className="mt-4 min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:mt-0 @[51.25rem]:self-start"
         />
       </div>
       {settled && <CacheTable state={state} project={project} />}

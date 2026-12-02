@@ -80,7 +80,7 @@ export function Autonomy() {
               known={known}
               onChoose={choose}
               className={COLUMN}
-              captionless
+              captionAbove
             />
           ) : (
             <div className={`mt-[26.5px] ${COLUMN}`}>
