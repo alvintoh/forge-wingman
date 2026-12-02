@@ -17,9 +17,6 @@ import (
 // When d.AgentProbe is set the agent runs in a worktree of its own, probed
 // first, so a container never mounts the checkout, which holds the auth step's
 // credentials file.
-//
-// A plan naming a file under .github/workflows/ stops here, before any build
-// could try to push it.
 func PlanStage(ctx context.Context, d BuildDeps, c BuildConfig) (PlanStageResult, error) {
 	if err := c.Identity.CheckModel(); err != nil {
 		return PlanStageResult{}, stopWith(OutcomeStopped, StopIdentityMismatch, err)

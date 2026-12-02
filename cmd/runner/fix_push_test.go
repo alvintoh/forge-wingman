@@ -32,18 +32,21 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 }
 
 // pushSetup is a bare origin and a checkout at the expected head, with a bundle
-// of one runner commit on it.
+// of one runner commit on it writing name.
 type pushSetup struct {
 	origin, work, bundle, expected, tip string
 }
 
-func newPushSetup(t *testing.T, bBody string) pushSetup {
+func newPushSetup(t *testing.T, name, body string) pushSetup {
 	t.Helper()
 	root := t.TempDir()
 	s := pushSetup{origin: filepath.Join(root, "origin.git"), work: filepath.Join(root, "work")}
 	gitIn(t, root, "init", "-q", "--bare", "-b", "main", s.origin)
 	gitIn(t, root, "init", "-q", "-b", fixPushBranchName, s.work)
 	write := func(name, body string) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(s.work, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(s.work, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +57,7 @@ func newPushSetup(t *testing.T, bBody string) pushSetup {
 	s.expected = gitIn(t, s.work, "rev-parse", "HEAD")
 	gitIn(t, s.work, "remote", "add", "origin", s.origin)
 	gitIn(t, s.work, "push", "-q", "origin", fixPushBranchName)
-	write("b.go", bBody)
+	write(name, body)
 	s.tip = gitIn(t, s.work, "rev-parse", "HEAD")
 	s.bundle = filepath.Join(root, "fix.bundle")
 	gitIn(t, s.work, "bundle", "create", s.bundle, "^"+s.expected, fixPushBranchName)
@@ -83,7 +86,7 @@ func runFixPush(t *testing.T, getenv func(string) string, args []string) error {
 }
 
 func TestFixPushPushesWithNoCloudProjectAndReportsIt(t *testing.T) {
-	s := newPushSetup(t, "x\n")
+	s := newPushSetup(t, "b.go", "x\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)
 	if err := runFixPush(t, getenv, s.args()); err != nil {
 		t.Fatal(err)
@@ -100,7 +103,7 @@ func TestFixPushPushesWithNoCloudProjectAndReportsIt(t *testing.T) {
 }
 
 func TestFixPushRefusalFailsTheStepAfterWritingItsOutputs(t *testing.T) {
-	s := newPushSetup(t, "x\n")
+	s := newPushSetup(t, "b.go", "x\n")
 	moved := strings.Repeat("b", 40)
 	getenv := pullAt(t, fixPushBranchName, moved)
 	err := runFixPush(t, getenv, s.args())
@@ -118,11 +121,75 @@ func TestFixPushRefusalFailsTheStepAfterWritingItsOutputs(t *testing.T) {
 	}
 }
 
+// githubWorkflowRefusalLine is GitHub's reason for refusing a GitHub App's
+// push that changes a workflow file.
+const githubWorkflowRefusalLine = "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"
+
+// githubWorkflowHook makes origin refuse, as GitHub refuses a GitHub App
+// lacking the workflows permission, any push that touches a workflow file.
+func githubWorkflowHook(t *testing.T, origin string) {
+	t.Helper()
+	hook := "#!/bin/sh\n" +
+		"while read old new ref; do\n" +
+		"  if git diff --name-only \"$old\" \"$new\" | grep -q '^\\.github/workflows/'; then\n" +
+		"    echo '" + githubWorkflowRefusalLine + "' >&2\n" +
+		"    exit 1\n" +
+		"  fi\n" +
+		"done\n"
+	if err := os.WriteFile(filepath.Join(origin, "hooks", "pre-receive"), []byte(hook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFixPushPushesAWorkflowChangeGitHubAccepts(t *testing.T) {
+	s := newPushSetup(t, ".github/workflows/ci.yml", "on: push\n")
+	getenv := pullAt(t, fixPushBranchName, s.expected)
+	if err := runFixPush(t, getenv, s.args()); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, s.origin, "rev-parse", "refs/heads/"+fixPushBranchName); got != s.tip {
+		t.Fatalf("origin at %s, want %s", got, s.tip)
+	}
+}
+
+func TestFixPushRefusesAWorkflowChangeGitHubRefuses(t *testing.T) {
+	s := newPushSetup(t, ".github/workflows/ci.yml", "on: push\n")
+	githubWorkflowHook(t, s.origin)
+	getenv := pullAt(t, fixPushBranchName, s.expected)
+	err := runFixPush(t, getenv, s.args())
+	if err == nil || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want a failed step", err)
+	}
+	if got := gitIn(t, s.origin, "rev-parse", "refs/heads/"+fixPushBranchName); got != s.expected {
+		t.Fatalf("origin moved to %s, want nothing pushed", got)
+	}
+	out := readOutput(t, getenv)
+	for _, want := range []string{"pushed=false\n", "sha=\n", "reason=workflow-push-refused\n", githubWorkflowRefusalLine} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("outputs %q lack %q", out, want)
+		}
+	}
+}
+
+func TestFixPushReportsAnotherHookRefusalAsAnError(t *testing.T) {
+	s := newPushSetup(t, "b.go", "x\n")
+	if err := os.WriteFile(filepath.Join(s.origin, "hooks", "pre-receive"), []byte("#!/bin/sh\necho 'protected branch' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	getenv := pullAt(t, fixPushBranchName, s.expected)
+	if err := runFixPush(t, getenv, s.args()); err == nil {
+		t.Fatal("fix-push succeeded against a refusing remote")
+	}
+	if out := readOutput(t, getenv); !strings.Contains(out, "reason=error\n") {
+		t.Fatalf("outputs %q, want a plain error, not a workflow refusal", out)
+	}
+}
+
 // A pull request that merged before the push stops the loop without failing the
 // run: nothing is pushed, the reason stays empty so no wait is recorded, and the
 // merge is named in the detail.
 func TestFixPushStopsOnAMergedPullRequest(t *testing.T) {
-	s := newPushSetup(t, "x\n")
+	s := newPushSetup(t, "b.go", "x\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := openPull("t", "", s.expected, autoMergeEligibleLabel)
 		body["merged"] = true
@@ -181,7 +248,7 @@ func TestFinishFixPushAcceptsNoOutputFile(t *testing.T) {
 }
 
 func TestFixPushNeedsAPullRequest(t *testing.T) {
-	s := newPushSetup(t, "x\n")
+	s := newPushSetup(t, "b.go", "x\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)
 	err := runFixPush(t, getenv, append(s.args()[:1], s.args()[3:]...))
 	if err == nil || !strings.Contains(err.Error(), "needs -pr") {
@@ -194,7 +261,7 @@ func TestFixPushNeedsAPullRequest(t *testing.T) {
 
 func TestFixPushRefusesTheSecretsTheJobHolds(t *testing.T) {
 	plan := providers.Plans()[0]
-	s := newPushSetup(t, "key = plan-key-value\n")
+	s := newPushSetup(t, "b.go", "key = plan-key-value\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)
 	holding := func(k string) string {
 		if k == providers.KeySecret(plan) {
@@ -211,7 +278,7 @@ func TestFixPushRefusesTheSecretsTheJobHolds(t *testing.T) {
 }
 
 func TestFixPushRefusesTheJobsOwnGitHubToken(t *testing.T) {
-	s := newPushSetup(t, "token = gh-token\n")
+	s := newPushSetup(t, "b.go", "token = gh-token\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)
 	if err := runFixPush(t, getenv, s.args()); err == nil {
 		t.Fatal("a commit holding the job's GitHub token was pushed")
@@ -222,7 +289,7 @@ func TestFixPushRefusesTheJobsOwnGitHubToken(t *testing.T) {
 }
 
 func TestFixPushLogsWhenNoSecretValueIsSet(t *testing.T) {
-	s := newPushSetup(t, "x\n")
+	s := newPushSetup(t, "b.go", "x\n")
 	getenv := pullAt(t, fixPushBranchName, s.expected)
 	for _, tt := range []struct {
 		name, token string

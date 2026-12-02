@@ -28,8 +28,6 @@ const (
 	FixPushWrongParent FixPushReason = "wrong-parent"
 	// FixPushNotRunner: the commit's author or committer is not the runner.
 	FixPushNotRunner FixPushReason = "not-runner"
-	// FixPushWorkflowFile: the commit touches a path under the workflow directory.
-	FixPushWorkflowFile FixPushReason = "workflow-file"
 	// FixPushSecret: a new object holds a given secret or a token-shaped string.
 	FixPushSecret FixPushReason = "secret"
 	// FixPushHeadMoved: the pull request's head is no longer the expected head.
@@ -39,7 +37,14 @@ const (
 	FixPushMerged FixPushReason = "merged"
 	// FixPushLeaseLost: the push was refused because the branch moved.
 	FixPushLeaseLost FixPushReason = "lease-lost"
+	// FixPushWorkflowRefused: GitHub refused the commit's change to a workflow
+	// file, which the pushing App holds no permission to make.
+	FixPushWorkflowRefused FixPushReason = "workflow-push-refused"
 )
+
+// githubWorkflowRefusal opens the reason GitHub gives for refusing a GitHub
+// App's push that creates or updates a file under .github/workflows/.
+const githubWorkflowRefusal = "refusing to allow a GitHub App to create or update workflow"
 
 // FixPushMergedNote opens the detail fix-push reports for FixPushMerged. Such a
 // stop writes no reason, so the detail is what names it for the record step.
@@ -121,10 +126,11 @@ func (in FixPushInput) Validate() error {
 // built it with a shell over its own git directory, so the commit's author and
 // committer are forgeable and check only that the bundle is the runner's
 // intended output; the shape checks (one commit, on the expected head, no
-// workflow file, no secret) are the protection. The checks run against a
-// throwaway ref fetched with fsck, the push is a force-with-lease on the
-// expected head, and a refused lease is final: the commit is neither retried nor
-// rebased.
+// secret) are the protection. The checks run against a throwaway ref fetched
+// with fsck, the push is a force-with-lease on the expected head, and a refused
+// lease is final: the commit is neither retried nor rebased. GitHub refusing a
+// change to a workflow file the pushing App may not make is a refusal carrying
+// git's own line for it.
 func FixPush(ctx context.Context, in FixPushInput) (string, error) {
 	if err := in.Validate(); err != nil {
 		return "", err
@@ -221,13 +227,6 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	if string(who) != want {
 		return refuse(FixPushNotRunner, "the commit's author or committer is not the runner's")
 	}
-	files, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--name-only", "-z", in.Expected, incomingRef)
-	if err != nil {
-		return fmt.Errorf("diffing the commit: %s", detail(err))
-	}
-	if hits := WorkflowFiles(splitNUL(files)); len(hits) > 0 {
-		return refuse(FixPushWorkflowFile, "the commit touches %s", strings.Join(hits, ", "))
-	}
 	if err := RangeSecrets(ctx, in.Repo, in.Expected+".."+incomingRef, in.Secrets); err != nil {
 		if errors.Is(err, ErrSecretInBranch) || errors.Is(err, ErrTokenShaped) {
 			return refuse(FixPushSecret, "%s", err.Error())
@@ -238,9 +237,10 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 }
 
 // push sends incomingRef to the branch under a lease on the expected head. A
-// push the lease refuses is a refusal; any other failure is an error. It is run
-// once, and git's own config (the checkout's credential) applies: runGit hides
-// only the global and system config.
+// push the lease or GitHub's workflow permission refuses is a refusal; any
+// other failure is an error. It is run once, and git's own config (the
+// checkout's credential) applies: runGit hides only the global and system
+// config.
 func push(ctx context.Context, bin string, in FixPushInput) error {
 	lease := "--force-with-lease=refs/heads/" + in.Branch + ":" + in.Expected
 	_, err := runGit(ctx, bin, in.Repo, nil, "push", lease, in.Remote, incomingRef+":refs/heads/"+in.Branch)
@@ -250,6 +250,13 @@ func push(ctx context.Context, bin string, in FixPushInput) error {
 	var g *GitError
 	if errors.As(err, &g) && bytes.Contains([]byte(g.Stderr), []byte("stale info")) {
 		return refuse(FixPushLeaseLost, "the branch moved after the round was made")
+	}
+	if g != nil {
+		for line := range strings.Lines(g.Stderr) {
+			if strings.Contains(line, githubWorkflowRefusal) {
+				return &FixPushRefusal{Reason: FixPushWorkflowRefused, Detail: truncate(strings.TrimSpace(line), stopDetailLimit)}
+			}
+		}
 	}
 	return fmt.Errorf("pushing the branch: %s", detail(err))
 }

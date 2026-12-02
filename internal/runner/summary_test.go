@@ -293,7 +293,7 @@ func TestParseSummaryRejects(t *testing.T) {
 			s.FindingsOnly = true
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
 			s.ReviewFindingsOpen = 1
-			s.Outcome, s.StopReason = OutcomeStopped, StopWorkflowChange
+			s.Outcome, s.StopReason = OutcomeStopped, StopSecretInBranch
 		}},
 		{"more open review findings than findings", func(s *Summary) {
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
@@ -859,5 +859,17 @@ func TestMergePathsDropsPathsOutsideTheRepository(t *testing.T) {
 	got := mergePaths([]string{"a.go"}, []string{"/etc/passwd", "../x.go", "", "b.go", "a.go"})
 	if want := []string{"a.go", "b.go"}; !slices.Equal(got, want) {
 		t.Fatalf("paths = %q, want %q", got, want)
+	}
+}
+
+func TestParseSummaryStillReadsARetiredWorkflowChangeStop(t *testing.T) {
+	for _, phase := range []Phase{PhasePlan, PhaseCommit} {
+		raw := encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopWorkflowChange, Phase: phase,
+			Branch: BranchName(testTicket.BranchSegment(), "1-1"),
+			Steps: []Step{{Phase: PhaseBuild, Round: 1, Model: "opencode-go/x",
+				CompletionsObject: completionsObject("1-1", PhaseBuild, 1), At: finalizeNow.Add(-30 * time.Minute)}}})
+		if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
+			t.Fatalf("%s: %v", phase, err)
+		}
 	}
 }

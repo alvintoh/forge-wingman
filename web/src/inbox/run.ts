@@ -108,6 +108,7 @@ const stopWords: Record<string, string> = {
   "credential-absent": "Stopped, a model credential is missing",
   "rebase-conflict": "Stopped, its changes conflict with main",
   "workflow-change": "Stopped, it changed a workflow file",
+  "workflow-push-refused": "Stopped, GitHub refused its workflow change",
   "run-budget": "Stopped, the run's time budget was spent",
   "formatter-outside-diff": "Stopped, the formatter changed files outside the change",
   "model-refused": "Stopped, the ticket's model was refused",

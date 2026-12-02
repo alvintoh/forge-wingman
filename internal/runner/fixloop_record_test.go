@@ -35,7 +35,7 @@ func TestFixRoundsWaitNamesEverySpecificStop(t *testing.T) {
 		{"push not one commit", FixLoopEnd{PushReason: "not-one-commit"}, "fix push refused: not-one-commit"},
 		{"push wrong parent", FixLoopEnd{PushReason: "wrong-parent"}, "fix push refused: wrong-parent"},
 		{"push not runner", FixLoopEnd{PushReason: "not-runner"}, "fix push refused: not-runner"},
-		{"push workflow file", FixLoopEnd{PushReason: "workflow-file"}, "fix push refused: workflow-file"},
+		{"push workflow refused", FixLoopEnd{PushReason: "workflow-push-refused"}, "fix push refused: workflow-push-refused"},
 		{"push secret", FixLoopEnd{PushReason: "secret"}, "fix push refused: secret"},
 		{"push head moved", FixLoopEnd{PushReason: "head-moved"}, "fix push refused: head-moved"},
 		{"push lease lost", FixLoopEnd{PushReason: "lease-lost"}, "fix push refused: lease-lost"},

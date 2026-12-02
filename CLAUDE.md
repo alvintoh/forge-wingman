@@ -151,14 +151,15 @@ this file as project memory, so the rules below reach the run.
 
 - **A ticket whose change reaches what a workflow job receives names the existing path for it and
   ends with "Do not edit anything under `.github/workflows/`."** The runner meets a criterion by the
-  shortest edit, and a job's inputs live in a workflow it may not push, so an unnamed path sends the
-  build into `run.yml` and the run stops on `workflow-change`. *(Judgment call. Verified 2026-11-19 on
+  shortest edit, and a job's inputs live in a workflow its App may not push, so an unnamed path sends
+  the build into `run.yml` and the run's push is refused (`workflow-push-refused`; `workflow-change`
+  before 2026-12-02). *(Judgment call. Verified 2026-11-19 on
   FRG-342, which edited `run.yml` to pass a model the run row already carries; FRG-332 named a
   workflow file outright, 2026-11-16.)*
 
-- **A ticket mixing code and workflow edits is split before it is delegated.** The runner
-  refuses any plan that edits `.github/workflows/`, so one criterion naming a workflow file makes
-  the whole ticket the owner's: put the code criteria in the ticket the runner builds, with the
+- **A ticket mixing code and workflow edits is split before it is delegated.** The runner's
+  App holds no `workflows` permission, so GitHub refuses its push of any `.github/workflows/`
+  edit and one criterion naming a workflow file makes the whole ticket the owner's: put the code criteria in the ticket the runner builds, with the
   exemption sentence, and the workflow criteria in a separate ticket for the owner. **A
   blocked-by link names a code dependency only, never a ticket waiting on live legs:** a merged
   PR's ticket stays In Review until its live legs run, and the dispatcher treats a blocker as open
@@ -322,8 +323,8 @@ merge themselves once go and web pass; a failing check, a changed ticket and an
 unconfirmed decision still hold, because none can merge safely. The review's own
 reporting holds nothing at all since FRG-387: `pr-review-post` requests the merge
 whatever the review found, so the specialist and risk holds are gone and the
-rewrite rate is a guideline only. The code still holds the older set until the
-tickets that remove those holds merge (FRG-386, FRG-390). The owner accepted the
+rewrite rate is a guideline only. A workflow path neither stops a run nor holds
+its PR; only GitHub refusing the App's push of it does. The owner accepted the
 trade-off that `ci.yml` runs from the PR's own copy, so a PR that edits it runs
 its own required checks.
 *(Owner's decision 2026-12-01, against GitHub's security-hardening guidance and

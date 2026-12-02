@@ -132,17 +132,6 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		TicketChanged:       ticketChanged,
 		TicketChangedUnread: ticketChangedUnread,
 	}
-	// A workflow file in the write set is refused from the write set the
-	// branch carries — the run's own App cannot push one — and falls back to
-	// the build's stop only where that write set could not be read.
-	if wf := runner.WorkflowFiles(check.Changed); len(wf) > 0 {
-		return refuseWorkflowPush(logger, sum, wf)
-	}
-	if check.Unread {
-		if err := refuseWorkflowPush(logger, sum, nil); err != nil {
-			return err
-		}
-	}
 	verdict := decideAutoMerge(ctx, logger, *runID, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, runner.FailedGate(*checkReport), check)
 	check.Hold = verdict.Hold
@@ -382,16 +371,15 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly }
 
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
-// the run read it — touching a workflow, failing a check gate, changing
-// front-end code, holding a provisional decision the owner has not confirmed, a
-// size-M or L run with no recorded plan, or an auto-merge hold — the switch, its
-// settings or the escape latch. A size-S run needs no plan: its write set is
-// never trusted, so the absence of one holds nothing. Neither the size nor the
-// review sample holds a PR, and the rewrite rate is a guideline and holds
-// nothing.
+// the run read it — failing a check gate, changing front-end code, holding a
+// provisional decision the owner has not confirmed, a size-M or L run with no
+// recorded plan, or an auto-merge hold — the switch, its settings or the escape
+// latch. A size-S run needs no plan: its write set is never trusted, so the
+// absence of one holds nothing. Neither the size nor the review sample holds a
+// PR, and the rewrite rate is a guideline and holds nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
-		sum.StopReason == runner.StopWorkflowChange || failedGate != "" || (!check.Planned && t.Size != "S")
+		failedGate != "" || (!check.Planned && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
@@ -555,19 +543,6 @@ func (v autoMergeVerdict) attrs() []any {
 		attrs = append(attrs, "hold", string(v.Hold.Reason))
 	}
 	return attrs
-}
-
-// refuseWorkflowPush fails a build whose write set touches a workflow file, so
-// the pr job, which could not push it, never runs. The files are the branch's
-// own; with none given — the write set could not be read — the build's own stop
-// is what is left to go on.
-func refuseWorkflowPush(logger *slog.Logger, sum runner.Summary, workflowFiles []string) error {
-	if len(workflowFiles) == 0 && sum.StopReason != runner.StopWorkflowChange {
-		return nil
-	}
-	logger.Warn("pushRefused", "reason", string(runner.StopWorkflowChange), "detail", sum.StopDetail,
-		"files", workflowFiles)
-	return errRunFailed
 }
 
 // buildSummary is raw parsed as attemptID's build of t, or the zero Summary when

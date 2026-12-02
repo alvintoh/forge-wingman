@@ -1098,37 +1098,28 @@ func TestPlanPhaseCorrectsOnTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-func TestBuildStopsWhenThePlanNamesAWorkflowFile(t *testing.T) {
+func TestBuildBuildsAPlanNamingAWorkflowFile(t *testing.T) {
 	planAgent := &fakeAgent{events: planEvent("```plan-files\nversion.go\n.github/workflows/ci.yml\n```")}
-	buildAgent := &fakeAgent{}
+	buildAgent := &fakeAgent{edit: edit("version.go", "package x\n")}
 	objects := validObjects()
 	objects["projections/"+testSHA+"/"+planProjectionFile] = []byte("# Plan rules\n\n" + ticketSentinel)
 	deps, _, reported := testDeps(objects, buildAgent)
 	deps.PlanAgent = planAgent
-	var logs bytes.Buffer
-	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	c := testConfig(t, initRepo(t))
 	c.Ticket.Size = "M"
 
-	if _, err := Build(context.Background(), deps, c); err == nil {
-		t.Fatal("Build succeeded with a plan naming a workflow file")
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatalf("Build failed with a plan naming a workflow file: %v", err)
 	}
-	if buildAgent.calls != 0 {
-		t.Fatalf("build agent ran %d times, want 0", buildAgent.calls)
+	if buildAgent.calls == 0 {
+		t.Fatal("build agent never ran")
 	}
-	sum := reported.last(t)
-	if sum.Outcome != OutcomeStopped || sum.StopReason != StopWorkflowChange || sum.Phase != PhasePlan {
-		t.Fatalf("summary = %s/%s at %s", sum.Outcome, sum.StopReason, sum.Phase)
-	}
-	if !strings.Contains(sum.StopDetail, ".github/workflows/ci.yml") || strings.Contains(sum.StopDetail, "version.go") {
-		t.Fatalf("detail = %q, want the workflow file alone", sum.StopDetail)
-	}
-	if !strings.Contains(logs.String(), "msg=workflowChange") || !strings.Contains(logs.String(), ".github/workflows/ci.yml") {
-		t.Fatalf("logs = %q", logs.String())
+	if sum := reported.last(t); sum.Outcome != OutcomeBuilt || sum.StopReason != "" {
+		t.Fatalf("summary = %s/%s at %s, want a build", sum.Outcome, sum.StopReason, sum.Phase)
 	}
 }
 
-func TestBuildStopsBeforeThePushWhenTheBuildTouchesAWorkflowFile(t *testing.T) {
+func TestBuildCommitsAndBundlesAWorkflowFileLikeAnyOther(t *testing.T) {
 	writeFile := func(name string) func(string) error {
 		return func(dir string) error {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
@@ -1146,10 +1137,10 @@ func TestBuildStopsBeforeThePushWhenTheBuildTouchesAWorkflowFile(t *testing.T) {
 		want     string
 	}{
 		{"a small build adding one", "S", "", false, writeFile(".github/workflows/ci.yml"), ".github/workflows/ci.yml"},
-		{"a planned build editing one outside its plan", "M", "version.go", false, writeFile(".github/workflows/ci.yml"), ".github/workflows/ci.yml"},
+		{"a planned build editing one in its plan", "M", ".github/workflows/ci.yml", false, writeFile(".github/workflows/ci.yml"), ".github/workflows/ci.yml"},
 		{"a build moving one out of the directory", "S", "", true, func(dir string) error {
 			return os.Rename(filepath.Join(dir, ".github/workflows/ci.yml"), filepath.Join(dir, "ci.yml"))
-		}, ".github/workflows/ci.yml"},
+		}, "ci.yml"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1165,8 +1156,6 @@ func TestBuildStopsBeforeThePushWhenTheBuildTouchesAWorkflowFile(t *testing.T) {
 			objects["projections/"+testSHA+"/"+planProjectionFile] = []byte("# Plan rules\n\n" + ticketSentinel)
 			deps, _, reported := testDeps(objects, &fakeAgent{edit: tt.edit})
 			deps.PlanAgent = &fakeAgent{events: planEvent("```plan-files\n" + tt.plan + "\n```")}
-			var logs bytes.Buffer
-			deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			c := testConfig(t, repo)
 			c.Ticket.Size = tt.size
 
@@ -1174,18 +1163,12 @@ func TestBuildStopsBeforeThePushWhenTheBuildTouchesAWorkflowFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !res.Changed || reported.last(t).Ready {
-				t.Fatalf("changed %v, ready %v, want a bundled commit that is not ready", res.Changed, reported.last(t).Ready)
-			}
-			if _, err := os.Stat(res.BundlePath); err != nil {
-				t.Fatalf("bundle: %v", err)
+			if _, err := os.Stat(res.BundlePath); err != nil || !res.Changed {
+				t.Fatalf("changed %v, bundle %v, want the commit bundled", res.Changed, err)
 			}
 			sum := reported.last(t)
-			if sum.Outcome != OutcomeStopped || sum.StopReason != StopWorkflowChange || sum.Phase != PhaseCommit {
-				t.Fatalf("summary = %s/%s at %s", sum.Outcome, sum.StopReason, sum.Phase)
-			}
-			if !strings.Contains(sum.StopDetail, tt.want) || !strings.Contains(logs.String(), "msg=workflowChange") {
-				t.Fatalf("detail %q, logs %q, want both naming %s", sum.StopDetail, logs.String(), tt.want)
+			if sum.Outcome != OutcomeBuilt || sum.StopReason != "" || !slices.Contains(sum.EditedFiles, tt.want) {
+				t.Fatalf("summary = %s/%s, edited %q, want a build committing %s", sum.Outcome, sum.StopReason, sum.EditedFiles, tt.want)
 			}
 		})
 	}
@@ -1663,7 +1646,7 @@ func TestPrePRLoopKeepsTheDraftWhenAFixRoundIsRefusedOverAProviderSetting(t *tes
 	assertSettingDraft(t, res, reported.last(t), "Privacy > Regions: Global")
 }
 
-func TestPrePRLoopKeepsTheWorkflowStopOverARefusedReview(t *testing.T) {
+func TestPrePRLoopRecordsAProviderSettingStopOnAWorkflowChange(t *testing.T) {
 	workflow := func(dir string) error {
 		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
 			return err
@@ -1676,8 +1659,8 @@ func TestPrePRLoopKeepsTheWorkflowStopOverARefusedReview(t *testing.T) {
 	if _, err := Build(context.Background(), deps, goConfig(t)); err != nil {
 		t.Fatal(err)
 	}
-	if rec := reported.last(t); rec.Outcome != OutcomeStopped || rec.StopReason != StopWorkflowChange {
-		t.Fatalf("record = %s/%s, want the workflow change, which blocks the push", rec.Outcome, rec.StopReason)
+	if rec := reported.last(t); rec.Outcome != OutcomeStopped || rec.StopReason != StopProviderSetting {
+		t.Fatalf("record = %s/%s, want the provider-setting stop", rec.Outcome, rec.StopReason)
 	}
 }
 
@@ -2171,28 +2154,22 @@ func TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit(t *testing.T) {
 // accepts rather than losing its findings to a refused summary.
 func TestPrePRLoopRecordsNoFindingsOnlyForAStop(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
+	const secret = "sk-test-0123456789"
 	agent := &fakeAgent{
-		edit: func(dir string) error {
-			if err := edit("version.go", "package x\n")(dir); err != nil {
-				return err
-			}
-			if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
-				return err
-			}
-			return edit(".github/workflows/ci.yml", "on: push\n")(dir)
-		},
+		edit:   edit("version.go", "package x\nconst k = \""+secret+"\"\n"),
 		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
 	}
 	deps, _, reported := testDeps(validObjects(), agent)
 	deps.ReviewAgent = &fakeAgent{events: reviewEvent(finding)}
 	c := testConfig(t, initRepo(t))
+	c.Secrets = []string{secret}
 
-	if _, err := Build(context.Background(), deps, c); err != nil {
-		t.Fatal(err)
+	if _, err := Build(context.Background(), deps, c); err == nil {
+		t.Fatal("Build succeeded with a secret in the branch")
 	}
 	sum := reported.last(t)
-	if sum.StopReason != StopWorkflowChange || sum.Ready || sum.FindingsOnly {
-		t.Fatalf("stop = %q, ready = %v, findings only = %v, want the workflow stop and no findings-only flag",
+	if sum.StopReason != StopSecretInBranch || sum.Ready || sum.FindingsOnly {
+		t.Fatalf("stop = %q, ready = %v, findings only = %v, want the secret stop and no findings-only flag",
 			sum.StopReason, sum.Ready, sum.FindingsOnly)
 	}
 	assertRecordable(t, c, sum)
@@ -5846,7 +5823,7 @@ func TestBuildCommitsTheEditsOfAStoppedBuildAsADraftKeepingTheStop(t *testing.T)
 	}
 }
 
-func TestBuildStopsAKeptBuildThatTouchesAWorkflow(t *testing.T) {
+func TestBuildKeepsTheStopOfAKeptBuildThatTouchesAWorkflow(t *testing.T) {
 	agent := &fakeAgent{edit: func(dir string) error {
 		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
 			return err
@@ -5858,11 +5835,11 @@ func TestBuildStopsAKeptBuildThatTouchesAWorkflow(t *testing.T) {
 
 	res, err := Build(context.Background(), deps, c)
 	if err != nil || !res.Changed {
-		t.Fatalf("err = %v, changed %v, want the branch bundled for a human to push", err, res.Changed)
+		t.Fatalf("err = %v, changed %v, want the branch bundled as a draft", err, res.Changed)
 	}
 	sum := reported.last(t)
-	if sum.StopReason != StopWorkflowChange || sum.Phase != PhaseCommit || sum.Ready {
-		t.Fatalf("summary = %s at %s, ready %v, want the workflow-change stop at commit", sum.StopReason, sum.Phase, sum.Ready)
+	if sum.StopReason != StopAgentNoProgress || sum.Phase != PhaseBuild || sum.Ready {
+		t.Fatalf("summary = %s at %s, ready %v, want the build's own stop kept", sum.StopReason, sum.Phase, sum.Ready)
 	}
 }
 

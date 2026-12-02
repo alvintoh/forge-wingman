@@ -34,6 +34,7 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 	runResult := fs.String("run-result", "", "result of the run job")
 	prResult := fs.String("pr-result", "", "result of the pr job")
 	prStopReason := fs.String("pr-stop-reason", "", "the pr job's stop_reason output, empty when it pushed")
+	prStopDetail := fs.String("pr-stop-detail", "", "the pr job's own words for the stop -pr-stop-reason names")
 	prSeconds := fs.Int("pr-duration-s", 0, "wall-clock seconds the pr job took")
 	checkReport := fs.String("failed-gate", "", "the check job's failed_gate output, empty when it did not run")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
@@ -72,6 +73,7 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 		RunResult:         *runResult,
 		PRResult:          *prResult,
 		PRStopReason:      *prStopReason,
+		PRStopDetail:      *prStopDetail,
 		PRDuration:        time.Duration(*prSeconds) * time.Second,
 		CheckReport:       *checkReport,
 		FailedJobLog:      failedJobLogForRun(ctx, logger, getenv),

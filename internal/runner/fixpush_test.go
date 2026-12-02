@@ -135,6 +135,38 @@ func TestFixPushPushesTheRoundsOneCommitAndLeavesNoRefBehind(t *testing.T) {
 	}
 }
 
+func TestFixPushPushesARoundThatTouchesAWorkflowFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func(t *testing.T, f pushFixture)
+	}{
+		{"a new workflow file", func(t *testing.T, f pushFixture) {
+			writeRepoFile(t, f.work, ".github/workflows/new.yml", "name: new\n")
+		}},
+		{"a workflow file renamed out", func(t *testing.T, f pushFixture) {
+			mustGit(t, f.work, "mv", ".github/workflows/ci.yml", "ci.yml")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPushFixture(t)
+			tip := ""
+			bundle := f.round(t, f.expected, pushBranch, func() {
+				tt.build(t, f)
+				runnerCommit(t, f.work, "fix")
+				tip = rev(t, f.work, "HEAD")
+			})
+			sha, err := FixPush(context.Background(), f.input(bundle))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sha != tip || f.originHead(t) != tip {
+				t.Fatalf("pushed %s, origin at %s, want %s", sha, f.originHead(t), tip)
+			}
+		})
+	}
+}
+
 func TestFixPushRefusesWhatItShouldNotPush(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -225,18 +257,6 @@ func TestFixPushRefusesWhatItShouldNotPush(t *testing.T) {
 				mustGit(t, f.work, "add", "--all")
 				mustGit(t, f.work, "-c", "user.name=Agent", "-c", "user.email=agent@example.com",
 					"commit", "-qm", "fix", "--author="+CommitAuthorName+" <"+CommitAuthorEmail+">")
-			})
-		}, nil},
-		{"a new workflow file", FixPushWorkflowFile, func(t *testing.T, f pushFixture) string {
-			return f.round(t, f.expected, pushBranch, func() {
-				writeRepoFile(t, f.work, ".github/workflows/new.yml", "name: new\n")
-				runnerCommit(t, f.work, "fix")
-			})
-		}, nil},
-		{"a workflow file renamed out", FixPushWorkflowFile, func(t *testing.T, f pushFixture) string {
-			return f.round(t, f.expected, pushBranch, func() {
-				mustGit(t, f.work, "mv", ".github/workflows/ci.yml", "ci.yml")
-				runnerCommit(t, f.work, "fix")
 			})
 		}, nil},
 		{"a given secret", FixPushSecret, func(t *testing.T, f pushFixture) string {

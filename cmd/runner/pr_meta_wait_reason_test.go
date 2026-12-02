@@ -143,3 +143,83 @@ func TestPRMetaFailsWhenTheStepOutputsCannotBeWritten(t *testing.T) {
 		t.Fatalf("err = %v, want the step outputs named with their file %q", err, unwritable)
 	}
 }
+
+// TestPRMetaOpensAWorkflowChangeLikeAnyOther: a branch whose write set touches
+// a workflow file neither fails pr-meta nor holds its PR.
+func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	const workflow = ".github/workflows/ci.yml"
+	ctx := context.Background()
+	client, err := firestore.NewClient(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() {
+		_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+		_ = client.Close()
+	})
+	records := store.NewRecords(client)
+	if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{workflow}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	origin, work := filepath.Join(root, "origin.git"), filepath.Join(root, "work")
+	gitIn(t, root, "init", "-q", "--bare", "-b", "main", origin)
+	gitIn(t, root, "init", "-q", "-b", "main", work)
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "init")
+	gitIn(t, work, "remote", "add", "origin", origin)
+	gitIn(t, work, "push", "-q", "origin", "main")
+	gitIn(t, work, "fetch", "-q", "origin")
+	branch := runner.BranchName(prRecord.Ticket().BranchSegment(), "42-1")
+	gitIn(t, work, "checkout", "-q", "-b", branch)
+	if err := os.MkdirAll(filepath.Join(work, ".github", "workflows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, workflow), []byte("on: push\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", workflow)
+	gitIn(t, work, "commit", "-qm", "ci")
+	bundle := filepath.Join(root, "run.bundle")
+	gitIn(t, work, "bundle", "create", bundle, "origin/main.."+branch)
+	gitIn(t, work, "checkout", "-q", "main")
+	gitIn(t, work, "branch", "-q", "-D", branch)
+	template, err := filepath.Abs(filepath.Join("..", "..", runner.DefaultPRTemplate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+
+	dir := t.TempDir()
+	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
+		s.Ready, s.EditedFiles = true, []string{workflow}
+	})
+	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
+		"-bundle", bundle, "-branch", branch, "-template", template}
+	if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
+		t.Fatalf("pr-meta failed on a workflow change: %v", err)
+	}
+	out, err := os.ReadFile(env["GITHUB_OUTPUT"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "draft=false\n") {
+		t.Fatalf("GITHUB_OUTPUT = %q, want a ready PR", out)
+	}
+	got, err := records.GetRecord(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WaitReason != "" {
+		t.Fatalf("WaitReason = %q, want nothing holding the PR", got.WaitReason)
+	}
+}

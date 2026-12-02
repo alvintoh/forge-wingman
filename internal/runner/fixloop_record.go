@@ -100,7 +100,8 @@ var stopReasons = []string{
 	string(StopProjectionRead), string(StopProviderSetting), string(StopRebaseConflict), string(StopRecordMissing),
 	string(StopReviewInvalid), string(StopRunBudget), string(StopSecretInBranch), string(StopSetup),
 	string(StopSummaryInvalid), string(StopSummaryUnreadable), string(StopTicketMissing), string(StopTicketNotDelivered),
-	string(StopWaitingOnOwner), string(StopWorkflowChange), string(StopWorktree),
+	string(StopWaitingOnOwner), string(StopWorkflowChange), string(StopWorkflowPushRefused),
+	string(StopWorktree),
 }
 
 // knownOr is v when known lists it, and fallback otherwise.

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -153,32 +152,6 @@ func OutOfPlanFiles(edited, planned []string) []string {
 	return extra
 }
 
-// workflowDir is where GitHub reads workflows from; the run's GitHub App holds
-// no permission to push a change there.
-const workflowDir = ".github/workflows"
-
-// errWorkflowChange reports a plan or build touching a file under workflowDir.
-var errWorkflowChange = errors.New("touches files under " + workflowDir + "/, which the run cannot push")
-
-// WorkflowFiles returns the paths that are workflowDir or sit under it.
-func WorkflowFiles(paths []string) []string {
-	return workflowFiles(paths)
-}
-func workflowFiles(paths []string) []string {
-	var hits []string
-	for _, p := range paths {
-		if c := path.Clean(p); c == workflowDir || strings.HasPrefix(c, workflowDir+"/") {
-			hits = append(hits, p)
-		}
-	}
-	return hits
-}
-
-// workflowChange is errWorkflowChange naming files.
-func workflowChange(files []string) error {
-	return fmt.Errorf("%w: %s", errWorkflowChange, strings.Join(files, ", "))
-}
-
 // PlanStageResult is the plan stage's output for the trusted record job: the
 // repository-relative files the plan names, the commit the plan was made
 // against and the model the plan ran on, or — when the plan asked the owner a
@@ -192,9 +165,9 @@ type PlanStageResult struct {
 }
 
 // Check reports whether r is a usable plan stage result read back from the
-// model job: either at least one file, each repository-relative and none under
-// .github/workflows/, or one bounded decision — never both — a commit sha for
-// the base, and one provider/model id for the model when it names one. The
+// model job: either at least one file, each repository-relative, or one
+// bounded decision — never both — a commit sha for the base, and one
+// provider/model id for the model when it names one. The
 // model job is untrusted, so the trusted record job re-checks its plan here
 // before any record write.
 func (r PlanStageResult) Check() error {
@@ -212,9 +185,6 @@ func (r PlanStageResult) Check() error {
 			if !repoRelative(f) {
 				return fmt.Errorf("%w: %q is not a repository-relative path", errPlanFiles, truncate(f, logErrorLimit))
 			}
-		}
-		if wf := workflowFiles(r.Files); len(wf) > 0 {
-			return workflowChange(wf)
 		}
 	}
 	if !shaPattern.MatchString(r.BaseSHA) {
