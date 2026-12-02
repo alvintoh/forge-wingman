@@ -7,34 +7,35 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// RunSuccessReader reads the run success rate the endpoint serves over windows of
-// size counted runs, from the runs' own rows.
+// runSuccessMinRuns is the fewest runs a window states a rate over; the web's RUN_SUCCESS_MIN_RUNS repeats it.
+const runSuccessMinRuns = 20
+
+// RunSuccessReader lists the latest settled runs, newest first, the rate is
+// counted over: the read the run history makes, twice as deep.
 type RunSuccessReader interface {
-	RunSuccess(ctx context.Context, size int) (store.RunSuccess, error)
+	RecentSettled(ctx context.Context, limit int) ([]store.SettledRun, error)
 }
 
-// runSuccess serves GET /api/run-success: the share of runs that passed over the
-// last historyLimit counted runs (the strip's own count) and the same number
-// before them, and the most common way runs failed. The checks result it counts
-// is written once onto the run's row (adr/0022), so the read asks GitHub for
-// nothing.
+// runSuccess serves GET /api/run-success: the share of runs whose PR merged
+// over the last historyLimit settled runs (the strip's own runs) and the same
+// number before them, and the most common way the recent ones did not.
 func (d Deps) runSuccess(w http.ResponseWriter, r *http.Request) {
 	if d.RunSuccess == nil {
 		http.Error(w, "the run success rate needs a run store", http.StatusServiceUnavailable)
 		return
 	}
-	success, err := d.RunSuccess.RunSuccess(r.Context(), historyLimit)
+	runs, err := d.RunSuccess.RecentSettled(r.Context(), 2*historyLimit)
 	if err != nil {
 		d.Logger.Error("runSuccessNotRead", "err", err.Error())
 		http.Error(w, "reading the run success rate", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, renderRunSuccess(success))
+	writeJSON(w, http.StatusOK, countRunSuccess(runs, historyLimit))
 }
 
 // runSuccessResponse is the run success endpoint's wire shape.
 type runSuccessResponse struct {
-	// Recent is the newest window of counted runs, Previous the window before them.
+	// Recent is the newest window of settled runs, Previous the window before them.
 	Recent   runSuccessWindow `json:"recent"`
 	Previous runSuccessWindow `json:"previous"`
 	// Failure is how most of the recent window's runs failed, and how many did;
@@ -58,19 +59,63 @@ type runSuccessFailure struct {
 	Count int    `json:"count"`
 }
 
-// renderRunSuccess renders the store's rate as JSON. The rate is null rather than
-// omitted, so a view reads "too few runs to say" from the key it plots.
-func renderRunSuccess(s store.RunSuccess) runSuccessResponse {
-	out := runSuccessResponse{
-		Recent: runSuccessWindow{
-			Passed: s.Recent.Passed, Runs: s.Recent.Runs, Rate: s.Recent.Rate,
-		},
-		Previous: runSuccessWindow{
-			Passed: s.Previous.Passed, Runs: s.Previous.Runs, Rate: s.Previous.Rate,
-		},
+// countRunSuccess counts the two windows over runs, newest first: the first size
+// are Recent, the next size Previous, and the rest neither. A run passes when
+// runKind draws it merged, so a window's passed count is the strip's merged count.
+func countRunSuccess(runs []store.SettledRun, size int) runSuccessResponse {
+	var out runSuccessResponse
+	failures := map[string]int{}
+	for i, run := range runs {
+		if i == 2*size {
+			break
+		}
+		recent := i < size
+		window := &out.Previous
+		if recent {
+			window = &out.Recent
+		}
+		window.Runs++
+		kind, _ := runKind(run)
+		if kind == kindMerged {
+			window.Passed++
+		} else if recent {
+			failures[failureClass(run, kind)]++
+		}
 	}
-	if s.Failure != nil {
-		out.Failure = &runSuccessFailure{Class: s.Failure.Class, Count: s.Failure.Count}
-	}
+	out.Recent.Rate = rateOf(out.Recent)
+	out.Previous.Rate = rateOf(out.Previous)
+	out.Failure = mostCommon(failures)
 	return out
+}
+
+// failureClass names how a run that did not merge ended: the reason that stopped
+// it, else the kind the strip draws it as.
+func failureClass(run store.SettledRun, kind string) string {
+	if run.StopReason != "" {
+		return string(run.StopReason)
+	}
+	return kind
+}
+
+// rateOf is a window's pass rate, nil while the window holds fewer runs than a
+// rate is stated over.
+func rateOf(w runSuccessWindow) *float64 {
+	if w.Runs < runSuccessMinRuns {
+		return nil
+	}
+	rate := float64(w.Passed) / float64(w.Runs)
+	return &rate
+}
+
+// mostCommon is the class with the most failures, nil when none failed. A tie
+// goes to the class that sorts first, so the answer does not move between two
+// reads of the same runs.
+func mostCommon(failures map[string]int) *runSuccessFailure {
+	var top *runSuccessFailure
+	for class, n := range failures {
+		if top == nil || n > top.Count || (n == top.Count && class < top.Class) {
+			top = &runSuccessFailure{Class: class, Count: n}
+		}
+	}
+	return top
 }

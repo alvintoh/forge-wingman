@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/firestore"
+
+	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
@@ -84,6 +87,35 @@ func TestRecentSettledListsTheNewestSettledRunsWithHowEachEnded(t *testing.T) {
 	}
 	if got[0].Repo != "octo/scratch" || got[3].Repo != "octo/other" || got[2].Repo != "" {
 		t.Errorf("repositories = %q, %q and %q, want the recorded ones and none for the row that records none", got[0].Repo, got[3].Repo, got[2].Repo)
+	}
+}
+
+// TestRecentSettledReadsEitherMergeAloneAsMerged asserts a row carrying only the
+// owner's merge time, or only a merge a poll measured, lists as merged whatever
+// its checks result, on a project of its own so the newest rows are these.
+func TestRecentSettledReadsEitherMergeAloneAsMerged(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	client, err := firestore.NewClient(ctx, fresh("forge-wingman-history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	seedRow(t, client, "merged by owner", map[string]any{
+		"settled_at": historyBase, "outcome": string(runner.OutcomePROpened),
+		"merged_by_owner_at": historyBase, "checks_result": dispatcher.CheckFailing,
+	})
+	seedRow(t, client, "merged by a poll", map[string]any{
+		"settled_at": historyBase.Add(-time.Hour), "outcome": string(runner.OutcomePROpened),
+		"rewrite_merged_at": historyBase, "checks_result": dispatcher.CheckUnresolved,
+	})
+
+	got, err := NewRecords(client).RecentSettled(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Run != "merged by owner" || !got[0].Merged || got[1].Run != "merged by a poll" || !got[1].Merged {
+		t.Fatalf("history = %+v, want both runs merged, newest first", got)
 	}
 }
 
