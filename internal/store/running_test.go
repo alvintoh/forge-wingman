@@ -313,6 +313,118 @@ func TestRecordStageRunURLLeavesAnEarlierAttemptsClaimAlone(t *testing.T) {
 	}
 }
 
+// TestRunningServesNoPlanAddressForTheBuildThatFollows books a run's plan,
+// records its Actions run, settles it and books the build: the build is another
+// claim, so the plan's address is never served for it, and a plan reply that
+// lands late reaches nothing the build holds.
+func TestRunningServesNoPlanAddressForTheBuildThatFollows(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	run := queuedRun(fresh("running-stage-build"), 1)
+	forget(t, client, run.RunID)
+	resetLedger(t, client, 1)
+	if err := q.Enqueue(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	plan := dispatcher.Reservation{ProviderCost: money.FromUSD(0.05), Stage: dispatcher.StagePlan}
+	if ok, binding, err := q.TryClaim(ctx, run.RunID, queueAt, generousBudget, openFacts, plan); err != nil || !ok {
+		t.Fatalf("plan claim: ok %v, binding %q, err %v", ok, binding, err)
+	}
+	planClaim := dispatcher.Claim{RunID: run.RunID, Stage: dispatcher.StagePlan, ClaimedAt: queueAt}
+	planURL := "https://github.com/octo/scratch/actions/runs/1"
+	if err := q.RecordStageRunURL(ctx, planClaim, planURL); err != nil {
+		t.Fatal(err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != planURL {
+		t.Fatalf("entry = %+v (found %v), want the plan's own %q", served, ok, planURL)
+	}
+	if err := q.SettlePlan(ctx, run.RunID, attemptOf(0)); err != nil {
+		t.Fatal(err)
+	}
+	build := dispatcher.Reservation{ProviderCost: money.Dollar, Stage: dispatcher.StageBuild}
+	buildAt := queueAt.Add(time.Hour)
+	if ok, binding, err := q.TryClaim(ctx, run.RunID, buildAt, generousBudget, openFacts, build); err != nil || !ok {
+		t.Fatalf("build claim: ok %v, binding %q, err %v", ok, binding, err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.Stage != dispatcher.StageBuild || served.StageRunURL != "" {
+		t.Fatalf("entry = %+v (found %v), want the build served with no address until its own dispatch", served, ok)
+	}
+	// The plan's reply lands only now: its claim is gone, so the build keeps none.
+	if err := q.RecordStageRunURL(ctx, planClaim, planURL); err != nil {
+		t.Fatalf("recording the settled plan's reply: %v", err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != "" {
+		t.Fatalf("entry = %+v (found %v), want the build left without the plan's address", served, ok)
+	}
+	buildURL := "https://github.com/octo/scratch/actions/runs/2"
+	if err := q.RecordStageRunURL(ctx, dispatcher.Claim{RunID: run.RunID, Stage: dispatcher.StageBuild, ClaimedAt: buildAt}, buildURL); err != nil {
+		t.Fatal(err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != buildURL {
+		t.Fatalf("entry = %+v (found %v), want the build's own %q", served, ok, buildURL)
+	}
+	// The claim this test ended on leaves no reservation behind for the suite.
+	if err := q.Release(ctx, run.RunID, queueAt.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRunningServesNoAddressForAResumedPlanUntilItsOwnDispatch suspends a plan
+// on a decision and resumes it once answered: the resumed plan books the same
+// attempt and stage again, and is served without the suspended claim's address
+// until its own dispatch records one.
+func TestRunningServesNoAddressForAResumedPlanUntilItsOwnDispatch(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	run := queuedRun(fresh("running-stage-resumed"), 1)
+	forget(t, client, run.RunID)
+	resetLedger(t, client, 1)
+	if err := q.Enqueue(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	plan := dispatcher.Reservation{ProviderCost: money.FromUSD(0.05), Stage: dispatcher.StagePlan}
+	claim := func(at time.Time) dispatcher.Claim {
+		t.Helper()
+		if ok, binding, err := q.TryClaim(ctx, run.RunID, at, generousBudget, openFacts, plan); err != nil || !ok {
+			t.Fatalf("claim: ok %v, binding %q, err %v", ok, binding, err)
+		}
+		return dispatcher.Claim{RunID: run.RunID, Stage: dispatcher.StagePlan, ClaimedAt: at}
+	}
+	suspended := claim(queueAt)
+	first := "https://github.com/octo/scratch/actions/runs/1"
+	if err := q.RecordStageRunURL(ctx, suspended, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Suspend(ctx, run.RunID, storeDecision, first, queueAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Answer(ctx, run.RunID, storeDecision.Options[0].Label, queueAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	resumed := claim(queueAt.Add(3 * time.Minute))
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != "" {
+		t.Fatalf("entry = %+v (found %v), want the resumed plan served with no address", served, ok)
+	}
+	// The suspended plan's reply lands late, on the key the resumed plan booked.
+	if err := q.RecordStageRunURL(ctx, suspended, first); err != nil {
+		t.Fatalf("recording the suspended plan's reply: %v", err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != "" {
+		t.Fatalf("entry = %+v (found %v), want the resumed plan left without the suspended one's address", served, ok)
+	}
+	second := "https://github.com/octo/scratch/actions/runs/2"
+	if err := q.RecordStageRunURL(ctx, resumed, second); err != nil {
+		t.Fatal(err)
+	}
+	if served, ok := servedRun(t, q, run.RunID); !ok || served.StageRunURL != second {
+		t.Fatalf("entry = %+v (found %v), want the resumed plan's own %q", served, ok, second)
+	}
+	// The claim this test ended on leaves no reservation behind for the suite.
+	if err := q.Release(ctx, run.RunID, queueAt.Add(4*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestRecordStageRunURLReportsAClosedStore proves the failure the dispatcher
 // logs, wrapped so the log names what it was recording.
 func TestRecordStageRunURLReportsAClosedStore(t *testing.T) {

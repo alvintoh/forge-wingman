@@ -765,6 +765,16 @@ func TestEnqueueRecordsTheTicketsLinearAddress(t *testing.T) {
 	if got := str(readRow(t, client, id), ticketURLField); got != run.TicketURL {
 		t.Fatalf("ticket_url = %q, want %q", got, run.TicketURL)
 	}
+	// An issue with no address leaves the field off, the shape a refresh that
+	// empties the address deletes back to.
+	bare := queuedRun(fresh("queue-ticket-url-none"), 3)
+	forget(t, client, bare.RunID)
+	if err := q.Enqueue(context.Background(), bare); err != nil {
+		t.Fatal(err)
+	}
+	if got, has := readRow(t, client, bare.RunID)[ticketURLField]; has {
+		t.Fatalf("ticket_url = %v, want no field for an issue with no address", got)
+	}
 }
 
 func TestRefreshQueuedTicketTakesTheTicketsLinearAddress(t *testing.T) {
