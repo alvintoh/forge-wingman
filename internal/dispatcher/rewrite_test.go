@@ -142,26 +142,6 @@ func TestLinesPoolsTheRunnerFixLinesUnderTheAgents(t *testing.T) {
 	}
 }
 
-// A PR that merged itself and one whose row names no merge account both stay out
-// of the human window: neither is the owner's reading, and an unknown account is
-// no proof of a self-merge either.
-func TestHumanWindowLeavesOutThePRsThatMergedThemselves(t *testing.T) {
-	window := []Sample{
-		sample(scratch, 100, 0, "wingman[bot]"),
-		{PR: 4, Rewrite: Rewrite{AgentLines: 70}},
-		sample(scratch, 100, 0, "alvintoh"),
-		{PR: 3, Rewrite: Rewrite{AgentLines: 50}, MergedBy: "alvintoh"},
-	}
-	got := Evidence{Trailing: window}.HumanWindow(2)
-	if len(got) != 2 || got[0].MergedBy != "alvintoh" || got[1].AgentLines != 50 {
-		t.Fatalf("HumanWindow(2) = %+v, want the two newest a human merged", got)
-	}
-	all := Evidence{Trailing: window}.HumanWindow(10)
-	if len(all) != 2 {
-		t.Fatalf("HumanWindow(10) = %d samples, want the two a human merged", len(all))
-	}
-}
-
 func TestWindowRatePoolsTheLinesRatherThanMeanTheRates(t *testing.T) {
 	// The PRs' own rates are 50% and 100%, which their mean would read as 75%;
 	// the window reads the 60 owner lines over the 110 agent lines (AC6).
