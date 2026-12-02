@@ -744,7 +744,7 @@ func TestRenderPRCarriesTheSummarysGuardAndFindingCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"**Guards unprobed:** 2 of the guards", "- +5 more, not listed"} {
+	for _, want := range []string{"**Guards unprobed:** 2 of the guards", "\n\n+5 more, not listed"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
 		}

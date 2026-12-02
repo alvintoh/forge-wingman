@@ -660,10 +660,10 @@ func TestParseSummaryRejectsTooManyReadFiles(t *testing.T) {
 // and how the run left them survive the trip to the job that renders the PR.
 func TestParseSummaryKeepsTheReviewFindings(t *testing.T) {
 	s := validSummary()
-	s.ReviewFindings = []ReviewFinding{
-		{Finding: "guard at a.go:4 can be removed and every test in . still passes", Resolution: "fixed in round 2"},
+	s.setReviewFindings([]ReviewFinding{
+		{Finding: "guard at a.go:4 can be removed and every test in . still passes", Resolution: "fixed in round 2", Grade: GradeMed},
 		{Finding: "the retry never bounds its attempts", Resolution: "still open"},
-	}
+	})
 	raw, err := s.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -871,5 +871,118 @@ func TestParseSummaryStillReadsARetiredWorkflowChangeStop(t *testing.T) {
 		if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
 			t.Fatalf("%s: %v", phase, err)
 		}
+	}
+}
+
+// TestSummaryRoundTripsTheOpenFindingsByGrade: what setReviewFindings and
+// Encode write, ParseSummary reads back, with every grade's count summing to the
+// open count and at least its listed open rows, the rows the cap left out
+// included.
+func TestSummaryRoundTripsTheOpenFindingsByGrade(t *testing.T) {
+	overCap := make([]ReviewFinding, maxReviewFindings+5)
+	for i := range overCap {
+		overCap[i] = ReviewFinding{Finding: fmt.Sprintf("finding %d", i), Resolution: "still open", Grade: grades[i%len(grades)]}
+	}
+	overCap[0].Resolution = "fixed in round 2"
+	tests := []struct {
+		name string
+		rows []ReviewFinding
+		want GradeCounts
+	}{
+		{"zero findings", nil, GradeCounts{}},
+		{"only low findings", []ReviewFinding{
+			{Finding: "the name misleads", Resolution: "still open", Grade: GradeLow},
+			{Finding: "the comment is stale", Resolution: "fixed in round 2", Grade: GradeLow},
+		}, GradeCounts{Low: 1}},
+		{"more findings than the row cap", overCap, GradeCounts{High: 9, Med: 10, Low: 9}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := validSummary()
+			s.setReviewFindings(tt.rows)
+			raw, err := s.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ReviewFindingsOpenByGrade != tt.want || got.ReviewFindingsOpen != tt.want.High+tt.want.Med+tt.want.Low {
+				t.Fatalf("open = %d, by grade %+v, want %+v", got.ReviewFindingsOpen, got.ReviewFindingsOpenByGrade, tt.want)
+			}
+			if !slices.Equal(got.ReviewFindings, capFindings(tt.rows)) {
+				t.Fatalf("rows = %+v, want each kept with its grade", got.ReviewFindings)
+			}
+		})
+	}
+}
+
+// TestParseSummaryReadsAnUngradedSummaryAsHigh: a summary written before
+// grades, its rows and its counts carrying none, still parses, every open
+// finding high.
+func TestParseSummaryReadsAnUngradedSummaryAsHigh(t *testing.T) {
+	s := validSummary()
+	s.setReviewFindings([]ReviewFinding{
+		{Finding: "the retry never bounds its attempts", Resolution: "still open", Grade: GradeLow},
+		{Finding: "the timeout is hard-coded", Resolution: "fixed in round 2", Grade: GradeLow},
+	})
+	s.ReviewFindingsOmitted = 2
+	s.ReviewFindingsOpen = 3
+	s.ReviewFindingsOpenByGrade = GradeCounts{}
+	raw, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = strings.ReplaceAll(raw, `,"grade":"low"`, "")
+	if strings.Contains(raw, "grade") {
+		t.Fatalf("raw = %s, want no grade anywhere", raw)
+	}
+	got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReviewFindings[0].Grade != GradeHigh || got.ReviewFindingsOpenByGrade != (GradeCounts{High: 3}) {
+		t.Fatalf("rows = %+v, by grade %+v, want every open finding high", got.ReviewFindings, got.ReviewFindingsOpenByGrade)
+	}
+}
+
+func TestParseSummaryRejectsOpenCountsByGradeTheRowsCannotHave(t *testing.T) {
+	open := []ReviewFinding{
+		{Finding: "the name misleads", Resolution: "still open", Grade: GradeLow},
+		{Finding: "the retry is unbounded", Resolution: "still open", Grade: GradeHigh},
+	}
+	tests := []struct {
+		name    string
+		mutate  func(*Summary)
+		replace [2]string
+	}{
+		{name: "a sum over the open count", mutate: func(s *Summary) { s.ReviewFindingsOpenByGrade.Med = 1 }},
+		{name: "a grade counting fewer than its listed rows", mutate: func(s *Summary) {
+			s.ReviewFindingsOpenByGrade = GradeCounts{High: 2}
+		}},
+		{name: "counts whose sum wraps to the open count", mutate: func(s *Summary) {
+			s.ReviewFindingsOpenByGrade = GradeCounts{High: math.MaxInt, Med: math.MaxInt, Low: 4}
+		}},
+		{name: "a grade outside the three", replace: [2]string{`"grade":"low"`, `"grade":"urgent"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := validSummary()
+			s.setReviewFindings(open)
+			if tt.mutate != nil {
+				tt.mutate(&s)
+			}
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.replace[0] != "" {
+				raw = []byte(strings.Replace(string(raw), tt.replace[0], tt.replace[1], 1))
+			}
+			if _, err := ParseSummary(string(raw), "1-1", testTicket, finalizeNow); err == nil {
+				t.Fatalf("a summary with %s was accepted", tt.name)
+			}
+		})
 	}
 }

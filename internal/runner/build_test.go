@@ -2828,7 +2828,7 @@ func TestPrePRLoopDrivesAFixRoundFromAGuardNoTestCovers(t *testing.T) {
 		rec.Steps[4].Phase != PhaseBuild || rec.Steps[4].Round != 3 {
 		t.Fatalf("steps = %+v, want the build, the review, and each fix round carrying the guard's finding", rec.Steps)
 	}
-	if want := []ReviewFinding{{Finding: finding, Resolution: "still open after round 3"}}; !slices.Equal(rec.ReviewFindings, want) {
+	if want := []ReviewFinding{{Finding: finding, Resolution: "still open after round 3", Grade: GradeMed}}; !slices.Equal(rec.ReviewFindings, want) {
 		t.Fatalf("findings = %+v, want %+v", rec.ReviewFindings, want)
 	}
 }
@@ -2856,7 +2856,7 @@ func TestPrePRLoopRecordsAGuardTheFixRoundCovered(t *testing.T) {
 	if !rec.Ready || rec.LoopDetail != "" {
 		t.Fatalf("record ready = %v, detail = %q, want ready with no detail", rec.Ready, rec.LoopDetail)
 	}
-	if want := []ReviewFinding{{Finding: finding, Resolution: "fixed in round 2"}}; !slices.Equal(rec.ReviewFindings, want) {
+	if want := []ReviewFinding{{Finding: finding, Resolution: "fixed in round 2", Grade: GradeMed}}; !slices.Equal(rec.ReviewFindings, want) {
 		t.Fatalf("findings = %+v, want %+v", rec.ReviewFindings, want)
 	}
 }
@@ -3081,6 +3081,36 @@ func TestPrePRLoopKeepsAGuardFindingOpenWhenNoScanReprobedIt(t *testing.T) {
 	}
 	if len(rec.ReviewFindings) != 1 || rec.ReviewFindings[0].Resolution != stillOpenText || rec.ReviewFindingsOpen != 1 {
 		t.Fatalf("findings = %+v, open = %d, want the guard still open", rec.ReviewFindings, rec.ReviewFindingsOpen)
+	}
+}
+
+// TestPrePRLoopGradesAGuardFindingMed: a guard the mutant scan finds no test
+// covering is graded med on its row and in the open counts.
+func TestPrePRLoopGradesAGuardFindingMed(t *testing.T) {
+	agent := &fakeAgent{edit: edit("a.go", guardedFile)}
+	deps, _, reported := testDeps(validObjects(), agent)
+	started := time.Now()
+	clock := started
+	deps.Now = func() time.Time { return clock }
+	checks := 0
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		checks++
+		if checks == 2 {
+			clock = runCapSpentAt(started)
+		}
+		return "", "", nil
+	}
+	deps.PackageTests = func(context.Context, string, string) (bool, string, error) {
+		return false, "", nil
+	}
+	deps.ReviewAgent = &fakeAgent{events: reviewEvent("")}
+
+	if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
+		t.Fatal(err)
+	}
+	rec := reported.last(t)
+	if len(rec.ReviewFindings) != 1 || rec.ReviewFindings[0].Grade != GradeMed || rec.ReviewFindingsOpenByGrade != (GradeCounts{Med: 1}) {
+		t.Fatalf("findings = %+v, by grade %+v, want the guard open and graded med", rec.ReviewFindings, rec.ReviewFindingsOpenByGrade)
 	}
 }
 
@@ -3580,7 +3610,7 @@ func TestPrePRLoopRecordsFindingsAsOpenWhenNoFixRoundRan(t *testing.T) {
 	if !strings.Contains(rec.LoopDetail, "fix round skipped") {
 		t.Fatalf("loop detail = %q, want it to say the fix round was skipped", rec.LoopDetail)
 	}
-	if want := []ReviewFinding{{Finding: finding, Resolution: "still open"}}; !slices.Equal(rec.ReviewFindings, want) {
+	if want := []ReviewFinding{{Finding: finding, Resolution: "still open", Grade: GradeMed}}; !slices.Equal(rec.ReviewFindings, want) {
 		t.Fatalf("findings = %+v, want %+v", rec.ReviewFindings, want)
 	}
 }

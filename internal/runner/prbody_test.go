@@ -260,7 +260,7 @@ func TestPRBodyCountsTheFindingsTheCapLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "- +3 more, not listed: the run's summary carries at most 24"; !strings.Contains(body, want) {
+	if want := "\n\n+3 more, not listed: the run's summary carries at most 24"; !strings.Contains(body, want) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 }
@@ -684,5 +684,69 @@ func TestPRBodyAsksToCompareAnUnreadTicketChange(t *testing.T) {
 	}
 	if !strings.Contains(body, "before merging") {
 		t.Fatalf("body does not tell the reviewer what to compare:\n%s", body)
+	}
+}
+
+// TestPRBodyListsOpenFindingsUnderTheirGrade: the open findings sit under High,
+// Med and Low in that order, and a fixed finding is listed before any heading.
+func TestPRBodyListsOpenFindingsUnderTheirGrade(t *testing.T) {
+	review := []ReviewFinding{
+		{Finding: "the name misleads", Resolution: "still open", Grade: GradeLow},
+		{Finding: "the comment is stale", Resolution: "fixed in round 2", Grade: GradeLow},
+		{Finding: "no test covers the cap", Resolution: "still open", Grade: GradeMed},
+		{Finding: "the retry is unbounded", Resolution: "still open", Grade: GradeHigh},
+		{Finding: "the timeout is hard-coded", Resolution: "fixed in round 2", Grade: GradeHigh},
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 3, nil, 0, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "**Pre-open review:** every finding it made, and how the run left it\n" +
+		"- the comment is stale — fixed in round 2\n" +
+		"- the timeout is hard\\-coded — fixed in round 2\n" +
+		"\n**High**\n" +
+		"- the retry is unbounded — still open\n" +
+		"\n**Med**\n" +
+		"- no test covers the cap — still open\n" +
+		"\n**Low**\n" +
+		"- the name misleads — still open\n"
+	if !strings.Contains(body, want) {
+		t.Fatalf("body lacks\n%s\nin:\n%s", want, body)
+	}
+}
+
+// TestPRBodyLeavesOutAGradeWithNoOpenFinding: a grade whose findings were all
+// fixed, or that has none, gets no heading.
+func TestPRBodyLeavesOutAGradeWithNoOpenFinding(t *testing.T) {
+	review := []ReviewFinding{
+		{Finding: "the name misleads", Resolution: "still open", Grade: GradeLow},
+		{Finding: "the retry is unbounded", Resolution: "fixed in round 2", Grade: GradeHigh},
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "\n**Low**\n- the name misleads — still open") {
+		t.Fatalf("body lacks the Low heading:\n%s", body)
+	}
+	for _, heading := range []string{"**High**", "**Med**"} {
+		if strings.Contains(body, heading) {
+			t.Fatalf("body has %s with no such finding open:\n%s", heading, body)
+		}
+	}
+}
+
+// TestPRBodyHeadsEachGradeOnce: two open findings at one grade share a heading.
+func TestPRBodyHeadsEachGradeOnce(t *testing.T) {
+	review := []ReviewFinding{
+		{Finding: "the retry is unbounded", Resolution: "still open"},
+		{Finding: "the cap is unchecked", Resolution: "still open"},
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 2, nil, 0, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(body, "**High**"); n != 1 {
+		t.Fatalf("High heading appears %d times, want once:\n%s", n, body)
 	}
 }

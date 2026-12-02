@@ -55,10 +55,83 @@ const preOpenRulesCheck = "- every rule in force for this run — the convention
 
 const preOpenReviewTail = "- every fail-closed path the diff adds that no test exercises.\n\n" +
 	reviewFindingsBlockInstruction + "\n\n" +
+	"Begin each line of the block with its grade, spelled exactly as one of these three, and no list marker before it: `" + gradeHighWord + ":` when the change " +
+	"gives a wrong result, loses or exposes data, or leaves an acceptance criterion unmet; `" + gradeMedWord + ":` for a " +
+	"missing test or an unhandled edge the ticket does not name; `" + gradeLowWord + ":` for naming, comments, wording " +
+	"or style.\n\n" +
 	"If the ticket's acceptance criteria are wrong, contradict each other, or contradict code the change must keep, " +
 	"that is a finding too, even when the diff has nothing else to fix: list it in the same review-findings block, " +
-	"as its own line beginning `" + ticketFindingPrefix + "` with no list marker before it. Use that prefix for " +
-	"nothing else: such a finding goes to the owner as a question, not to a fix round."
+	"as its own line with `" + ticketFindingPrefix + "` right after its grade, as in `" + gradeHighWord + ": " +
+	ticketFindingPrefix + " …`. Use that prefix for nothing else: such a finding goes to the owner as a question, " +
+	"not to a fix round."
+
+const (
+	gradeHighWord = "high"
+	gradeMedWord  = "med"
+	gradeLowWord  = "low"
+)
+
+// Grade is how much a review finding matters. The zero value is high, so a
+// finding nothing graded counts as high.
+type Grade int
+
+const (
+	// GradeHigh is a wrong result, lost or exposed data, or an unmet
+	// acceptance criterion.
+	GradeHigh Grade = iota
+	// GradeMed is a missing test or an unhandled edge the ticket does not name.
+	GradeMed
+	// GradeLow is naming, comments, wording or style.
+	GradeLow
+)
+
+// grades is every grade, highest first: the order the PR lists open findings in.
+var grades = []Grade{GradeHigh, GradeMed, GradeLow}
+
+var gradeWords = map[Grade]string{GradeHigh: gradeHighWord, GradeMed: gradeMedWord, GradeLow: gradeLowWord}
+
+// String is the grade's word, as a review line and a summary spell it.
+func (g Grade) String() string {
+	if w, ok := gradeWords[g]; ok {
+		return w
+	}
+	return fmt.Sprintf("Grade(%d)", int(g))
+}
+
+// MarshalText writes the grade's word, refusing a grade outside the three.
+func (g Grade) MarshalText() ([]byte, error) {
+	if _, ok := gradeWords[g]; !ok {
+		return nil, fmt.Errorf("grade %d is not high, med or low", int(g))
+	}
+	return []byte(g.String()), nil
+}
+
+// UnmarshalText reads a grade's word, refusing any other: a record carries
+// only what MarshalText wrote.
+func (g *Grade) UnmarshalText(b []byte) error {
+	for _, c := range grades {
+		if string(b) == c.String() {
+			*g = c
+			return nil
+		}
+	}
+	return fmt.Errorf("grade %q is not high, med or low", truncate(string(b), logErrorLimit))
+}
+
+// splitGrade is a review line's grade and the finding without it. A line that
+// does not begin with one of the three grades and a colon, ungraded or graded
+// another way, is high and keeps its whole text.
+func splitGrade(line string) (Grade, string) {
+	line = strings.TrimSpace(line)
+	if word, rest, ok := strings.Cut(line, ":"); ok {
+		for _, g := range grades {
+			if strings.EqualFold(word, g.String()) {
+				return g, strings.TrimSpace(rest)
+			}
+		}
+	}
+	return GradeHigh, line
+}
 
 // ReviewPrompt is the review pass's prompt: the branch's diff, the ticket,
 // then the review-findings format instruction.

@@ -98,6 +98,10 @@ type Summary struct {
 	// unfixed, counted before ReviewFindings is capped: the PR's Verification
 	// row reports it, so a finding the cap left out is still counted.
 	ReviewFindingsOpen int `json:"review_findings_open,omitempty"`
+	// ReviewFindingsOpenByGrade splits ReviewFindingsOpen by grade, the findings
+	// the cap left out included. A summary written before grades carries none,
+	// and ParseSummary reads its open findings as all high.
+	ReviewFindingsOpenByGrade GradeCounts `json:"review_findings_open_by_grade,omitzero"`
 	// FixRounds is each fix round the runner made on the pull request after it
 	// opened (AC2, AC3, AC5), whose steps are in Steps.
 	FixRounds []ReviewFixRound `json:"fix_rounds,omitempty"`
@@ -144,6 +148,43 @@ type ReviewFinding struct {
 	Resolution string `json:"resolution"`
 	// Source is the model that first reported the finding, empty for a guard.
 	Source string `json:"source,omitempty"`
+	// Grade is the newest grade the finding was given; a row written before
+	// grades reads as high.
+	Grade Grade `json:"grade"`
+}
+
+// GradeCounts is how many findings the run left open at each grade.
+type GradeCounts struct {
+	High int `json:"high"`
+	Med  int `json:"med"`
+	Low  int `json:"low"`
+}
+
+// add counts one more open finding at g.
+func (c *GradeCounts) add(g Grade) {
+	*c.at(g)++
+}
+
+// of is how many open findings c counts at g.
+func (c GradeCounts) of(g Grade) int {
+	return *c.at(g)
+}
+
+// at is c's count for g, the high count for a grade outside the three.
+func (c *GradeCounts) at(g Grade) *int {
+	switch g {
+	case GradeMed:
+		return &c.Med
+	case GradeLow:
+		return &c.Low
+	case GradeHigh:
+	}
+	return &c.High
+}
+
+// total is every open finding c counts.
+func (c GradeCounts) total() int {
+	return c.High + c.Med + c.Low
 }
 
 // PhaseCache is one phase's prompt-cache figures: what its first request read
@@ -377,15 +418,16 @@ func capFindings(findings []ReviewFinding) []ReviewFinding {
 	out := make([]ReviewFinding, len(findings))
 	for i, f := range findings {
 		out[i] = ReviewFinding{Finding: truncate(f.Finding, maxFindingBytes), Resolution: truncate(f.Resolution, maxFindingBytes),
-			Source: f.Source}
+			Source: f.Source, Grade: f.Grade}
 	}
 	return out
 }
 
 // setReviewFindings records rows, capped, how many the cap left out and how many
-// of them all the run left open.
+// of them all the run left open, in all and by grade.
 func (s *Summary) setReviewFindings(rows []ReviewFinding) {
-	s.ReviewFindingsOpen = openFindings(rows)
+	s.ReviewFindingsOpenByGrade = openByGrade(rows)
+	s.ReviewFindingsOpen = s.ReviewFindingsOpenByGrade.total()
 	s.ReviewFindings = capFindings(rows)
 	s.ReviewFindingsOmitted = len(rows) - len(s.ReviewFindings)
 }
@@ -428,6 +470,9 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	}
 	if dec.More() {
 		return Summary{}, errors.New("trailing data after summary")
+	}
+	if s.ReviewFindingsOpenByGrade == (GradeCounts{}) {
+		s.ReviewFindingsOpenByGrade.High = s.ReviewFindingsOpen
 	}
 	if err := s.validate(attemptID, t, now); err != nil {
 		return Summary{}, err
@@ -536,6 +581,9 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 	if s.ReviewFindingsOpen < 0 || s.ReviewFindingsOpen > len(s.ReviewFindings)+s.ReviewFindingsOmitted {
 		return fmt.Errorf("open review finding count %d is out of range", s.ReviewFindingsOpen)
 	}
+	if err := s.validateOpenByGrade(); err != nil {
+		return err
+	}
 	if s.FindingsOnly {
 		switch {
 		case s.Ready:
@@ -578,6 +626,28 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 	}
 	if s.Branch != "" && s.Branch != BranchName(t.BranchSegment(), attemptID) {
 		return errors.New("branch is not this run's")
+	}
+	return nil
+}
+
+// validateOpenByGrade holds the open counts by grade to the rows they count:
+// they sum to ReviewFindingsOpen, and no grade counts fewer than the open rows
+// the summary lists at it.
+func (s Summary) validateOpenByGrade() error {
+	c := s.ReviewFindingsOpenByGrade
+	for _, n := range []int{c.High, c.Med, c.Low} {
+		if int64(n) > maxCount {
+			return fmt.Errorf("open review finding count by grade %d is out of range", n)
+		}
+	}
+	if c.total() != s.ReviewFindingsOpen {
+		return fmt.Errorf("open review findings by grade sum to %d, not %d", c.total(), s.ReviewFindingsOpen)
+	}
+	listed := openByGrade(s.ReviewFindings)
+	for _, g := range grades {
+		if c.of(g) < listed.of(g) {
+			return fmt.Errorf("%d open %s review findings counted, %d listed", c.of(g), g, listed.of(g))
+		}
 	}
 	return nil
 }
