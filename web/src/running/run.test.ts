@@ -7,6 +7,8 @@ import {
   overdueBy,
   percentOf,
   progressWords,
+  stageRunLink,
+  ticketLink,
   timeWords,
   type RunningRun,
 } from "./run";
@@ -200,5 +202,52 @@ describe("columnChars", () => {
       figure: 3,
       time: "41m of 90m".length,
     });
+  });
+});
+
+// The addresses a row can carry that its links must draw as absent: missing, empty, not a string, or
+// on another site.
+const UNUSABLE: readonly unknown[] = [
+  undefined,
+  "",
+  null,
+  42,
+  { href: "https://linear.app/acme/issue/DEMO-1" },
+  "http://linear.app/acme/issue/DEMO-1",
+  "https://linear.app.evil.example/acme/issue/DEMO-1",
+  "https://github.com.evil.example/acme/widgets/actions/runs/7",
+  "javascript:alert(1)",
+];
+
+describe("run links", () => {
+  it("reads the Linear issue and the Actions run where each is on its own site", () => {
+    const row = {
+      ...run(5, 60),
+      ticket_url: "https://linear.app/acme/issue/DEMO-1",
+      stage_run_url: "https://github.com/acme/widgets/actions/runs/7",
+    };
+    expect(ticketLink(row)).toBe("https://linear.app/acme/issue/DEMO-1");
+    expect(stageRunLink(row)).toBe("https://github.com/acme/widgets/actions/runs/7");
+  });
+
+  it("reads each address only on its own site", () => {
+    const swapped = {
+      ...run(5, 60),
+      ticket_url: "https://github.com/acme/widgets/actions/runs/7",
+      stage_run_url: "https://linear.app/acme/issue/DEMO-1",
+    };
+    expect(ticketLink(swapped)).toBeNull();
+    expect(stageRunLink(swapped)).toBeNull();
+  });
+
+  it("reads an unusable address as no link and keeps the answer valid", () => {
+    expect(ticketLink(run(5, 60))).toBeNull();
+    expect(stageRunLink(run(5, 60))).toBeNull();
+    for (const address of UNUSABLE) {
+      const row = { ...run(5, 60), ticket_url: address, stage_run_url: address };
+      expect(ticketLink(row)).toBeNull();
+      expect(stageRunLink(row)).toBeNull();
+      expect(isRunning({ runs: [row, run(6, 60)] })).toBe(true);
+    }
   });
 });

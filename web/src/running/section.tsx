@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { hitAreaFocus, labelFocusRing } from "../button-style";
 import { DisclosureRow } from "../disclosure-row";
 import { TryAgainPill } from "../pill-button";
 import { useProjectFilter } from "../project-filter";
@@ -20,6 +21,8 @@ import {
   percentOf,
   progressWords,
   queueWords,
+  stageRunLink,
+  ticketLink,
   timeWords,
 } from "./run";
 import { useWrapped } from "./use-wrapped";
@@ -46,6 +49,78 @@ function countsOf(projects: ProjectsState, chosen: string | null): QueueCounts {
   return { queued, held };
 }
 
+// A link whose visible part is smaller than a target: its box is the visible control, and a 44px-tall
+// area centred on it, as wide as the control or 44px, takes the tap. The ring is drawn round the
+// visible part (labelFocusRing), never round that area.
+const LINK_HIT = `${hitAreaFocus} relative inline-flex shrink-0 before:absolute before:top-1/2 before:left-1/2 before:h-11 before:w-full before:min-w-11 before:-translate-x-1/2 before:-translate-y-1/2`;
+
+const CHIP =
+  "inline-flex h-5.5 shrink-0 items-center rounded-full bg-accent px-2.5 font-mono text-micro font-semibold tracking-[1.2px] text-card";
+
+// StageChip is the run's stage word on the accent pill. With an address for the stage's Actions run
+// it opens that run in a new tab, marked by an up-right arrow after the word; without one it is the
+// plain chip, which takes no focus.
+function StageChip({ run }: { run: RunningRun }) {
+  const address = stageRunLink(run);
+  const word = run.stage.toUpperCase();
+  if (address === null) {
+    return <span className={CHIP}>{word}</span>;
+  }
+  return (
+    <a
+      href={address}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open the ${run.stage} run on GitHub`}
+      className={LINK_HIT}
+    >
+      <span className={`${CHIP} ${labelFocusRing}`}>
+        {word}
+        <svg
+          aria-hidden="true"
+          width="8"
+          height="8"
+          viewBox="0 0 8 8"
+          className="ml-1.25 shrink-0 overflow-visible"
+        >
+          <path
+            d="M0 8L8 0M2.5 0H8V5.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+    </a>
+  );
+}
+
+const TICKET = "font-mono text-micro font-semibold tracking-[0.6px]";
+
+// TicketId is the run's ticket id. With an address for its Linear issue it opens that issue in a new
+// tab, in the accent and underlined; without one it is the plain id.
+function TicketId({ run }: { run: RunningRun }) {
+  const address = ticketLink(run);
+  if (address === null) {
+    return <span className={`shrink-0 ${TICKET} text-ink2`}>{run.ticket}</span>;
+  }
+  return (
+    <a
+      href={address}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open ${run.ticket} in Linear`}
+      className={LINK_HIT}
+    >
+      <span className={`rounded-tag ${TICKET} text-accent underline ${labelFocusRing}`}>
+        {run.ticket}
+      </span>
+    </a>
+  );
+}
+
 type RowProps = {
   run: RunningRun;
   // The instant the list was read, so every bar measures one clock.
@@ -59,8 +134,8 @@ type RowProps = {
 
 // RunningRow is one run in flight: its stage, ticket and project over its title, then the bar of the
 // time its stage has used, and under that bar the caption of its newest progress, whose age turns
-// defer once the report is stale. The row goes nowhere: a run in flight has no PR, and the bar is
-// time, never work done.
+// defer once the report is stale. The row itself goes nowhere: a run in flight has no PR, and the bar
+// is time, never work done; only its stage chip and ticket id open elsewhere.
 function RunningRow({ run, now, named, projects, chars }: RowProps) {
   const minutes = minutesOf(run.claimed_at, now);
   const limit = run.limit_minutes;
@@ -71,12 +146,8 @@ function RunningRow({ run, now, named, projects, chars }: RowProps) {
   return (
     <li className="border-t border-hair py-3 first:border-t-0">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <span className="inline-flex h-5.5 shrink-0 items-center rounded-full bg-accent px-2.5 font-mono text-micro font-semibold tracking-[1.2px] text-card">
-          {run.stage.toUpperCase()}
-        </span>
-        <span className="shrink-0 font-mono text-micro font-semibold tracking-[0.6px] text-ink2">
-          {run.ticket}
-        </span>
+        <StageChip run={run} />
+        <TicketId run={run} />
         {/* Past the line's room the project name takes a line of its own, and truncates there. */}
         {named && (
           <span className="max-w-full shrink-0 truncate font-mono text-micro tracking-[0.4px] text-muted">
@@ -84,7 +155,9 @@ function RunningRow({ run, now, named, projects, chars }: RowProps) {
           </span>
         )}
       </div>
-      <p className="mt-1 truncate text-body font-semibold text-ink">{run.title}</p>
+      {/* 6px, not 4: a link's 44px area centred on the 22px chip ends 11px under it, and at 4px it
+          reached 1.5px into the title's capitals. */}
+      <p className="mt-1.5 truncate text-body font-semibold text-ink">{run.title}</p>
       {/* The figure and time drop under the bar when the card's widest pair leaves it under 6rem. */}
       <div ref={lineRef} className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-2">
         <div
@@ -171,7 +244,7 @@ function LoadingRows() {
             <span className="h-3 w-14 shrink-0 rounded-tag bg-track" />
             <span className="h-3 w-16 shrink-0 rounded-tag bg-track" />
           </div>
-          <span className="mt-2 block h-3.5 w-3/4 rounded-tag bg-track" />
+          <span className="mt-2.5 block h-3.5 w-3/4 rounded-tag bg-track" />
           <div className="mt-2.5 flex items-center gap-3">
             <span className="h-1.5 min-w-0 flex-1 rounded-tag bg-track" />
             {/* The drawn skeleton's figure and time columns, 31.2px and 72px. */}

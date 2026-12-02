@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -7,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { createElement } from "react";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
-import type { RunningRun } from "./run";
+import { isRunning, type RunningRun } from "./run";
 import { RunningList, RunningSection } from "./section";
 
 const NOW = Date.UTC(2026, 2, 1, 12, 0, 0);
@@ -22,6 +23,29 @@ function run(ticket: string, minutes: number, limit: number, progress?: unknown)
     limit_minutes: limit,
     ...(progress === undefined ? {} : { progress }),
   };
+}
+
+// linked is a run with both addresses, an empty string standing for one the endpoint has none for.
+function linked(ticketUrl: string, stageRunUrl: string): RunningRun {
+  return {
+    ...run("DEMO-74", 5, 90),
+    ticket_url: ticketUrl,
+    stage_run_url: stageRunUrl,
+  };
+}
+
+const TICKET_URL = "https://linear.app/acme/issue/DEMO-74";
+const RUN_URL = "https://github.com/acme/widgets/actions/runs/7";
+
+type Link = { attrs: string; html: string };
+
+// links reads every anchor the markup draws.
+function links(markup: string): Link[] {
+  return [...markup.matchAll(/<a ([^>]*)>(.*?)<\/a>/g)].map((m) => ({ attrs: m[1], html: m[2] }));
+}
+
+function linkNamed(markup: string, name: string): Link | undefined {
+  return links(markup).find((link) => attr(link.attrs, "aria-label") === name);
 }
 
 function draw(runs: RunningRun[], count = runs.length): string {
@@ -196,5 +220,102 @@ describe("RunningSection loading", () => {
     const markup = await drawLoading();
     const slots = markup.match(/<span class="mt-1 block h-4 w-40 rounded-tag bg-track"><\/span>/g);
     expect(slots).toHaveLength(3);
+  });
+});
+
+describe("RunningList ticket link", () => {
+  it("opens the Linear issue in a new tab, in the accent and underlined, named for the ticket", () => {
+    const link = linkNamed(draw([linked(TICKET_URL, "")]), "Open DEMO-74 in Linear");
+    expect(link).toBeDefined();
+    expect(attr(link?.attrs ?? "", "href")).toBe(TICKET_URL);
+    expect(attr(link?.attrs ?? "", "target")).toBe("_blank");
+    expect(attr(link?.attrs ?? "", "rel")).toBe("noopener noreferrer");
+    expect(link?.html).toMatch(/<span class="[^"]*text-accent underline[^"]*">DEMO-74<\/span>/);
+  });
+
+  it("draws the plain id with no link where the row has no address", () => {
+    const markup = draw([linked("", "")]);
+    expect(links(markup)).toHaveLength(0);
+    expect(markup).toMatch(/<span class="[^"]*text-ink2">DEMO-74<\/span>/);
+  });
+});
+
+describe("RunningList stage link", () => {
+  it("opens the stage's Actions run in a new tab, named for the served stage word", () => {
+    const link = linkNamed(draw([linked("", RUN_URL)]), "Open the building run on GitHub");
+    expect(link).toBeDefined();
+    expect(attr(link?.attrs ?? "", "href")).toBe(RUN_URL);
+    expect(attr(link?.attrs ?? "", "target")).toBe("_blank");
+    expect(attr(link?.attrs ?? "", "rel")).toBe("noopener noreferrer");
+    expect(link?.html).toMatch(
+      /BUILDING<svg aria-hidden="true"[^>]*><path d="M0 8L8 0M2.5 0H8V5.5"/,
+    );
+  });
+
+  it("names the run by whatever stage word is served", () => {
+    const planning = { ...linked("", RUN_URL), stage: "planning" };
+    expect(linkNamed(draw([planning]), "Open the planning run on GitHub")).toBeDefined();
+  });
+
+  it("draws the plain chip, with no arrow and no focus, where the row has no address", () => {
+    const markup = draw([linked(TICKET_URL, "")]);
+    expect(links(markup)).toHaveLength(1);
+    expect(markup).not.toContain("<svg");
+    expect(markup).toMatch(/<span class="[^"]*rounded-full bg-accent[^"]*">BUILDING<\/span>/);
+    expect(markup).not.toContain("tabindex");
+  });
+});
+
+describe("RunningList link targets", () => {
+  it("gives each link a 44px area centred on it and rings the visible part, not the area", () => {
+    const markup = draw([linked(TICKET_URL, RUN_URL)]);
+    const drawn = links(markup);
+    expect(drawn).toHaveLength(2);
+    for (const link of drawn) {
+      const classes = attr(link.attrs, "class") ?? "";
+      expect(classes).toContain("focus-visible:outline-none!");
+      expect(classes).toContain(
+        "before:absolute before:top-1/2 before:left-1/2 before:h-11 before:w-full before:min-w-11 before:-translate-x-1/2 before:-translate-y-1/2",
+      );
+      expect(link.html).toMatch(
+        /^<span class="[^"]*group-focus-visible:outline-3 group-focus-visible:outline-offset-2 group-focus-visible:outline-accent/,
+      );
+    }
+  });
+
+  it("holds the title 6px under the meta line, so a 44px area centred on the chip clears its capitals", () => {
+    expect(draw([linked(TICKET_URL, RUN_URL)])).toContain('<p class="mt-1.5 truncate text-body');
+  });
+
+  it("leaves the row itself no link", () => {
+    const markup = draw([linked(TICKET_URL, RUN_URL)]);
+    expect(markup).toMatch(/^<ul><li class="[^"]*"><div /);
+    expect(markup).not.toMatch(/<a [^>]*>(?:(?!<\/a>).)*<p /);
+  });
+});
+
+describe("RunningList fixture", () => {
+  it("links both on DEMO-242 and DEMO-240, and only the ticket on DEMO-243", () => {
+    const body: unknown = JSON.parse(
+      readFileSync(new URL("../../fixtures/running.json", import.meta.url), "utf8"),
+    );
+    if (!isRunning(body)) {
+      throw new Error("the running fixture does not parse");
+    }
+    const named = (ticket: string) => {
+      const row = body.runs.find((r) => r.ticket === ticket);
+      if (row === undefined) {
+        throw new Error(`the fixture has no ${ticket}`);
+      }
+      return draw([row]);
+    };
+    for (const ticket of ["DEMO-242", "DEMO-240"]) {
+      const markup = named(ticket);
+      expect(linkNamed(markup, `Open ${ticket} in Linear`)).toBeDefined();
+      expect(linkNamed(markup, "Open the building run on GitHub")).toBeDefined();
+    }
+    const plainRun = named("DEMO-243");
+    expect(linkNamed(plainRun, "Open DEMO-243 in Linear")).toBeDefined();
+    expect(links(plainRun)).toHaveLength(1);
   });
 });
