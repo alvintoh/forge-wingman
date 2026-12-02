@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -379,16 +380,17 @@ func TestFixRoundsReturnsTheRoundsAlreadyMadeWhenALaterStepStops(t *testing.T) {
 			edit := agent.edit
 			agent.edit = func(dir string) error {
 				if agent.calls == 2 {
-					if err := os.MkdirAll(filepath.Join(dir, workflowDir), 0o700); err != nil {
-						return err
+					checkout := exec.Command("git", "checkout", "-q", "-b", "other")
+					checkout.Dir = dir
+					if out, err := checkout.CombinedOutput(); err != nil {
+						return fmt.Errorf("%w: %s", err, out)
 					}
-					return os.WriteFile(filepath.Join(dir, workflowDir, "ci.yml"), []byte("name: ci\n"), 0o600)
 				}
 				return edit(dir)
 			}
 		}, 1, 2, func(err error) bool {
 			var stop *StopError
-			return errors.As(err, &stop) && stop.Reason == StopWorkflowChange
+			return errors.As(err, &stop) && stop.Reason == StopHeadMoved
 		}},
 		{"the push fails", func(_ *fakeAgent, seams *fixSeams, loop *FixRounds, _ context.CancelFunc) {
 			loop.Push = func(ctx context.Context, branch, commit string) error {
@@ -941,29 +943,31 @@ func TestFixRoundsStopsOnAnAgentFailure(t *testing.T) {
 	}
 }
 
-// TestFixRoundsStopsOnAWorkflowChange: the run's App cannot push a workflow
-// change, so a round that touches one never reaches the branch.
-func TestFixRoundsStopsOnAWorkflowChange(t *testing.T) {
+// TestFixRoundsCommitsAndPushesAWorkflowChange: a round that touches a
+// workflow file commits and publishes it like any other file.
+func TestFixRoundsCommitsAndPushesAWorkflowChange(t *testing.T) {
 	repo := initRepo(t)
 	agent := fixAgent()
 	agent.edit = func(dir string) error {
-		if err := os.MkdirAll(filepath.Join(dir, workflowDir), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, workflowDir, "ci.yml"), []byte("name: ci\n"), 0o600)
+		return os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yml"), []byte("name: ci\n"), 0o600)
 	}
 	deps, _, _ := testDeps(validObjects(), agent)
-	seams := &fixSeams{t: t}
+	seams := &fixSeams{t: t, blocks: []string{""}}
 
 	wt := fixWorktree(t, repo)
-	_, err := RunFixRounds(context.Background(), deps, testConfig(t, repo), wt,
+	res, err := RunFixRounds(context.Background(), deps, testConfig(t, repo), wt,
 		fixLoop(t, wt, seams, findingRetry, 0))
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
-		t.Fatalf("err = %v, want a workflow-change stop", err)
+	if err != nil {
+		t.Fatalf("err = %v, want the round committed", err)
 	}
-	if len(seams.pushed) != 0 {
-		t.Fatalf("pushed %q, want a workflow change left unpublished", seams.pushed)
+	if len(res.Rounds) != 1 || res.Rounds[0].Commit == "" || !slices.Equal(seams.pushed, []string{res.Rounds[0].Commit}) {
+		t.Fatalf("result = %+v, pushed %q, want the round's commit published", res, seams.pushed)
+	}
+	if files := mustGit(t, repo, "show", "--name-only", "--format=", res.Rounds[0].Commit); !strings.Contains(files, ".github/workflows/ci.yml") {
+		t.Fatalf("round commit holds %q, want the workflow file", files)
 	}
 }
 

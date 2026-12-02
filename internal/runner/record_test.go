@@ -101,6 +101,9 @@ func TestFinalize(t *testing.T) {
 		{"built but the rebase conflicted", func(t *testing.T) string { return encoded(t, Summary{Outcome: OutcomeBuilt}) },
 			FinalizeInput{RunResult: "success", PRResult: "failure", PRStopReason: string(StopRebaseConflict)},
 			OutcomeInfraFailure, StopRebaseConflict, OutcomeBuilt},
+		{"built but GitHub refused its workflow push", func(t *testing.T) string { return encoded(t, Summary{Outcome: OutcomeBuilt}) },
+			FinalizeInput{RunResult: "success", PRResult: "failure", PRStopReason: string(StopWorkflowPushRefused), PRStopDetail: "refused"},
+			OutcomeInfraFailure, StopWorkflowPushRefused, OutcomeBuilt},
 		{"built but the PR job failed for an unrecognised reason", func(t *testing.T) string { return encoded(t, Summary{Outcome: OutcomeBuilt}) },
 			FinalizeInput{RunResult: "success", PRResult: "failure", PRStopReason: "something-else"},
 			OutcomeInfraFailure, StopPRJob, OutcomeBuilt},
@@ -117,12 +120,12 @@ func TestFinalize(t *testing.T) {
 		{"an identity mismatch is kept", func(t *testing.T) string {
 			return encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopIdentityMismatch})
 		}, FinalizeInput{RunResult: "success", PRResult: "skipped"}, OutcomeStopped, StopIdentityMismatch, OutcomeStopped},
-		{"a workflow change at commit is kept", func(t *testing.T) string {
-			return encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopWorkflowChange, Phase: PhaseCommit,
+		{"a secret stop at commit is kept", func(t *testing.T) string {
+			return encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopSecretInBranch, Phase: PhaseCommit,
 				Branch: BranchName(testTicket.BranchSegment(), "1-1"),
 				Steps: []Step{{Phase: PhaseBuild, Round: 1, Model: "opencode-go/x",
 					CompletionsObject: completionsObject("1-1", PhaseBuild, 1), At: finalizeNow.Add(-30 * time.Minute)}}})
-		}, FinalizeInput{RunResult: "success", PRResult: "skipped"}, OutcomeStopped, StopWorkflowChange, OutcomeStopped},
+		}, FinalizeInput{RunResult: "success", PRResult: "skipped"}, OutcomeStopped, StopSecretInBranch, OutcomeStopped},
 		{"an invalid summary", func(*testing.T) string { return `{"outcome":"pr-opened"}` },
 			FinalizeInput{RunResult: "success", PRResult: "success", PRURL: "https://github.com/o/r/pull/1"},
 			OutcomeInfraFailure, StopSummaryInvalid, OutcomeInfraFailure},
@@ -254,6 +257,28 @@ func TestFinalizeRecordsTheFailedGateOfAnOpenedPR(t *testing.T) {
 			got := store[testRunID]
 			if got.FailedGate != want || got.Outcome != OutcomePROpened {
 				t.Fatalf("failed gate %q, outcome %s; want %q, pr-opened", got.FailedGate, got.Outcome, want)
+			}
+		})
+	}
+}
+
+func TestFinalizeKeepsTheDetailOfAKeptPRJobStopOnly(t *testing.T) {
+	for _, tt := range []struct {
+		reason, detail, want string
+	}{
+		{string(StopWorkflowPushRefused), "refusing to allow a GitHub App", "refusing to allow a GitHub App"},
+		{string(StopRebaseConflict), "", ""},
+		{"lease-lost", "lost", ""},
+	} {
+		t.Run(tt.reason, func(t *testing.T) {
+			store := seeded(t)
+			in := FinalizeInput{Identity: testIdentity, RunID: testRunID, AttemptID: "1-1", Summary: encoded(t, Summary{Outcome: OutcomeBuilt}),
+				RunResult: "success", PRResult: "failure", PRStopReason: tt.reason, PRStopDetail: tt.detail}
+			if _, err := Finalize(context.Background(), store, &fakeLedger{}, nil, in, finalizeNow); err != nil {
+				t.Fatal(err)
+			}
+			if got := store[testRunID].StopDetail; got != tt.want {
+				t.Fatalf("stop detail = %q, want %q", got, tt.want)
 			}
 		})
 	}

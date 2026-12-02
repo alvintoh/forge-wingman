@@ -124,9 +124,12 @@ const (
 	// StopCredentialAbsent reports a model whose plan's harnesses were all
 	// unready for want of their key.
 	StopCredentialAbsent StopReason = "credential-absent"
-	// StopWorkflowChange reports a plan or build touching a file under
-	// .github/workflows/, which the run's GitHub App has no permission to push.
+	// StopWorkflowChange names a plan or build that touched a file under
+	// .github/workflows/; only stored rows carry it.
 	StopWorkflowChange StopReason = "workflow-change"
+	// StopWorkflowPushRefused reports GitHub refusing the pr job's push of a
+	// change to a workflow file, which the pushing App may not make.
+	StopWorkflowPushRefused StopReason = "workflow-push-refused"
 	// StopPlanStageFailed reports a plan stage that stopped before writing its
 	// artifact, so the trusted record job found nothing to record and ended the
 	// run instead of leaving it holding its plan reservation.
@@ -506,6 +509,8 @@ type FinalizeInput struct {
 	// PRStopReason is the pr job's own report of why the push could not be made,
 	// empty when it made it.
 	PRStopReason string
+	// PRStopDetail is the pr job's own words for a stop PRStopReason names.
+	PRStopDetail string
 	PRDuration   time.Duration
 	// AutoMerge is whether the pr job marked the PR eligible for auto-merge.
 	AutoMerge bool
@@ -582,11 +587,10 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 			if in.PRResult == "success" && in.PRURL != "" {
 				rec.Outcome = OutcomePROpened
 			} else {
-				reason := StopPRJob
-				if in.PRStopReason == string(StopRebaseConflict) {
-					reason = StopRebaseConflict
+				rec.Outcome, rec.StopReason = OutcomeInfraFailure, StopPRJob
+				if r := StopReason(in.PRStopReason); r == StopRebaseConflict || r == StopWorkflowPushRefused {
+					rec.StopReason, rec.StopDetail = r, truncate(in.PRStopDetail, stopDetailLimit)
 				}
-				rec.Outcome, rec.StopReason = OutcomeInfraFailure, reason
 			}
 		}
 	}

@@ -143,26 +143,6 @@ func TestOutOfPlanFiles(t *testing.T) {
 	}
 }
 
-func TestWorkflowFiles(t *testing.T) {
-	tests := []struct {
-		name  string
-		paths []string
-		want  []string
-	}{
-		{"a workflow among others", []string{"a.go", ".github/workflows/ci.yml"}, []string{".github/workflows/ci.yml"}},
-		{"an unclean path", []string{"./.github/x/../workflows/ci.yml"}, []string{"./.github/x/../workflows/ci.yml"}},
-		{"the directory itself", []string{".github/workflows/"}, []string{".github/workflows/"}},
-		{"near misses", []string{".github/dependabot.yml", "docs/.github/workflows/ci.yml", ".github/workflows.md", ".github/workflows-old/ci.yml"}, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := workflowFiles(tt.paths); !slices.Equal(got, tt.want) {
-				t.Fatalf("workflow files = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 // TestPlanStageResultCheck covers the trusted record job's re-check of the
 // model job's plan: the plan travels untrusted, so an unusable one must never
 // reach a record write.
@@ -185,7 +165,7 @@ func TestPlanStageResultCheck(t *testing.T) {
 		{"no files", PlanStageResult{BaseSHA: sha}, errPlanFiles, false},
 		{"an absolute path", PlanStageResult{Files: []string{"/etc/passwd"}, BaseSHA: sha}, errPlanFiles, false},
 		{"a path outside the repository", PlanStageResult{Files: []string{"../x.go"}, BaseSHA: sha}, errPlanFiles, false},
-		{"a workflow file", PlanStageResult{Files: []string{".github/workflows/ci.yml"}, BaseSHA: sha}, errWorkflowChange, false},
+		{"a workflow file", PlanStageResult{Files: []string{".github/workflows/ci.yml", "a.go"}, BaseSHA: sha}, nil, true},
 		{"a base that is not a sha", PlanStageResult{Files: []string{"a.go"}, BaseSHA: "main"}, nil, false},
 		{"one decision", PlanStageResult{Decision: &testDecision, BaseSHA: sha}, nil, true},
 		{"a decision without a base", PlanStageResult{Decision: &testDecision}, nil, false},

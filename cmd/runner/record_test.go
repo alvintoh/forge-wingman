@@ -126,9 +126,9 @@ func TestFinalizeRaisesASystemicStopWhoseRecordCannotBeWritten(t *testing.T) {
 }
 
 // recordPRFailure seeds a claimed run whose build finished and whose PR job
-// stopped for prStopReason, runs record against it, and returns the record
-// job's error beside the run's stored row.
-func recordPRFailure(t *testing.T, prior map[string]any, prStopReason string) (map[string]any, error) {
+// failed, runs record against it with prFlags, and returns the record job's
+// error beside the run's stored row.
+func recordPRFailure(t *testing.T, prior map[string]any, prFlags ...string) (map[string]any, error) {
 	t.Helper()
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
@@ -164,9 +164,9 @@ func recordPRFailure(t *testing.T, prior map[string]any, prStopReason string) (m
 	getenv := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
 		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	recordErr := run(ctx, logger, []string{"record", "-run-id", runID, "-summary", summary,
-		"-run-result", jobSuccess, "-pr-result", "failure", "-pr-stop-reason", prStopReason},
-		func(k string) string { return getenv[k] })
+	args := append([]string{"record", "-run-id", runID, "-summary", summary,
+		"-run-result", jobSuccess, "-pr-result", "failure"}, prFlags...)
+	recordErr := run(ctx, logger, args, func(k string) string { return getenv[k] })
 	snap, err := client.Collection("runs").Doc(runID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +175,7 @@ func recordPRFailure(t *testing.T, prior map[string]any, prStopReason string) (m
 }
 
 func TestRecordRequeuesARunWhoseRebaseConflicted(t *testing.T) {
-	row, err := recordPRFailure(t, nil, string(runner.StopRebaseConflict))
+	row, err := recordPRFailure(t, nil, "-pr-stop-reason", string(runner.StopRebaseConflict))
 	if err != nil {
 		t.Fatalf("err = %v, want a requeued run not reported as a failed one", err)
 	}
@@ -191,7 +191,7 @@ func TestRecordRequeuesARunWhoseRebaseConflicted(t *testing.T) {
 }
 
 func TestRecordFailsARunWhoseRebaseConflictedAfterItsRetry(t *testing.T) {
-	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)}, string(runner.StopRebaseConflict))
+	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)}, "-pr-stop-reason", string(runner.StopRebaseConflict))
 	if !errors.Is(err, errRunFailed) {
 		t.Fatalf("err = %v, want errRunFailed", err)
 	}
@@ -201,7 +201,7 @@ func TestRecordFailsARunWhoseRebaseConflictedAfterItsRetry(t *testing.T) {
 }
 
 func TestRecordFailsAnAbandonedRunWhoseRebaseConflictedWithoutRequeueingIt(t *testing.T) {
-	row, err := recordPRFailure(t, map[string]any{"state": "abandoned"}, string(runner.StopRebaseConflict))
+	row, err := recordPRFailure(t, map[string]any{"state": "abandoned"}, "-pr-stop-reason", string(runner.StopRebaseConflict))
 	if !errors.Is(err, errRunFailed) {
 		t.Fatalf("err = %v, want errRunFailed", err)
 	}
@@ -237,5 +237,33 @@ func TestParseClaimAttempt(t *testing.T) {
 		if _, err := parseClaimAttempt(bad); err == nil {
 			t.Fatalf("%q parsed, want an error", bad)
 		}
+	}
+}
+
+func TestRecordKeepsAWorkflowPushRefusalAndItsDetail(t *testing.T) {
+	const refusal = "! [remote rejected] wingman/abc-1-42-1 -> wingman/abc-1-42-1 (refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission)"
+	row, err := recordPRFailure(t, nil, "-pr-stop-reason", string(runner.StopWorkflowPushRefused), "-pr-stop-detail", refusal)
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want errRunFailed", err)
+	}
+	if row["stop_reason"] != string(runner.StopWorkflowPushRefused) || row["stop_detail"] != refusal {
+		t.Fatalf("stop_reason/stop_detail = %v/%v, want workflow-push-refused and GitHub's line", row["stop_reason"], row["stop_detail"])
+	}
+}
+
+func TestRecordReadsAnyOtherPRJobFailureAsPRJob(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"no reason":      nil,
+		"another reason": {"-pr-stop-reason", "lease-lost", "-pr-stop-detail", "the branch moved"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row, err := recordPRFailure(t, nil, flags...)
+			if !errors.Is(err, errRunFailed) {
+				t.Fatalf("err = %v, want errRunFailed", err)
+			}
+			if row["stop_reason"] != string(runner.StopPRJob) || row["stop_detail"] == "the branch moved" {
+				t.Fatalf("stop_reason/stop_detail = %v/%v, want pr-job without the pr job's words", row["stop_reason"], row["stop_detail"])
+			}
+		})
 	}
 }

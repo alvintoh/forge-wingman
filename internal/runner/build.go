@@ -195,11 +195,9 @@ const localBranch = BranchPrefix + "wt"
 // never runs unless the identity matches, the ticket is buildable, the model is
 // well formed and the projection was found and valid. A build that edits a
 // file outside its plan is still committed, but never ready, and names those
-// files in its summary. A plan naming a file under .github/workflows/ stops
-// before the build, and a build touching one stops once its commit is bundled.
-// A build stopped by its budget, its agent's deadline or its agent's lack of
-// progress still commits and bundles what it edited, never ready, keeping that
-// stop.
+// files in its summary. A build stopped by its budget, its agent's deadline or
+// its agent's lack of progress still commits and bundles what it edited, never
+// ready, keeping that stop.
 //
 // A ticket carrying plan files was already planned by the plan stage,
 // so Build skips planning and checks what it edited against the list it was
@@ -393,10 +391,9 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 			return BuildResult{}, err
 		}
 		var bundle string
-		var wf []string
 		if cerr := timed(PhaseCommit, nil, "", func() error {
 			var cerr error
-			bundle, wf, cerr = commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
+			bundle, cerr = commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
 			return cerr
 		}); cerr != nil {
 			return BuildResult{}, cerr
@@ -404,12 +401,6 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		if bundle == "" {
 			sum.Phase = PhaseBuild
 			return BuildResult{}, err
-		}
-		if len(wf) > 0 {
-			sum.Outcome, sum.StopReason = OutcomeStopped, StopWorkflowChange
-			sum.StopDetail = truncate(workflowChange(wf).Error(), stopDetailLimit)
-			d.Logger.Info("workflowChange", "phase", string(PhaseCommit), "files", wf)
-			return BuildResult{Branch: pushBranch, BundlePath: bundle, Changed: true}, nil
 		}
 		sum.Phase = PhaseBuild
 		sum.Outcome, sum.StopReason = stop.Outcome, stop.Reason
@@ -463,7 +454,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
 	if err := timed(PhaseCommit, nil, "", func() error {
-		bundle, wf, err := commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
+		bundle, err := commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
 		if err != nil {
 			return err
 		}
@@ -473,18 +464,11 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		}
 		res.BundlePath, res.Changed = bundle, true
 		sum.Outcome = OutcomeBuilt
-		// The bundle still uploads, so the work survives for a human to push.
-		if len(wf) > 0 {
-			sum.Outcome, sum.StopReason = OutcomeStopped, StopWorkflowChange
-			sum.StopDetail = truncate(workflowChange(wf).Error(), stopDetailLimit)
-			sum.Ready = false
-			d.Logger.Info("workflowChange", "phase", string(PhaseCommit), "files", wf)
-		}
 		return nil
 	}); err != nil {
 		return BuildResult{}, err
 	}
-	if settingStop != nil && sum.StopReason != StopWorkflowChange {
+	if settingStop != nil {
 		sum.Phase = PhaseReview
 		sum.Outcome, sum.StopReason = OutcomeStopped, StopProviderSetting
 		sum.StopDetail = truncate(detail(settingStop.Err), stopDetailLimit)
@@ -507,40 +491,39 @@ func keptWorkDetail(stop *StopError) string {
 
 // commitWork verifies the worktree, commits its pending edits under msg and
 // bundles them as pushBranch, recording the commit on sum. It returns the
-// bundle's path, empty when the commit held no file, and the workflow files
-// the branch touches.
-func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, msg CommitMessage, planFiles []string, pushBranch string) (bundle string, workflow []string, err error) {
+// bundle's path, empty when the commit held no file.
+func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, msg CommitMessage, planFiles []string, pushBranch string) (bundle string, err error) {
 	if err := wt.Verify(ctx); err != nil {
 		switch {
 		case errors.Is(err, ErrGitTampered):
-			return "", nil, stopWith(OutcomeStopped, StopGitTampered, err)
+			return "", stopWith(OutcomeStopped, StopGitTampered, err)
 		case errors.Is(err, ErrHeadMoved):
-			return "", nil, stopWith(OutcomeStopped, StopHeadMoved, err)
+			return "", stopWith(OutcomeStopped, StopHeadMoved, err)
 		}
-		return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	if msg.Subject == "" {
 		pending, err := wt.PendingFiles(ctx)
 		if err != nil {
-			return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 		}
 		msg = FallbackCommitMessage(c.Ticket, pending)
 		d.Logger.Info("commitMessageFallback")
 	}
 	files, err := wt.Commit(ctx, msg.Text())
 	if err != nil {
-		return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	sum.CommitSubject, sum.CommitBody, sum.PRSummary = msg.Subject, msg.Body, msg.Summary
 	sum.EditedFiles = files
 	if len(files) > 0 {
 		if sum.DiffLines, err = wt.DiffLines(ctx); err != nil {
-			return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 		}
 	}
 	d.Logger.Info("changesCommitted", "files", len(files))
 	if len(files) == 0 {
-		return "", nil, nil
+		return "", nil
 	}
 	if c.Ticket.Size != "S" {
 		if extra := OutOfPlanFiles(files, planFiles); len(extra) > 0 {
@@ -553,20 +536,16 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 	for _, secret := range c.Secrets {
 		if err := wt.CheckSecret(ctx, secret); err != nil {
 			if errors.Is(err, ErrSecretInBranch) {
-				return "", nil, stopWith(OutcomeStopped, StopSecretInBranch, err)
+				return "", stopWith(OutcomeStopped, StopSecretInBranch, err)
 			}
-			return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 		}
-	}
-	touched, err := wt.TouchedPaths(ctx)
-	if err != nil {
-		return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	bundle = filepath.Join(c.TempDir, bundleName)
 	if err := wt.Bundle(ctx, bundle, pushBranch); err != nil {
-		return "", nil, stopWith(OutcomeInfraFailure, StopCommit, err)
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	return bundle, workflowFiles(touched), nil
+	return bundle, nil
 }
 
 // runPlanPhase fetches the plan projection, runs the plan agent in dir
@@ -574,9 +553,7 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 // the plan names, or — when the phase is guided and the plan asks instead — the
 // owner decision it raised. A decision that breaks one of decision.go's bounds
 // gets one more round, told which rule it broke, and the corrected reply is
-// judged by the same re-check; a plan still invalid then stops the run. A plan
-// naming a file under .github/workflows/ stops the run before any build, since
-// the run's App cannot push a workflow change.
+// judged by the same re-check; a plan still invalid then stops the run.
 // Both Build and the plan stage's own dispatch share it, so a ticket is
 // planned the same way whichever stage runs it.
 func runPlanPhase(ctx context.Context, d BuildDeps, c BuildConfig, dir string, sum *Summary) ([]string, *Decision, error) {
@@ -634,10 +611,6 @@ func runPlanPhase(ctx context.Context, d BuildDeps, c BuildConfig, dir string, s
 		return nil, decision, nil
 	}
 	d.Logger.Info("planFilesParsed", "files", len(files))
-	if wf := workflowFiles(files); len(wf) > 0 {
-		d.Logger.Info("workflowChange", "phase", string(PhasePlan), "files", wf)
-		return nil, nil, stopWith(OutcomeStopped, StopWorkflowChange, workflowChange(wf))
-	}
 	return files, nil, nil
 }
 

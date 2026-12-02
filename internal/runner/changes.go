@@ -209,16 +209,6 @@ func (w Worktree) HeadCommit(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// TouchedPaths returns every path the branch adds, changes or removes since the
-// base, counting a rename as both its source and its destination.
-func (w Worktree) TouchedPaths(ctx context.Context) ([]string, error) {
-	diff, err := w.git(ctx, "diff", "--name-only", "--no-renames", "-z", w.Base, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	return splitNUL(diff), nil
-}
-
 // splitNUL splits NUL-terminated git output into its non-empty entries.
 func splitNUL(out []byte) []string {
 	var entries []string

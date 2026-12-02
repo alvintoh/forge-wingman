@@ -79,7 +79,7 @@ func TestAutoMerge(t *testing.T) {
 		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
 		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
 		{"the front-end label does not", "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
-		{"a workflow change does not", "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, autoMergeHold{}, false},
+		{"a workflow file in the write set requests it", "M", "", nil, prCheck{Planned: true, Changed: []string{".github/workflows/ci.yml"}}, autoMergeHold{}, true},
 		{"a failed check gate does not", "M", "test", nil, prCheck{Planned: true}, autoMergeHold{}, false},
 		{"an unconfirmed provisional decision does not", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, autoMergeHold{}, false},
 		{"unreadable provisional decisions do not", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, autoMergeHold{}, false},
@@ -448,36 +448,6 @@ func TestPlanRecorded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := planRecorded(tt.plan); got != tt.want {
 				t.Fatalf("planRecorded = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRefuseWorkflowPush(t *testing.T) {
-	now := time.Now()
-	stopped := func(s *runner.Summary) {
-		s.Outcome, s.StopReason = runner.OutcomeStopped, runner.StopWorkflowChange
-		s.StopDetail = "touches files under .github/workflows/, which the run cannot push: .github/workflows/ci.yml"
-	}
-	wf := []string{".github/workflows/ci.yml"}
-	for name, tt := range map[string]struct {
-		raw     string
-		files   []string
-		refused bool
-	}{
-		"a workflow file in the write set is refused":        {encodedSummary(t, "42-1", now), wf, true},
-		"a workflow change the build stopped for is refused": {encodedSummary(t, "42-1", now, stopped), nil, true},
-		"a built summary is not":                             {encodedSummary(t, "42-1", now), nil, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var log strings.Builder
-			logger := slog.New(slog.NewTextHandler(&log, nil))
-			err := refuseWorkflowPush(logger, buildSummary(logger, tt.raw, "42-1", prRecord.Ticket(), now), tt.files)
-			if tt.refused != errors.Is(err, errRunFailed) {
-				t.Fatalf("err = %v, want refused %v", err, tt.refused)
-			}
-			if tt.refused && !strings.Contains(log.String(), "msg=pushRefused") {
-				t.Fatalf("log = %q, want the refusal logged", log.String())
 			}
 		})
 	}
@@ -1006,7 +976,7 @@ func TestFixRoundsEligible(t *testing.T) {
 		{"size S with no plan is", "S", "", nil, prCheck{}, true},
 		{"an unconfirmed decision alone is", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, true},
 		{"unread decisions alone are", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, true},
-		{"a workflow stop is judged elsewhere", "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, true},
+		{"a workflow file in the write set is", "M", "", nil, prCheck{Planned: true, Changed: []string{".github/workflows/ci.yml"}}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}

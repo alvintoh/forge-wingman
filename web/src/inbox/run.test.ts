@@ -33,4 +33,13 @@ describe("stopReasonOf", () => {
       "Stopped, a provider setting refused the model",
     );
   });
+
+  it("words a refused workflow push and a stored workflow-change stop", () => {
+    expect(stopReasonOf({ ...run, stop_reason: "workflow-push-refused" })).toBe(
+      "Stopped, GitHub refused its workflow change",
+    );
+    expect(stopReasonOf({ ...run, stop_reason: "workflow-change" })).toBe(
+      "Stopped, it changed a workflow file",
+    );
+  });
 });

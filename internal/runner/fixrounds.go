@@ -386,8 +386,8 @@ func namesFinding(entry, text string) bool {
 // carries FixRoundTrailer and the round's agent-call number, which is how the
 // rewrite measurement tells what the runner fixed after review. It verifies the
 // worktree first, so a changed git configuration or a moved HEAD stops the loop
-// instead of committing somewhere else, and it runs the secret and workflow
-// checks the build's own commit runs, since the commit goes to a live branch.
+// instead of committing somewhere else, and it runs the secret check the
+// build's own commit runs, since the commit goes to a live branch.
 // expected is the commit the branch must be at when the round's edits are
 // committed: a branch the agent moved elsewhere would carry them onto the wrong
 // base.
@@ -435,13 +435,6 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 			}
 			return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 		}
-	}
-	touched, err := wt.TouchedPaths(ctx)
-	if err != nil {
-		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-	}
-	if wf := workflowFiles(touched); len(wf) > 0 {
-		return "", false, stopWith(OutcomeStopped, StopWorkflowChange, workflowChange(wf))
 	}
 	return after, true, nil
 }

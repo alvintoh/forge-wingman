@@ -293,7 +293,7 @@ func TestParseSummaryRejects(t *testing.T) {
 			s.FindingsOnly = true
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
 			s.ReviewFindingsOpen = 1
-			s.Outcome, s.StopReason = OutcomeStopped, StopWorkflowChange
+			s.Outcome, s.StopReason = OutcomeStopped, StopSecretInBranch
 		}},
 		{"more open review findings than findings", func(s *Summary) {
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
