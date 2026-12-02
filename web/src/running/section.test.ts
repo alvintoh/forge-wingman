@@ -284,7 +284,7 @@ describe("RunningList link targets", () => {
   });
 
   it("holds the title 6px under the meta line, so a 44px area centred on the chip clears its capitals", () => {
-    expect(draw([linked(TICKET_URL, RUN_URL)])).toContain('<p class="mt-1.5 truncate text-body');
+    expect(draw([linked(TICKET_URL, RUN_URL)])).toContain('<p class="mt-2 truncate text-body');
   });
 
   it("leaves the row itself no link", () => {

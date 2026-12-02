@@ -155,9 +155,9 @@ function RunningRow({ run, now, named, projects, chars }: RowProps) {
           </span>
         )}
       </div>
-      {/* 6px, not 4: a link's 44px area centred on the 22px chip ends 11px under it, and at 4px it
-          reached 1.5px into the title's capitals. */}
-      <p className="mt-1.5 truncate text-body font-semibold text-ink">{run.title}</p>
+      {/* 8px, not 4: a link's 44px area centred on the 22px chip ends 11px under it, and at 4px it
+          reached 1.5px into the title's capitals; at 6px its tall lowercase letters still met it. */}
+      <p className="mt-2 truncate text-body font-semibold text-ink">{run.title}</p>
       {/* The figure and time drop under the bar when the card's widest pair leaves it under 6rem. */}
       <div ref={lineRef} className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-2">
         <div
@@ -244,7 +244,7 @@ function LoadingRows() {
             <span className="h-3 w-14 shrink-0 rounded-tag bg-track" />
             <span className="h-3 w-16 shrink-0 rounded-tag bg-track" />
           </div>
-          <span className="mt-2.5 block h-3.5 w-3/4 rounded-tag bg-track" />
+          <span className="mt-3 block h-3.5 w-3/4 rounded-tag bg-track" />
           <div className="mt-2.5 flex items-center gap-3">
             <span className="h-1.5 min-w-0 flex-1 rounded-tag bg-track" />
             {/* The drawn skeleton's figure and time columns, 31.2px and 72px. */}
