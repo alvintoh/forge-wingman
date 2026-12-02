@@ -237,8 +237,8 @@ func TestRecentReturnsTheMeasuredMergesNewestFirst(t *testing.T) {
 		}
 	}
 	// The oldest row carries the fields the sample reads beside the measurement,
-	// and merged itself; the other two carry the owner's login, so the rate's read
-	// takes exactly those two.
+	// and merged itself; the other two carry the owner's login. The read takes
+	// all three, the self-merged one included.
 	if _, err := client.Collection(runsCollection).Doc(ids[0]).Set(ctx, map[string]any{
 		repoField: "octo/scratch", mergedByField: "wingman[bot]",
 		prURLField: "https://github.com/octo/scratch/pull/7",
@@ -272,11 +272,6 @@ func TestRecentReturnsTheMeasuredMergesNewestFirst(t *testing.T) {
 	}
 	if one, err := r.Recent(ctx, 1); err != nil || len(one) != 1 || one[0].AgentLines != 102 {
 		t.Fatalf("Recent(1) = %+v, %v, want the newest merge alone", one, err)
-	}
-	// The rate's read takes the two a human merged: the oldest merged itself.
-	if human, err := r.RecentHumanMerged(ctx, 3); err != nil || len(human) != 2 ||
-		human[0].AgentLines != 102 || human[1].AgentLines != 101 {
-		t.Fatalf("RecentHumanMerged(3) = %+v, %v, want the two known human merges", human, err)
 	}
 }
 

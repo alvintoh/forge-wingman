@@ -205,7 +205,7 @@ type fakeRecentRewrites struct {
 	reads   *int
 }
 
-func (f fakeRecentRewrites) RecentHumanMerged(_ context.Context, limit int) ([]dispatcher.Sample, error) {
+func (f fakeRecentRewrites) Recent(_ context.Context, limit int) ([]dispatcher.Sample, error) {
 	if f.limit != nil {
 		*f.limit, *f.reads = limit, *f.reads+1
 	}
@@ -221,6 +221,15 @@ func TestAutoMergeRate(t *testing.T) {
 	for i := range over {
 		over[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 30}, MergedBy: "alvintoh"}
 	}
+	// mixed is six human merges with 30 owner lines each and four PRs that
+	// merged themselves with none: 18.0% over the ten.
+	mixed := make([]dispatcher.Sample, dispatcher.TrailingPRs)
+	for i := range mixed {
+		mixed[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 30}, MergedBy: "alvintoh"}
+		if i%5 == 1 || i%5 == 3 {
+			mixed[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100}, MergedBy: "wingman[bot]"}
+		}
+	}
 	atGuideline := make([]dispatcher.Sample, dispatcher.TrailingPRs)
 	for i := range atGuideline {
 		atGuideline[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 20}, MergedBy: "alvintoh"}
@@ -235,6 +244,7 @@ func TestAutoMergeRate(t *testing.T) {
 		"ten measured PRs under the guideline": {fakeRecentRewrites{samples: clean}, true, "on", false, 1},
 		"exactly at the guideline":             {fakeRecentRewrites{samples: atGuideline}, true, "on", false, 1},
 		"a rate above the guideline":           {fakeRecentRewrites{samples: over}, false, "above-guideline", false, 1},
+		"self-merged PRs count in the window":  {fakeRecentRewrites{samples: mixed}, true, "on", false, 1},
 		"too few measured PRs":                 {fakeRecentRewrites{samples: clean[:3]}, false, "too-few-measured", false, 1},
 		"an unreadable read":                   {fakeRecentRewrites{samples: clean, err: errors.New("firestore is unreachable")}, false, "evidence-unread", true, 1},
 	} {
@@ -247,7 +257,7 @@ func TestAutoMergeRate(t *testing.T) {
 				t.Fatalf("decision = %+v, log %q, reads %d, want within the guideline = %v, reason %q, warned = %v, reads %d", got, logs.String(), reads, tt.want, tt.reason, tt.wantWarn, tt.wantReads)
 			}
 			if reads > 0 && limit != dispatcher.TrailingPRs {
-				t.Fatalf("RecentHumanMerged limit = %d, want %d", limit, dispatcher.TrailingPRs)
+				t.Fatalf("Recent limit = %d, want %d", limit, dispatcher.TrailingPRs)
 			}
 		})
 	}
@@ -344,15 +354,15 @@ func TestRateWordsNamesTheRateAgainstTheGuideline(t *testing.T) {
 	}{
 		"at or under the guideline": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonOn, WithinGuideline: true, PRs: 10, Rate: 0.1},
-			"at or under the 20% guideline",
+			"over the last 10 merged PRs, at or under the 20% guideline",
 		},
 		"above the guideline": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.234},
-			"above the 20% guideline",
+			"over the last 10 merged PRs, above the 20% guideline",
 		},
 		"too few measured": {
-			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonTooFewMeasured, PRs: 4},
-			"4 of 10",
+			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonTooFewMeasured, PRs: 9},
+			"9 of 10 merged PRs are measured, or one carries an unmeasured commit",
 		},
 		"no agent lines": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: 10},

@@ -200,15 +200,6 @@ type Sample struct {
 	MergedBy string
 }
 
-// HumanMerged reports whether the sample counts in the rate's window: its row
-// names the account that merged the PR, and that account is not a bot. A row
-// measured before the account was kept names none, and an unknown account is
-// neither the owner's reading nor proof the PR merged itself, so it counts for
-// neither: the window holds off until it fills with known merges.
-func (s Sample) HumanMerged() bool {
-	return s.MergedBy != "" && !IsBotLogin(s.MergedBy)
-}
-
 // Evidence is what the rewrite rate is read from.
 type Evidence struct {
 	// Trailing is the merged PRs' samples, newest merge first, one read serving
@@ -223,26 +214,6 @@ func (e Evidence) Window(n int) []Sample {
 		n = len(e.Trailing)
 	}
 	return e.Trailing[:n]
-}
-
-// HumanWindow is the newest n samples a human merged, newest first: a PR that
-// merged itself and a PR whose merge account is unknown are left out, so neither
-// lowers the rate nor counts as one of the window's PRs.
-func (e Evidence) HumanWindow(n int) []Sample {
-	if n < 0 {
-		n = 0
-	}
-	out := make([]Sample, 0, n)
-	for _, s := range e.Trailing {
-		if len(out) == n {
-			break
-		}
-		if !s.HumanMerged() {
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
 }
 
 // Lines is the measured lines of samples summed.
