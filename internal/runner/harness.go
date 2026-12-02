@@ -15,13 +15,16 @@ import (
 )
 
 // Profile is the behaviour an agent runs under: the build phase edits the
-// worktree, while the plan and review phases are restricted to reading it.
+// worktree, the plan and review phases are restricted to reading it, and
+// ProfileDiffReview answers from the prompt alone, with no tools and little
+// thinking.
 type Profile int
 
 const (
 	ProfileBuild Profile = iota
 	ProfilePlan
 	ProfileReview
+	ProfileDiffReview
 )
 
 // Harness is one agent CLI a run can route a phase through, an adapter behind

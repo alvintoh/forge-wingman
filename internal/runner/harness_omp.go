@@ -221,6 +221,9 @@ func (a OmpAgent) Run(ctx context.Context, dir, session, prompt, rules string, s
 	}
 	args := []string{"-p", "--mode", "json", "--model", reach.provider + "/" + rest, "--no-extensions", "--no-skills",
 		"--session-dir", filepath.Join(a.Home, ompSessionDir), "--approval-mode", approval}
+	if a.Profile == ProfileDiffReview {
+		args = append(args, "--no-tools", "--thinking=low")
+	}
 	if session != "" {
 		args = append(args, "--resume", session)
 	}

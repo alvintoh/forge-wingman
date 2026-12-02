@@ -242,7 +242,7 @@ func prReviewWith(ctx context.Context, logger *slog.Logger, getenv func(string) 
 		func(contained []runner.Harness, _ func(context.Context, string) error) error {
 			// No harness opt-in: a PR review runs unattended, so it admits no
 			// harness that only the owner's own commands may opt in.
-			agent := runner.NewRouter(runner.ProfileReview, contained...)
+			agent := runner.NewRouter(runner.ProfileDiffReview, contained...)
 			return runPRReview(ctx, logger, agent, list, *timeout, *contextPath, *out, getenv("GITHUB_STEP_SUMMARY"), runner.HarnessSecrets(getenv), pass)
 		})
 	return err

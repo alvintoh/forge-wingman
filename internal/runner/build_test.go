@@ -69,7 +69,7 @@ type fakeAgent struct {
 	prompt  string
 	prompts []string
 	// rules records the rules head every call received, in order — the build's
-	// rounds and the review's passes all carry the projection's rules, since a
+	// rounds and the review pass all carry the projection's rules, since a
 	// review checks the diff against the conventions the build was given.
 	rules []string
 	// dirs records the directory every call ran in, in order.

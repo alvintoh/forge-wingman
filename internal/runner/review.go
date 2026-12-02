@@ -37,14 +37,23 @@ const ticketFindingPrefix = "ticket:"
 // shell refusal — searching the repository is how these are answered — while
 // still forbidding edits, since a reviewer that changes what it reviews is
 // reviewing its own work.
-const preOpenReviewInstruction = "Review the diff above against the ticket's acceptance criteria, and the code " +
+const preOpenReviewInstruction = preOpenReviewHead + preOpenRulesCheck + preOpenReviewTail
+
+// fixReviewInstruction is preOpenReviewInstruction without preOpenRulesCheck,
+// for the fix-review pass, which runs without the rules that check reads.
+const fixReviewInstruction = preOpenReviewHead + preOpenReviewTail
+
+const preOpenReviewHead = "Review the diff above against the ticket's acceptance criteria, and the code " +
 	"around it. Do not edit any files; read and search the repository as much as you need.\n\n" +
 	"Besides the diff itself, report:\n\n" +
 	"- anything outside the diff the change leaves wrong: a caller that still assumes the old behaviour, a test " +
 	"name or doc that now describes something else, an assertion pinned to a value the change moved.\n" +
-	"- code the diff adds after an early return, where the return skips it for the cases the ticket is about.\n" +
-	"- every rule in force for this run — the conventions in your instructions — that the diff breaks.\n" +
-	"- every fail-closed path the diff adds that no test exercises.\n\n" +
+	"- code the diff adds after an early return, where the return skips it for the cases the ticket is about.\n"
+
+// preOpenRulesCheck asks for the rules in force, which only a pass carrying them can answer.
+const preOpenRulesCheck = "- every rule in force for this run — the conventions in your instructions — that the diff breaks.\n"
+
+const preOpenReviewTail = "- every fail-closed path the diff adds that no test exercises.\n\n" +
 	reviewFindingsBlockInstruction + "\n\n" +
 	"If the ticket's acceptance criteria are wrong, contradict each other, or contradict code the change must keep, " +
 	"that is a finding too, even when the diff has nothing else to fix: list it in the same review-findings block, " +
@@ -61,6 +70,11 @@ func ReviewPrompt(diff string, t Ticket) string {
 // and ticket, then the checks the pre-PR loop has to ask for rather than make.
 func PreOpenReviewPrompt(diff string, t Ticket) string {
 	return reviewPrompt(diff, t, preOpenReviewInstruction)
+}
+
+// fixReviewPrompt is PreOpenReviewPrompt without its check against the rules in force.
+func fixReviewPrompt(diff string, t Ticket) string {
+	return reviewPrompt(diff, t, fixReviewInstruction)
 }
 
 // reviewPrompt is the diff under review and the ticket, then instruction.

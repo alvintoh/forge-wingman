@@ -422,7 +422,8 @@ func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, dir string, su
 // review models in order and returns its findings, each sourced to the model
 // that answered, empty when the diff satisfies the ticket. It starts a fresh
 // session, so rules is the whole of what that session carries — the build
-// projection's rules, which is what the pass checks the diff against. timeout
+// projection's rules, which is what the pass checks the diff against; it decides
+// the verdict, so it keeps them where fixReviewPass does not. timeout
 // is what the review's own budget leaves the pass, and started and budget are
 // the review stage's, so a pass that steps to its backup model is bounded by
 // the review's budget rather than the build's, and starts no backup attempt
@@ -458,8 +459,11 @@ const fixReviewHeadroom = 2 * reviewStartRoom
 // verdict: a pass with under reviewStartRoom of the budget left once
 // fixReviewHeadroom is set aside, or one that fails, is logged with its reason
 // and returns nothing, so the loop goes on as the review pass decided. Its time
-// is recorded under its own phase.
-func fixReviewPass(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules string, started time.Time, budget time.Duration, known map[string]bool) []pendingFinding {
+// is recorded under its own phase. It runs without the projection's rules and
+// without the prompt's check against them: it starts a fresh session with no
+// system prompt to keep, its findings only feed a fix round, and the rules would
+// push every request it sends past the model's long-context price tier.
+func fixReviewPass(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, started time.Time, budget time.Duration, known map[string]bool) []pendingFinding {
 	if len(c.FixReviewModels) == 0 {
 		return nil
 	}
@@ -476,8 +480,8 @@ func fixReviewPass(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree,
 		d.Logger.Warn("fixReviewFailed", "model", model, "reason", "diff-unread", "err", truncate(err.Error(), logErrorLimit))
 		return nil
 	}
-	call := agentCall{Phase: PhaseFixReview, Round: 1, Model: model, Rules: rules, Timeout: timeout}
-	text, _, err := runAgent(ctx, d, c, call, bindModel(d.ReviewAgent, model), wt.Dir, PreOpenReviewPrompt(diff, c.Ticket), sum)
+	call := agentCall{Phase: PhaseFixReview, Round: 1, Model: model, Timeout: timeout}
+	text, _, err := runAgent(ctx, d, c, call, bindModel(d.ReviewAgent, model), wt.Dir, fixReviewPrompt(diff, c.Ticket), sum)
 	if err != nil {
 		reason := "agent-error"
 		var s *StopError
@@ -872,10 +876,11 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // and otherwise labels the findings as addressed by a fix round rather than
 // re-checked. A valid commit-message block from a fix round replaces msg. Each
 // review pass starts a fresh session, so it carries no history of its own;
-// rules is the build projection's rules, which the review needs to check the
-// diff against them, and every fix round resumes the build agent's own session
-// with the same rules it was built under — dropping them there would change the
-// resumed session's system prompt mid-conversation.
+// rules is the build projection's rules, which the review pass needs to check
+// the diff against them, while the fix-review pass runs without them since its
+// findings only feed a fix round; every fix round resumes the build agent's own
+// session with the same rules it was built under — dropping them there would
+// change the resumed session's system prompt mid-conversation.
 func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, session string, buildRound int, msg *CommitMessage) (ready bool, detail string, err error) {
 	// checksDetail names a gate still failing after a fix round, which holds the
 	// run whatever its findings say. It is declared here so the verdict below
@@ -910,7 +915,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		return false, "", reviewCallError(err, d.Now(), reviewStarted, budget)
 	}
 	pending := append(mutantFindings, found...)
-	pending = append(pending, fixReviewPass(ctx, d, c, wt, sum, rules, reviewStarted, budget, findingKeys(pending))...)
+	pending = append(pending, fixReviewPass(ctx, d, c, wt, sum, reviewStarted, budget, findingKeys(pending))...)
 	findings, tickets := routeTicketFindings(nil, pending)
 	if len(findings) == 0 && len(tickets) == 0 {
 		return true, "", nil

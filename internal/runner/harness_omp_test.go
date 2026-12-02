@@ -265,17 +265,20 @@ func TestOmpModelsCapsOnlyThePlansOwnModels(t *testing.T) {
 }
 
 // TestOmpAgentChoosesTheApprovalMode asserts only the build profile runs
-// unprompted; plan and review need approval no headless run can give (AC2).
+// unprompted; plan and review need approval no headless run can give (AC2),
+// and only a diff review runs with no tools and low thinking.
 func TestOmpAgentChoosesTheApprovalMode(t *testing.T) {
 	bin, attempts := scriptedOmp(t, "readonly")
 	harness := OmpHarness{Bin: bin, Key: "k", Home: t.TempDir()}
 	for name, tt := range map[string]struct {
 		profile Profile
-		want    string
+		// tail is every argument from the approval mode on.
+		tail []string
 	}{
-		"build":  {ProfileBuild, "yolo"},
-		"plan":   {ProfilePlan, "always-ask"},
-		"review": {ProfileReview, "always-ask"},
+		"build":       {ProfileBuild, []string{"yolo"}},
+		"plan":        {ProfilePlan, []string{"always-ask"}},
+		"review":      {ProfileReview, []string{"always-ask"}},
+		"diff review": {ProfileDiffReview, []string{"always-ask", "--no-tools", "--thinking=low"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := len(attempts())
@@ -287,8 +290,15 @@ func TestOmpAgentChoosesTheApprovalMode(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("omp ran %d times, want 1", len(got))
 			}
-			if i := slices.Index(got[0].args, "--approval-mode"); i < 0 || got[0].args[i+1] != tt.want {
-				t.Fatalf("args = %v, want --approval-mode %s", got[0].args, tt.want)
+			args := got[0].args
+			i := slices.Index(args, "--approval-mode")
+			if i < 0 || !slices.Equal(args[i+1:], tt.tail) {
+				t.Fatalf("args = %v, want --approval-mode then %v", args, tt.tail)
+			}
+			if slices.ContainsFunc(args[:i], func(a string) bool {
+				return a == "--no-tools" || strings.HasPrefix(a, "--thinking")
+			}) {
+				t.Fatalf("args = %v, want tools and thinking left to omp's defaults before the approval mode", args)
 			}
 		})
 	}
