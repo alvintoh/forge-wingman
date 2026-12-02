@@ -58,8 +58,15 @@ type Summary struct {
 	Cache map[string]PhaseCache `json:"cache,omitempty"`
 	// Ready is FR-5's draft-vs-ready decision, from the pre-PR loop (FR-28):
 	// true only when the checks passed and the review found nothing open.
-	Ready      bool   `json:"ready"`
-	LoopDetail string `json:"loop_detail,omitempty"`
+	Ready bool `json:"ready"`
+	// FindingsOnly is set when a run that is not ready is held back by its open
+	// findings alone: the review stage ended without an error, left at least one
+	// finding open — a ticket finding included — with no gate failing after a
+	// fix round and no stop reason. The PR then opens ready with those findings
+	// listed, so only a review that errored, a failing gate or a stop still
+	// holds it (FR-5).
+	FindingsOnly bool   `json:"findings_only,omitempty"`
+	LoopDetail   string `json:"loop_detail,omitempty"`
 	// CommitSubject is the subject the build committed with, and the PR's title.
 	CommitSubject string `json:"commit_subject,omitempty"`
 	// CommitBody is the commit message after its subject.
@@ -528,6 +535,16 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 	}
 	if s.ReviewFindingsOpen < 0 || s.ReviewFindingsOpen > len(s.ReviewFindings)+s.ReviewFindingsOmitted {
 		return fmt.Errorf("open review finding count %d is out of range", s.ReviewFindingsOpen)
+	}
+	if s.FindingsOnly {
+		switch {
+		case s.Ready:
+			return errors.New("a findings-only summary is also ready")
+		case s.ReviewFindingsOpen == 0:
+			return errors.New("a findings-only summary left no finding open")
+		case s.StopReason != "":
+			return errors.New("a findings-only summary also carries a stop reason")
+		}
 	}
 	for _, n := range []int64{s.DiffLines.Added, s.DiffLines.Removed} {
 		if n < 0 || n > maxCount {

@@ -56,43 +56,44 @@ func encodedSummary(t *testing.T, attemptID string, now time.Time, edits ...func
 }
 
 func TestAutoMerge(t *testing.T) {
-	// run-0 falls in the review sample and run-abc-12 does not.
-	const unsampled, sampled = "run-abc-12", "run-0"
 	hold := autoMergeHold{Reason: runner.WaitEscapedPR, Detail: "octo/scratch#341 was reverted"}
-	for name, tt := range map[string]struct {
-		runID, size, failedGate string
-		edit                    func(*runner.Summary)
-		check                   prCheck
-		hold                    autoMergeHold
-		want                    bool
+	findingsOnly := func(s *runner.Summary) {
+		s.Ready, s.FindingsOnly, s.ReviewFindingsOpen = false, true, 1
+	}
+	for _, tt := range []struct {
+		name, size, failedGate string
+		edit                   func(*runner.Summary)
+		check                  prCheck
+		hold                   autoMergeHold
+		want                   bool
 	}{
-		"a ready M run requests it":                    {unsampled, "M", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
-		"an unplanned S run requests it":               {unsampled, "S", "", nil, prCheck{}, autoMergeHold{}, true},
-		"a run with no recorded plan does not":         {unsampled, "M", "", nil, prCheck{}, autoMergeHold{}, false},
-		"an unplanned L run does not":                  {unsampled, "L", "", nil, prCheck{}, autoMergeHold{}, false},
-		"an L run does not":                            {unsampled, "L", "", nil, prCheck{Planned: true}, autoMergeHold{}, false},
-		"a sampled run does not":                       {sampled, "M", "", nil, prCheck{Planned: true}, autoMergeHold{}, false},
-		"a draft does not":                             {unsampled, "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
-		"an out-of-plan edit does not":                 {unsampled, "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, false},
-		"a concurrent run's plan does not":             {unsampled, "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, false},
-		"an unread bundle does not":                    {unsampled, "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
-		"front-end paths do not":                       {unsampled, "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
-		"the front-end label does not":                 {unsampled, "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
-		"a workflow change does not":                   {unsampled, "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, autoMergeHold{}, false},
-		"a failed check gate does not":                 {unsampled, "M", "test", nil, prCheck{Planned: true}, autoMergeHold{}, false},
-		"an unconfirmed provisional decision does not": {unsampled, "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, autoMergeHold{}, false},
-		"unreadable provisional decisions do not":      {unsampled, "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, autoMergeHold{}, false},
-		"a confirmed provisional decision does":        {unsampled, "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A", Confirmed: true}}}, autoMergeHold{}, true},
-		"an auto-merge hold does not":                  {unsampled, "S", "", nil, prCheck{Planned: true}, hold, false},
+		{"a ready M run requests it", "M", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
+		{"an unplanned S run requests it", "S", "", nil, prCheck{}, autoMergeHold{}, true},
+		{"a run with no recorded plan does not", "M", "", nil, prCheck{}, autoMergeHold{}, false},
+		{"an unplanned L run does not", "L", "", nil, prCheck{}, autoMergeHold{}, false},
+		{"an L run requests it", "L", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
+		{"a findings-only run requests it", "M", "", findingsOnly, prCheck{Planned: true}, autoMergeHold{}, true},
+		{"a draft does not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
+		{"an out-of-plan edit does not", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, false},
+		{"a concurrent run's plan does not", "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, false},
+		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
+		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
+		{"the front-end label does not", "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
+		{"a workflow change does not", "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, autoMergeHold{}, false},
+		{"a failed check gate does not", "M", "test", nil, prCheck{Planned: true}, autoMergeHold{}, false},
+		{"an unconfirmed provisional decision does not", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, autoMergeHold{}, false},
+		{"unreadable provisional decisions do not", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, autoMergeHold{}, false},
+		{"a confirmed provisional decision does", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A", Confirmed: true}}}, autoMergeHold{}, true},
+		{"an auto-merge hold does not", "S", "", nil, prCheck{Planned: true}, hold, false},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
 			if tt.edit != nil {
 				tt.edit(&sum)
 			}
 			tk := prRecord.Ticket()
 			tk.Size = tt.size
-			if got := autoMerge(true, tt.runID, tk, sum, tt.failedGate, tt.check, tt.hold); got != tt.want {
+			if got := autoMerge(true, tk, sum, tt.failedGate, tt.check, tt.hold); got != tt.want {
 				t.Fatalf("autoMerge = %v, want %v", got, tt.want)
 			}
 		})
@@ -102,41 +103,94 @@ func TestAutoMerge(t *testing.T) {
 func TestAutoMergeNeedsTheSwitchOn(t *testing.T) {
 	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
 	clear := prRecord.Ticket()
-	if autoMerge(false, "run-abc-12", clear, sum, "", prCheck{Planned: true}, autoMergeHold{}) {
+	if autoMerge(false, clear, sum, "", prCheck{Planned: true}, autoMergeHold{}) {
 		t.Error("switch off: autoMerge = true, want false for a run nothing else holds back")
 	}
-	if !autoMerge(true, "run-abc-12", clear, sum, "", prCheck{Planned: true}, autoMergeHold{}) {
+	if !autoMerge(true, clear, sum, "", prCheck{Planned: true}, autoMergeHold{}) {
 		t.Error("switch on: autoMerge = false, want true")
 	}
 }
 
-func TestWaitReasonPutsTheReasonsThatBlockAMergeFirst(t *testing.T) {
-	const unsampled, sampled = "run-abc-12", "run-0"
-	unconfirmed := []runner.Provisional{{Question: "Q?", Choice: "A"}}
-	for name, tt := range map[string]struct {
-		runID, size string
-		ready       bool
-		check       prCheck
-		hold        runner.WaitReason
-		want        runner.WaitReason
+// TestPRMetaNeverHoldsAPRForItsOpenFindingsOrItsSize holds that a run held back
+// by its open findings alone — a ticket finding included — opens ready, requests
+// auto-merge and gets fix rounds, and that a size-L run is decided the same.
+func TestPRMetaNeverHoldsAPRForItsOpenFindingsOrItsSize(t *testing.T) {
+	for _, tt := range []struct {
+		name, size string
+		sum        runner.Summary
 	}{
-		"nothing holds it":                      {unsampled, "M", true, prCheck{Planned: true}, "", ""},
-		"a decision hides every other reason":   {sampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}, Provisional: unconfirmed}, "", runner.WaitUnconfirmedDecision},
-		"unread decisions count as unsettled":   {unsampled, "M", true, prCheck{Planned: true, ProvisionalUnread: true}, "", runner.WaitUnconfirmedDecision},
-		"a draft hides front-end":               {unsampled, "L", false, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitDraft},
-		"an unread bundle makes a draft":        {unsampled, "M", true, prCheck{Planned: true, Unread: true}, "", runner.WaitDraft},
-		"front-end comes before size L":         {sampled, "L", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitFrontEnd},
-		"front-end hides the hold":              {unsampled, "M", true, prCheck{Planned: true, FrontEnd: []string{"web/"}}, runner.WaitEscapedPR, runner.WaitFrontEnd},
-		"size L comes before the sample":        {sampled, "L", true, prCheck{Planned: true}, "", runner.WaitSizeL},
-		"the sample alone":                      {sampled, "M", true, prCheck{Planned: true}, "", runner.WaitSampled},
-		"the hold names what nothing else does": {unsampled, "S", true, prCheck{}, runner.WaitEscapedPR, runner.WaitEscapedPR},
-		"an unplanned run has no named reason":  {unsampled, "M", true, prCheck{}, "", ""},
+		{"one open finding", "M", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}},
+		{"a ticket finding", "M", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1, ReviewFindings: []runner.ReviewFinding{{Finding: "ticket: AC2 is wrong", Resolution: "waiting for the owner"}}}},
+		{"a size-L run", "L", runner.Summary{Ready: true}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			tk := prRecord.Ticket()
 			tk.Size = tt.size
-			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: tt.ready}
-			if got := waitReason(tt.runID, tk, sum, tt.check, tt.hold); got != tt.want {
+			check := prCheck{Planned: true}
+			if draftPR(tt.sum, check) {
+				t.Fatal("draftPR = true, want false: nothing holds this PR but what a ready run carries")
+			}
+			if !autoMerge(true, tk, tt.sum, "", check, autoMergeHold{}) {
+				t.Fatal("autoMerge = false, want true: the PR merges itself")
+			}
+			if !fixRoundsEligible(tk, tt.sum, "", check) {
+				t.Fatal("fixRoundsEligible = false, want true: the PR is fixed like any other")
+			}
+		})
+	}
+}
+
+// TestASampledRunIsDecidedLikeAnyOther drives the decision with a run id the
+// sample selects, so a sample hold put back anywhere in it turns this red: the
+// PR opens ready, merges itself and gets fix rounds like any other.
+func TestASampledRunIsDecidedLikeAnyOther(t *testing.T) {
+	const sampled = "run-0"
+	if !runner.Sampled(sampled) {
+		t.Fatalf("Sampled(%q) = false, want the run the sample selects", sampled)
+	}
+	window := make([]dispatcher.Sample, dispatcher.TrailingPRs)
+	for i := range window {
+		window[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100}, MergedBy: "alvintoh"}
+	}
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
+	tk := prRecord.Ticket()
+	check := prCheck{Planned: true}
+	verdict := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), sampled,
+		on, fakeRecentRewrites{samples: window}, tk, sum, "", check)
+	if !verdict.Merge || verdict.WaitReason != "" {
+		t.Fatalf("verdict = %+v, want a sampled run's PR to merge itself with no wait reason", verdict)
+	}
+	if draftPR(sum, check) {
+		t.Fatal("draftPR = true for a ready sampled run, want false")
+	}
+	if !fixRoundsEligible(tk, sum, "", check) {
+		t.Fatal("fixRoundsEligible = false for a sampled run, want true")
+	}
+}
+
+func TestWaitReasonPutsTheReasonsThatBlockAMergeFirst(t *testing.T) {
+	unconfirmed := []runner.Provisional{{Question: "Q?", Choice: "A"}}
+	for _, tt := range []struct {
+		name  string
+		sum   runner.Summary
+		check prCheck
+		hold  runner.WaitReason
+		want  runner.WaitReason
+	}{
+		{"nothing holds it", runner.Summary{Ready: true}, prCheck{Planned: true}, "", ""},
+		{"a findings-only run names no reason", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{Planned: true}, "", ""},
+		{"a decision hides every other reason", runner.Summary{}, prCheck{Planned: true, FrontEnd: []string{"web/"}, Provisional: unconfirmed}, "", runner.WaitUnconfirmedDecision},
+		{"unread decisions count as unsettled", runner.Summary{Ready: true}, prCheck{Planned: true, ProvisionalUnread: true}, "", runner.WaitUnconfirmedDecision},
+		{"a draft hides front-end", runner.Summary{}, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitDraft},
+		{"an unread bundle makes a draft", runner.Summary{Ready: true}, prCheck{Planned: true, Unread: true}, "", runner.WaitDraft},
+		{"front-end names the reason", runner.Summary{Ready: true}, prCheck{Planned: true, FrontEnd: []string{"web/"}}, "", runner.WaitFrontEnd},
+		{"front-end hides the hold", runner.Summary{Ready: true}, prCheck{Planned: true, FrontEnd: []string{"web/"}}, runner.WaitEscapedPR, runner.WaitFrontEnd},
+		{"the hold names what nothing else does", runner.Summary{Ready: true}, prCheck{}, runner.WaitEscapedPR, runner.WaitEscapedPR},
+		{"an unplanned run has no named reason", runner.Summary{Ready: true}, prCheck{}, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := waitReason(tt.sum, tt.check, tt.hold); got != tt.want {
 				t.Fatalf("waitReason = %q, want %q", got, tt.want)
 			}
 		})
@@ -582,20 +636,24 @@ func TestOutOfPlanNeedsARecordedPlan(t *testing.T) {
 }
 
 func TestDraftPR(t *testing.T) {
-	for name, tt := range map[string]struct {
+	for _, tt := range []struct {
+		name  string
 		sum   runner.Summary
 		check prCheck
 		want  bool
 	}{
-		"a ready run in plan":     {runner.Summary{Ready: true}, prCheck{Changed: []string{"a.go"}}, false},
-		"no recorded plan":        {runner.Summary{Ready: true}, prCheck{}, false},
-		"an unready run":          {runner.Summary{}, prCheck{}, true},
-		"an out-of-plan edit":     {runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
-		"a concurrent run's plan": {runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
-		"an unread write set":     {runner.Summary{Ready: true}, prCheck{Unread: true}, true},
-		"a front-end change":      {runner.Summary{Ready: true}, prCheck{FrontEnd: []string{"web/"}}, false},
+		{"a ready run in plan", runner.Summary{Ready: true}, prCheck{Changed: []string{"a.go"}}, false},
+		{"no recorded plan", runner.Summary{Ready: true}, prCheck{}, false},
+		{"an unready run", runner.Summary{}, prCheck{}, true},
+		{"a findings-only run", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{}, false},
+		{"a review error", runner.Summary{LoopDetail: "review: agent exit status 1"}, prCheck{}, true},
+		{"a gate failing after a fix round", runner.Summary{ReviewFindingsOpen: 1, LoopDetail: "checks: vet failing after the fix round"}, prCheck{}, true},
+		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
+		{"a concurrent run's plan", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
+		{"an unread write set", runner.Summary{Ready: true}, prCheck{Unread: true}, true},
+		{"a front-end change", runner.Summary{Ready: true}, prCheck{FrontEnd: []string{"web/"}}, false},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			if got := draftPR(tt.sum, tt.check); got != tt.want {
 				t.Fatalf("draftPR = %v, want %v", got, tt.want)
 			}
@@ -663,6 +721,42 @@ func TestPRBodyNamesAnUnreadWriteSetAsWhyThePRIsADraft(t *testing.T) {
 	}
 	if !strings.Contains(body, "**Write set unread:**") {
 		t.Fatalf("body = %q, want the unread write set named as why the PR is a draft", body)
+	}
+}
+
+// TestRenderPRSaysTheLoopOpenedReadyOnlyWhenNothingElseDrafts is renderPR's own
+// decision: a findings-only run whose findings are all that is open says the loop
+// opened it ready, while the same run another hold drafts says the loop kept it a
+// draft.
+func TestRenderPRSaysTheLoopOpenedReadyOnlyWhenNothingElseDrafts(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	sum.Ready, sum.FindingsOnly, sum.ReviewFindingsOpen = false, true, 1
+	sum.ReviewFindings = []runner.ReviewFinding{{Finding: "the retry never bounds its attempts", Resolution: "still open"}}
+	const loop = "findings open after the fix rounds"
+	for name, tt := range map[string]struct {
+		check prCheck
+		draft bool
+	}{
+		"its findings alone":      {prCheck{Planned: true}, false},
+		"a concurrent run's plan": {prCheck{Planned: true, Overlap: "M-2"}, true},
+		"a changed ticket":        {prCheck{Planned: true, TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
+		"an unread write set":     {prCheck{Planned: true, Unread: true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", loop, tt.check)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "**Pre-PR loop:** this PR opens ready — " + loop
+			if tt.draft {
+				want = "**Pre-PR loop:** kept this a draft — " + loop
+			}
+			if got := strings.Count(body, "**Pre-PR loop:**"); got != 1 || !strings.Contains(body, want) {
+				t.Fatalf("body carries %d loop notes and lacks %q:\n%s", got, want, body)
+			}
+		})
 	}
 }
 
@@ -895,33 +989,33 @@ func TestOpenFindingsOutputIsEmptyWhenNoneAreOpen(t *testing.T) {
 }
 
 func TestFixRoundsEligible(t *testing.T) {
-	const unsampled, sampled = "run-abc-12", "run-0"
-	for name, tt := range map[string]struct {
-		runID, size, failedGate string
-		edit                    func(*runner.Summary)
-		check                   prCheck
-		want                    bool
+	for _, tt := range []struct {
+		name, size, failedGate string
+		edit                   func(*runner.Summary)
+		check                  prCheck
+		want                   bool
 	}{
-		"size L is not":                       {unsampled, "L", "", nil, prCheck{Planned: true}, false},
-		"a sampled run is not":                {sampled, "M", "", nil, prCheck{Planned: true}, false},
-		"a draft is not":                      {unsampled, "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, false},
-		"a failed gate is not":                {unsampled, "M", "test", nil, prCheck{Planned: true}, false},
-		"a front-end change is not":           {unsampled, "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, false},
-		"size M with no plan is not":          {unsampled, "M", "", nil, prCheck{}, false},
-		"size M with a plan is":               {unsampled, "M", "", nil, prCheck{Planned: true}, true},
-		"size S with no plan is":              {unsampled, "S", "", nil, prCheck{}, true},
-		"an unconfirmed decision alone is":    {unsampled, "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, true},
-		"unread decisions alone are":          {unsampled, "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, true},
-		"a workflow stop is judged elsewhere": {unsampled, "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, true},
+		{"size L is", "L", "", nil, prCheck{Planned: true}, true},
+		{"an unplanned L run is not", "L", "", nil, prCheck{}, false},
+		{"a draft is not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, false},
+		{"a findings-only run is", "M", "", func(s *runner.Summary) { s.Ready, s.FindingsOnly, s.ReviewFindingsOpen = false, true, 1 }, prCheck{Planned: true}, true},
+		{"a failed gate is not", "M", "test", nil, prCheck{Planned: true}, false},
+		{"a front-end change is not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, false},
+		{"size M with no plan is not", "M", "", nil, prCheck{}, false},
+		{"size M with a plan is", "M", "", nil, prCheck{Planned: true}, true},
+		{"size S with no plan is", "S", "", nil, prCheck{}, true},
+		{"an unconfirmed decision alone is", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, true},
+		{"unread decisions alone are", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, true},
+		{"a workflow stop is judged elsewhere", "M", "", func(s *runner.Summary) { s.StopReason = runner.StopWorkflowChange }, prCheck{Planned: true}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
 			if tt.edit != nil {
 				tt.edit(&sum)
 			}
 			tk := prRecord.Ticket()
 			tk.Size = tt.size
-			if got := fixRoundsEligible(tt.runID, tk, sum, tt.failedGate, tt.check); got != tt.want {
+			if got := fixRoundsEligible(tk, sum, tt.failedGate, tt.check); got != tt.want {
 				t.Fatalf("fixRoundsEligible = %v, want %v", got, tt.want)
 			}
 		})
@@ -938,15 +1032,15 @@ func TestFixRoundsEligibleIgnoresTheAutoMergeDecision(t *testing.T) {
 	hold := autoMergeHold{Reason: runner.WaitEscapedPR, Detail: "octo/scratch#341 was reverted"}
 	unconfirmed := prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}
 	for name, merges := range map[string]bool{
-		"the switch off":          autoMerge(false, "run-abc-12", tk, sum, "", check, autoMergeHold{}),
-		"a hold":                  autoMerge(true, "run-abc-12", tk, sum, "", check, hold),
-		"an unconfirmed decision": autoMerge(true, "run-abc-12", tk, sum, "", unconfirmed, autoMergeHold{}),
+		"the switch off":          autoMerge(false, tk, sum, "", check, autoMergeHold{}),
+		"a hold":                  autoMerge(true, tk, sum, "", check, hold),
+		"an unconfirmed decision": autoMerge(true, tk, sum, "", unconfirmed, autoMergeHold{}),
 	} {
 		if merges {
 			t.Fatalf("%s: autoMerge = true, want the case where auto-merge refuses", name)
 		}
 	}
-	if !fixRoundsEligible("run-abc-12", tk, sum, "", check) || !fixRoundsEligible("run-abc-12", tk, sum, "", unconfirmed) {
+	if !fixRoundsEligible(tk, sum, "", check) || !fixRoundsEligible(tk, sum, "", unconfirmed) {
 		t.Fatal("fixRoundsEligible = false for a PR only auto-merge refuses, want true")
 	}
 }
@@ -959,11 +1053,11 @@ func TestPROutputsFixRoundsFollowEligibilityNotTheMergeDecision(t *testing.T) {
 	for _, tt := range []struct {
 		size string
 		want string
-	}{{"M", "true"}, {"L", "false"}} {
+	}{{"M", "true"}, {"L", "true"}} {
 		for _, merge := range []bool{true, false} {
 			tk := prRecord.Ticket()
 			tk.Size = tt.size
-			got := prOutputs("run-abc-12", "feat: x", tk, sum, "", merge, !merge, prCheck{Planned: true})
+			got := prOutputs("feat: x", tk, sum, "", merge, !merge, prCheck{Planned: true})
 			if got["fix_rounds"] != tt.want || got["auto_merge"] != strconv.FormatBool(merge) {
 				t.Fatalf("size %s, merge %v: outputs = %v, want fix_rounds %s", tt.size, merge, got, tt.want)
 			}

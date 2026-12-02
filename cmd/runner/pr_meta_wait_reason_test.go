@@ -108,3 +108,38 @@ func TestPRMetaOutputsHowManyFindingsTheRunLeftOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestPRMetaFailsWhenTheStepOutputsCannotBeWritten is the outputs write's own
+// error path: a file the step cannot write fails the run naming the outputs, so
+// the pr job never reads a half-written file.
+func TestPRMetaFailsWhenTheStepOutputsCannotBeWritten(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := firestore.NewClient(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() {
+		_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+		_ = client.Close()
+	})
+	if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	unwritable := filepath.Join(dir, "missing", "output")
+	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": unwritable}
+	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch",
+		"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+	err = run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] })
+	if err == nil {
+		t.Fatal("pr-meta succeeded with a step-output file it could not write")
+	}
+	if !strings.Contains(err.Error(), "writing the step outputs") || !strings.Contains(err.Error(), unwritable) {
+		t.Fatalf("err = %v, want the step outputs named with their file %q", err, unwritable)
+	}
+}

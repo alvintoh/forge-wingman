@@ -50,6 +50,31 @@ func TestWriteMultilineOutputUsesADelimiter(t *testing.T) {
 	}
 }
 
+// A value holding the delimiter is wrapped in a longer one, so the record still
+// closes where a reader looks for its end.
+func TestMultilineRecordLengthensADelimiterTheValueHolds(t *testing.T) {
+	cases := []struct {
+		name, value, delim string
+	}{
+		{"no EOF in the value", "a\nb", "EOF_"},
+		{"an EOF line", "a\nEOF\nb", "EOF_"},
+		{"a held delimiter", "a\nEOF__\nb", "EOF___"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			record := multilineRecord("body", c.value)
+			lines := strings.Split(strings.TrimSuffix(record, "\n"), "\n")
+			delim, ok := strings.CutPrefix(lines[0], "body<<")
+			if !ok || delim != c.delim {
+				t.Fatalf("record = %q, want the delimiter %q", record, c.delim)
+			}
+			if lines[len(lines)-1] != delim || strings.Join(lines[1:len(lines)-1], "\n") != c.value {
+				t.Fatalf("record = %q, want the value alone between its delimiters", record)
+			}
+		})
+	}
+}
+
 func TestAppendFileAppendsAndCreatesOwnerOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out")
 	for _, line := range []string{"a\n", "b\n"} {

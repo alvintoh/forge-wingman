@@ -319,10 +319,13 @@ commands instead.
 Only a front-end runner PR waits for the owner's merge. Open review findings, a
 finding that disputes the ticket, size L, the review sample and a workflow edit
 merge themselves once go and web pass; a failing check, a changed ticket and an
-unconfirmed decision still hold, because none can merge safely. The code still
-holds the older set until the tickets that remove those holds merge (FRG-386,
-FRG-387, FRG-390). The owner accepted the trade-off that `ci.yml` runs from the
-PR's own copy, so a PR that edits it runs its own required checks.
+unconfirmed decision still hold, because none can merge safely. The review's own
+reporting holds nothing at all since FRG-387: `pr-review-post` requests the merge
+whatever the review found, so the specialist and risk holds are gone and the
+rewrite rate is a guideline only. The code still holds the older set until the
+tickets that remove those holds merge (FRG-386, FRG-390). The owner accepted the
+trade-off that `ci.yml` runs from the PR's own copy, so a PR that edits it runs
+its own required checks.
 *(Owner's decision 2026-12-01, against GitHub's security-hardening guidance and
 the OpenSSF Scorecard, which both want a human review of workflow changes.)*
 

@@ -265,7 +265,7 @@ language. A reusable workflow living in each target repo, called with the run id
 | the harness's read-only profile for the plan phase, edit and shell refused (omp: `--approval-mode always-ask`) | FR-3 |
 | the harness's build profile for the build phase (omp: `--approval-mode yolo`) | FR-4 — an edit outside the plan's list drafts the PR and is listed in it |
 | the repo's checks, fed back to the builder for up to 3 rounds; then one review by a different model against the ACs | FR-28 — same tier throughout, so never FR-13 escalation |
-| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks or open findings make it a draft |
+| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks make it a draft. *Updated (2026-12-01):* open findings no longer do — a review that ended without error, with no gate failing after a fix round and no stop, opens the PR ready with each finding and how the run left it listed (FRG-386) |
 | write the run record and upload completions | FR-6, and NFR-7's stdout prohibition |
 
 ~~*Updated (2026-10-05):* the two phase rows named `opencode run`; the harness is
@@ -319,12 +319,23 @@ model can fix a full disk.
 `pr-review.yml` runs as `pull_request_target` from main's copy and never runs the PR's
 code. Three jobs each hold one credential: `context` a read token, `review` the model
 key alone, `post` the comment and status writes plus the App token for the merge
-request. It posts one marked comment and the `wingman-review` status, and, unless the
-verdict holds it (risk level, below), requests auto-merge for a clean review of an
-eligible PR, or for one whose review ended on the reviewer's spent allowance, once the
-owner's switch is on, `go` and `web` pass at the reviewed head and the rewrite rate is
-measured and within the guideline, pinned to that head (`FR-16`). Branch protection
-requires the `go` and `web` checks and no approval.
+request. It posts one marked comment and the `wingman-review` status, and requests
+auto-merge for an eligible PR at the reviewed head once the owner's switch is on with no
+escaped PR, whatever the review reported, pinned to that head (`FR-16`). Branch
+protection requires the `go` and `web` checks and no approval.
+
+*Updated (2026-12-01), `FRG-387`: the review reports and no longer holds.* The request is
+decided by `pr-review-post` from the pull request's own state — the switch, the latch and
+eligibility at the reviewed head (`open`, not a draft, a run's branch, labelled, head
+unchanged since the review read it). It reads no check: the review often posts before
+`go` and `web` finish, and branch protection holds the requested merge until both pass,
+so a check read would only leave the PR waiting for the owner. A clean review, general or
+specialist findings, a `ticket:` finding, a high risk, a specialist that did not review,
+an exhausted allowance and a review whose verdict could not be read all request it. The
+rewrite rate is read at `pr-meta` for the PR body's line and nowhere else. Every refusal
+names its gate in the comment and logs `prReviewMergeDeclined` with its reason, and every
+comment and no-verdict status states the decision, so a PR set to merge never says it
+waits.
 
 **Auto-merge — *Updated (2026-10-19)*, `adr/0018`.** Whether an eligible PR may merge at
 all is ~~one metric-gated rule and~~ the owner's switch: the switch is stored at
@@ -370,7 +381,9 @@ way leave it for the next poll. The dispatcher's GitHub token needs Contents and
 requests write for the revert.
 
 **Front-end hold — *Updated (2026-10-13)*, forge-wingman #115.** Eligibility for auto-merge
-(`FR-5`) excludes an S or M PR that touches the front end, which stays ready, not a draft.
+(`FR-5`) excludes a PR that touches the front end, which stays ready, not a draft. *Updated
+(2026-12-01):* any size is held, and size no longer takes part in the decision at all
+(FRG-386).
 It is held when the ticket carries the `area:fe` Linear label (carried on the ticket and
 the run record, set only by the dispatcher) or a changed file falls under a prefix
 declared for its repository in `WINGMAN_FRONT_END_PATHS`, a JSON object of repository to
@@ -387,17 +400,19 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 | Review ended | Today | Decided |
 |---|---|---|
 | clean | auto-merge requested | unchanged |
-| findings | waits for the owner | unchanged |
-| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible, its `go` and `web` checks pass at the reviewed head, the owner's switch is on with no escaped PR, and the trailing rewrite rate is measured and at or under the guideline |
-| no verdict — **failed or timed out** | waits for the owner | unchanged, still waits |
+| findings | waits for the owner | requests auto-merge on the same gates as a clean review (FRG-387). *Updated (2026-12-01):* open findings alone no longer make the PR a draft either: it opens ready with each finding listed (FRG-386) |
+| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch is on with no escaped PR; branch protection holds it until `go` and `web` pass |
+| no verdict — **failed or timed out** | waits for the owner | requests auto-merge on the same gates as an exhausted allowance (FRG-387) |
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
 reviewer, and holding every eligible PR behind it stalls the unattended loop for
-hours. **What it accepts:** an S/M PR with zero open boxes merges having had no
+hours. **What it accepts:** a PR with zero open boxes merges having had no
 review beyond its own checks and the build's pre-PR review (`FR-28`), so a defect
 those cannot see ships. The comment states it plainly (*merged without review:
 reviewer allowance exhausted*), and the eligibility rules and the `FR-17` sample bound
-how often it applies. *(Judgment call, the owner's; no authority prescribes it.
+how often it applies. *Updated (2026-12-01):* the sample no longer holds a PR from
+merging, and it no longer withholds post-open fix rounds either; it stays a recorded
+mark on the run row for the owner's own reading (FRG-386). *(Judgment call, the owner's; no authority prescribes it.
 Revisit when review models fall through the ordered plan list, `FR-14`, which would
 make the case rarer.)*
 
@@ -422,20 +437,17 @@ kept as **allowance exhausted** rather than *agent failed*. The comment and the
 `wingman-review` status then name the cause — *no verdict: allowance exhausted* when
 every model reported it, *no verdict: failed* otherwise — so a spent allowance reads
 different from a broken reviewer, and `fix-await` still stops the loop on either. The
-merge request on an exhausted allowance is decided by `pr-review-post` as the last look
-before it posts: the owner's switch is on with no escaped PR holding it, the PR is still
-eligible at the reviewed head, its `go` and `web` checks are green there — a read that
-fails or finds no result is read as not green — and the trailing rewrite rate is
-measured and at or under the guideline. Every other rate holds: above the guideline, a
-window too short to measure, a window of PRs a human merged that carry no agent lines,
-and evidence that could not be read. That is the one place the rate gates despite being
-a guideline, because a merge nobody reviewed is the case its evidence must not be
-guessed at. Every refusal names the gate that held it in the comment, and a review that
-leaves the merge to the workflow says in the comment and the status that the PR is to be
-merged without a review. It is the `merge` output a clean review writes, so the request
-is pinned to the reviewed head and a later push withdraws it by the same workflow.
+merge request is the one decision `pr-review-post` makes for every review alike, and
+*Updated (2026-12-01), `FRG-387`* it is no longer an exhausted allowance's own: the switch
+on with no escaped PR and the PR eligible at the reviewed head, with branch protection
+holding the merge until `go` and `web` pass there. The rewrite rate
+gates nothing here; it is quoted on the PR body and on the Autonomy page against its
+guideline. Every refusal names the gate that held it in the comment, and a review that
+returns no verdict says in the comment and the status whether the PR is to be merged
+without one. It is the `merge` output the post writes, so the request is pinned to the
+reviewed head and a later push withdraws it by the same workflow.
 
-**Risk level and the specialist hold — built 2026-11-24.** After the general review, one
+**Risk level — built 2026-11-24.** After the general review, one
 specialist reviews each area the diff touches (`internal/runner/review_areas.json`: its
 globs, its lens and a `high_when_run` flag), and each one's findings, or why no model
 reviewed it, are kept in the verdict. Every review comment carries one line, `Risk: low`
@@ -446,18 +458,12 @@ when any specialist reported findings, or when a specialist the configuration ma
 `high_when_run` ran at all, answered or not; otherwise **low**, and always low when no
 specialist ran. A specialist the configuration does not name raises it too, since it
 cannot be checked against the flag; the verdict reader already refuses such a name, so
-that is a second line. The verdict alone holds the merge before any other gate is read,
-in this order: a specialist reported findings (`specialist-findings`), a specialist no
-model reviewed (`specialist-not-reviewed`), a high risk (`risk-high`). The hold applies
-to a clean review and to one that ended on an exhausted allowance alike, so a change in a
-high-risk area never merges without a model having read it, and a review with no
-specialist merges as before. A held review requests no merge, writes `merge=false`, logs
-`prReviewMergeDeclined` with the hold's reason, and says in the comment why the PR waits
-for the owner. A clean review stays clean on its status, and its description gains
-`; risk high` and `; not reviewed: <names>`, the names cut to fit GitHub's 140 characters
-first and then the model's name, so `fix-await` still reads the `Clean:` prefix; an exhausted one
-gains the same words after `waits for the owner`. A review whose specialist reported
-findings keeps the findings status.
+that is a second line. *Updated (2026-12-01), `FRG-387`:* the risk, a specialist's
+findings and a specialist no model reviewed hold nothing — none names a gate of its own —
+and a clean review's status keeps `; risk high` and `; not reviewed: <names>`, the names
+cut to fit GitHub's 140 characters first and then the model's name, so `fix-await` still
+reads the `Clean:` prefix. A review whose specialist reported findings keeps the findings
+status.
 
 **The review record — built 2026-11-24.** Once the post step has written the comment,
 the status and the `merge` output, it stores one document at `pr_reviews/<pr>-<head sha>`

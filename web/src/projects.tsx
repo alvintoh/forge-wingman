@@ -3,6 +3,7 @@ import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
 import { hitAreaFocus, labelFocusRing, pillSetWidth } from "./button-style";
+import { pageTitleClass } from "./page-title";
 import { describe, projectState, type StatePill } from "./project-view";
 import { showModalOnBack } from "./show-modal-on-back";
 import { AddProjectDialog } from "./add-project";
@@ -632,7 +633,7 @@ export function Projects() {
   const { state, refresh, retry } = useProjects();
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className="text-title font-semibold text-ink">Projects</h1>
+      <h1 className={pageTitleClass}>Projects</h1>
       <ProjectsPanels state={state} retry={retry}>
         <ProjectsCard
           projects={state.projects}

@@ -25,7 +25,7 @@ type MenuWidth = "expanded" | "rail";
 type Screen = {
   to: "/" | "/stats" | "/autonomy" | "/plans" | "/config";
   label: string;
-  // The icon's path in a 24px box, stroked 2px and drawn at 22px.
+  // The icon's path in a 24px box, stroked 2px and drawn at 22px, its shape on the box's keyline.
   icon: string;
   // The link carries the project filter, so the screen opens on the project chosen.
   filtered?: true;
@@ -35,7 +35,7 @@ const RUN_SCREENS: readonly Screen[] = [
   {
     to: "/",
     label: "Overview",
-    icon: "M6 5H18A3 3 0 0 1 21 8V16A3 3 0 0 1 18 19H6A3 3 0 0 1 3 16V8A3 3 0 0 1 6 5ZM3 9h18",
+    icon: "M5 4H19A3 3 0 0 1 22 7V17A3 3 0 0 1 19 20H5A3 3 0 0 1 2 17V7A3 3 0 0 1 5 4ZM2 9h20",
     filtered: true,
   },
   {
@@ -50,14 +50,14 @@ const SETTINGS_SCREENS: readonly Screen[] = [
   {
     to: "/autonomy",
     label: "Autonomy",
-    icon: "M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0ZM12 8v4l3 2",
+    icon: "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0ZM12 7v5l3.75 2.5",
     filtered: true,
   },
   {
     to: "/plans",
     label: "Plans",
     // Two columns side by side, the plans compared.
-    icon: "M5 4H9A2 2 0 0 1 11 6V18A2 2 0 0 1 9 20H5A2 2 0 0 1 3 18V6A2 2 0 0 1 5 4ZM15 4H19A2 2 0 0 1 21 6V18A2 2 0 0 1 19 20H15A2 2 0 0 1 13 18V6A2 2 0 0 1 15 4Z",
+    icon: "M5 3H9A2 2 0 0 1 11 5V19A2 2 0 0 1 9 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM15 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H15A2 2 0 0 1 13 19V5A2 2 0 0 1 15 3Z",
   },
   {
     to: "/config",
@@ -183,7 +183,8 @@ type CollapseButtonProps = {
 };
 
 // CollapseButton is the desktop menu's foot: it folds the menu to a rail of icons and back. On the
-// rail its chevrons point the way the menu will open.
+// rail its chevrons point the way the menu will open. Its chevrons are a 13-unit utility control,
+// drawn at 22px like the screens' icons.
 function CollapseButton({ rail, onToggle }: CollapseButtonProps) {
   return (
     <button
@@ -205,7 +206,7 @@ function CollapseButton({ rail, onToggle }: CollapseButtonProps) {
         strokeLinejoin="round"
         className={`shrink-0 ${rail ? "-scale-x-100" : ""}`}
       >
-        <path d="M18 7l-5 5 5 5M11 7l-5 5 5 5" />
+        <path d="M18.5 5.5l-6.5 6.5 6.5 6.5M12 5.5l-6.5 6.5 6.5 6.5" />
       </svg>
       {!rail && <span>Collapse</span>}
     </button>

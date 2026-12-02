@@ -28,8 +28,11 @@ function Status({ merge }: { merge: MergeState }) {
 function Rules() {
   return (
     <ul className="mt-3 list-disc space-y-1.5 pl-3.5 text-label leading-4.5 text-ink2 marker:text-ink">
-      <li>Merges itself: size S and M PRs while the switch is on.</li>
-      <li>You merge: front-end changes, size L and sampled PRs.</li>
+      <li>
+        Merges itself: PRs of any size, and ones whose review left findings open, while the switch
+        is on.
+      </li>
+      <li>You merge: front-end changes.</li>
     </ul>
   );
 }

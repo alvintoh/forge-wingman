@@ -168,14 +168,16 @@ commands, were removed (`adr/0018`); eligibility now follows the switch above. N
 those documents or that field — they are left where they are, so a run row that carries an
 old `autonomy` field is read exactly as one that does not.
 
-With the switch on, a run's S or M PR that is not in the review sample, edits nothing
-outside its recorded plan (an S run needs none), fails no check gate and is not a
-front-end change gets the `wingman:auto-merge-eligible` label, which must exist in the
-repository. A size-M or L run with no recorded plan is never
+With the switch on, a run's PR of any size that edits nothing outside its recorded plan
+(an S run needs none), fails no check gate and is not a front-end change gets the
+`wingman:auto-merge-eligible` label, which must exist in the repository. Neither the
+size nor the review sample takes part any more (updated 2026-12-01). A size-M or L run
+with no recorded plan is never
 labelled, and its PR body says so; a size-S run is labelled without one.
 A run whose pre-open review left a finding unfixed (still open, or never re-checked) also
 gets the `findings-open` label on its PR, which must exist in the repository; it is a mark
-for the owner and takes no part in the auto-merge decision.
+for the owner and takes no part in the auto-merge decision — and the PR opens ready, not a
+draft, when those findings are all that is open (updated 2026-12-01).
 `pr-review.yml` reviews every ready PR against its Linear ticket and, only when the review is clean, the PR carries that
 label and its head is still the commit it reviewed, requests a squash auto-merge
 pinned to that commit, and only on a run's `wingman/` branch. `pr-review-post` first reads
