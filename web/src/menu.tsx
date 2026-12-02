@@ -31,7 +31,8 @@ type Screen = {
   filtered?: true;
 };
 
-const RUN_SCREENS: readonly Screen[] = [
+// One list, every row 48px from the last: five items gain nothing from a break, and the rail could not show one.
+const SCREENS: readonly Screen[] = [
   {
     to: "/",
     label: "Overview",
@@ -44,9 +45,6 @@ const RUN_SCREENS: readonly Screen[] = [
     icon: "M4 20V10M10 20V4M16 20v-8M22 20H2",
     filtered: true,
   },
-];
-
-const SETTINGS_SCREENS: readonly Screen[] = [
   {
     to: "/autonomy",
     label: "Autonomy",
@@ -290,35 +288,18 @@ type MenuScreensProps = MenuProps & {
 };
 
 /**
- * MenuScreens lists every top-level screen, the run screens then, past a rule, the settings. Each item is
- * a 44px row, its icon in the accent on a track pill while it is the current screen; a rail shows
+ * MenuScreens lists every top-level screen in one list. Each item is a 44px row, its icon in the accent on a track pill while it is the current screen; a rail shows
  * the icons alone, each named for its screen. Only Overview carries a count: how many actions wait.
  */
 export function MenuScreens({ rail, actions, project, onNavigate }: MenuScreensProps) {
   return (
     <nav id={MENU_ID} aria-label="Menu" className={`pt-3 pb-3 ${rail ? "px-3.5" : "px-3"}`}>
       <ul className="flex flex-col gap-1">
-        {RUN_SCREENS.map((screen) => (
+        {SCREENS.map((screen) => (
           <MenuItem
             key={screen.to}
             screen={screen}
             count={screen.to === "/" ? actions : 0}
-            project={project}
-            rail={rail}
-            onNavigate={onNavigate}
-          />
-        ))}
-      </ul>
-      {/* 12px between the two lists' items, the rule 6px into it; the rail keeps the space alone. */}
-      <div
-        className={`mx-2 mt-2.5 mb-1.25 border-b ${rail ? "border-transparent" : "border-hair"}`}
-      />
-      <ul className="flex flex-col gap-1">
-        {SETTINGS_SCREENS.map((screen) => (
-          <MenuItem
-            key={screen.to}
-            screen={screen}
-            count={0}
             project={project}
             rail={rail}
             onNavigate={onNavigate}

@@ -270,7 +270,7 @@ describe("the menu", () => {
     expect(html).not.toContain(">Plans</span>");
   });
 
-  it("draws Plans' icon as two columns, past the rule that ends the run screens", async () => {
+  it("draws Plans' icon as two columns", async () => {
     const html = await menu(false);
     const plans = html.slice(
       html.indexOf('aria-label="Plans"'),
@@ -278,8 +278,24 @@ describe("the menu", () => {
     );
     expect(plans.match(/<path d="M5 3H9[^"]*Z/g)).toHaveLength(1);
     expect(plans).toContain("M15 3H19");
-    expect(html.indexOf("border-b")).toBeLessThan(html.indexOf('aria-label="Autonomy"'));
   });
+
+  // A 44px row and the list's 4px gap put each row 48px below the last; anything between two rows adds to it.
+  for (const rail of [false, true]) {
+    it(`lists every screen as one list of 44px rows, nothing between them (${rail ? "rail" : "expanded"})`, async () => {
+      const html = await menu(rail);
+      const nav = html.slice(html.indexOf("<nav"), html.indexOf("</nav>"));
+      expect(nav.match(/<ul[^>]*>/g)).toEqual(['<ul class="flex flex-col gap-1">']);
+      const items = nav.slice(nav.indexOf("<ul"), nav.lastIndexOf("</ul>")).split("<li").slice(1);
+      expect(items).toHaveLength(LABELS.length);
+      for (const [i, item] of items.entries()) {
+        expect(item).toContain(`aria-label="${LABELS[i]}`);
+        expect(item).toMatch(/<a [^>]*class="[^"]*\bh-11\b/);
+        expect(item).not.toMatch(/\bm[tby]?-/);
+      }
+      expect(nav).not.toContain("border-b");
+    });
+  }
 
   it("draws every icon at its keyline size, centred in the 22px box", async () => {
     const html = await shell();
