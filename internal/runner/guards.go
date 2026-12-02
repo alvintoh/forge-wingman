@@ -174,11 +174,15 @@ func mutantFinding(m mutant) string {
 // header share a key, so a finding keeps both probed. A nil settled or tried
 // skips and records nothing.
 //
-// The findings end with edgeFindings': one per exported function the diff adds
-// whose parameter is used as a bound and that no added test calls at its edge.
-// That check runs no test, so it is bounded on its own and counted neither
-// among the mutants nor among the unprobed; a later scan reports it again while
-// the edge is still uncalled.
+// The findings end with edgeFindings' and writerFindings': one boundary finding
+// per exported function the diff adds whose parameter is used as a bound and
+// that no added test calls at its edge, and one writer finding per exported
+// function that returns a parsed type its own parser may reject and that no
+// added test builds at the cap and parses. Those checks run no test, so they are
+// bounded on their own and counted neither among the mutants nor among the
+// unprobed; a later scan reports one again while the edge or the round trip is
+// still missing. They share this scan's early return, so a build configured with
+// no probe runner reports neither.
 func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Time, budget time.Duration, settled map[string]bool, tried map[string]mutantVerdict, limit int) (findings, unprobed []pendingFinding, err error) {
 	if d.PackageTests == nil && d.WebBun == nil {
 		return nil, nil, nil
@@ -246,11 +250,13 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 			delete(settled, f.key)
 		}
 	}
-	// The static check beside the probes reads no test, so it costs no budget
-	// and is counted neither among the mutants nor among the guards left
-	// untested; its findings come after the mutants' so a fix round sees the
-	// probed ones first.
+	// The static checks beside the probes read no test, so they cost no budget
+	// and are counted neither among the mutants nor among the guards left
+	// untested; their findings come after the mutants' so a fix round sees the
+	// probed ones first, and the writer findings after the boundary ones so the
+	// cheapest finding a fix round can act on comes first.
 	findings = append(findings, edgeFindings(d, wt.Dir, added)...)
+	findings = append(findings, writerFindings(d, wt.Dir, added)...)
 	return findings, unprobed, nil
 }
 
