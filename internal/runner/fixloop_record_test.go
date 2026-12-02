@@ -43,6 +43,8 @@ func TestFixRoundsWaitNamesEverySpecificStop(t *testing.T) {
 		{"review timeout", FixLoopEnd{AwaitReason: "timeout"}, "review not posted: timeout"},
 		{"review no verdict", FixLoopEnd{AwaitReason: "no-verdict"}, "review not posted: no-verdict"},
 		{"review error", FixLoopEnd{AwaitReason: "error"}, "review not posted: error"},
+		{"the review wait after a merge", FixLoopEnd{AwaitReason: AwaitReasonMerged}, "review wait stopped: the pull request merged"},
+		{"the push after a merge", FixLoopEnd{PushNote: FixPushMergedNote + "the pull request merged at abc"}, "fix push stopped: the pull request merged"},
 		{"no change", FixLoopEnd{Stop: FixStopNoChange}, "fix loop ended: no-change"},
 		{"unchanged", FixLoopEnd{Stop: FixStopUnchanged}, "fix loop ended: unchanged"},
 		{"new findings", FixLoopEnd{Stop: FixStopNew}, "fix loop ended: new-findings"},

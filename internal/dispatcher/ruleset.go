@@ -10,9 +10,9 @@ import (
 )
 
 // MergeChecks are the checks main's rules must require for auto-merge to be
-// safe, and the ones an allowance-exhausted review must see green before it
-// requests a merge, as a fresh slice each call. `.github/workflows/pr-review.yml`'s
-// auto-merge step tests the same two contexts, so a rename here is half a change.
+// safe, as a fresh slice each call: they are what holds a requested merge until
+// the head passes. `.github/workflows/pr-review.yml`'s auto-merge step tests the
+// same two contexts, so a rename here is half a change.
 func MergeChecks() []string { return []string{"go", "web"} }
 
 const (

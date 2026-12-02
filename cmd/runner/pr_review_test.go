@@ -264,20 +264,19 @@ func TestPlanPost(t *testing.T) {
 		verdictErr          error
 		wantState           string
 		wantComment         string
-		wantClean           bool
 	}{
-		"a clean review":         {"", "success", verdict("clean", "", museModel), nil, "success", "### Wingman review: clean", true},
-		"findings":               {"", "success", verdict("findings", "x is missing", museModel), nil, "failure", "### Wingman review: findings", false},
-		"no verdict: failed":     {"", "success", noVerdict(attempted(museModel, runner.AttemptFailed)), nil, "failure", "### Wingman review: no verdict: failed", false},
-		"an unreadable verdict":  {"", "success", verdict("clean", "", museModel), errors.New("bad"), "failure", "### Wingman review: no verdict: failed", false},
-		"no ticket id":           {"no-ticket-id", "success", runner.PRVerdict{}, nil, "error", "", false},
-		"an unknown skip reason": {"<b>", "success", runner.PRVerdict{}, nil, "error", "", false},
-		"a failed context":       {"", "failure", runner.PRVerdict{}, nil, "error", "", false},
+		"a clean review":         {"", "success", verdict("clean", "", museModel), nil, "success", "### Wingman review: clean"},
+		"findings":               {"", "success", verdict("findings", "x is missing", museModel), nil, "failure", "### Wingman review: findings"},
+		"no verdict: failed":     {"", "success", noVerdict(attempted(museModel, runner.AttemptFailed)), nil, "failure", "### Wingman review: no verdict: failed"},
+		"an unreadable verdict":  {"", "success", verdict("clean", "", museModel), errors.New("bad"), "failure", "### Wingman review: no verdict: failed"},
+		"no ticket id":           {"no-ticket-id", "success", runner.PRVerdict{}, nil, "error", ""},
+		"an unknown skip reason": {"<b>", "success", runner.PRVerdict{}, nil, "error", ""},
+		"a failed context":       {"", "failure", runner.PRVerdict{}, nil, "error", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := planPost(tt.skip, tt.contextResult, tt.v, tt.verdictErr, headSHA, runURL)
+			got := planPost(tt.skip, tt.contextResult, tt.v, tt.verdictErr, headSHA, runURL, mergeNote{})
 			if got.status.State != tt.wantState || got.status.Context != "wingman-review" || got.status.TargetURL != runURL ||
-				len(got.status.Description) > 140 || got.clean != tt.wantClean {
+				len(got.status.Description) > 140 {
 				t.Fatalf("plan = %+v", got)
 			}
 			if (tt.wantComment == "") != (got.comment == "") || !strings.Contains(got.comment, tt.wantComment) {
@@ -291,13 +290,13 @@ func TestPlanPost(t *testing.T) {
 // reads differently from a failure, on the comment and the status alike.
 func TestPlanPostNamesTheNoVerdictCause(t *testing.T) {
 	spent := noVerdict(attempted(museModel, runner.AttemptExhausted), attempted(pricedModel, runner.AttemptExhausted))
-	got := planPost("", "success", spent, nil, headSHA, "")
+	got := planPost("", "success", spent, nil, headSHA, "", mergeNote{})
 	if want := "### Wingman review: no verdict: allowance exhausted"; !strings.Contains(got.comment, want) ||
 		!strings.HasPrefix(got.status.Description, "No verdict: allowance exhausted") {
 		t.Fatalf("an exhausted allowance posted %+v, want %q on the comment and its status", got, want)
 	}
 	mixed := noVerdict(attempted(museModel, runner.AttemptExhausted), attempted(pricedModel, runner.AttemptTimedOut))
-	got = planPost("", "success", mixed, nil, headSHA, "")
+	got = planPost("", "success", mixed, nil, headSHA, "", mergeNote{})
 	if want := "### Wingman review: no verdict: failed"; !strings.Contains(got.comment, want) ||
 		!strings.HasPrefix(got.status.Description, "No verdict: failed") {
 		t.Fatalf("a partly exhausted review posted %+v, want %q on the comment and its status", got, want)
@@ -437,7 +436,7 @@ func TestPRReviewPost(t *testing.T) {
 		"clean, eligible and unchanged requests the merge": {verdict("clean", "", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "success", false, "merge=true", 1},
 		"clean but not eligible does not":                  {verdict("clean", "", museModel), openPull("t", "", headSHA), nil, "success", false, "merge=false", 1},
 		"clean after a push does not":                      {verdict("clean", "", museModel), openPull("t", "", movedSHA, autoMergeEligibleLabel), nil, "success", false, "merge=false", 1},
-		"findings do not":                                  {verdict("findings", "x", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "failure", false, "merge=false", 1},
+		"findings do too":                                  {verdict("findings", "x", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "failure", false, "merge=true", 1},
 		"a second review edits its own comment":            {verdict("clean", "", museModel), openPull("t", "", headSHA), []map[string]any{forged, ours}, "success", true, "merge=false", 0},
 		"another author's marker is not edited":            {verdict("clean", "", museModel), openPull("t", "", headSHA), []map[string]any{forged}, "success", false, "merge=false", 1},
 	} {
@@ -446,7 +445,7 @@ func TestPRReviewPost(t *testing.T) {
 			getenv := f.start(t)
 			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, tt.v), "-context-result", "success",
 				"-run-url", "https://github.com/o/r/actions/runs/9"}
-			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
 			if s, ok := f.statuses[headSHA]; !ok || s.State != tt.wantState || len(f.statuses) != 1 {
@@ -467,29 +466,116 @@ func switchedOn(context.Context) (store.AutoMergeSetting, error) {
 	return store.AutoMergeSetting{Enabled: true}, nil
 }
 
-// rateUnder reads the trailing rewrite rate as at or under the guideline.
-func rateUnder(context.Context) dispatcher.AutoMergeDecision {
-	return dispatcher.AutoMergeDecision{WithinGuideline: true, Reason: dispatcher.AutoMergeReasonOn, PRs: dispatcher.TrailingPRs}
+// A review requests the merge in every state it can report, and each state still
+// posts its own risk line, status and comment: the merge decision takes no part
+// in what the review reports.
+func TestPRReviewPostRequestsTheMergeWhateverTheReviewReports(t *testing.T) {
+	clean := "Clean: no findings from " + museModel
+	high := withSpecialists(verdict("clean", "", museModel), reviewedBy("cloud", "", 0.1))
+	cases := []struct {
+		name              string
+		v                 runner.PRVerdict
+		wantState         string
+		wantDescription   string
+		wantRisk          string
+		wantMergedComment string
+	}{
+		{"a clean review", verdict("clean", "", museModel), "success", clean, "Risk: low", "set to merge"},
+		{"general findings", verdict("findings", "the retry is unbounded", museModel), "failure",
+			"Findings from " + museModel + "; see the review comment", "Risk: low", "set to merge"},
+		{"a finding that disputes the ticket", verdict("findings", "ticket: the ticket asks for paging and the diff has none", museModel), "failure",
+			"Findings from " + museModel + "; see the review comment", "Risk: low", "set to merge"},
+		{"a specialist's findings", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.125)), "failure",
+			"Findings from data; see the review comment", "Risk: high (findings from data)", "set to merge"},
+		{"a high risk", high, "success", clean + "; risk high", "Risk: high (cloud ran in a high-risk area)", "set to merge"},
+		{"a specialist that did not review", withSpecialists(verdict("clean", "", museModel), missedBy("infra", runner.SpecialistReasonDeadline)), "success",
+			clean + "; not reviewed: infra", "Risk: low", "set to merge"},
+		{"an exhausted allowance", spentAllowance(), "failure", "No verdict: allowance exhausted; merges without review", "Risk: low", "merged without review"},
+		{"a no verdict that failed", noVerdict(attempted(museModel, runner.AttemptFailed)), "failure", "No verdict: failed; merges without review", "Risk: low", "merged without review"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
+			getenv := f.start(t)
+			var logs bytes.Buffer
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, c.v), "-context-result", "success"}
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, recordNothing, args); err != nil {
+				t.Fatal(err)
+			}
+			if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
+				t.Fatalf("output = %q, want the merge requested", got)
+			}
+			if got := logs.String(); strings.Contains(got, "prReviewMergeDeclined") {
+				t.Fatalf("log = %q, want no decline", got)
+			}
+			if len(f.created) != 1 || !strings.Contains(f.created[0], prReviewMarker) {
+				t.Fatalf("comments = %v, want the review posted", f.created)
+			}
+			if got := unfencedRiskLines(f.created[0]); len(got) != 1 || got[0] != c.wantRisk {
+				t.Fatalf("risk lines = %q, want %q alone", got, c.wantRisk)
+			}
+			if !strings.Contains(f.created[0], c.wantMergedComment) {
+				t.Fatalf("comment = %q, want it to say the PR %s", f.created[0], c.wantMergedComment)
+			}
+			if s := f.statuses[headSHA]; s.State != c.wantState || s.Description != c.wantDescription {
+				t.Fatalf("status = %+v, want %s %q", s, c.wantState, c.wantDescription)
+			}
+		})
+	}
 }
 
-// rateAbove reads the trailing rewrite rate as over the guideline.
-func rateAbove(context.Context) dispatcher.AutoMergeDecision {
-	return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: dispatcher.TrailingPRs, Rate: 0.34}
+// A verdict the runner cannot read is a review that returned nothing, and it
+// requests the merge like any other.
+func TestPRReviewPostRequestsTheMergeOnARejectedVerdict(t *testing.T) {
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
+	getenv := f.start(t)
+	path := filepath.Join(t.TempDir(), "verdict.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", path, "-context-result", "success"}
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
+		t.Fatalf("output = %q, want the merge requested", got)
+	}
+	if s := f.statuses[headSHA]; s.State != "failure" || s.Description != "No verdict: failed; merges without review" {
+		t.Fatalf("status = %+v, want the failed review named as merging without review", s)
+	}
 }
 
-// rateUnread reads the trailing rewrite rate as evidence that could not be read.
-func rateUnread(context.Context) dispatcher.AutoMergeDecision {
-	return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonEvidenceUnread}
-}
-
-// rateTooFew reads the trailing rewrite rate over a window too short to measure.
-func rateTooFew(context.Context) dispatcher.AutoMergeDecision {
-	return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonTooFewMeasured, PRs: 3, Rate: 0.1}
-}
-
-// rateNoAgentLines reads the trailing rewrite rate over PRs carrying no agent lines.
-func rateNoAgentLines(context.Context) dispatcher.AutoMergeDecision {
-	return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: dispatcher.TrailingPRs}
+// A review that read nothing requests nothing, whether the ticket was skipped or
+// the context job failed, and it reads no pull request to decide that.
+func TestPRReviewPostDeclinesTheMergeWhenNoHeadWasReviewed(t *testing.T) {
+	cases := []struct {
+		name          string
+		skip          string
+		contextResult string
+	}{
+		{"no ticket named", skipNoTicketID, "success"},
+		{"the context job failed", "", "failure"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakePulls{pullStatus: http.StatusInternalServerError}
+			getenv := f.start(t)
+			var logs bytes.Buffer
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-skip-reason", c.skip, "-context-result", c.contextResult}
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, recordNothing, args); err != nil {
+				t.Fatal(err)
+			}
+			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
+				t.Fatalf("output = %q, want no merge requested", got)
+			}
+			if got := logs.String(); strings.Contains(got, "prReviewMergeDeclined") {
+				t.Fatalf("log = %q, want no decision at all", got)
+			}
+			if len(f.created) != 0 {
+				t.Fatalf("comments = %v, want none", f.created)
+			}
+		})
+	}
 }
 
 // spentAllowance is a review whose every model reported its plan's allowance
@@ -498,22 +584,13 @@ func spentAllowance() runner.PRVerdict {
 	return noVerdict(attempted(museModel, runner.AttemptExhausted), attempted(pricedModel, runner.AttemptExhausted))
 }
 
-// greenChecks are the go and web check runs of a head that passed both.
-func greenChecks() []map[string]any {
-	return []map[string]any{
-		{"id": 1, "name": "go", "status": "completed", "conclusion": "success"},
-		{"id": 2, "name": "web", "status": "completed", "conclusion": "success"},
-	}
-}
-
-// An exhausted allowance on an eligible PR whose go and web checks pass at the
-// reviewed head requests the merge, and says in the comment that it merged
-// without a review.
+// An exhausted allowance on an eligible PR requests the merge, and says in the
+// comment that it merged without a review.
 func TestPRReviewPostRequestsTheMergeOnAnExhaustedAllowance(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
@@ -530,51 +607,34 @@ func TestPRReviewPostRequestsTheMergeOnAnExhaustedAllowance(t *testing.T) {
 	}
 }
 
-// The request is made only where every gate allows it: an ineligible PR, a head
-// that moved, and checks that are failing, pending or absent each request
-// nothing, and the comment names the gate that held it.
-func TestPRReviewPostDoesNotRequestTheMergeOnAnExhaustedAllowance(t *testing.T) {
-	failing := []map[string]any{
-		{"id": 1, "name": "go", "status": "completed", "conclusion": "success"},
-		{"id": 2, "name": "web", "status": "completed", "conclusion": "failure"},
-	}
-	pending := []map[string]any{
-		{"id": 1, "name": "go", "status": "completed", "conclusion": "success"},
-		{"id": 2, "name": "web", "status": "in_progress", "conclusion": ""},
-	}
-	goFailing := []map[string]any{
-		{"id": 1, "name": "go", "status": "completed", "conclusion": "failure"},
-		{"id": 2, "name": "web", "status": "completed", "conclusion": "success"},
-	}
-	goPending := []map[string]any{
-		{"id": 1, "name": "go", "status": "in_progress", "conclusion": ""},
-		{"id": 2, "name": "web", "status": "completed", "conclusion": "success"},
-	}
-	for name, tt := range map[string]struct {
-		pull      map[string]any
-		checkRuns []map[string]any
-		wantWords string
+// The request is made only of a pull request that is eligible at the reviewed
+// head: one without the label, or whose head has moved since the review read it,
+// requests nothing, and the comment names the gate that held it.
+func TestPRReviewPostDeclinesTheMergeOnAPullRequestThatIsNotEligible(t *testing.T) {
+	cases := []struct {
+		name string
+		pull map[string]any
 	}{
-		"without the label":     {openPull("t", "", headSHA), greenChecks(), "not eligible for auto-merge"},
-		"after a push":          {openPull("t", "", movedSHA, autoMergeEligibleLabel), greenChecks(), "not eligible for auto-merge"},
-		"a failing check":       {openPull("t", "", headSHA, autoMergeEligibleLabel), failing, "not both green"},
-		"a check still running": {openPull("t", "", headSHA, autoMergeEligibleLabel), pending, "not both green"},
-		"go failing alone":      {openPull("t", "", headSHA, autoMergeEligibleLabel), goFailing, "not both green"},
-		"go still running":      {openPull("t", "", headSHA, autoMergeEligibleLabel), goPending, "not both green"},
-		"no check reported":     {openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "not both green"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: tt.pull, checkRuns: tt.checkRuns}
+		{"without the label", openPull("t", "", headSHA)},
+		{"after a push", openPull("t", "", movedSHA, autoMergeEligibleLabel)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakePulls{pull: c.pull}
 			getenv := f.start(t)
+			var logs bytes.Buffer
 			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
 			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
 				t.Fatalf("output = %q, want no merge requested", got)
 			}
-			if len(f.created) != 1 || !strings.Contains(f.created[0], tt.wantWords) {
-				t.Fatalf("comment = %v, want %q", f.created, tt.wantWords)
+			if len(f.created) != 1 || !strings.Contains(f.created[0], "not eligible for auto-merge") {
+				t.Fatalf("comment = %v, want the eligibility gate named", f.created)
+			}
+			if got := logs.String(); !strings.Contains(got, "reason="+notEligibleReason) {
+				t.Fatalf("log = %q, want the eligibility gate named", got)
 			}
 			if s := f.statuses[headSHA]; s.Description != "No verdict: allowance exhausted; waits for the owner" {
 				t.Fatalf("status = %+v, want the allowance named as waiting for the owner", s)
@@ -583,83 +643,96 @@ func TestPRReviewPostDoesNotRequestTheMergeOnAnExhaustedAllowance(t *testing.T) 
 	}
 }
 
-// A failed or timed out review waits for the owner whatever its checks say: an
-// exhausted allowance is the only no verdict that merges.
-func TestPRReviewPostRequestsNothingOnANoVerdictThatFailed(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+// A review that failed rather than spending its allowance merges like every
+// other review state, and both its comment and its status say it does.
+func TestPRReviewPostRequestsTheMergeOnANoVerdictThatFailed(t *testing.T) {
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
 	failed := noVerdict(attempted(museModel, runner.AttemptExhausted), attempted(pricedModel, runner.AttemptTimedOut))
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, failed), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
-	if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
-		t.Fatalf("output = %q, want the merge left to the owner", got)
+	if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
+		t.Fatalf("output = %q, want the merge requested", got)
 	}
-	if len(f.created) != 1 || strings.Contains(f.created[0], "merged without review") {
-		t.Fatalf("comment = %v, want no merge claimed", f.created)
+	if len(f.created) != 1 || !strings.Contains(f.created[0], "merged without review") {
+		t.Fatalf("comment = %v, want it to say the PR merged without a review", f.created)
+	}
+	if s := f.statuses[headSHA]; s.Description != "No verdict: failed; merges without review" {
+		t.Fatalf("status = %+v, want the failure named as merging without a review", s)
 	}
 }
 
-// A check read that fails is not green: no merge is requested and the comment
-// says the results could not be read.
-func TestPRReviewPostReadsAFailedCheckReadAsNotGreen(t *testing.T) {
-	for name, status := range map[string]int{
-		"a refused read": http.StatusForbidden,
-		"a broken read":  http.StatusInternalServerError,
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checksStatus: status}
+// A review requests the merge whatever the go and web checks report at the
+// reviewed head: the review often posts before they finish, and main's rules
+// hold the requested merge until both pass, so a read of them would only leave
+// the pull request waiting for the owner.
+func TestPRReviewPostRequestsTheMergeWhateverTheChecksReport(t *testing.T) {
+	cases := []struct {
+		name         string
+		checkRuns    []map[string]any
+		checksStatus int
+	}{
+		{"a failing check", []map[string]any{
+			{"id": 1, "name": "go", "status": "completed", "conclusion": "success"},
+			{"id": 2, "name": "web", "status": "completed", "conclusion": "failure"},
+		}, 0},
+		{"a check still running", []map[string]any{
+			{"id": 1, "name": "go", "status": "completed", "conclusion": "success"},
+			{"id": 2, "name": "web", "status": "in_progress", "conclusion": ""},
+		}, 0},
+		{"no check reported", nil, 0},
+		{"checks that cannot be read", nil, http.StatusInternalServerError},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: c.checkRuns, checksStatus: c.checksStatus}
 			getenv := f.start(t)
 			var logs bytes.Buffer
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
-			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
-				t.Fatalf("output = %q, want no merge requested", got)
+			if got := readOutput(t, getenv); !strings.Contains(got, "merge=true") {
+				t.Fatalf("output = %q, want the merge requested", got)
 			}
-			if len(f.created) != 1 || !strings.Contains(f.created[0], "check results could not be read") {
-				t.Fatalf("comment = %v, want the unread check results named", f.created)
+			if got := logs.String(); strings.Contains(got, "prReviewMergeDeclined") {
+				t.Fatalf("log = %q, want no decline", got)
 			}
-			if got := logs.String(); !strings.Contains(got, "reason=checks-unread") {
-				t.Fatalf("log = %q, want the checks-unread reason", got)
+			if len(f.created) != 1 || !strings.Contains(f.created[0], "set to merge once the `go` and `web` checks pass") {
+				t.Fatalf("comment = %v, want it to say the PR merges once its checks pass", f.created)
 			}
 		})
 	}
 }
 
-// An exhausted allowance requests nothing while the switch is off, an escaped PR
-// holds auto-merge, the settings cannot be read, or the rewrite rate is over the
-// guideline or cannot be measured at all, and the comment names the gate.
-func TestPRReviewPostDeclinesTheMergeOnAnExhaustedAllowance(t *testing.T) {
+// A review requests nothing while the switch is off, an escaped PR holds
+// auto-merge or the settings cannot be read, and the comment names the gate. The
+// review is still posted.
+func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 	for name, tt := range map[string]struct {
 		settings  autoMergeSettings
-		rate      rewriteRate
 		reason    string
 		wantWords string
 	}{
 		"the switch is off": {func(context.Context) (store.AutoMergeSetting, error) {
 			return store.AutoMergeSetting{Enabled: false}, nil
-		}, rateUnder, dispatcher.AutoMergeReasonSwitchOff, "auto-merge switch is off"},
+		}, dispatcher.AutoMergeReasonSwitchOff, "auto-merge switch is off"},
 		"an escaped PR holds it": {func(context.Context) (store.AutoMergeSetting, error) {
 			return store.AutoMergeSetting{Enabled: true,
 				Escaped: dispatcher.MergeEscape{Repo: "o/r", PR: 5, By: 9, Reason: dispatcher.EscapeReverted}}, nil
-		}, rateUnder, dispatcher.AutoMergeReasonEscaped, "auto-merge is off until you switch it on again"},
+		}, dispatcher.AutoMergeReasonEscaped, "auto-merge is off until you switch it on again"},
 		"the settings cannot be read": {func(context.Context) (store.AutoMergeSetting, error) {
 			return store.AutoMergeSetting{}, errors.New("permission denied")
-		}, rateUnder, "settings-unread", "settings could not be read"},
-		"the rate is over the guideline": {switchedOn, rateAbove, dispatcher.AutoMergeReasonAboveGuideline, "34.0% over the last 10 PRs a human merged, above the 20% guideline"},
-		"the rate could not be read":     {switchedOn, rateUnread, dispatcher.AutoMergeReasonEvidenceUnread, "the measured merges could not be read"},
-		"too few PRs are measured":       {switchedOn, rateTooFew, dispatcher.AutoMergeReasonTooFewMeasured, "3 of 10 PRs a human merged are measured"},
-		"no agent lines in the window":   {switchedOn, rateNoAgentLines, dispatcher.AutoMergeReasonNoAgentLines, "the measured PRs carry no agent lines"},
+		}, "settings-unread", "settings could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 			getenv := f.start(t)
 			var logs bytes.Buffer
 			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, tt.settings, tt.rate, recordNothing, args); err != nil {
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, tt.settings, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
 			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
@@ -676,23 +749,21 @@ func TestPRReviewPostDeclinesTheMergeOnAnExhaustedAllowance(t *testing.T) {
 }
 
 // A pull request that cannot be read requests no merge, and the review still
-// posts: the comment is the deliverable, and the merge decision is secondary.
+// posts saying so: the comment is the deliverable, and the merge decision is
+// secondary.
 func TestPRReviewPostPostsTheReviewWhenThePullCannotBeRead(t *testing.T) {
-	for name, tt := range map[string]struct {
-		v         runner.PRVerdict
-		wantWords string
-	}{
-		"a clean review": {verdict("clean", "", museModel), ""},
-		"an exhausted allowance": {spentAllowance(),
-			"Auto-merge is not requested, so this pull request waits for the owner: the pull request could not be read."},
+	const decline = "Auto-merge is not requested, so this pull request waits for the owner: the pull request could not be read."
+	for name, v := range map[string]runner.PRVerdict{
+		"a clean review":         verdict("clean", "", museModel),
+		"an exhausted allowance": spentAllowance(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks(),
+			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel),
 				pullStatus: http.StatusInternalServerError}
 			getenv := f.start(t)
 			var logs bytes.Buffer
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, tt.v), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, v), "-context-result", "success"}
+			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, switchedOn, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
 			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
@@ -704,8 +775,8 @@ func TestPRReviewPostPostsTheReviewWhenThePullCannotBeRead(t *testing.T) {
 			if len(f.statuses) != 1 {
 				t.Fatalf("statuses = %+v, want the review's status posted", f.statuses)
 			}
-			if tt.wantWords != "" && !strings.Contains(f.created[0], tt.wantWords) {
-				t.Fatalf("comment = %q, want %q", f.created[0], tt.wantWords)
+			if !strings.Contains(f.created[0], decline) {
+				t.Fatalf("comment = %q, want %q", f.created[0], decline)
 			}
 			if got := logs.String(); !strings.Contains(got, "reason=pull-unread") {
 				t.Fatalf("log = %q, want the pull-unread decline", got)
@@ -716,8 +787,8 @@ func TestPRReviewPostPostsTheReviewWhenThePullCannotBeRead(t *testing.T) {
 
 // The decision holds one window: a read that cannot finish inside it is a
 // refusal, never a merge, and the reads after it are not attempted.
-func TestExhaustedMergeDeclinesWhenTheDecisionWindowExpires(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks(),
+func TestMergeDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel),
 		pullDelay: 100 * time.Millisecond}
 	getenv := f.start(t)
 	reads := 0
@@ -727,7 +798,7 @@ func TestExhaustedMergeDeclinesWhenTheDecisionWindowExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	note := exhaustedMerge(ctx, f.client(getenv), 7, headSHA, read, rateUnder)
+	note := mergeDecision(ctx, f.client(getenv), 7, headSHA, read)
 	if note.Requested || note.Reason != "pull-unread" {
 		t.Fatalf("note = %+v, want a refusal on the pull request the window closed on", note)
 	}
@@ -738,8 +809,8 @@ func TestExhaustedMergeDeclinesWhenTheDecisionWindowExpires(t *testing.T) {
 
 // The decision's reads share one bounded window set by the post step itself: a
 // settings read sees a deadline no further out than prReviewRequestTimeout.
-func TestPRReviewPostBoundsTheExhaustedDecisionToOneWindow(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel), checkRuns: greenChecks()}
+func TestPRReviewPostBoundsTheDecisionToOneWindow(t *testing.T) {
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
 	var remaining time.Duration
 	var bounded bool
@@ -751,7 +822,7 @@ func TestPRReviewPostBoundsTheExhaustedDecisionToOneWindow(t *testing.T) {
 		return switchedOn(ctx)
 	}
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, read, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, read, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
 	if !bounded || remaining <= 0 || remaining > prReviewRequestTimeout {
@@ -763,13 +834,13 @@ func TestPRReviewPostBoundsTheExhaustedDecisionToOneWindow(t *testing.T) {
 // eligibility label, because a switch turned off before the PR opened leaves no
 // label and the missing label would hide the cause.
 func TestPRReviewPostNamesTheSwitchBeforeTheMissingLabel(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA), checkRuns: greenChecks()}
+	f := &fakePulls{pull: openPull("t", "", headSHA)}
 	getenv := f.start(t)
 	off := func(context.Context) (store.AutoMergeSetting, error) {
 		return store.AutoMergeSetting{Enabled: false}, nil
 	}
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, off, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, off, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.created) != 1 || !strings.Contains(f.created[0], "auto-merge switch is off") {
@@ -834,83 +905,11 @@ func TestWithStoreWrapsAClientItCannotOpen(t *testing.T) {
 	}
 }
 
-// The rate the job should have read but could not is evidence that could not be
-// read, which holds the merge rather than letting it through, and the cause is
-// logged so a Firestore or IAM failure is diagnosable from the job's log.
-func TestStoredRewriteRateReadsAMissingProjectAsEvidenceUnread(t *testing.T) {
-	var logs bytes.Buffer
-	read := storedRewriteRate(slog.New(slog.NewTextHandler(&logs, nil)), func(string) string { return "" })
-	if got := read(context.Background()); got.Reason != dispatcher.AutoMergeReasonEvidenceUnread || got.WithinGuideline {
-		t.Fatalf("rate = %+v, want the evidence-unread reason and no pass", got)
-	}
-	if got := logs.String(); !strings.Contains(got, "prReviewRateUnread") || !strings.Contains(got, "GOOGLE_CLOUD_PROJECT") {
-		t.Fatalf("log = %q, want the unread rate and its cause", got)
-	}
-}
-
-// A clean review of an eligible PR still requests nothing once the switch has
-// been turned off, an escaped PR holds auto-merge or the settings cannot be read:
-// the eligibility label was set before the review ran.
-func TestPRReviewPostDeclinesTheMergeWhileTheSettingsHold(t *testing.T) {
-	for name, tt := range map[string]struct {
-		settings autoMergeSettings
-		reason   string
-	}{
-		"the switch is off": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{Enabled: false}, nil
-		}, dispatcher.AutoMergeReasonSwitchOff},
-		"an escaped PR holds it": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{Enabled: true,
-				Escaped: dispatcher.MergeEscape{Repo: "o/r", PR: 5, By: 9, Reason: dispatcher.EscapeReverted}}, nil
-		}, dispatcher.AutoMergeReasonEscaped},
-		"the settings cannot be read": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{}, errors.New("permission denied")
-		}, "settings-unread"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
-			getenv := f.start(t)
-			var logs bytes.Buffer
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
-			if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, tt.settings, rateUnder, recordNothing, args); err != nil {
-				t.Fatal(err)
-			}
-			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
-				t.Fatalf("output = %q, want the merge declined", got)
-			}
-			if got := logs.String(); !strings.Contains(got, "prReviewMergeDeclined") || !strings.Contains(got, "reason="+tt.reason) {
-				t.Fatalf("log = %q, want the decline and reason %s", got, tt.reason)
-			}
-			if s := f.statuses[headSHA]; s.State != "success" {
-				t.Fatalf("status = %+v, want the clean review still posted", s)
-			}
-		})
-	}
-}
-
-// Settings are read only for a review that would otherwise request the merge.
-func TestPRReviewPostReadsTheSettingsOnlyForAMergeItWouldRequest(t *testing.T) {
-	f := &fakePulls{pull: openPull("t", "", headSHA)}
-	getenv := f.start(t)
-	reads := 0
-	counting := func(ctx context.Context) (store.AutoMergeSetting, error) {
-		reads++
-		return switchedOn(ctx)
-	}
-	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, counting, rateUnder, recordNothing, args); err != nil {
-		t.Fatal(err)
-	}
-	if reads != 0 {
-		t.Fatalf("reads = %d, want none for a PR that is not eligible", reads)
-	}
-}
-
 func TestPRReviewPostSetsAnErrorStatusForASkippedReview(t *testing.T) {
 	f := &fakePulls{}
 	getenv := f.start(t)
 	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-skip-reason", "no-ticket-id", "-context-result", "success"}
-	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, rateUnder, recordNothing, args); err != nil {
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, switchedOn, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}
 	if s := f.statuses[headSHA]; s.State != "error" || !strings.Contains(s.Description, "no ticket id") || len(f.created) != 0 {

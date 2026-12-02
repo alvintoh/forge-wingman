@@ -119,6 +119,10 @@ func recordDeferralTold(ctx context.Context, d Deps, dfr Deferral) bool {
 	return true
 }
 
+// holdLabelWords is what a build waiting for the owner's hold label to be
+// removed is told.
+const holdLabelWords = "Build held: waiting for the " + holdTicketLabel + " label to be removed."
+
 // deferralBody is what a ticket's session is told the run waits for, empty for
 // a deferral nothing is to be told about.
 func deferralBody(binding string, tier claimTier, rel Relations, model string, now time.Time, minutes int64) string {

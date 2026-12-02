@@ -4,6 +4,7 @@ import { isAutonomy, isRewrite } from "../autonomy/guard";
 import { RewriteFigures } from "../autonomy/rewrite-section";
 import { scopeOf, useScopedFigures } from "../autonomy/scoped-figures";
 import { MergeStatusCard } from "../autonomy/status-card";
+import { pageTitleClass } from "../page-title";
 import { useKnownProject } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { useProjects } from "../project-list";
@@ -48,7 +49,7 @@ export function Autonomy() {
 
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className="text-title font-semibold text-ink">Autonomy</h1>
+      <h1 className={pageTitleClass}>Autonomy</h1>
       <p className="mt-2 text-body text-ink2">Whether an eligible PR merges itself.</p>
       <div className="mt-6 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto_auto] @[51.25rem]:gap-x-8">
         <div className={mounted ? STATUS_CELL : `pb-[13.5px] ${STATUS_CELL}`}>

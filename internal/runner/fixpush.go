@@ -34,9 +34,16 @@ const (
 	FixPushSecret FixPushReason = "secret"
 	// FixPushHeadMoved: the pull request's head is no longer the expected head.
 	FixPushHeadMoved FixPushReason = "head-moved"
+	// FixPushMerged: the pull request has already merged, so its branch takes no
+	// further commit.
+	FixPushMerged FixPushReason = "merged"
 	// FixPushLeaseLost: the push was refused because the branch moved.
 	FixPushLeaseLost FixPushReason = "lease-lost"
 )
+
+// FixPushMergedNote opens the detail fix-push reports for FixPushMerged. Such a
+// stop writes no reason, so the detail is what names it for the record step.
+const FixPushMergedNote = "merged: "
 
 // FixPushRefusal is a bundle FixPush declined to push, with the reason.
 type FixPushRefusal struct {
@@ -56,6 +63,9 @@ func refuse(reason FixPushReason, format string, args ...any) error {
 type FixPushHead struct {
 	Ref string
 	SHA string
+	// Merged reports a pull request that has already merged, whose branch takes no
+	// further commit.
+	Merged bool
 }
 
 // FixPushInput is what one fix push needs. Head reads the pull request's current
@@ -134,6 +144,9 @@ func FixPush(ctx context.Context, in FixPushInput) (string, error) {
 	head, err := in.Head(ctx)
 	if err != nil {
 		return "", fmt.Errorf("reading the pull request's head: %w", err)
+	}
+	if head.Merged {
+		return "", refuse(FixPushMerged, "the pull request merged at %s", head.SHA)
 	}
 	if head.Ref != in.Branch {
 		return "", refuse(FixPushWrongBranch, "the pull request's branch is %s, not %s", head.Ref, in.Branch)
