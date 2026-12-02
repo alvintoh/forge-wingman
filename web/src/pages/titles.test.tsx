@@ -14,7 +14,7 @@ import { useCancels } from "../inbox/cancel-state";
 import { useMerges } from "../inbox/merge-state";
 import { useRetries } from "../inbox/retry-state";
 import * as projectList from "../project-list";
-import type { ProjectsRead } from "../project-list";
+import type { Project, ProjectsRead } from "../project-list";
 import { validateProjectSearch } from "../project-search";
 import * as readHook from "../stats/use-read";
 import { Run } from "./run";
@@ -33,6 +33,8 @@ const realUseRead = readHook.useRead;
 
 // failing draws every stubbed read as the failure it can be.
 let failing = false;
+// listing, when set, is the project list a screen is handed in place of its own read.
+let listing: ProjectsRead | null = null;
 
 const FAILED_PROJECTS: ProjectsRead = {
   state: { status: "error", total: 0, projects: [], readAt: 0, stale: false },
@@ -43,7 +45,7 @@ const FAILED_PROJECTS: ProjectsRead = {
 
 mock.module("../project-list", () => ({
   ...projectList,
-  useProjects: () => (failing ? FAILED_PROJECTS : realUseProjects()),
+  useProjects: () => listing ?? (failing ? FAILED_PROJECTS : realUseProjects()),
 }));
 
 mock.module("../stats/use-read", () => ({
@@ -54,6 +56,7 @@ mock.module("../stats/use-read", () => ({
       : realUseRead(url, guard, token),
 }));
 
+const { ProjectFilterColumn } = await import("../project-filter-card");
 const { Projects } = await import("../projects");
 const { Autonomy } = await import("./autonomy");
 const { Configuration } = await import("./config");
@@ -164,6 +167,33 @@ async function screen(
   );
 }
 
+const LISTED_PROJECT: Project = {
+  repository: "alvintoh/forge-wingman",
+  linear_project: "Forge Wingman",
+  added_at: "2026-10-01T00:00:00Z",
+  paused: false,
+  reach: { status: "reachable" },
+  snapshot: null,
+  queue: { in_flight: 0, held: 0 },
+};
+
+const LISTED: ProjectsRead = {
+  state: { status: "ready", total: 1, projects: [LISTED_PROJECT], readAt: 0, stale: false },
+  fetching: false,
+  refresh: () => {},
+  retry: () => {},
+};
+
+// listed is a screen drawn with its project list read.
+async function listed(path: string, page: React.ReactNode) {
+  listing = LISTED;
+  try {
+    return await screen(path, page);
+  } finally {
+    listing = null;
+  }
+}
+
 // failed is a screen drawn as it is when its reads fail.
 async function failed(path: string, page: React.ReactNode, Box: InboxHolder = InboxProvider) {
   failing = true;
@@ -249,7 +279,7 @@ describe("the header", () => {
     expect(html.indexOf(">Overview</h1>")).toBeLessThan(html.indexOf("running now"));
   });
 
-  it("starts the Statistics run history level with the filter card, the projects caption above", async () => {
+  it("starts the Statistics cards level with the filter card, in one row under the title", async () => {
     const html = await screen("/stats", screenAt("/stats").page);
     // The classes of every block after the title, in the order the page draws them.
     const tags = [
@@ -260,16 +290,16 @@ describe("the header", () => {
     const columns = tags.find((c) => c.includes("grid-cols-[minmax(0,1fr)_23rem]"))?.split(" ");
     const body = tags.find((c) => c.includes("@[51.25rem]:col-start-1"))?.split(" ");
     const filter = tags.find((c) => c.includes("@[51.25rem]:col-start-2"))?.split(" ");
-    // Two rows: the projects caption alone in the first, both bodies 16px into the second.
-    expect(columns).toContain("@[51.25rem]:grid-rows-[auto_auto]");
-    expect(body).toEqual(expect.arrayContaining(["@[51.25rem]:row-start-2", "@[51.25rem]:mt-4"]));
+    expect(columns).not.toContain("@[51.25rem]:grid-rows-[auto_auto]");
+    expect(body).not.toContain("@[51.25rem]:row-start-2");
+    expect(body).not.toContain("@[51.25rem]:mt-4");
+    // Narrower the filter card comes 16px under the last Statistics card; side by side its top is
+    // the first card's, at the card's own height.
     expect(filter).toEqual(
-      expect.arrayContaining([
-        "@[51.25rem]:row-start-1",
-        "@[51.25rem]:row-span-2",
-        "@[51.25rem]:grid-rows-subgrid",
-      ]),
+      expect.arrayContaining(["mt-4", "@[51.25rem]:mt-0", "@[51.25rem]:self-start"]),
     );
+    expect(filter).not.toContain("@[51.25rem]:row-span-2");
+    expect(filter).not.toContain("@[51.25rem]:grid-rows-subgrid");
   });
 
   it("sets the name at 17px under md and the 34px hero from md up", async () => {
@@ -285,5 +315,82 @@ describe("the run screen", () => {
     const html = await screen("/runs/$runId", <Run />, InboxProvider, "/runs/abc");
     expect(name(html).tag).toBe("p");
     expect(headings(html).map((head) => head.text)).toEqual(["Run abc"]);
+  });
+});
+
+// filterCard is the Statistics filter card: its section's classes, opened by the h2 it is labelled
+// by, and what follows that caption.
+function filterCard(html: string): { card: string[]; caption: string[]; next: string[] } {
+  const match = html.match(
+    /<section aria-labelledby="([^"]+)" class="([^"]*)"><h2 id="\1" class="([^"]*)">projects<\/h2><[a-z]+[^>]*class="([^"]*)"/,
+  );
+  if (match === null) {
+    throw new Error("no section opens with the projects caption it is labelled by");
+  }
+  const [, , card = "", caption = "", next = ""] = match;
+  return { card: card.split(" "), caption: caption.split(" "), next: next.split(" ") };
+}
+
+const CARD_CAPTION = ["font-mono", "text-label", "font-semibold", "tracking-[1.4px]", "uppercase"];
+
+describe("the Statistics filter card", () => {
+  it("opens with its projects caption, the rows 8px under it", async () => {
+    const html = await listed("/stats", screenAt("/stats").page);
+    const { card, caption, next } = filterCard(html);
+    expect(card).toEqual(expect.arrayContaining(["card-frame", "pt-6"]));
+    expect(caption).toEqual([...CARD_CAPTION, "text-ink2"]);
+    expect(next).toEqual(["mt-2", "pb-1.25"]);
+    expect(html).toContain("All projects");
+    // No caption sits above the card.
+    expect(html).not.toContain(">PROJECTS</h2>");
+  });
+
+  it("keeps its caption while the projects load, ending 24px under the line", async () => {
+    const html = await screen("/stats", screenAt("/stats").page);
+    const { card, next } = filterCard(html);
+    expect(card).toContain("card-frame");
+    expect(next).toEqual(["mt-2", "pb-6", "text-body"]);
+    expect(html).toContain("Reading the projects…");
+  });
+
+  it("keeps its caption when the projects cannot be read, ending 24px under the pill", async () => {
+    const html = await failed("/stats", screenAt("/stats").page);
+    const { card, next } = filterCard(html);
+    expect(card).toContain("card-frame");
+    expect(next).toEqual(["mt-2", "pb-6"]);
+    expect(html).toContain("The projects could not be read.");
+  });
+});
+
+describe("Autonomy's filter column", () => {
+  it("keeps the projects caption above its card, hidden from the split width", () => {
+    const html = renderToString(
+      <ProjectFilterColumn
+        state={LISTED.state}
+        retry={() => {}}
+        known={undefined}
+        onChoose={() => {}}
+        captionAbove
+      />,
+    );
+    const heading = html.match(/<div class="([^"]*)"><h2 id="[^"]+"[^>]*>PROJECTS<\/h2>/);
+    expect(heading?.[1].split(" ")).toContain("@[51.25rem]:hidden");
+    expect(html.indexOf(">PROJECTS</h2>")).toBeLessThan(html.indexOf("card-frame"));
+  });
+});
+
+describe("the filter card with no project listed", () => {
+  it("keeps its caption inside the card over the empty sentence", () => {
+    const html = renderToString(
+      <ProjectFilterColumn
+        state={{ ...LISTED.state, total: 0, projects: [] }}
+        retry={() => {}}
+        known={undefined}
+        onChoose={() => {}}
+      />,
+    );
+    const { card } = filterCard(html);
+    expect(card).toContain("card-frame");
+    expect(html).toContain("No project is listed.");
   });
 });
