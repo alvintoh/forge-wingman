@@ -286,14 +286,15 @@ func measureMerged(ctx context.Context, d Deps, repo string, pr ClosedPR) (bool,
 	}
 	if row.Measured.Equal(pr.MergedAt) {
 		// A merge is measured once. A row measured before the merge account was
-		// kept names none, and the rate leaves an unknown account out of its human
-		// window rather than reading it as the owner's, so the row is not re-read
-		// here.
+		// kept names none, and the rate counts it as any other merge, so the row
+		// is not re-read here.
 		return false, nil
 	}
 	// Who merged it is what tells an auto-merged PR from the owner's, and a
 	// listing that carried none is read again rather than measured as the
-	// owner's: a merge read the wrong way dilutes the rate.
+	// owner's: the row keeps it for rowMergedItself, the escape latch's check
+	// of whether a PR merged itself, which asks GitHub for a row measured
+	// before the account was kept.
 	mergedBy := pr.MergedBy
 	if mergedBy == "" {
 		one, err := d.PullRequests.Pull(ctx, repo, pr.Number)

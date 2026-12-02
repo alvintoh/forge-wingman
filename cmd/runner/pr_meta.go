@@ -417,15 +417,15 @@ func rateWords(d dispatcher.AutoMergeDecision) string {
 	switch {
 	case d.WithinGuideline:
 		return fmt.Sprintf(
-			"the trailing rewrite rate is %s over the last %d PRs a human merged, at or under the %d%% guideline",
+			"the trailing rewrite rate is %s over the last %d merged PRs, at or under the %d%% guideline",
 			d.RateText(), dispatcher.TrailingPRs, dispatcher.RateGuidelinePercent)
 	case d.Reason == dispatcher.AutoMergeReasonAboveGuideline:
 		return fmt.Sprintf(
-			"the trailing rewrite rate is %s over the last %d PRs a human merged, above the %d%% guideline",
+			"the trailing rewrite rate is %s over the last %d merged PRs, above the %d%% guideline",
 			d.RateText(), dispatcher.TrailingPRs, dispatcher.RateGuidelinePercent)
 	case d.Reason == dispatcher.AutoMergeReasonTooFewMeasured:
 		return fmt.Sprintf(
-			"the trailing rewrite rate cannot be computed: %d of %d PRs a human merged are measured, or one carries an unmeasured commit",
+			"the trailing rewrite rate cannot be computed: %d of %d merged PRs are measured, or one carries an unmeasured commit",
 			d.PRs, dispatcher.TrailingPRs)
 	case d.Reason == dispatcher.AutoMergeReasonNoAgentLines:
 		return "the trailing rewrite rate cannot be computed: the measured PRs carry no agent lines"
@@ -435,10 +435,10 @@ func rateWords(d dispatcher.AutoMergeDecision) string {
 
 // recentRewrites is the store of measured PRs the rewrite rate is read from.
 type recentRewrites interface {
-	RecentHumanMerged(ctx context.Context, limit int) ([]dispatcher.Sample, error)
+	Recent(ctx context.Context, limit int) ([]dispatcher.Sample, error)
 }
 
-// autoMergeRate reads the trailing rewrite rate over the PRs a human merged and
+// autoMergeRate reads the trailing rewrite rate over the merged PRs and
 // places it against the guideline. Evidence that cannot be read reports its own
 // reason, which the PR body names and which holds nothing.
 func autoMergeRate(ctx context.Context, logger *slog.Logger, runID string, r recentRewrites) dispatcher.AutoMergeDecision {
@@ -452,7 +452,7 @@ func autoMergeRate(ctx context.Context, logger *slog.Logger, runID string, r rec
 // autoMergeRateOf places r's trailing rate against the guideline, returning the
 // read's error with the unread reason so a caller can log why.
 func autoMergeRateOf(ctx context.Context, r recentRewrites) (dispatcher.AutoMergeDecision, error) {
-	trailing, err := r.RecentHumanMerged(ctx, dispatcher.TrailingPRs)
+	trailing, err := r.Recent(ctx, dispatcher.TrailingPRs)
 	if err != nil {
 		return dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonEvidenceUnread}, err
 	}
@@ -497,7 +497,7 @@ type autoMergeVerdict struct {
 	Merge bool
 	// SwitchOn is the owner's switch, off where it could not be read.
 	SwitchOn bool
-	// Rate is the trailing rewrite rate's standing over the PRs a human merged.
+	// Rate is the trailing rewrite rate's standing over the merged PRs.
 	Rate dispatcher.AutoMergeDecision
 	// RateWords is that standing in the words the PR body carries.
 	RateWords string

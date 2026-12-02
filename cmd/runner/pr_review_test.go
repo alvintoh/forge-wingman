@@ -586,6 +586,8 @@ func spentAllowance() runner.PRVerdict {
 
 // An exhausted allowance on an eligible PR requests the merge, and says in the
 // comment that it merged without a review.
+// The rewrite rate is not an input to pr-review-post, so no rate, however far
+// above its guideline, can hold this merge.
 func TestPRReviewPostRequestsTheMergeOnAnExhaustedAllowance(t *testing.T) {
 	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
 	getenv := f.start(t)
