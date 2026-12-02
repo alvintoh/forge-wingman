@@ -202,39 +202,24 @@ func (r *Rewrites) RecordRevertRefusal(ctx context.Context, id, refusal string) 
 	return nil
 }
 
-// Recent returns the merged PRs' samples, newest merge first, up to limit.
+// Recent returns the merged PRs' samples, newest merge first, up to limit. The
+// range filter is what tells a measured row from one no merge has reached.
 func (r *Rewrites) Recent(ctx context.Context, limit int) ([]dispatcher.Sample, error) {
-	return mergedSamples(ctx, r.client, limit, func(dispatcher.Sample) bool { return true })
-}
-
-// RecentHumanMerged returns the merged PRs a human merged, newest first, up to
-// limit: a PR that merged itself, and one whose row names no merge account, are
-// skipped, so the rate it is read over is what the owner's own reading caught.
-func (r *Rewrites) RecentHumanMerged(ctx context.Context, limit int) ([]dispatcher.Sample, error) {
-	return mergedSamples(ctx, r.client, limit, func(s dispatcher.Sample) bool { return s.HumanMerged() })
-}
-
-// mergedSamples reads the rows a rewrite measurement sits on, newest merge
-// first, keeping the samples keep admits until limit are collected. The range
-// filter is what tells a measured row from one no merge has reached; the query
-// is left unbounded rather than limited, because a skipped sample must not cost
-// the window a PR — the iterator streams the rest, so only the skipped rows are
-// read.
-func mergedSamples(ctx context.Context, client *firestore.Client, limit int, keep func(dispatcher.Sample) bool) ([]dispatcher.Sample, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	iter := client.Collection(runsCollection).
+	iter := r.client.Collection(runsCollection).
 		Where(rewriteMergedAtField, ">", time.Time{}).
 		OrderBy(rewriteMergedAtField, firestore.Desc).
 		Select(sizeField, repoField, prURLField, prTitleField, prNumberField,
 			rewriteMergedAtField, mergedByField, rewriteAgentLinesField, rewriteRunnerFixField, rewriteOwnerLinesField,
 			rewriteReviewFoundField, rewriteOwnerChangeField, rewriteUnlabelledField, rewriteUnmeasuredField,
 			planModelField, stepsField).
+		Limit(limit).
 		Documents(ctx)
 	defer iter.Stop()
 	var out []dispatcher.Sample
-	for len(out) < limit {
+	for {
 		snap, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
 			break
@@ -242,9 +227,7 @@ func mergedSamples(ctx context.Context, client *firestore.Client, limit int, kee
 		if err != nil {
 			return nil, fmt.Errorf("listing the measured runs: %w", err)
 		}
-		if s := sample(snap.Ref.ID, snap.Data()); keep(s) {
-			out = append(out, s)
-		}
+		out = append(out, sample(snap.Ref.ID, snap.Data()))
 	}
 	return out, nil
 }
