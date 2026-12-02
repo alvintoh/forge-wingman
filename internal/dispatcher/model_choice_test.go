@@ -300,8 +300,8 @@ func TestPollChoosesNothingWithNoCandidates(t *testing.T) {
 	}
 }
 
-// chosenRetryPoll polls an unlabelled ticket against a store holding FRG-18 as
-// an owner's retry whose earlier claim chose model.
+// chosenRetryPoll polls an unlabelled ticket against a queue holding its run
+// as an owner's retry whose earlier claim chose model.
 func chosenRetryPoll(t *testing.T, model string, planErr error) (*fakeQueue, Result) {
 	t.Helper()
 	q := &fakeQueue{holds: map[string]bool{"FRG-18": true}, retried: map[string]bool{"FRG-18": true},

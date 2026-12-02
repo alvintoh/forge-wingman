@@ -1154,9 +1154,9 @@ func TestPollRefreshesAQueuedTicket(t *testing.T) {
 	}
 }
 
-// retriedPoll polls issue against a store holding FRG-18 as an owner's retry
-// waiting to be claimed, or as an ordinary queued run when retried is unset,
-// with the model plans models_test.go names.
+// retriedPoll polls issue against a queue holding the issue's run as an
+// owner's retry waiting to be claimed, or as an ordinary queued run when
+// retried is unset, with the model plans models_test.go names.
 func retriedPoll(t *testing.T, retried bool, issue Issue) *fakeQueue {
 	t.Helper()
 	q := &fakeQueue{holds: map[string]bool{"FRG-18": true}, retried: map[string]bool{"FRG-18": retried}}
