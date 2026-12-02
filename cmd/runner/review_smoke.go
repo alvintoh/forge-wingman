@@ -57,7 +57,7 @@ func reviewSmoke(ctx context.Context, logger *slog.Logger, getenv func(string) s
 	optIn := harnessOptIn(ctx, logger, getenv, list)
 	_, err := withAgents(ctx, logger, agentSettings{Image: *agentImage}, ".", runner.Harnesses(getenv),
 		func(contained []runner.Harness, _ func(context.Context, string) error) error {
-			agent := runner.NewRouter(runner.ProfileReview, contained...).WithOptIn(optIn)
+			agent := runner.NewRouter(runner.ProfileDiffReview, contained...).WithOptIn(optIn)
 			return runReviewSmoke(ctx, logger, agent, list, *timeout, getenv("GITHUB_STEP_SUMMARY"), runner.HarnessSecrets(getenv))
 		})
 	return err

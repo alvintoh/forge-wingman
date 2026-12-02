@@ -22,6 +22,8 @@ const testFixReviewModel = "opencode-go/fix-reviewer"
 type reviewScript struct {
 	replies map[string]func(ctx context.Context, call int, stdout, stderr io.Writer) error
 	prompts map[string][]string
+	// rules is the rules each model's calls received, in order.
+	rules map[string][]string
 	// deadlines is each model's call deadlines, in order.
 	deadlines map[string][]time.Time
 }
@@ -37,8 +39,9 @@ func (r scriptedReviewer) WithModel(model string) Agent {
 	return r
 }
 
-func (r scriptedReviewer) Run(ctx context.Context, _, _, prompt, _ string, stdout, stderr io.Writer) error {
+func (r scriptedReviewer) Run(ctx context.Context, _, _, prompt, rules string, stdout, stderr io.Writer) error {
 	r.script.prompts[r.model] = append(r.script.prompts[r.model], prompt)
+	r.script.rules[r.model] = append(r.script.rules[r.model], rules)
 	deadline, _ := ctx.Deadline()
 	r.script.deadlines[r.model] = append(r.script.deadlines[r.model], deadline)
 	return r.script.replies[r.model](ctx, len(r.script.prompts[r.model]), stdout, stderr)
@@ -64,7 +67,7 @@ func fixReviewRun(t *testing.T, muse, fix func(context.Context, int, io.Writer, 
 	deps, _, reported := testDeps(validObjects(), agent)
 	var logs bytes.Buffer
 	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	script := &reviewScript{prompts: map[string][]string{}, deadlines: map[string][]time.Time{}}
+	script := &reviewScript{prompts: map[string][]string{}, rules: map[string][]string{}, deadlines: map[string][]time.Time{}}
 	deps.ReviewAgent = scriptedReviewer{script: script}
 	c := testConfig(t, initRepo(t))
 	c.FixReviewModels = []string{testFixReviewModel}
@@ -142,6 +145,28 @@ func TestFixReviewFailureIsLoggedAndTheReviewPassStillDecides(t *testing.T) {
 				t.Fatalf("logs = %s\nwant one failure line, containing %q, and none saying the pass ran", logs, want)
 			}
 		})
+	}
+}
+
+func TestFixReviewRunsWithoutTheRulesTheReviewPassKeeps(t *testing.T) {
+	_, agent, script, _ := fixReviewRun(t, findingsPerCall(""), findingsPerCall(""), nil)
+	built := agent.rules[0]
+	if !strings.Contains(built, "# Rules") {
+		t.Fatalf("build rules = %q, want the projection's rules", built)
+	}
+	if got := script.rules["p/r"]; !slices.Equal(got, []string{built}) {
+		t.Fatalf("review pass rules = %q, want the build's %q", got, built)
+	}
+	if got := script.rules[testFixReviewModel]; !slices.Equal(got, []string{""}) {
+		t.Fatalf("fix-review rules = %q, want none", got)
+	}
+	const rulesCheck = "every rule in force for this run"
+	if p := script.prompts["p/r"]; len(p) != 1 || !strings.Contains(p[0], rulesCheck) {
+		t.Fatalf("review pass prompt = %q, want it to ask for the rules in force", p)
+	}
+	p := script.prompts[testFixReviewModel]
+	if len(p) != 1 || strings.Contains(p[0], "rule in force") || !strings.Contains(p[0], "fail-closed path") {
+		t.Fatalf("fix-review prompt = %q, want the pre-open checks without the rules in force", p)
 	}
 }
 

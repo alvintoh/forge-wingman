@@ -173,9 +173,10 @@ func TestWithAgentsAllowsTheApiHostOfEveryModelTheStageNames(t *testing.T) {
 	}
 }
 
-func TestAgentSubcommandsRunTheirAgentInAContainerOnlyWithAnImage(t *testing.T) {
-	const key = "model-key-value"
-	image := "golang:1.27.1@sha256:" + strings.Repeat("a", 64)
+// agentSubcommands is each subcommand that runs a model agent, called with its
+// required flags and the given environment and extra arguments.
+func agentSubcommands(t *testing.T) map[string]func(getenv func(string) string, args []string) error {
+	t.Helper()
 	raw, err := json.Marshal(runner.PRReviewContext{PR: 7, HeadSHA: headSHA, Ticket: runner.Ticket{ID: "ABC-12", Title: "Add x", Body: "AC1"}, Diff: "+x"})
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +188,7 @@ func TestAgentSubcommandsRunTheirAgentInAContainerOnlyWithAnImage(t *testing.T) 
 	// The checker refuses a review model that is the build model or one of its
 	// fallbacks, so the fixtures use the configured list.
 	reviewModel := runner.DefaultReviewModels()[0]
-	subcommands := map[string]func(getenv func(string) string, args []string) error{
+	return map[string]func(getenv func(string) string, args []string) error{
 		"pr-review": func(getenv func(string) string, args []string) error {
 			return prReview(context.Background(), quietLogger(), getenv,
 				append([]string{"-context", contextPath, "-out", filepath.Join(t.TempDir(), "verdict.json"), "-models", reviewModel}, args...))
@@ -199,7 +200,12 @@ func TestAgentSubcommandsRunTheirAgentInAContainerOnlyWithAnImage(t *testing.T) 
 			return planSmoke(context.Background(), quietLogger(), getenv, args)
 		},
 	}
-	for name, run := range subcommands {
+}
+
+func TestAgentSubcommandsRunTheirAgentInAContainerOnlyWithAnImage(t *testing.T) {
+	const key = "model-key-value"
+	image := "golang:1.27.1@sha256:" + strings.Repeat("a", 64)
+	for name, run := range agentSubcommands(t) {
 		for _, contained := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s contained=%v", name, contained), func(t *testing.T) {
 				dockerLog := fakeDockerLog(t)
@@ -242,5 +248,31 @@ func TestAgentSubcommandsRunTheirAgentInAContainerOnlyWithAnImage(t *testing.T) 
 				}
 			})
 		}
+	}
+}
+
+func TestReviewSubcommandsRunOmpWithNoToolsAndLowThinking(t *testing.T) {
+	subcommands := agentSubcommands(t)
+	for _, name := range []string{"pr-review", "review-smoke"} {
+		t.Run(name, func(t *testing.T) {
+			argsLog := filepath.Join(t.TempDir(), "omp.args")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "omp"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \""+argsLog+"\"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			env := map[string]string{"OPENCODE_API_KEY": "k", "RUNNER_TEMP": t.TempDir(), "GITHUB_STEP_SUMMARY": filepath.Join(t.TempDir(), "summary.md")}
+			runErr := subcommands[name](func(k string) string { return env[k] }, nil)
+			raw, err := os.ReadFile(argsLog)
+			if err != nil {
+				t.Fatalf("omp never ran: %v (subcommand error: %v)", err, runErr)
+			}
+			args := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			for _, want := range []string{"--no-tools", "--thinking=low"} {
+				if !slices.Contains(args, want) {
+					t.Fatalf("omp args = %v, want %s", args, want)
+				}
+			}
+		})
 	}
 }
