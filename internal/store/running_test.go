@@ -263,14 +263,14 @@ func TestRecordStageRunURLLeavesAnEarlierAttemptsClaimAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := dispatcher.Reservation{ProviderCost: money.FromUSD(0.05), Stage: dispatcher.StagePlan}
-	claim := func(at time.Time) dispatcher.Claim {
+	claim := func(attempt int, at time.Time) dispatcher.Claim {
 		t.Helper()
 		if ok, binding, err := q.TryClaim(ctx, run.RunID, at, generousBudget, openFacts, plan); err != nil || !ok {
 			t.Fatalf("claim: ok %v, binding %q, err %v", ok, binding, err)
 		}
-		return dispatcher.Claim{RunID: run.RunID, Stage: dispatcher.StagePlan, ClaimedAt: at}
+		return dispatcher.Claim{RunID: run.RunID, Stage: dispatcher.StagePlan, Attempt: attempt, ClaimedAt: at}
 	}
-	firstClaim := claim(queueAt)
+	firstClaim := claim(0, queueAt)
 	first := "https://github.com/octo/scratch/actions/runs/1"
 	if err := q.RecordStageRunURL(ctx, firstClaim, first); err != nil {
 		t.Fatal(err)
@@ -286,7 +286,8 @@ func TestRecordStageRunURLLeavesAnEarlierAttemptsClaimAlone(t *testing.T) {
 	if res, has := readLedgerDoc(t, client).Reservations[reservationKey(run.RunID, 0, dispatcher.StagePlan)]; has {
 		t.Fatalf("reservation %+v, want the ended attempt's entry dropped", res)
 	}
-	secondClaim := claim(queueAt.Add(2 * time.Minute))
+	// The requeue moved the run to its next attempt, which the new claim books under.
+	secondClaim := claim(1, queueAt.Add(2*time.Minute))
 	// The ended attempt's reply lands now, naming a key no claim holds.
 	if err := q.RecordStageRunURL(ctx, firstClaim, first); err != nil {
 		t.Fatalf("recording the ended attempt's reply: %v", err)
