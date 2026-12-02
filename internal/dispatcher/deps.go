@@ -211,9 +211,9 @@ type Reprioritizer interface {
 	UpdateQueuedPriority(ctx context.Context, runID string, rank int) (bool, error)
 }
 
-// TicketRefresher sets a queued run's ticket text, size, front-end flag and
-// blockers to the issue's, returning the names of the fields it changed. A run
-// that is not queued, or already holds a plan, keeps its ticket.
+// TicketRefresher sets a queued run's ticket text, size, front-end flag, Linear
+// address and blockers to the issue's, returning the names of the fields it
+// changed. A run that is not queued, or already holds a plan, keeps its ticket.
 type TicketRefresher interface {
 	RefreshQueuedTicket(ctx context.Context, q Queued) ([]string, error)
 }

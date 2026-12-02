@@ -35,7 +35,8 @@ func recordStageRunURL(ctx context.Context, d Deps, claim Claim, stageURL string
 		return
 	}
 	if err := d.Queue.RecordStageRunURL(ctx, claim, stageURL); err != nil {
-		d.Logger.Warn("stageRunURLWriteFailed", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
+		d.Logger.Warn("stageRunURLWriteFailed", "run", claim.RunID, "repo", claim.Repo,
+			"attempt", claim.Attempt, "stage", claim.Stage, "err", err.Error())
 	}
 }
 
