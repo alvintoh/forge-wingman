@@ -290,12 +290,32 @@ describe("the menu", () => {
       expect(items).toHaveLength(LABELS.length);
       for (const [i, item] of items.entries()) {
         expect(item).toContain(`aria-label="${LABELS[i]}`);
-        expect(item).toMatch(/<a [^>]*class="[^"]*\bh-11\b/);
-        expect(item).not.toMatch(/\bm[tby]?-/);
+        // A bare <li> holding only its link: a class, a spacer or a rule in or after it is a change here.
+        expect(item).toMatch(/^><a /);
+        expect(item).toMatch(/<\/a><\/li>$/);
+        const link = item.match(/^><a [^>]*class="([^"]*)"/)?.[1].split(" ") ?? [];
+        expect(link.filter((name) => /^(min-|max-)?h-/.test(name))).toEqual(["h-11"]);
+        expect(link.filter((name) => /^-?m[tby]?-/.test(name))).toEqual([]);
       }
-      expect(nav).not.toContain("border-b");
     });
   }
+
+  it("keeps Overview's count beside its label, as a badge on the rail, and marks the current screen", async () => {
+    for (const rail of [false, true]) {
+      const html = await menu(rail);
+      const overview = html.slice(
+        html.indexOf('aria-label="Overview'),
+        html.indexOf('aria-label="Statistics"'),
+      );
+      expect(overview).toContain('aria-current="page"');
+      expect(overview).toMatch(
+        rail
+          ? /class="absolute -top-1\.5[^"]*"[^>]*>5<\/span>/
+          : /text-micro font-semibold text-ink2">5<\/span>/,
+      );
+      expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    }
+  });
 
   it("draws every icon at its keyline size, centred in the 22px box", async () => {
     const html = await shell();

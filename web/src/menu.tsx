@@ -31,7 +31,7 @@ type Screen = {
   filtered?: true;
 };
 
-// One list, every row 48px from the last: five items gain nothing from a break, and the rail could not show one.
+// One list, every row 48px from the last: five items gain nothing from a break, and the rail could show only a gap.
 const SCREENS: readonly Screen[] = [
   {
     to: "/",
@@ -288,8 +288,9 @@ type MenuScreensProps = MenuProps & {
 };
 
 /**
- * MenuScreens lists every top-level screen in one list. Each item is a 44px row, its icon in the accent on a track pill while it is the current screen; a rail shows
- * the icons alone, each named for its screen. Only Overview carries a count: how many actions wait.
+ * MenuScreens lists every top-level screen in one list. Each item is a 44px row, its icon in the
+ * accent on a track pill while it is the current screen; a rail shows the icons alone, each named
+ * for its screen. Only Overview carries a count: how many actions wait.
  */
 export function MenuScreens({ rail, actions, project, onNavigate }: MenuScreensProps) {
   return (
