@@ -79,6 +79,9 @@ const (
 	// planFilesField is the write set the run's plan stage recorded, outside
 	// Record, read here to build a Candidate without a second query.
 	planFilesField = "plan_files"
+	// planBaseSHAField is the commit the plan was taken against, written by the
+	// plan stage with planFilesField.
+	planBaseSHAField = "plan_base_sha"
 	// planSettledAtField, planSpendMicrosField and planSpendMinutesField are
 	// the plan stage's own settlement: when it settled and what its reserved
 	// estimate cost it, summed by the budget windows beside a run's own and
@@ -1567,6 +1570,62 @@ func (q *Queue) Requeue(ctx context.Context, runID string, at time.Time) (Requeu
 	})
 }
 
+// The refusals of a replan for a run whose row names a pull request: one still
+// open holds the work the old plan built, and one whose state could not be read
+// might.
+var (
+	ErrPullOpen   = errors.New("run's pull request is still open")
+	ErrPullUnread = errors.New("run's pull request state could not be read")
+)
+
+// PullOpen reports whether the pull request at prURL is open, as GitHub reads
+// it now. A closed pull request, merged or not, is not open.
+type PullOpen func(ctx context.Context, prURL string) (bool, error)
+
+// RequeueForReplan returns a run to the queue so its plan stage runs again
+// against the ticket as it reads now, as the next attempt with the old plan's
+// write set, base, model and parked decisions cleared and the cost that plan
+// stage booked kept.
+//
+// Unlike Requeue it also accepts a planned or queued row still to be dispatched,
+// the plan it holds being the one replaced. A row naming a pull request is
+// replanned only once pullOpen reads that pull request closed or merged: an open
+// one is refused naming its URL, and one pullOpen cannot read is refused naming
+// the URL and the read's error. The read happens before the transaction, which
+// refuses the run if its row has since named another pull request.
+func (q *Queue) RequeueForReplan(ctx context.Context, runID string, at time.Time, pullOpen PullOpen) (RequeueResult, error) {
+	row, err := q.row(ctx, runID)
+	if err != nil {
+		return RequeueResult{}, fmt.Errorf("requeueing run %s: %w", runID, err)
+	}
+	closedURL := ""
+	if url := str(row, prURLField); url != "" {
+		if err := replanAdmits(row); err != nil {
+			return RequeueResult{}, fmt.Errorf("requeueing run %s: %w", runID, err)
+		}
+		if err := pullClosed(ctx, url, pullOpen); err != nil {
+			return RequeueResult{}, fmt.Errorf("requeueing run %s: %w", runID, err)
+		}
+		closedURL = url
+	}
+	return q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, _ int) (string, []firestore.Update, error) {
+		return replanState(row, closedURL)
+	})
+}
+
+// pullClosed is nil when pullOpen reads the pull request at url closed or
+// merged, and the refusal naming url otherwise.
+func pullClosed(ctx context.Context, url string, pullOpen PullOpen) error {
+	open, err := pullOpen(ctx, url)
+	if err != nil {
+		return fmt.Errorf("%w (%s): %w", ErrPullUnread, url, err)
+	}
+	if open {
+		return fmt.Errorf("%w (%s)", ErrPullOpen, url)
+	}
+	return nil
+}
+
 // ErrRetriesExhausted reports that a run has already been put back as many
 // times as the automatic retry allows.
 var ErrRetriesExhausted = errors.New("run has no automatic retries left")
@@ -1800,6 +1859,44 @@ func requeueState(row map[string]any) (string, error) {
 func planStamped(row map[string]any) bool {
 	at, ok := row[planSettledAtField].(time.Time)
 	return ok && !at.IsZero()
+}
+
+// replanAdmits is nil for every run Requeue takes and for a planned or queued
+// run still to be dispatched, and Requeue's own refusal for any other.
+func replanAdmits(row map[string]any) error {
+	if _, err := requeueState(row); err != nil && !errors.Is(err, ErrRunDispatchable) {
+		return err
+	}
+	return nil
+}
+
+// replanState is the state RequeueForReplan returns the run to — always queued —
+// with the plan fields it clears, or the refusal that says why it will not: any
+// replanAdmits gives, and for a row naming a pull request other than closedURL,
+// the one read closed before the transaction, that the pull request is still
+// open.
+func replanState(row map[string]any, closedURL string) (string, []firestore.Update, error) {
+	if err := replanAdmits(row); err != nil {
+		return "", nil, err
+	}
+	if url := str(row, prURLField); url != "" && url != closedURL {
+		return "", nil, fmt.Errorf("%w (%s)", ErrPullOpen, url)
+	}
+	return stateQueued, replanClears(), nil
+}
+
+// replanClears deletes what a replan replaces — the plan's write set, base and
+// model, and the decisions parked on it — but not its settle stamp or spend,
+// which keep the cost the stage already booked in the budget windows.
+func replanClears() []firestore.Update {
+	return []firestore.Update{
+		{Path: planFilesField, Value: firestore.Delete},
+		{Path: planBaseSHAField, Value: firestore.Delete},
+		{Path: planModelField, Value: firestore.Delete},
+		{Path: decisionsField, Value: firestore.Delete},
+		{Path: provisionalUnpostedField, Value: firestore.Delete},
+		{Path: provisionalRepliedField, Value: firestore.Delete},
+	}
 }
 
 // dropReservations removes the ledger reservations runID holds at attempt, in

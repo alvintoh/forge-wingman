@@ -2783,6 +2783,396 @@ func TestRequeueRefusesAStateItDoesNotKnow(t *testing.T) {
 	}
 }
 
+// replanPR is the pull request a replan test's row names.
+const replanPR = "https://github.com/octo/scratch/pull/7"
+
+// closedURL is the key a replanState case carries the URL read closed under; it
+// is taken off the row before the call.
+const closedURL = "_closed_url"
+
+func TestReplanStateDecidesFromTheRowAlone(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		row  map[string]any
+		want string
+		err  error
+	}{
+		{"a queued row still to run is planned again", map[string]any{stateField: stateQueued}, stateQueued, nil},
+		{"a planned row is planned again", map[string]any{stateField: statePlanned}, stateQueued, nil},
+		{"a planned row holding a plan is planned again",
+			map[string]any{stateField: statePlanned, planFilesField: []any{"a.go"}, planSettledAtField: queueAt},
+			stateQueued, nil},
+		{"a queued row that has ended is planned again",
+			map[string]any{stateField: stateQueued, outcomeField: string(runner.OutcomePROpened)}, stateQueued, nil},
+		{"a planned row that has ended is planned again",
+			map[string]any{stateField: statePlanned, stopReasonField: string(runner.StopRebaseConflict)}, stateQueued, nil},
+		{"stopped is planned again", map[string]any{stateField: stateStopped}, stateQueued, nil},
+		{"abandoned is planned again", map[string]any{stateField: stateAbandoned}, stateQueued, nil},
+		{"withdrawn is planned again", map[string]any{stateField: stateWithdrawn}, stateQueued, nil},
+		{"claimed with a recorded outcome is planned again",
+			map[string]any{stateField: stateClaimed, outcomeField: string(runner.OutcomeStopped)}, stateQueued, nil},
+		{"waiting is parked", map[string]any{stateField: stateWaiting}, "", ErrRunWaiting},
+		{"claimed with no outcome is in flight",
+			map[string]any{stateField: stateClaimed, claimedAtField: queueAt}, "", ErrRunInFlight},
+		{"a row naming a PR not read closed is refused",
+			map[string]any{stateField: stateStopped, prURLField: replanPR},
+			"", ErrPullOpen},
+		{"a planned row naming a PR not read closed is refused",
+			map[string]any{stateField: statePlanned, prURLField: replanPR},
+			"", ErrPullOpen},
+		{"a row naming the PR read closed is planned again",
+			map[string]any{stateField: stateStopped, prURLField: replanPR, closedURL: replanPR},
+			stateQueued, nil},
+		{"a row naming another PR than the one read closed is refused",
+			map[string]any{stateField: stateStopped, prURLField: replanPR, closedURL: "https://github.com/octo/scratch/pull/8"},
+			"", ErrPullOpen},
+		{"a waiting row naming the PR read closed is still parked",
+			map[string]any{stateField: stateWaiting, prURLField: replanPR, closedURL: replanPR},
+			"", ErrRunWaiting},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			closed, _ := tt.row[closedURL].(string)
+			delete(tt.row, closedURL)
+			got, clears, err := replanState(tt.row, closed)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("err = %v, want %v", err, tt.err)
+			}
+			if got != tt.want {
+				t.Fatalf("state = %q, want %q", got, tt.want)
+			}
+			if tt.err != nil && len(clears) > 0 {
+				t.Fatalf("a refused replan cleared %v, want nothing", clears)
+			}
+		})
+	}
+}
+
+// A state outside the switch is a bug in whatever wrote the row, and never a
+// reason to hand the run back to a poll — nor one of the reasons an operator
+// reads, which each name a different action.
+func TestReplanRefusesAStateItDoesNotKnow(t *testing.T) {
+	got, clears, err := replanState(map[string]any{stateField: "exploded"}, "")
+	if err == nil {
+		t.Fatalf("state = %q from an unknown state, want a refusal", got)
+	}
+	if len(clears) > 0 {
+		t.Fatalf("clears = %v, want an unknown state to clear nothing", clears)
+	}
+	for _, sentinel := range []error{ErrRunWaiting, ErrRunInFlight, ErrPullOpen, ErrPullUnread} {
+		if errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want a refusal that is not an operator-facing reason", err)
+		}
+	}
+}
+
+// replanClears is exactly what a replan takes off the row: the plan it replaces,
+// and nothing the plan stage's cost is counted by.
+func TestReplanClearsExactlyThePlanItReplaces(t *testing.T) {
+	got := map[string]bool{}
+	for _, u := range replanClears() {
+		if u.Value != firestore.Delete {
+			t.Errorf("update on %s = %v, want a delete", u.Path, u.Value)
+		}
+		got[u.Path] = true
+	}
+	want := []string{
+		"plan_files", "plan_base_sha", "plan_model",
+		"decisions", "provisional_unposted", "provisional_replied",
+	}
+	for _, field := range want {
+		if !got[field] {
+			t.Errorf("field %s is not cleared by a replan", field)
+		}
+		delete(got, field)
+	}
+	if len(got) > 0 {
+		t.Errorf("a replan clears %v, which it does not name", got)
+	}
+}
+
+// The refusal names the PR, so the operator reading it knows which one to close
+// before the ticket can be planned again.
+func TestReplanRefusalNamesThePRTheRowCarries(t *testing.T) {
+	_, _, err := replanState(map[string]any{stateField: stateStopped, prURLField: replanPR}, "")
+	if err == nil || !strings.Contains(err.Error(), replanPR) {
+		t.Fatalf("err = %v, want it to name the PR", err)
+	}
+}
+
+// A run no row describes reports it, so an operator's typo is not read as a
+// refusal of a run that exists.
+func TestRequeueForReplanReportsAMissingRun(t *testing.T) {
+	q, _ := queue(t)
+	_, err := q.RequeueForReplan(context.Background(), fresh("queue-replan-missing"), queueAt, unreadPull(t))
+	if !errors.Is(err, runner.ErrRecordNotFound) {
+		t.Fatalf("err = %v, want ErrRecordNotFound", err)
+	}
+}
+
+func TestRequeueForReplanClearsThePlanAndKeepsWhatItCost(t *testing.T) {
+	for _, from := range []string{statePlanned, stateQueued, stateStopped} {
+		t.Run(from, func(t *testing.T) {
+			q, client := queue(t)
+			ctx := context.Background()
+			run := queuedRun(fresh("queue-replan-clears"), 1)
+			forget(t, client, run.RunID)
+			resetLedger(t, client, 1)
+			if err := q.Enqueue(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			res := dispatcher.Reservation{ProviderCost: money.FromUSD(0.25), RunnerMinutes: 4, Stage: dispatcher.StagePlan}
+			if ok, _, err := q.TryClaim(ctx, run.RunID, queueAt, generousBudget, openFacts, res); err != nil || !ok {
+				t.Fatalf("plan claim: ok %v, err %v", ok, err)
+			}
+			if err := NewRecords(client).WritePlan(ctx, run.RunID, runner.PlanRecord{
+				Files: []string{"a.go"}, BaseSHA: "abcdef0123456789abcdef0123456789abcdef01", Model: "command-code/x",
+				SettledAt: queueAt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.SettlePlan(ctx, run.RunID, attemptOf(0)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Collection(runsCollection).Doc(run.RunID).Update(ctx, []firestore.Update{
+				{Path: stateField, Value: from},
+				{Path: decisionsField, Value: []any{map[string]any{"question": "which file?"}}},
+				{Path: provisionalUnpostedField, Value: true},
+				{Path: provisionalRepliedField, Value: true},
+				{Path: supersededPRField, Value: int64(7)},
+				{Path: chosenModelField, Value: "command-code/build"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			replannedAt := queueAt.Add(time.Hour)
+			got, err := q.RequeueForReplan(ctx, run.RunID, replannedAt, unreadPull(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != stateQueued || got.Attempt != 1 {
+				t.Fatalf("result = %+v, want the run back in %s as attempt 1", got, stateQueued)
+			}
+			data := readRow(t, client, run.RunID)
+			if data[stateField] != stateQueued {
+				t.Fatalf("state = %v, want %s", data[stateField], stateQueued)
+			}
+			if data[attemptField] != int64(1) {
+				t.Fatalf("attempt = %v, want 1", data[attemptField])
+			}
+			for _, field := range []string{
+				"plan_files", "plan_base_sha", "plan_model",
+				"decisions", "provisional_unposted", "provisional_replied",
+			} {
+				if _, ok := data[field]; ok {
+					t.Errorf("field %s survived the replan: %v", field, data[field])
+				}
+			}
+			if data["plan_spend_micros"] != int64(res.ProviderCost) {
+				t.Errorf("plan_spend_micros = %v, want %d", data["plan_spend_micros"], int64(res.ProviderCost))
+			}
+			if data["plan_spend_minutes"] != res.RunnerMinutes {
+				t.Errorf("plan_spend_minutes = %v, want %d", data["plan_spend_minutes"], res.RunnerMinutes)
+			}
+			if stamped, ok := data["plan_settled_at"].(time.Time); !ok || !stamped.Equal(queueAt) {
+				t.Errorf("plan_settled_at = %v, want the plan stage's stamp %v kept", data["plan_settled_at"], queueAt)
+			}
+			if data["superseded_pr"] != int64(7) {
+				t.Errorf("superseded_pr = %v, want 7 kept", data["superseded_pr"])
+			}
+			if data["chosen_build_model"] != "command-code/build" {
+				t.Errorf("chosen_build_model = %v, want the claim's model kept", data["chosen_build_model"])
+			}
+		})
+	}
+}
+
+// The plan stage a replan sends the run back to adds its spend to the spend the
+// replaced plan booked, and restamps the settle time.
+func TestRequeueForReplanNextPlanAddsToTheKeptSpend(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	id := fresh("queue-replan-spend")
+	seedRow(t, client, id, map[string]any{
+		stateField: stateStopped, planFilesField: []string{"a.go"},
+		"plan_spend_micros": int64(5), "plan_spend_minutes": int64(2), "plan_settled_at": queueAt,
+	})
+	got, err := q.RequeueForReplan(ctx, id, queueAt.Add(time.Hour), unreadPull(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLedger(t, client, 1, map[string]reservationEntry{
+		reservationKey(id, got.Attempt, dispatcher.StagePlan): {Stage: dispatcher.StagePlan, ProviderCostMicros: 7, RunnerMinutes: 3, ClaimedAt: queueAt},
+	})
+	replannedAt := queueAt.Add(2 * time.Hour)
+	if err := NewRecords(client).WritePlan(ctx, id, runner.PlanRecord{
+		Files: []string{"b.go"}, BaseSHA: "base", SettledAt: replannedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SettlePlan(ctx, id, attemptOf(got.Attempt)); err != nil {
+		t.Fatal(err)
+	}
+	data := readRow(t, client, id)
+	if data["plan_spend_micros"] != int64(12) || data["plan_spend_minutes"] != int64(5) {
+		t.Fatalf("plan spend = %v/%v, want 12/5 (both plans)", data["plan_spend_micros"], data["plan_spend_minutes"])
+	}
+	if stamped, _ := data["plan_settled_at"].(time.Time); !stamped.Equal(replannedAt) {
+		t.Fatalf("plan_settled_at = %v, want the new plan's %v", data["plan_settled_at"], replannedAt)
+	}
+}
+
+// unreadPull is a PullOpen for a replan that must not read a pull request: it
+// fails the test if called.
+func unreadPull(t *testing.T) PullOpen {
+	return func(_ context.Context, prURL string) (bool, error) {
+		t.Errorf("pull request %s read, want no read", prURL)
+		return false, errors.New("unexpected read")
+	}
+}
+
+// pullAnswer is a PullOpen answering open and err, recording each URL it read.
+func pullAnswer(open bool, err error, reads *[]string) PullOpen {
+	return func(_ context.Context, prURL string) (bool, error) {
+		*reads = append(*reads, prURL)
+		return open, err
+	}
+}
+
+// conflictRequeued seeds a run whose PR rebase conflicted, with replanPR on its
+// row and a plan, and sends it back to queued through RequeueAfterConflict, as a
+// poll does; the row keeps replanPR.
+func conflictRequeued(t *testing.T, q *Queue, client *firestore.Client, name string) string {
+	t.Helper()
+	id := fresh(name)
+	seedRow(t, client, id, map[string]any{
+		stateField:         stateClaimed,
+		claimedAtField:     queueAt,
+		priorityField:      int64(1),
+		outcomeField:       string(runner.OutcomeStopped),
+		stopReasonField:    string(runner.StopRebaseConflict),
+		prURLField:         replanPR,
+		planFilesField:     []string{"a.go"},
+		planSettledAtField: queueAt,
+	})
+	if _, err := q.RequeueAfterConflict(context.Background(), id, queueAt.Add(time.Minute), 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRow(t, client, id); got[stateField] != stateQueued || got[prURLField] != replanPR {
+		t.Fatalf("after the conflict requeue state = %v, pr_url = %v, want queued with the old PR", got[stateField], got[prURLField])
+	}
+	return id
+}
+
+// supersedeRequeued seeds a run whose provisional decision the owner replied
+// to after it opened replanPR, and sends it back to queued through Supersede, as
+// a poll does; the row keeps replanPR.
+func supersedeRequeued(t *testing.T, q *Queue, client *firestore.Client, _ string) string {
+	t.Helper()
+	ctx := context.Background()
+	id := postedProvisionalRun(t, q, client)
+	if _, err := q.Reply(ctx, id, "session-1", "new", queueAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	endRun(t, client, id, replanPR)
+	if err := q.Supersede(ctx, id, 1, repliedAtOf(t, client, id, 1), "Add a new flag", queueAt.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRow(t, client, id); got[stateField] != stateQueued || got[prURLField] != replanPR {
+		t.Fatalf("after the supersede state = %v, pr_url = %v, want queued with the old PR", got[stateField], got[prURLField])
+	}
+	return id
+}
+
+// A run the system sent back to queued with its old PR's URL, by a rebase
+// conflict or a superseded decision, is replanned once that PR is closed or
+// merged, read at exactly the URL the row names.
+func TestRequeueForReplanProceedsOnceTheRowsPRIsClosed(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		seed func(*testing.T, *Queue, *firestore.Client, string) string
+	}{
+		{"conflict", conflictRequeued},
+		{"supersede", supersedeRequeued},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q, client := queue(t)
+			ctx := context.Background()
+			id := tt.seed(t, q, client, "queue-replan-pr-closed-"+tt.name)
+			before := readRow(t, client, id)
+			var reads []string
+			got, err := q.RequeueForReplan(ctx, id, queueAt.Add(time.Hour), pullAnswer(false, nil, &reads))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reads, []string{replanPR}) {
+				t.Fatalf("reads = %v, want one read of %s", reads, replanPR)
+			}
+			prior, _ := before[attemptField].(int64)
+			wantAttempt := prior + 1
+			if got.State != stateQueued || int64(got.Attempt) != wantAttempt {
+				t.Fatalf("result = %+v, want queued as attempt %d", got, wantAttempt)
+			}
+			data := readRow(t, client, id)
+			for _, field := range []string{planFilesField, decisionsField} {
+				if _, ok := data[field]; ok {
+					t.Fatalf("%s = %v, want it cleared", field, data[field])
+				}
+			}
+		})
+	}
+}
+
+// An open PR, or one whose state cannot be read, refuses the replan naming its
+// URL, and leaves the row as it was.
+func TestRequeueForReplanRefusesWhileTheRowsPRIsOpenOrUnread(t *testing.T) {
+	readErr := errors.New("GitHub answered 502")
+	for _, tt := range []struct {
+		name string
+		open bool
+		err  error
+		want error
+	}{
+		{"open", true, nil, ErrPullOpen},
+		{"unread", false, readErr, ErrPullUnread},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			q, client := queue(t)
+			id := conflictRequeued(t, q, client, "queue-replan-pr-"+tt.name)
+			before := readRow(t, client, id)
+			var reads []string
+			_, err := q.RequeueForReplan(context.Background(), id, queueAt.Add(time.Hour), pullAnswer(tt.open, tt.err, &reads))
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("err = %v, want %v", err, tt.want)
+			}
+			if !strings.Contains(err.Error(), replanPR) {
+				t.Fatalf("err = %v, want it to name %s", err, replanPR)
+			}
+			if tt.err != nil && !errors.Is(err, tt.err) {
+				t.Fatalf("err = %v, want it to carry the read's error", err)
+			}
+			if after := readRow(t, client, id); !reflect.DeepEqual(after, before) {
+				t.Fatalf("row = %v, want it unchanged from %v", after, before)
+			}
+		})
+	}
+}
+
+// GitHub is read only for a row naming a PR, and only once the run is one a
+// replan takes: a waiting run is refused without a read.
+func TestRequeueForReplanReadsGitHubOnlyForARowNamingAPR(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	plain := fresh("queue-replan-no-pr")
+	seedRow(t, client, plain, map[string]any{stateField: stateStopped, planFilesField: []string{"a.go"}})
+	if _, err := q.RequeueForReplan(ctx, plain, queueAt, unreadPull(t)); err != nil {
+		t.Fatal(err)
+	}
+	waiting := fresh("queue-replan-waiting-pr")
+	seedRow(t, client, waiting, map[string]any{stateField: stateWaiting, prURLField: replanPR})
+	if _, err := q.RequeueForReplan(ctx, waiting, queueAt, unreadPull(t)); !errors.Is(err, ErrRunWaiting) {
+		t.Fatalf("err = %v, want ErrRunWaiting before any read", err)
+	}
+}
+
 func TestRequeueReturnsAStoppedRunToTheQueue(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
