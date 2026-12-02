@@ -37,7 +37,7 @@
       "ticket_url": "https://linear.app/acme/issue/DEMO-243",
       "repo": "acme/widgets",
       "stage": "planning",
-      "stage_run_url": "https://github.com/acme/widgets/actions/runs/120",
+      "stage_run_url": "",
       "claimed_at": "2026-03-01T11:15:00Z",
       "title": "Price the gift cards",
       "limit_minutes": 90,
