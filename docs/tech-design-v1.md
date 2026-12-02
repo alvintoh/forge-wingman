@@ -368,6 +368,11 @@ document is left unread. An auto-merged PR a later merge reverted or named as fi
 (`fixes #<n>`) within 7 days still latches auto-merge off until the owner switches it on
 again. A size-S run is eligible without a recorded plan; a size-M or L run without one still
 waits.
+**Updated (2026-12-01):** the trailing-10 rate reads every merged runner PR, whoever merged
+it: a PR that merged itself counts with its owner lines (usually 0), and so does a row
+measured before the `merged_by` login was kept. No merge decision reads the rate (`FRG-387`
+removed it from the exhausted review), so the window no longer needs to leave them out; the
+struck-through reasoning in `adr/0018` about a 0% PR nobody read stays as the record.
 **Updated (2026-11-19):** a red main whose first red commit is an auto-merge is a latch
 trigger, with a prepared revert. When main fails a required check, the dispatcher follows
 main's first parents back, at most 20 commits, to the commit that turned it red: the oldest

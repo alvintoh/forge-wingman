@@ -14,6 +14,10 @@ export type RunningRun = {
   // The run's newest progress report, read through progressWords: absent or null where it wrote
   // none, and whatever the endpoint sent where the report was malformed.
   progress?: unknown;
+  // The Linear issue and the stage's Actions run, read through ticketLink and stageRunLink: empty
+  // where the endpoint has none, and whatever it sent where the address is malformed.
+  ticket_url?: unknown;
+  stage_run_url?: unknown;
 };
 
 // The percentage a bar turns defer at: the stage is close to the run limit.
@@ -67,6 +71,22 @@ export function isRunning(body: unknown): body is { runs: RunningRun[] } {
     return false;
   }
   return Array.isArray(body.runs) && body.runs.every(isRunningRun);
+}
+
+// linkOn is the address when it is a string on the site the link names, and null otherwise, so a
+// row with a missing or foreign address draws that link as absent rather than failing the read.
+function linkOn(address: unknown, site: string): string | null {
+  return typeof address === "string" && address.startsWith(site) ? address : null;
+}
+
+/** ticketLink is the run's Linear issue address, or null where the row has no usable one. */
+export function ticketLink(run: RunningRun): string | null {
+  return linkOn(run.ticket_url, "https://linear.app/");
+}
+
+/** stageRunLink is the address of the stage's GitHub Actions run, or null where the row has no usable one. */
+export function stageRunLink(run: RunningRun): string | null {
+  return linkOn(run.stage_run_url, "https://github.com/");
 }
 
 /** minutesOf is the whole minutes from the entry's claim to now, never negative. */
