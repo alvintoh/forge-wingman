@@ -293,7 +293,8 @@ func measureMerged(ctx context.Context, d Deps, repo string, pr ClosedPR) (bool,
 	// Who merged it is what tells an auto-merged PR from the owner's, and a
 	// listing that carried none is read again rather than measured as the
 	// owner's: the row keeps it for rowMergedItself, the escape latch's check
-	// of whether a PR merged itself.
+	// of whether a PR merged itself, which asks GitHub for a row measured
+	// before the account was kept.
 	mergedBy := pr.MergedBy
 	if mergedBy == "" {
 		one, err := d.PullRequests.Pull(ctx, repo, pr.Number)
