@@ -211,6 +211,17 @@ type fakeQueue struct {
 	// toldsErr fails that write.
 	tolds    []deferralToldCall
 	toldsErr error
+
+	// stageURLs records each Actions run a claim's dispatch recorded, and
+	// stageURLErr fails that write.
+	stageURLs   []stageRunURLCall
+	stageURLErr error
+}
+
+// stageRunURLCall is one address a poll recorded for a claim's dispatch.
+type stageRunURLCall struct {
+	claim Claim
+	url   string
 }
 
 type deferralToldCall struct {
@@ -339,6 +350,15 @@ func (q *fakeQueue) RecordDeferralTold(_ context.Context, runID, condition strin
 		return q.toldsErr
 	}
 	q.tolds = append(q.tolds, deferralToldCall{runID: runID, condition: condition})
+	return nil
+}
+
+// RecordStageRunURL records the Actions run a claim's dispatch started.
+func (q *fakeQueue) RecordStageRunURL(_ context.Context, c Claim, url string) error {
+	if q.stageURLErr != nil {
+		return q.stageURLErr
+	}
+	q.stageURLs = append(q.stageURLs, stageRunURLCall{claim: c, url: url})
 	return nil
 }
 
@@ -474,18 +494,20 @@ func (q *fakeQueue) Reject(_ context.Context, r Rejection) error {
 	return nil
 }
 
-// fakeWorkflow records the run it was asked to start.
+// fakeWorkflow records the run it was asked to start, and answers each dispatch
+// with the address it was given.
 type fakeWorkflow struct {
 	claims []Claim
+	url    string
 	err    error
 }
 
-func (w *fakeWorkflow) Dispatch(_ context.Context, c Claim) error {
+func (w *fakeWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {
 	if w.err != nil {
-		return w.err
+		return "", w.err
 	}
 	w.claims = append(w.claims, c)
-	return nil
+	return w.url, nil
 }
 
 // fakeEstimator reports the estimate configured for each size, defaulting to
@@ -955,8 +977,22 @@ func TestPollAdmitsWhatItCanAndRefusesWhatItCannot(t *testing.T) {
 	if len(q.queued) != 1 || q.queued[0].Repo != "octo/scratch" || !q.queued[0].At.Equal(pollAt) {
 		t.Fatalf("queued = %+v", q.queued)
 	}
-	if !slices.Equal(res.Dispatched, []string{"FRG-18"}) || !slices.Equal(w.claims, []Claim{{RunID: "FRG-18", Repo: "octo/scratch", Priority: 2, Attempt: 3}}) {
+	if !slices.Equal(res.Dispatched, []string{"FRG-18"}) || !slices.Equal(w.claims, []Claim{{RunID: "FRG-18", Repo: "octo/scratch", Priority: 2, Attempt: 3, ClaimedAt: pollAt}}) {
 		t.Fatalf("dispatched %q, %+v", res.Dispatched, w.claims)
+	}
+}
+
+// TestPollQueuesTheTicketsLinearAddress holds build() to the address Linear
+// serves: the queued run carries the issue's url, which the row then keeps.
+func TestPollQueuesTheTicketsLinearAddress(t *testing.T) {
+	q := &fakeQueue{}
+	issue := admitted("size:S", "repo:octo/scratch")
+	issue.ID, issue.URL = "DEMO-18", "https://linear.app/octo/issue/DEMO-18"
+	if _, err := Poll(context.Background(), pollDeps(fakeSource{issues: []Issue{issue}}, q, &fakeWorkflow{}), buildConfig); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.queued) != 1 || q.queued[0].TicketURL != issue.URL {
+		t.Fatalf("queued = %+v, want the ticket's Linear address %q", q.queued, issue.URL)
 	}
 }
 
@@ -2213,17 +2249,73 @@ func TestPollStartsTheOtherClaimsWhenOneDispatchFails(t *testing.T) {
 	}
 }
 
+func TestPollRecordsTheActionsRunEachDispatchStarted(t *testing.T) {
+	q := &fakeQueue{candidates: []Candidate{
+		{RunID: "run-a", Repo: "octo/a", Priority: 1},
+		{RunID: "run-b", Repo: "octo/b", Priority: 2, Attempt: 3},
+	}}
+	stageURL := "https://github.com/octo/a/actions/runs/42"
+	w := &fakeWorkflow{url: stageURL}
+	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), buildConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Dispatched, []string{"run-a", "run-b"}) {
+		t.Fatalf("dispatched %v, want both runs started", res.Dispatched)
+	}
+	want := []struct {
+		runID   string
+		attempt int
+	}{{"run-a", 0}, {"run-b", 3}}
+	if len(q.stageURLs) != len(want) {
+		t.Fatalf("recorded %+v, want one address per dispatch", q.stageURLs)
+	}
+	for i, entry := range want {
+		call := q.stageURLs[i]
+		if call.url != stageURL || call.claim.RunID != entry.runID || call.claim.Attempt != entry.attempt ||
+			!call.claim.ClaimedAt.Equal(pollAt) {
+			t.Fatalf("recorded %+v, want run %s at attempt %d and the claim time it booked", call, entry.runID, entry.attempt)
+		}
+	}
+}
+
+func TestPollStartsTheRunWhenTheDispatchNamesNoAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		q    *fakeQueue
+		w    *fakeWorkflow
+	}{
+		{"a reply naming none", &fakeQueue{}, &fakeWorkflow{}},
+		{"a failed write", &fakeQueue{stageURLErr: errors.New("firestore unreachable")},
+			&fakeWorkflow{url: "https://github.com/octo/a/actions/runs/1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.q.candidates = []Candidate{{RunID: "run-a", Repo: "octo/a", Priority: 1}}
+			res, err := Poll(context.Background(), pollDeps(fakeSource{}, tt.q, tt.w), buildConfig)
+			if err != nil {
+				t.Fatalf("err = %v, want the poll to carry on", err)
+			}
+			if !slices.Equal(res.Dispatched, []string{"run-a"}) || len(tt.q.released) != 0 {
+				t.Fatalf("dispatched %v, released %v, want the run started and held", res.Dispatched, tt.q.released)
+			}
+			if len(tt.q.stageURLs) != 0 {
+				t.Fatalf("recorded %+v, want no address", tt.q.stageURLs)
+			}
+		})
+	}
+}
+
 // failingWorkflow refuses one run and starts every other.
 type failingWorkflow struct {
 	failing string
 	err     error
 }
 
-func (w *failingWorkflow) Dispatch(_ context.Context, c Claim) error {
+func (w *failingWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {
 	if c.RunID == w.failing {
-		return w.err
+		return "", w.err
 	}
-	return nil
+	return "", nil
 }
 
 func TestPollStartsTheClaimsAlreadyBookedWhenALaterClaimFails(t *testing.T) {

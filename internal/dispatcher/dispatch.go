@@ -10,9 +10,10 @@ import (
 // replacing it, so the run is not silently left claimed.
 func dispatch(ctx context.Context, d Deps, claim Claim) error {
 	recordVerdict(ctx, d, claim)
-	err := d.Workflow.Dispatch(ctx, claim)
+	stageURL, err := d.Workflow.Dispatch(ctx, claim)
 	if err == nil {
 		d.Logger.Info("runDispatched", "run", claim.RunID, "repo", claim.Repo, "priority", claim.Priority, "verdict", string(claim.Verdict))
+		recordStageRunURL(ctx, d, claim, stageURL)
 		return nil
 	}
 	d.Logger.Error("runDispatchFailed", "run", claim.RunID, "repo", claim.Repo, "err", err)
@@ -20,6 +21,22 @@ func dispatch(ctx context.Context, d Deps, claim Claim) error {
 		return errors.Join(err, rerr)
 	}
 	return err
+}
+
+// recordStageRunURL records the Actions run a claim's dispatch started on that
+// claim's own reservation entry, which the running view links the stage by. An
+// address the reply did not carry is logged at info and a refused write at warn;
+// both leave the entry without one, and neither fails the dispatch nor releases
+// the run, which has started either way.
+func recordStageRunURL(ctx context.Context, d Deps, claim Claim, stageURL string) {
+	if stageURL == "" {
+		d.Logger.Info("stageRunURLUnread", "run", claim.RunID, "repo", claim.Repo,
+			"attempt", claim.Attempt, "stage", claim.Stage)
+		return
+	}
+	if err := d.Queue.RecordStageRunURL(ctx, claim, stageURL); err != nil {
+		d.Logger.Warn("stageRunURLWriteFailed", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
+	}
 }
 
 // recordVerdict writes the claim's verdict onto its run record. A failed write

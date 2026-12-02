@@ -101,6 +101,10 @@ const (
 	// runURLField is the Actions run that recorded the row's outcome: the plan
 	// stage's own run while the row waits, later superseded by Finalize.
 	runURLField = "run_url"
+	// ticketURLField is the ticket's Linear address, written at enqueue and by a
+	// queued refresh. It sits outside the record, which Finalize rebuilds whole,
+	// so a finalised or requeued run keeps the address it was queued with.
+	ticketURLField = "ticket_url"
 	// stopReasonField, stopDetailField and buildOutcomeField are Record's own
 	// stop fields, written directly by StopWaiting since a parked run never
 	// finalizes through a runner job.
@@ -199,6 +203,10 @@ const planKeySuffix = "#plan"
 // attemptKeyMarker joins a run id and its claim's attempt in a ledger key.
 const attemptKeyMarker = "#a"
 
+// stageRunURLField is the ledger entry field holding the Actions run a claim's
+// dispatch started, which the running view links the stage by.
+const stageRunURLField = "stage_run_url"
+
 // reservationKey is the ledger key of runID's claim at attempt: every claim
 // books under it, so one attempt's settle never reaches another's entry.
 func reservationKey(runID string, attempt int, stage string) string {
@@ -269,10 +277,11 @@ func (q *Queue) Exists(ctx context.Context, runID string) (exists, withdrawn boo
 	return true, str(snap.Data(), stateField) == stateWithdrawn, nil
 }
 
-// Enqueue writes the run record for a delegated ticket, queued, and clears any
-// refusal an earlier poll recorded against the same ticket. It fails with
-// dispatcher.ErrAlreadyQueued when the record exists, so neither a repeated
-// poll nor the webhook's own row can start a second run of one ticket.
+// Enqueue writes the run record for a delegated ticket, queued, with the
+// ticket's Linear address beside it, and clears any refusal an earlier poll
+// recorded against the same ticket. It fails with dispatcher.ErrAlreadyQueued
+// when the record exists, so neither a repeated poll nor the webhook's own row
+// can start a second run of one ticket.
 func (q *Queue) Enqueue(ctx context.Context, run dispatcher.Queued) error {
 	rec := runner.NewRecord(run.RunID, run.Ticket, run.At)
 	rec.Private = run.Private
@@ -284,6 +293,9 @@ func (q *Queue) Enqueue(ctx context.Context, run dispatcher.Queued) error {
 	data[priorityField] = run.Priority
 	data[queuedAtField] = run.At
 	data[repoField] = run.Repo
+	if run.TicketURL != "" {
+		data[ticketURLField] = run.TicketURL
+	}
 	if len(run.BlockedBy) > 0 {
 		data[blockedByField] = run.BlockedBy
 	}
@@ -364,9 +376,10 @@ func (q *Queue) UpdateQueuedPriority(ctx context.Context, runID string, rank int
 }
 
 // RefreshQueuedTicket sets a queued run's ticket title, body, size, sizing
-// source, front-end flag and blocker lists to run's, returning the names of the
-// fields it changed. A run that is not queued, already holds a plan, or does not
-// exist is left untouched, and a run already equal is not written.
+// source, front-end flag, Linear address and blocker lists to run's, returning
+// the names of the fields it changed. A run that is not queued, already holds a
+// plan, or does not exist is left untouched, and a run already equal is not
+// written.
 //
 // An emptied blocker list deletes its field, as Enqueue writes one only when
 // non-empty. The repository, visibility and model labels are not refreshed.
@@ -406,6 +419,13 @@ func (q *Queue) RefreshQueuedTicket(ctx context.Context, run dispatcher.Queued) 
 		set(sizeField, str(row, sizeField) == run.Ticket.Size, run.Ticket.Size)
 		set(sizedByField, str(row, sizedByField) == run.Ticket.SizedBy, run.Ticket.SizedBy)
 		set(frontEndField, frontEnd == run.Ticket.FrontEnd, run.Ticket.FrontEnd)
+		// An emptied address deletes its field, as Enqueue writes one only when
+		// non-empty.
+		address := any(run.TicketURL)
+		if run.TicketURL == "" {
+			address = firestore.Delete
+		}
+		set(ticketURLField, str(row, ticketURLField) == run.TicketURL, address)
 		setList(blockedByField, run.BlockedBy)
 		setList(blocksField, run.Blocks)
 		// The queued copy is current after a refresh, so a change an earlier
@@ -748,6 +768,10 @@ type reservationEntry struct {
 	// Files is the write set this reserve may touch — a build-stage claim's
 	// plan — and empty for a plan-stage or single-stage one.
 	Files []string `firestore:"files"`
+	// StageRunURL is the Actions run this claim's dispatch started, recorded
+	// once the dispatch is answered with its address; empty until then and for a
+	// reply that carried none.
+	StageRunURL string `firestore:"stage_run_url"`
 }
 
 // inFlight lists the runs the ledger holds a reservation for, with the stage
@@ -807,12 +831,19 @@ type Running struct {
 	ClaimedAt time.Time
 	// Title is the ticket's title the run row holds, empty when the row holds none.
 	Title string
+	// TicketURL is the ticket's Linear address the run row holds, empty when the
+	// row holds none.
+	TicketURL string
+	// StageRunURL is the Actions run this claim's dispatch started, empty until
+	// that dispatch is answered with its address.
+	StageRunURL string
 }
 
 // Running reads the runs in flight: one entry per reservation, with the title
-// its run row records. The entries come in no particular order, so a view that
-// draws them sorts them itself. A reservation whose row is gone, or whose row
-// records no title, serves an empty one rather than failing the read.
+// and Linear address its run row records. The entries come in no particular
+// order, so a view that draws them sorts them itself. A reservation whose row
+// is gone, or whose row records no title or address, serves an empty one rather
+// than failing the read.
 func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 	ledger, err := q.ledgerOutsideTx(ctx)
 	if err != nil {
@@ -831,17 +862,60 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 		return nil, fmt.Errorf("reading the runs in flight: %w", err)
 	}
 	titles := make(map[string]string, len(snaps))
+	urls := make(map[string]string, len(snaps))
 	for _, snap := range snaps {
 		titles[snap.Ref.ID] = str(snap.Data(), ticketTitleField)
+		urls[snap.Ref.ID] = str(snap.Data(), ticketURLField)
 	}
 	for key, r := range ledger.Reservations {
 		runID := reservationRunID(key)
 		out = append(out, Running{
 			Ticket: r.TicketID, Repo: r.Repo, RunID: runID, Attempt: r.Attempt, Stage: r.Stage,
-			ClaimedAt: r.ClaimedAt, Title: titles[runID],
+			ClaimedAt: r.ClaimedAt, Title: titles[runID], TicketURL: urls[runID], StageRunURL: r.StageRunURL,
 		})
 	}
 	return out, nil
+}
+
+// RecordStageRunURL records on the reservation the claim booked the Actions run
+// its dispatch started. The entry the write lands on is the claim's own — its
+// run, attempt, stage and claim time — so an address is never served for a claim
+// other than the one that produced it: a previous claim's address is gone when
+// the next claim books the same key, and a reply that arrives after the claim
+// was released and re-booked finds a claim time that does not match and writes
+// nothing. A claim settled or released since the dispatch leaves no entry, which
+// is no error.
+func (q *Queue) RecordStageRunURL(ctx context.Context, c dispatcher.Claim, url string) error {
+	key := reservationKey(c.RunID, c.Attempt, c.Stage)
+	ledgerRef := q.ledgerRef()
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		ledger, err := q.readLedger(tx, ledgerRef)
+		if err != nil {
+			return err
+		}
+		entry, has := ledger.Reservations[key]
+		if !has {
+			return nil
+		}
+		if !claimTimeMatches(entry.ClaimedAt, c.ClaimedAt) {
+			return nil
+		}
+		return tx.Update(ledgerRef, []firestore.Update{
+			{FieldPath: firestore.FieldPath{"reservations", key, stageRunURLField}, Value: url},
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("recording the Actions run of claim %s: %w", key, err)
+	}
+	return nil
+}
+
+// claimTimeMatches reports whether a and b name the same claim time at the
+// microsecond precision a stored one keeps: Firestore truncates a timestamp, so
+// the claim time read back from an entry is a shortened form of the one the
+// claim carries.
+func claimTimeMatches(a, b time.Time) bool {
+	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
 }
 
 // RepoLoads reads each repository's load, keyed by lower-cased repository. A

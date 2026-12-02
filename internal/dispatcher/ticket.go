@@ -64,7 +64,7 @@ func build(issue Issue, c Config, at time.Time) (Queued, Rejection) {
 		return Queued{}, rejection(issue, RefusalTicketInvalid, err.Error(), at)
 	}
 	return Queued{
-		RunID: issue.ID, Ticket: t, Repo: repo, Priority: rank,
+		RunID: issue.ID, Ticket: t, Repo: repo, Priority: rank, TicketURL: issue.URL,
 		BlockedBy: issue.BlockedBy, Blocks: issue.Blocks, At: at,
 	}, Rejection{}
 }

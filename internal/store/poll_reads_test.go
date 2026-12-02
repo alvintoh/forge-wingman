@@ -341,10 +341,10 @@ func (pollChecksGitHub) ChecksOutcome(context.Context, string, string, []string)
 	return "", nil
 }
 
-// pollWorkflow starts every run it is handed.
+// pollWorkflow starts every run it is handed, naming no address for it.
 type pollWorkflow struct{}
 
-func (pollWorkflow) Dispatch(context.Context, dispatcher.Claim) error { return nil }
+func (pollWorkflow) Dispatch(context.Context, dispatcher.Claim) (string, error) { return "", nil }
 
 // pollModelPlans reports every provider's plan as usable.
 type pollModelPlans struct{}

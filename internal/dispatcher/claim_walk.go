@@ -210,12 +210,13 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			PeakHeld: PeakHeld(mode, candModel, d.Now(), est.Minutes), DecisionMode: c.DecisionMode, GoUsageHeld: goHeld,
 			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild}
 		claimVerdict := verdictOf(candPlan)
-		ok, binding, err := d.Queue.TryClaim(ctx, cand.RunID, d.Now(), budget, facts, reservation)
+		at := d.Now()
+		ok, binding, err := d.Queue.TryClaim(ctx, cand.RunID, at, budget, facts, reservation)
 		if err != nil {
 			return claims, err
 		}
 		if ok {
-			claims = append(claims, Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict, Stage: stage, Attempt: cand.Attempt})
+			claims = append(claims, Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict, Stage: stage, Attempt: cand.Attempt, ClaimedAt: at})
 			continue
 		}
 		if binding == "" {

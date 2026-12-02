@@ -89,8 +89,9 @@ func (a Abandoned) Notice() Notice {
 	return Notice{ID: abandonedNoticeKey + a.RunID + "-" + strconv.Itoa(a.Attempt), Class: class, Link: a.link()}
 }
 
-// link is the repository's Actions page: a claimed row holds no URL of its own
-// run, and its run_url is a stale earlier one.
+// link is the repository's Actions page: a claimed row's run_url names the run
+// that recorded an earlier outcome, never the one in flight, whose address is
+// kept on the ledger's reservation entry and nowhere on the row.
 func (a Abandoned) link() string {
 	if a.Repo == "" {
 		return ""

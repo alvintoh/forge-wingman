@@ -67,6 +67,9 @@ type Queued struct {
 	RunID  string
 	Ticket runner.Ticket
 	Repo   string
+	// TicketURL is the ticket's Linear address, carried onto the run row so the
+	// running view has the issue to link.
+	TicketURL string
 	// Private is whether Repo is a private repository, resolved once at
 	// admission and carried on the run record from then on (FR-22, NFR-1):
 	// its runner minutes count toward the cash ceiling; a public repo's
@@ -93,6 +96,10 @@ type Claim struct {
 	Stage string
 	// Attempt is the run's attempt the claim booked its reservation under, which the run settles it by.
 	Attempt int
+	// ClaimedAt is the moment the claim booked its reservation: the identity a
+	// later write to that reservation matches on, so an address or a settle is
+	// never applied to a claim booked since.
+	ClaimedAt time.Time
 }
 
 // Config is the boundary a poll admits inside: the repositories it may

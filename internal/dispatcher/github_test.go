@@ -35,17 +35,28 @@ func TestGitHubStartsTheRunWorkflowInTheTicketRepository(t *testing.T) {
 		// The endpoint answered 204 when it was added and answers 200 with the
 		// run's URLs now; both mean the run started.
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"workflow_run_id":42,"run_url":"https://github.com/o/r/actions/runs/42"}`)
+		_, _ = io.WriteString(w, `{"workflow_run_id":42,`+
+			`"run_url":"https://api.github.com/repos/octo/scratch/actions/runs/42",`+
+			`"html_url":"https://github.com/octo/scratch/actions/runs/42"}`)
 	}))
 	defer srv.Close()
 
 	claim := Claim{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1, Attempt: 2}
-	if err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
-		Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim); err != nil {
+	gotURL, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
+		Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got.path != "/repos/octo/scratch/actions/workflows/run.yml/dispatches" {
 		t.Fatalf("path = %q", got.path)
+	}
+	if want := "https://github.com/octo/scratch/actions/runs/42"; gotURL != want {
+		t.Fatalf("url = %q, want %q", gotURL, want)
+	}
+	// Without return_run_details the endpoint answers 204 with no body, so the
+	// address this reads back would never arrive.
+	if got.body["return_run_details"] != true {
+		t.Fatalf("return_run_details = %v, want true", got.body["return_run_details"])
 	}
 	if got.auth != "Bearer gh-token" || got.accept != "application/vnd.github+json" || got.ver == "" {
 		t.Fatalf("headers = %+v", got)
@@ -60,6 +71,42 @@ func TestGitHubStartsTheRunWorkflowInTheTicketRepository(t *testing.T) {
 	}
 }
 
+func TestGitHubDispatchesWithoutAnAddressWhenTheReplyNamesNone(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		// The 204 this endpoint answers when it returns no run details.
+		{"a bodyless reply", http.StatusNoContent, ""},
+		// A 200 that names the run by id and API address but carries no html_url.
+		{"a reply without the address", http.StatusOK,
+			`{"workflow_run_id":42,"run_url":"https://api.github.com/repos/octo/scratch/actions/runs/42"}`},
+		// The address is complete before the body fails to decode: the second
+		// key of the same name carries a number, which errors after the first
+		// value is stored, so only a reply that decoded whole may be served.
+		{"a reply that does not decode", http.StatusOK,
+			`{"html_url":"https://github.com/octo/scratch/actions/runs/9","html_url":42}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer srv.Close()
+
+			gotURL, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
+				Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), Claim{RunID: "FRG-18", Repo: "octo/scratch"})
+			if err != nil {
+				t.Fatalf("err = %v, want the dispatch to stand", err)
+			}
+			if gotURL != "" {
+				t.Fatalf("url = %q, want none", gotURL)
+			}
+		})
+	}
+}
+
 func TestGitHubReportsARefusalOnOneLine(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -67,7 +114,7 @@ func TestGitHubReportsARefusalOnOneLine(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml", Branch: "main",
+	_, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml", Branch: "main",
 		Client: srv.Client()}).Dispatch(context.Background(), Claim{RunID: "FRG-18", Repo: "octo/scratch"})
 	if err == nil {
 		t.Fatal("dispatched with a token GitHub refused")
@@ -290,7 +337,7 @@ func TestGitHubDispatchesTheStageAPlanStageClaimNames(t *testing.T) {
 	defer srv.Close()
 
 	claim := Claim{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1, Stage: StagePlan}
-	if err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
+	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
 		Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +359,7 @@ func TestGitHubSendsNoStageForABuildStageClaim(t *testing.T) {
 	defer srv.Close()
 
 	claim := Claim{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1, Stage: StageBuild}
-	if err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
+	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
 		Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim); err != nil {
 		t.Fatal(err)
 	}
