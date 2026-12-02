@@ -87,6 +87,10 @@ func TestGitHubDispatchesWithoutAnAddressWhenTheReplyNamesNone(t *testing.T) {
 		// value is stored, so only a reply that decoded whole may be served.
 		{"a reply that does not decode", http.StatusOK,
 			`{"html_url":"https://github.com/octo/scratch/actions/runs/9","html_url":42}`},
+		// A reply past its bound is cut short, and a cut reply is not read whole.
+		{"a reply larger than its bound", http.StatusOK,
+			`{"html_url":"https://github.com/octo/scratch/actions/runs/9","pad":"` +
+				strings.Repeat("x", maxDispatchReplyBytes) + `"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

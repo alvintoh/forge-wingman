@@ -230,6 +230,8 @@ func TestRunningServesOnlyTheRunsOwnActionsAddress(t *testing.T) {
 		{"a query", "https://github.com/octo/scratch/actions/runs/42?x=1", "octo/scratch", ""},
 		{"a fragment", "https://github.com/octo/scratch/actions/runs/42#x", "octo/scratch", ""},
 		{"a pull request", "https://github.com/octo/scratch/pull/42", "octo/scratch", ""},
+		{"another section's runs", "https://github.com/octo/scratch/deployments/runs/42", "octo/scratch", ""},
+		{"another actions resource", "https://github.com/octo/scratch/actions/workflows/42", "octo/scratch", ""},
 		{"an address that does not parse", "://github.com/octo/scratch/actions/runs/42", "octo/scratch", ""},
 		{"an empty address", "", "octo/scratch", ""},
 	} {
@@ -254,6 +256,7 @@ func TestRunningServesOnlyTheTicketsOwnLinearAddress(t *testing.T) {
 		{"the issue and its slug", "https://linear.app/octo/issue/DEMO-1/a-running-run", "DEMO-1", "https://linear.app/octo/issue/DEMO-1/a-running-run"},
 		{"another ticket's issue", "https://linear.app/octo/issue/DEMO-2", "DEMO-1", ""},
 		{"an issue without its workspace", "https://linear.app/issue/DEMO-1", "DEMO-1", ""},
+		{"an issue under an empty workspace", "https://linear.app//issue/DEMO-1", "DEMO-1", ""},
 		{"an issue with an empty slug", "https://linear.app/octo/issue/DEMO-1/", "DEMO-1", ""},
 		{"a deeper path", "https://linear.app/octo/issue/DEMO-1/a/b", "DEMO-1", ""},
 		{"another resource", "https://linear.app/octo/project/DEMO-1", "DEMO-1", ""},
