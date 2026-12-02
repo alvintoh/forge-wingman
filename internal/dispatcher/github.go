@@ -30,6 +30,9 @@ const (
 	// maxRepoResponseBytes bounds a "get a repository" reply: the field this
 	// product reads from it is one boolean.
 	maxRepoResponseBytes = 64 << 10
+	// maxDispatchReplyBytes bounds a dispatch reply: the field this product
+	// reads from it is one address.
+	maxDispatchReplyBytes = 8 << 10
 	// pullsPerPage is how many open PRs one listing page reads, and maxPullsPages
 	// how many pages a count walks.
 	pullsPerPage  = 100
@@ -68,38 +71,59 @@ type GitHub struct {
 }
 
 // Dispatch starts the run workflow for the claimed run in the repository the
-// ticket's repo: label was allowlisted to. Any 2xx is a dispatch: GitHub
-// documented 204 for this endpoint when it was added and answers 200 with the
-// run's URLs now, and both mean the run was started.
+// ticket's repo: label was allowlisted to, and returns the address of the
+// Actions run it started, empty when the reply names none.
+//
+// The endpoint answers 204 with no body unless the request sets
+// return_run_details, and answers 200 carrying the workflow run it started when
+// it does, whose html_url is that run's address (the REST reference's "Create a
+// workflow dispatch event"). The field is asked for rather than assumed, since a
+// 204 records nothing to link.
 //
 // The attempt input carries the attempt the claim booked under, so the run
 // settles that reservation and no later one; the workflow must declare the
-// input before this sends it, or GitHub answers 422.
+// input before this sends it, or GitHub answers 422. return_run_details is a
+// request field beside ref and inputs, not an input the workflow declares.
 //
 // A claim of the plan stage dispatches with stage=plan, which gates the
 // workflows' jobs onto the plan; every other claim dispatches no stage, which
 // the workflows' own default reads as build.
-func (g GitHub) Dispatch(ctx context.Context, c Claim) error {
+func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
 	inputs := map[string]string{"run_id": c.RunID, "attempt": strconv.Itoa(c.Attempt)}
 	if c.Stage == StagePlan {
 		inputs["stage"] = StagePlan
 	}
 	body, err := json.Marshal(map[string]any{
-		"ref":    g.Branch,
-		"inputs": inputs,
+		"ref":                g.Branch,
+		"inputs":             inputs,
+		"return_run_details": true,
 	})
 	if err != nil {
-		return fmt.Errorf("encoding the dispatch request: %w", err)
+		return "", fmt.Errorf("encoding the dispatch request: %w", err)
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/actions/workflows/%s/dispatches",
 		g.endpoint(), c.Repo, url.PathEscape(g.Workflow))
 	action := fmt.Sprintf("dispatch run %s in %s", c.RunID, c.Repo)
 	res, err := g.do(ctx, http.MethodPost, endpoint, bytes.NewReader(body), action)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = res.Body.Close() }()
-	return nil
+	return dispatchRunURL(res.Body), nil
+}
+
+// dispatchRunURL is the address a dispatch reply names, empty for a reply that
+// names none and for a body that does not decode whole: only a reply read in
+// full may be served, since a half-read one can carry a partial address. The
+// dispatch stands either way, so a reply without an address is no failure.
+func dispatchRunURL(body io.Reader) string {
+	var reply struct {
+		HTMLURL string `json:"html_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxDispatchReplyBytes)).Decode(&reply); err != nil {
+		return ""
+	}
+	return reply.HTMLURL
 }
 
 // Private reports whether repo is a private repository, read live from

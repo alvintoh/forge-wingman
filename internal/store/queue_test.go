@@ -609,6 +609,9 @@ func ticketRow(run dispatcher.Queued, state string) map[string]any {
 	if len(run.Blocks) > 0 {
 		row[blocksField] = run.Blocks
 	}
+	if run.TicketURL != "" {
+		row[ticketURLField] = run.TicketURL
+	}
 	return row
 }
 
@@ -750,6 +753,54 @@ func TestRefreshQueuedTicketTakesTheCurrentSizingSource(t *testing.T) {
 	}
 }
 
+func TestEnqueueRecordsTheTicketsLinearAddress(t *testing.T) {
+	q, client := queue(t)
+	id := fresh("queue-ticket-url")
+	run := queuedRun(id, 3)
+	run.TicketURL = "https://linear.app/octo/issue/" + id + "/a-file"
+	forget(t, client, id)
+	if err := q.Enqueue(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if got := str(readRow(t, client, id), ticketURLField); got != run.TicketURL {
+		t.Fatalf("ticket_url = %q, want %q", got, run.TicketURL)
+	}
+	// An issue with no address leaves the field off, the shape a refresh that
+	// empties the address deletes back to.
+	bare := queuedRun(fresh("queue-ticket-url-none"), 3)
+	forget(t, client, bare.RunID)
+	if err := q.Enqueue(context.Background(), bare); err != nil {
+		t.Fatal(err)
+	}
+	if got, has := readRow(t, client, bare.RunID)[ticketURLField]; has {
+		t.Fatalf("ticket_url = %v, want no field for an issue with no address", got)
+	}
+}
+
+func TestRefreshQueuedTicketTakesTheTicketsLinearAddress(t *testing.T) {
+	q, client := queue(t)
+	id := fresh("queue-refresh-ticket-url")
+	run := queuedRun(id, 3)
+	seedRow(t, client, id, ticketRow(run, stateQueued))
+	run.TicketURL = "https://linear.app/octo/issue/" + id
+	changed, err := q.RefreshQueuedTicket(context.Background(), run)
+	if err != nil || !slices.Equal(changed, []string{ticketURLField}) {
+		t.Fatalf("changed = %v, err %v, want only the Linear address", changed, err)
+	}
+	if got := str(readRow(t, client, id), ticketURLField); got != run.TicketURL {
+		t.Fatalf("ticket_url = %q, want %q", got, run.TicketURL)
+	}
+	// An emptied address deletes its field, as Enqueue writes one only when
+	// non-empty.
+	run.TicketURL = ""
+	if changed, err := q.RefreshQueuedTicket(context.Background(), run); err != nil || !slices.Equal(changed, []string{ticketURLField}) {
+		t.Fatalf("changed = %v, err %v, want the emptied address reported", changed, err)
+	}
+	if got, has := readRow(t, client, id)[ticketURLField]; has {
+		t.Fatalf("ticket_url = %v, want the field deleted", got)
+	}
+}
+
 func TestRefreshQueuedTicketLeavesARowHoldingAPlan(t *testing.T) {
 	q, client := queue(t)
 	id := fresh("queue-refresh-plan")
@@ -758,11 +809,17 @@ func TestRefreshQueuedTicketLeavesARowHoldingAPlan(t *testing.T) {
 	row[planFilesField] = []string{"internal/x/x.go"}
 	seedRow(t, client, id, row)
 	run.Ticket.Body = "A body written after the plan."
+	run.TicketURL = "https://linear.app/octo/issue/" + id
 	if changed, err := q.RefreshQueuedTicket(context.Background(), run); err != nil || changed != nil {
 		t.Fatalf("changed = %v, err %v, want a planned row left alone", changed, err)
 	}
 	if got := readRow(t, client, id)[ticketBodyField]; got != "Add a file." {
 		t.Fatalf("body = %v, want the planned row's own", got)
+	}
+	// The planned row holds no address of its own, so the skip keeps it without
+	// the one the ticket carries now.
+	if got, has := readRow(t, client, id)[ticketURLField]; has {
+		t.Fatalf("ticket_url = %v, want the planned row's own, which holds none", got)
 	}
 }
 

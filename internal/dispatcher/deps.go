@@ -211,9 +211,9 @@ type Reprioritizer interface {
 	UpdateQueuedPriority(ctx context.Context, runID string, rank int) (bool, error)
 }
 
-// TicketRefresher sets a queued run's ticket text, size, front-end flag and
-// blockers to the issue's, returning the names of the fields it changed. A run
-// that is not queued, or already holds a plan, keeps its ticket.
+// TicketRefresher sets a queued run's ticket text, size, front-end flag, Linear
+// address and blockers to the issue's, returning the names of the fields it
+// changed. A run that is not queued, or already holds a plan, keeps its ticket.
 type TicketRefresher interface {
 	RefreshQueuedTicket(ctx context.Context, q Queued) ([]string, error)
 }
@@ -306,6 +306,7 @@ type Queue interface {
 	TicketChanger
 	TransientRequeuer
 	Withdrawer
+	StageRunURLRecorder
 	// RecordDeferralTold records, on a run row, the deferral condition its
 	// ticket's agent session was last told, so a later poll tells it no more.
 	RecordDeferralTold(ctx context.Context, runID, condition string) error
@@ -314,9 +315,17 @@ type Queue interface {
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)
 }
 
+// StageRunURLRecorder records the Actions run a claim's dispatch started on that
+// claim's own reservation entry, which the running view links the stage by.
+type StageRunURLRecorder interface {
+	RecordStageRunURL(ctx context.Context, c Claim, url string) error
+}
+
 // Workflow starts one run in its target repository.
 type Workflow interface {
-	Dispatch(ctx context.Context, c Claim) error
+	// Dispatch starts the run and returns the address of the Actions run the
+	// reply names, empty when it names none.
+	Dispatch(ctx context.Context, c Claim) (string, error)
 }
 
 // ErrAlreadyQueued reports a ticket the queue already holds, which every poll

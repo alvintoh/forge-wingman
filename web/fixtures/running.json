@@ -2,8 +2,10 @@
   "runs": [
     {
       "ticket": "DEMO-242",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-242",
       "repo": "acme/gadgets",
       "stage": "building",
+      "stage_run_url": "https://github.com/acme/gadgets/actions/runs/118",
       "claimed_at": "2026-03-01T09:55:00Z",
       "title": "Gadget list filters",
       "limit_minutes": 120,
@@ -16,8 +18,10 @@
     },
     {
       "ticket": "DEMO-240",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-240",
       "repo": "acme/widgets",
       "stage": "building",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/119",
       "claimed_at": "2026-03-01T10:12:00Z",
       "title": "Add the widget table",
       "limit_minutes": 120,
@@ -30,8 +34,10 @@
     },
     {
       "ticket": "DEMO-243",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-243",
       "repo": "acme/widgets",
       "stage": "planning",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/120",
       "claimed_at": "2026-03-01T11:15:00Z",
       "title": "Price the gift cards",
       "limit_minutes": 90,
@@ -44,8 +50,10 @@
     },
     {
       "ticket": "DEMO-241",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-241",
       "repo": "acme/widgets",
       "stage": "building",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/121",
       "claimed_at": "2026-03-01T11:32:00Z",
       "title": "Redraw the widget card",
       "limit_minutes": 120,
@@ -53,8 +61,10 @@
     },
     {
       "ticket": "DEMO-244",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-244",
       "repo": "acme/gadgets",
       "stage": "planning",
+      "stage_run_url": "https://github.com/acme/gadgets/actions/runs/122",
       "claimed_at": "2026-03-01T11:56:00Z",
       "title": "Cache the shelf report",
       "limit_minutes": 90,

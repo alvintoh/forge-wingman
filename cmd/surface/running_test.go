@@ -177,7 +177,7 @@ func TestRunningAnswersNoCostOrWriteSet(t *testing.T) {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		if want := []string{"claimed_at", "limit_minutes", "progress", "repo", "stage", "ticket", "title"}; !slices.Equal(keys, want) {
+		if want := []string{"claimed_at", "limit_minutes", "progress", "repo", "stage", "stage_run_url", "ticket", "ticket_url", "title"}; !slices.Equal(keys, want) {
 			t.Fatalf("an entry carries %v, want %v", keys, want)
 		}
 		if limit, ok := entry["limit_minutes"].(float64); !ok || limit != math.Trunc(limit) {
@@ -208,6 +208,116 @@ func TestRunningServesEachRunsOwnLimit(t *testing.T) {
 	}
 }
 
+// TestRunningServesOnlyTheRunsOwnActionsAddress decides which stage address is a
+// link: one that names another repository, another shape or another scheme is
+// served as none, so the view cannot be sent anywhere else.
+func TestRunningServesOnlyTheRunsOwnActionsAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		raw  string
+		repo string
+		want string
+	}{
+		{"the run's own actions run", "https://github.com/octo/scratch/actions/runs/42", "octo/scratch", "https://github.com/octo/scratch/actions/runs/42"},
+		{"the repository in another case", "https://github.com/Octo/Scratch/actions/runs/42", "octo/scratch", "https://github.com/Octo/Scratch/actions/runs/42"},
+		{"another repository's run", "https://github.com/octo/other/actions/runs/42", "octo/scratch", ""},
+		{"a row that holds no repository", "https://github.com/octo/scratch/actions/runs/42", "", ""},
+		{"a run id that is not digits", "https://github.com/octo/scratch/actions/runs/abc", "octo/scratch", ""},
+		{"no run id at all", "https://github.com/octo/scratch/actions/runs/", "octo/scratch", ""},
+		{"a deeper path", "https://github.com/octo/scratch/actions/runs/42/jobs", "octo/scratch", ""},
+		{"another scheme", "http://github.com/octo/scratch/actions/runs/42", "octo/scratch", ""},
+		{"userinfo on the host", "https://user@github.com/octo/scratch/actions/runs/42", "octo/scratch", ""},
+		{"a query", "https://github.com/octo/scratch/actions/runs/42?x=1", "octo/scratch", ""},
+		{"a fragment", "https://github.com/octo/scratch/actions/runs/42#x", "octo/scratch", ""},
+		{"a pull request", "https://github.com/octo/scratch/pull/42", "octo/scratch", ""},
+		{"another section's runs", "https://github.com/octo/scratch/deployments/runs/42", "octo/scratch", ""},
+		{"another actions resource", "https://github.com/octo/scratch/actions/workflows/42", "octo/scratch", ""},
+		{"an address that does not parse", "://github.com/octo/scratch/actions/runs/42", "octo/scratch", ""},
+		{"an empty address", "", "octo/scratch", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := stageRunURL(tt.raw, tt.repo); got != tt.want {
+				t.Fatalf("served %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunningServesOnlyTheTicketsOwnLinearAddress decides which ticket address is
+// a link: one that names another issue or another host is served as none.
+func TestRunningServesOnlyTheTicketsOwnLinearAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		raw    string
+		ticket string
+		want   string
+	}{
+		{"the ticket's own issue", "https://linear.app/octo/issue/DEMO-1", "DEMO-1", "https://linear.app/octo/issue/DEMO-1"},
+		{"the issue and its slug", "https://linear.app/octo/issue/DEMO-1/a-running-run", "DEMO-1", "https://linear.app/octo/issue/DEMO-1/a-running-run"},
+		{"another ticket's issue", "https://linear.app/octo/issue/DEMO-2", "DEMO-1", ""},
+		{"an issue without its workspace", "https://linear.app/issue/DEMO-1", "DEMO-1", ""},
+		{"an issue under an empty workspace", "https://linear.app//issue/DEMO-1", "DEMO-1", ""},
+		{"an issue with an empty slug", "https://linear.app/octo/issue/DEMO-1/", "DEMO-1", ""},
+		{"a deeper path", "https://linear.app/octo/issue/DEMO-1/a/b", "DEMO-1", ""},
+		{"another resource", "https://linear.app/octo/project/DEMO-1", "DEMO-1", ""},
+		{"a query on the issue", "https://linear.app/octo/issue/DEMO-1?focus=1", "DEMO-1", ""},
+		{"a fragment on the issue", "https://linear.app/octo/issue/DEMO-1#x", "DEMO-1", ""},
+		{"userinfo on the host", "https://user@linear.app/octo/issue/DEMO-1", "DEMO-1", ""},
+		{"another scheme", "http://linear.app/octo/issue/DEMO-1", "DEMO-1", ""},
+		{"another host", "https://linear.example/octo/issue/DEMO-1", "DEMO-1", ""},
+		{"an address that does not parse", "://linear.app/octo/issue/DEMO-1", "DEMO-1", ""},
+		{"a row that holds no ticket", "https://linear.app/octo/issue/", "", ""},
+		{"an empty address", "", "DEMO-1", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ticketURL(tt.raw, tt.ticket); got != tt.want {
+				t.Fatalf("served %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunningReadsOnlyDigitRunIDs covers the run id's own shape, which the empty
+// id a trailing slash leaves is the case a link must refuse.
+func TestRunningReadsOnlyDigitRunIDs(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want bool
+	}{
+		{"", false},
+		{"0", true},
+		{"42", true},
+		{"4a", false},
+		{"-1", false},
+		{"4 2", false},
+	} {
+		if got := digits(tt.in); got != tt.want {
+			t.Errorf("digits(%q) = %v, want %v", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestRunningServesTheRowsOwnAddresses is the endpoint's own check: the handler
+// hands the view each row's addresses once they are that row's own, and none of
+// a row whose address names somewhere else.
+func TestRunningServesTheRowsOwnAddresses(t *testing.T) {
+	stage := "https://github.com/octo/scratch/actions/runs/42"
+	got, _ := servedRunning(t, &stubRunning{runs: []store.Running{
+		{Ticket: "DEMO-1", Repo: "octo/scratch", Stage: dispatcher.StageBuild, ClaimedAt: claimedAt(10),
+			TicketURL: "https://linear.app/octo/issue/DEMO-1", StageRunURL: stage},
+		{Ticket: "DEMO-2", Repo: "octo/scratch", Stage: dispatcher.StageBuild, ClaimedAt: claimedAt(20),
+			TicketURL: "https://linear.app/octo/issue/DEMO-9", StageRunURL: "https://github.com/octo/other/actions/runs/42"},
+	}})
+	want := []runningRun{
+		{Ticket: "DEMO-1", TicketURL: "https://linear.app/octo/issue/DEMO-1", Repo: "octo/scratch",
+			Stage: "building", StageRunURL: stage, ClaimedAt: "2026-10-31T09:10:00Z", LimitMinutes: 120},
+		{Ticket: "DEMO-2", Repo: "octo/scratch", Stage: "building", ClaimedAt: "2026-10-31T09:20:00Z", LimitMinutes: 120},
+	}
+	if !slices.Equal(got.Runs, want) {
+		t.Fatalf("runs = %+v, want the row's own addresses served and the others as none", got.Runs)
+	}
+}
+
 // TestRunningMatchesTheFixture holds the page's fixture to what the endpoint
 // serves: the claims and progress behind the fixture's runs, rendered, give the
 // fixture back.
@@ -232,12 +342,18 @@ func TestRunningMatchesTheFixture(t *testing.T) {
 		if run.Stage == "planning" {
 			stage = dispatcher.StagePlan
 		}
-		claim := store.Running{Ticket: run.Ticket, Repo: run.Repo, RunID: "run-" + run.Ticket, Stage: stage, ClaimedAt: claimed, Title: run.Title}
+		claim := store.Running{Ticket: run.Ticket, Repo: run.Repo, RunID: "run-" + run.Ticket, Stage: stage, ClaimedAt: claimed,
+			Title: run.Title, TicketURL: run.TicketURL, StageRunURL: run.StageRunURL}
 		claims = append(claims, claim)
 		if p := run.Progress; p != nil {
 			reader[progressKeyOf(claim)] = &store.Progress{Phase: runner.Phase(p.Phase), Steps: p.Steps, Lines: p.Lines,
 				Created: now.Add(-time.Duration(p.AgeSeconds) * time.Second)}
 		}
+	}
+	// The fixture carries both addresses, so a render that dropped or rewrote
+	// one shows here rather than passing against a fixture without them.
+	if len(fixture.Runs) == 0 || fixture.Runs[0].TicketURL == "" || fixture.Runs[0].StageRunURL == "" {
+		t.Fatalf("fixture run = %+v, want the ticket and stage addresses", fixture.Runs)
 	}
 	got := renderRunning(claims, reader.Progress(context.Background(), claims), now)
 	if !reflect.DeepEqual(got, fixture) {

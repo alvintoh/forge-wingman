@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -32,8 +33,10 @@ type runningResponse struct {
 
 type runningRun struct {
 	Ticket       string `json:"ticket"`
+	TicketURL    string `json:"ticket_url"`
 	Repo         string `json:"repo"`
 	Stage        string `json:"stage"`
+	StageRunURL  string `json:"stage_run_url"`
 	ClaimedAt    string `json:"claimed_at"`
 	Title        string `json:"title"`
 	LimitMinutes int    `json:"limit_minutes"`
@@ -90,8 +93,10 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 		stage := dispatcher.PhaseStage(run.Stage)
 		out.Runs = append(out.Runs, runningRun{
 			Ticket:       run.Ticket,
+			TicketURL:    ticketURL(run.TicketURL, run.Ticket),
 			Repo:         run.Repo,
 			Stage:        stage,
+			StageRunURL:  stageRunURL(run.StageRunURL, run.Repo),
 			ClaimedAt:    run.ClaimedAt.UTC().Format(time.RFC3339),
 			Title:        run.Title,
 			LimitMinutes: runner.RunLimitMinutes(stage),
@@ -99,6 +104,63 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 		})
 	}
 	return out
+}
+
+// ticketURL returns raw when it is the Linear issue of ticket —
+// https://linear.app/<workspace>/issue/<ticket>, optionally followed by the
+// issue's slug — and "" for anything else, so only this ticket's own issue is
+// served as a link.
+func ticketURL(raw, ticket string) string {
+	parts := httpsSegments(raw, "linear.app")
+	if ticket == "" {
+		return ""
+	}
+	if len(parts) < 3 || len(parts) > 4 || parts[0] == "" || parts[1] != "issue" || parts[2] != ticket {
+		return ""
+	}
+	if len(parts) == 4 && parts[3] == "" {
+		return ""
+	}
+	return raw
+}
+
+// stageRunURL returns raw when it is the Actions run at
+// https://github.com/<owner>/<repo>/actions/runs/<digits> for repository — the
+// repository compared ignoring case — and "" for anything else, so only an
+// address of this run's own repository is served as a link. A repository the row
+// does not hold matches nothing, which the comparison already refuses.
+func stageRunURL(raw, repository string) string {
+	parts := httpsSegments(raw, "github.com")
+	if len(parts) != 5 || !strings.EqualFold(parts[0]+"/"+parts[1], repository) ||
+		parts[2] != "actions" || parts[3] != "runs" || !digits(parts[4]) {
+		return ""
+	}
+	return raw
+}
+
+// httpsSegments returns raw's path segments when it is an https URL on host with
+// no userinfo, query or fragment, and nil otherwise: the shape both addresses
+// above are read from.
+func httpsSegments(raw, host string) []string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return nil
+	}
+	return strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+}
+
+// digits reports whether s is one or more decimal digits.
+func digits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func renderProgress(p *store.Progress, now time.Time) *runningProgress {

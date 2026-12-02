@@ -14,10 +14,10 @@ import (
 // creation, and carried on the run record from then on (FR-22) — Exists skips
 // that resolution for a ticket already queued, rather than re-checking it on
 // every poll the ticket remains undispatched. A ticket already queued has its
-// rank, and while the run is still queued its text, size and blockers, refreshed
-// from the issue instead, and a failed refresh is logged and leaves the poll
-// running. The models a ticket names are checked at the same point, for the same
-// reason.
+// rank, and while the run is still queued its text, size, Linear address and
+// blockers, refreshed from the issue instead, and a failed refresh is logged
+// and leaves the poll running. The models a ticket names are checked at the
+// same point, for the same reason.
 //
 // A visibility-check or model-lookup failure aborts only this ticket's
 // admission, never the poll: an issue not yet enqueued is seen again next poll
