@@ -123,7 +123,7 @@ func TestPRMetaNeverHoldsAPRForItsOpenFindingsOrItsSize(t *testing.T) {
 		sum        runner.Summary
 	}{
 		{"one open finding", "M", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}},
-		{"a ticket finding", "M", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1, ReviewFindings: []runner.ReviewFinding{{Finding: "ticket: AC2 is wrong", Resolution: "waiting for the owner"}}}},
+		{"a ticket finding", "M", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1, ReviewFindings: []runner.ReviewFinding{{Finding: "ticket: AC2 is wrong", Resolution: "no reading stated"}}}},
 		{"a size-L run", "L", runner.Summary{Ready: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

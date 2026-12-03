@@ -232,23 +232,59 @@ func TestPRBodySaysAFindingsOnlyRunOpenedReady(t *testing.T) {
 	}
 }
 
-// TestPRBodyMarksATicketFindingAsDisputingTheTicket is how a reader tells the
-// owner's question from a finding the run could not fix: only the question
-// carries the mark.
+// TestPRBodyMarksATicketFindingAsDisputingTheTicket is how a reader tells a
+// finding about the ticket from one about the diff: only the ticket's carries
+// the mark.
 func TestPRBodyMarksATicketFindingAsDisputingTheTicket(t *testing.T) {
 	review := []ReviewFinding{
-		{Finding: "ticket: AC3 asks for a gate the code must keep", Resolution: "waiting for the owner"},
+		{Finding: "ticket: AC3 asks for a gate the code must keep", Resolution: "no reading stated"},
 		{Finding: "the retry never bounds its attempts", Resolution: "still open"},
 	}
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "- ticket\\: AC3 asks for a gate the code must keep (disputes the ticket) — waiting for the owner\n"; !strings.Contains(body, want) {
+	if want := "- ticket\\: AC3 asks for a gate the code must keep (disputes the ticket) — no reading stated\n"; !strings.Contains(body, want) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 	if got := strings.Count(body, "(disputes the ticket)"); got != 1 {
 		t.Fatalf("the ticket mark appears %d times, want once for the one ticket finding:\n%s", got, body)
+	}
+}
+
+// TestPRBodyListsEachTicketReading: a reading a fix round stated is listed under
+// its own heading as the finding, the separator and the reading, and a finding
+// with none adds no line there.
+func TestPRBodyListsEachTicketReading(t *testing.T) {
+	review := []ReviewFinding{
+		{Finding: "ticket: AC2 contradicts AC3", Resolution: "fixed in round 2", Reading: "AC3's cap applies only where AC2 allows"},
+		{Finding: "ticket: AC4 is impossible", Resolution: "no reading stated"},
+		{Finding: "the retry never bounds its attempts", Resolution: "fixed in round 2"},
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "**Ticket readings:** the reading of the ticket a fix round built where the review disputed it\n" +
+		"- ticket\\: AC2 contradicts AC3 => AC3\\'s cap applies only where AC2 allows\n"
+	if !strings.Contains(body, want) {
+		t.Fatalf("body lacks %q:\n%s", want, body)
+	}
+	if got := strings.Count(body, " => "); got != 1 {
+		t.Fatalf("%d reading lines, want one for the one reading stated:\n%s", got, body)
+	}
+}
+
+// TestPRBodyListsNoTicketReadingsWithoutOne: a review with no reading stated
+// adds no heading for them.
+func TestPRBodyListsNoTicketReadingsWithoutOne(t *testing.T) {
+	review := []ReviewFinding{{Finding: "ticket: AC4 is impossible", Resolution: "no reading stated"}}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "Ticket readings") {
+		t.Fatalf("body lists ticket readings with none stated:\n%s", body)
 	}
 }
 

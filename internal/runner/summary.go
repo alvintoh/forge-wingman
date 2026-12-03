@@ -61,10 +61,10 @@ type Summary struct {
 	Ready bool `json:"ready"`
 	// FindingsOnly is set when a run that is not ready is held back by its open
 	// findings alone: the review stage ended without an error, left at least one
-	// finding open — a ticket finding included — with no gate failing after a
-	// fix round and no stop reason. The PR then opens ready with those findings
-	// listed, so only a review that errored, a failing gate or a stop still
-	// holds it (FR-5).
+	// finding open — a ticket finding with no reading stated included — with no
+	// gate failing after a fix round and no stop reason. The PR then opens ready
+	// with those findings listed, so only a review that errored, a failing gate
+	// or a stop still holds it (FR-5).
 	FindingsOnly bool   `json:"findings_only,omitempty"`
 	LoopDetail   string `json:"loop_detail,omitempty"`
 	// CommitSubject is the subject the build committed with, and the PR's title.
@@ -151,6 +151,10 @@ type ReviewFinding struct {
 	// Grade is the newest grade the finding was given; a row written before
 	// grades reads as high.
 	Grade Grade `json:"grade"`
+	// Reading is, for a finding that disputes the ticket, the reading of the
+	// ticket closest to its text that a fix round built and stated, the newest
+	// one when several rounds did; empty for any other finding.
+	Reading string `json:"reading,omitempty"`
 }
 
 // GradeCounts is how many findings the run left open at each grade.
@@ -418,7 +422,7 @@ func capFindings(findings []ReviewFinding) []ReviewFinding {
 	out := make([]ReviewFinding, len(findings))
 	for i, f := range findings {
 		out[i] = ReviewFinding{Finding: truncate(f.Finding, maxFindingBytes), Resolution: truncate(f.Resolution, maxFindingBytes),
-			Source: f.Source, Grade: f.Grade}
+			Source: f.Source, Grade: f.Grade, Reading: truncate(f.Reading, maxFindingBytes)}
 	}
 	return out
 }
@@ -546,8 +550,8 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 		return fmt.Errorf("%d review findings, over %d", len(s.ReviewFindings), maxReviewFindings)
 	}
 	for _, f := range s.ReviewFindings {
-		if !printable(f.Finding) || !printable(f.Resolution) {
-			return errors.New("a review finding or its resolution is not one printable line")
+		if !printable(f.Finding) || !printable(f.Resolution) || !printable(f.Reading) {
+			return errors.New("a review finding, its resolution or its reading is not one printable line")
 		}
 		if f.Source != "" && !ValidModel(f.Source) {
 			return errors.New("a review finding's source is not provider/model")

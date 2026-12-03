@@ -282,6 +282,9 @@ func TestParseSummaryRejects(t *testing.T) {
 		{"a step peak context over the ceiling", func(s *Summary) { s.Steps[0].PeakContextTokens = maxCount + 1 }},
 		{"a peak context over the ceiling", func(s *Summary) { s.PeakContextTokens = maxCount + 1 }},
 		{"a negative omitted review finding count", func(s *Summary) { s.ReviewFindingsOmitted = -1 }},
+		{"a ticket reading over two lines", func(s *Summary) {
+			s.ReviewFindings = []ReviewFinding{{Finding: "ticket: AC2 is wrong", Resolution: "fixed in round 2", Reading: "AC2\nholds"}}
+		}},
 		{"a negative open review finding count", func(s *Summary) { s.ReviewFindingsOpen = -1 }},
 		{"findings-only beside a ready run", func(s *Summary) {
 			s.Ready, s.FindingsOnly = true, true

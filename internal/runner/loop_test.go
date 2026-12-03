@@ -20,7 +20,7 @@ func TestReviewRowsDoesNotCallARewordedFindingFixed(t *testing.T) {
 		issued:    append([]pendingFinding{guard}, first...),
 		open:      reworded,
 		rechecked: true,
-	}})
+	}}, false)
 	want := []ReviewFinding{
 		{Finding: guard.text, Resolution: "fixed in round 2"},
 		{Finding: "the retry never bounds its attempts", Resolution: "addressed in round 2; the re-review still reported findings"},
@@ -38,7 +38,7 @@ func TestReviewRowsCallsAFindingFixedWhenTheReReviewIsClean(t *testing.T) {
 		round:     2,
 		issued:    reviewPending("the retry never bounds its attempts"),
 		rechecked: true,
-	}})
+	}}, false)
 	want := []ReviewFinding{{Finding: "the retry never bounds its attempts", Resolution: "fixed in round 2"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %+v, want %+v", got, want)
@@ -57,7 +57,7 @@ func TestReviewRowsFollowsFindingsThroughBothFixRounds(t *testing.T) {
 	got := reviewRows([]fixRoundResult{
 		{round: 2, issued: issued, open: issued, rechecked: true},
 		{round: 3, issued: issued, open: stubborn, rechecked: true},
-	})
+	}, false)
 	want := []ReviewFinding{
 		{Finding: guard.text, Resolution: "fixed in round 3"},
 		{Finding: "the timeout is hard-coded", Resolution: "still open after round 3"},
@@ -77,7 +77,7 @@ func TestReviewRowsNamesTheRoundForAFindingOnlyTheLastReCheckMade(t *testing.T) 
 	got := reviewRows([]fixRoundResult{
 		{round: 2, issued: tried, open: tried, rechecked: true},
 		{round: 3, issued: tried, open: append(slices.Clone(tried), newly...), rechecked: true},
-	})
+	}, false)
 	want := []ReviewFinding{
 		{Finding: "the timeout is hard-coded", Resolution: "still open after round 3"},
 		{Finding: "the retry never bounds its attempts", Resolution: "still open after round 3"},
@@ -223,7 +223,7 @@ func TestOpenFindingsCountsEveryWayAFindingCanEndUnfixed(t *testing.T) {
 		issued:    []pendingFinding{{key: "a", text: "a"}},
 		open:      []pendingFinding{{key: "b", text: "b"}},
 		rechecked: true,
-	}})
+	}}, false)
 	rows := slices.Concat(reworded, []ReviewFinding{
 		{Finding: "c", Resolution: findingResolution("c", map[string]bool{"c": true}, 2, true)},
 		{Finding: "d", Resolution: findingResolution("d", nil, noFixRound, false)},
@@ -307,30 +307,16 @@ func TestReviewRowsKeepsOneRowWithTheNewestGrade(t *testing.T) {
 	got := reviewRows([]fixRoundResult{
 		{round: 2, issued: reviewPending("low: the timeout is hard-coded"), open: reviewPending("med: the timeout is hard-coded"), rechecked: true},
 		{round: 3, issued: reviewPending("med: the timeout is hard-coded"), open: reviewPending("high: the timeout is hard-coded"), rechecked: true},
-	})
+	}, false)
 	want := []ReviewFinding{{Finding: "the timeout is hard-coded", Resolution: "still open after round 3", Grade: GradeHigh}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rows = %+v, want %+v", got, want)
 	}
 }
 
-// TestRouteTicketFindingsKeepsOneTicketRowWithTheNewestGrade: a later pass
-// regrading a ticket finding replaces its grade rather than adding a row.
-func TestRouteTicketFindingsKeepsOneTicketRowWithTheNewestGrade(t *testing.T) {
-	_, held := routeTicketFindings(nil, reviewPending("low: ticket: AC3 is wrong"))
-	_, tickets := routeTicketFindings(held, reviewPending("high: ticket: AC3 is wrong"))
-	rows := ticketRows(tickets)
-	if len(rows) != 1 || rows[0].Grade != GradeHigh {
-		t.Fatalf("rows = %+v, want one row graded high", rows)
-	}
-}
-
-// TestTicketAndStillOpenRowsKeepTheGrade: a non-high grade reaches the row
-// whether the finding waits for the owner or no fix round closed it.
-func TestTicketAndStillOpenRowsKeepTheGrade(t *testing.T) {
-	if rows := ticketRows(reviewPending("low: ticket: AC3 is wrong")); rows[0].Grade != GradeLow {
-		t.Fatalf("ticket rows = %+v, want graded low", rows)
-	}
+// TestStillOpenRowsKeepTheGrade: a non-high grade reaches the row when no fix
+// round closed its finding.
+func TestStillOpenRowsKeepTheGrade(t *testing.T) {
 	if rows := stillOpenRows(reviewPending("med: no test covers the cap")); rows[0].Grade != GradeMed {
 		t.Fatalf("still-open rows = %+v, want graded med", rows)
 	}
@@ -341,7 +327,7 @@ func TestTicketAndStillOpenRowsKeepTheGrade(t *testing.T) {
 func TestReviewRowsGradesAFindingOnlyTheLastReCheckMade(t *testing.T) {
 	got := reviewRows([]fixRoundResult{{
 		round: 2, issued: reviewPending("the retry is unbounded"), open: reviewPending("low: the name misleads"), rechecked: true,
-	}})
+	}}, false)
 	if len(got) != 2 || got[1].Grade != GradeLow {
 		t.Fatalf("rows = %+v, want the new finding graded low", got)
 	}
