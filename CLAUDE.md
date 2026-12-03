@@ -330,6 +330,13 @@ its own required checks.
 *(Owner's decision 2026-12-01, against GitHub's security-hardening guidance and
 the OpenSSF Scorecard, which both want a human review of workflow changes.)*
 
+- **A new workflow trigger needs the repo's Actions policy.** The repo is public, and since
+  GitHub enforced its default policy on 2026-12-02 a workflow whose event the repo's policy
+  (id 19596, Settings → Actions → Policies) does not allow fails at startup, with the reason
+  shown only on the run page. Add any new event to that policy's allowed list in the same
+  change. *(Verified 2026-12-03: pr-review, automerge-withdraw and evidence-cleanup failed at
+  startup from 22:45 UTC until the policy allowed `pull_request_target`.)*
+
 ## Reviews in this repo
 
 This repo has no `claude.yml`, so an `@claude` comment triggers nothing. Its reviewer is
