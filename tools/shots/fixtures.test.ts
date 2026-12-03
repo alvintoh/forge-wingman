@@ -14,6 +14,7 @@ import { isInbox } from "../../web/src/inbox/run";
 import { isPlansView } from "../../web/src/plans/view";
 import { isRunning } from "../../web/src/running/run";
 import { isConcurrency } from "../../web/src/stats/concurrency";
+import { isNoTouch } from "../../web/src/stats/no-touch";
 import { isRunSuccess } from "../../web/src/stats/run-success";
 import { FixtureApi, fixtureFile } from "./fixtures";
 
@@ -150,6 +151,10 @@ describe("the fixtures' shapes", () => {
 
   test("run success passes its guard", () => {
     expect(isRunSuccess(fixture("run-success"))).toBe(true);
+  });
+
+  test("no-touch passes its guard", () => {
+    expect(isNoTouch(fixture("no-touch"))).toBe(true);
   });
 
   test("concurrency passes its guard", () => {

@@ -186,6 +186,14 @@ describe("isRunSuccess", () => {
       expect(rejects({ passed: 55, runs: Number.POSITIVE_INFINITY, rate: 0.5 })).toBe(false);
     });
 
+    it("rejects no rate over 20 runs or more", () => {
+      expect(rejects({ passed: 26, runs: 30, rate: null })).toBe(false);
+    });
+
+    it("rejects a rate over fewer than 20 runs", () => {
+      expect(rejects({ passed: 4, runs: 5, rate: 0.8 })).toBe(false);
+    });
+
     it("rejects a rate over no runs", () => {
       expect(rejects({ passed: 0, runs: 0, rate: 0.5 })).toBe(false);
     });
