@@ -7,7 +7,7 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// rateMinCount is the fewest runs or PRs a window states a rate over; the web's RUN_SUCCESS_MIN_RUNS repeats it.
+// rateMinCount is the fewest runs or PRs a window states a rate over; the web's RATE_MIN_COUNT repeats it.
 const rateMinCount = 20
 
 // RunSuccessReader lists the latest settled runs, newest first, the rate is

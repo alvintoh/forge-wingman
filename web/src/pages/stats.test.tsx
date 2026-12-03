@@ -27,13 +27,20 @@ async function statsPage(): Promise<string> {
 }
 
 describe("the Statistics page", () => {
-  it("draws the run history once, as the last section of the Run success card above the Rewrite rate card", async () => {
+  it("draws the run history once, as the last section of the Run success card above the No-touch merges card", async () => {
     const html = await statsPage();
     const at = (id: string) => html.indexOf(`aria-labelledby="${id}"`);
-    const between = html.slice(at("run-history-title"), at("rewrite-rate-title"));
+    const between = html.slice(at("run-history-title"), at("no-touch-title"));
     expect(html.match(/aria-labelledby="run-history-title"/g)).toHaveLength(1);
     expect(at("run-history-title")).toBeGreaterThan(at("run-success-title"));
     expect(between.match(/<\/section>/g)).toHaveLength(2);
+  });
+
+  it("draws the No-touch merges card between the Run success and Rewrite rate cards", async () => {
+    const html = await statsPage();
+    const at = (id: string) => html.indexOf(`aria-labelledby="${id}"`);
+    expect(at("no-touch-title")).toBeGreaterThan(at("run-success-title"));
+    expect(at("no-touch-title")).toBeLessThan(at("rewrite-rate-title"));
   });
 
   it("stacks the two cards 8px apart and 16px apart beside the filter column", async () => {
@@ -50,9 +57,14 @@ describe("the Statistics page", () => {
     expect(at("concurrency-title")).toBeLessThan(html.indexOf("projects"));
   });
 
-  it("gives the Rewrite rate and Concurrency cards the Run success card's phone margin", async () => {
+  it("gives the No-touch merges, Rewrite rate and Concurrency cards the Run success card's phone margin", async () => {
     const html = await statsPage();
-    for (const id of ["run-success-title", "rewrite-rate-title", "concurrency-title"]) {
+    for (const id of [
+      "run-success-title",
+      "no-touch-title",
+      "rewrite-rate-title",
+      "concurrency-title",
+    ]) {
       const card = html.match(new RegExp(`<section aria-labelledby="${id}"[^>]*class="([^"]*)"`));
       expect(card?.[1].split(" ")).toContain("max-sm:-mx-2.5");
     }
