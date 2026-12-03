@@ -52,7 +52,10 @@ func TestPRMetaRecordsWhyThePRWaitsForTheOwner(t *testing.T) {
 	}
 }
 
-func TestPRMetaOutputsHowManyFindingsTheRunLeftOpen(t *testing.T) {
+// TestPRMetaBodyCountsTheFindingsTheRunLeftOpen: findings the pre-open review
+// left open are counted in the PR body, mark nothing for the owner and write no
+// step output of their own.
+func TestPRMetaBodyCountsTheFindingsTheRunLeftOpen(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
@@ -61,8 +64,8 @@ func TestPRMetaOutputsHowManyFindingsTheRunLeftOpen(t *testing.T) {
 		open int
 		want string
 	}{
-		{"findings left open", 2, "findings_open=2\n"},
-		{"none left open", 0, "findings_open=\n"},
+		{"findings left open", 2, "needs_owner=\n"},
+		{"none left open", 0, "needs_owner=\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,6 +104,9 @@ func TestPRMetaOutputsHowManyFindingsTheRunLeftOpen(t *testing.T) {
 			}
 			if !strings.Contains(string(out), "\n"+tt.want) && !strings.HasPrefix(string(out), tt.want) {
 				t.Fatalf("GITHUB_OUTPUT = %q, want a %q line", out, tt.want)
+			}
+			if strings.Contains(string(out), "findings_open") {
+				t.Fatalf("GITHUB_OUTPUT = %q, want no findings_open output", out)
 			}
 			if tt.open > 0 && !strings.Contains(string(out), "review findings still open: 2 | ⏳ 2 |") {
 				t.Fatalf("GITHUB_OUTPUT = %q, want the PR body's Verification row to carry the count", out)

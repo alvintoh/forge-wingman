@@ -1,12 +1,13 @@
 # Reviews a ready pull request against the acceptance criteria of the Linear ticket it
 # names, posts one review comment and the wingman-review status, and requests auto-merge
-# only for a clean review of a PR the run marked eligible, at the head it reviewed, or
-# when the reviewer's allowance ended the review while the go and web checks pass.
+# for a PR the run marked eligible, at the head it reviewed, unless the review grades a
+# finding high. Then pr-review-post adds wingman:needs-owner and this file withdraws a
+# request already made. Main's rules hold a requested merge until go and web pass.
 # pull_request_target runs this file as it is on main and never checks out or runs the
 # PR's code: the diff comes from the API and is data to the reviewer. Each job holds
 # one credential: `context` the pr-review identity and a read token, `review` the model
 # key alone, `post` comment and status writes, check reads and the App token for the
-# merge request.
+# merge request and its withdrawal.
 # Needs the GCP_WIF_PROVIDER and GCP_PR_REVIEW_SERVICE_ACCOUNT variables, the
 # OPENCODE_API_KEY secret and the App's client id and key (infra/README.md);
 # WINGMAN_PR_REVIEW_MODELS is optional.
@@ -196,9 +197,10 @@ jobs:
       # The App token makes the merge's push start downstream workflows. Branch protection's
       # required checks hold the merge, so the request is made only while main requires go
       # and web; pinning the reviewed head means a later push cannot ride on it. A failed
-      # request leaves the PR for the owner.
+      # request leaves the PR for the owner. The App opened the PR, so the same token may
+      # withdraw a request the review asks to withdraw.
       - id: app-token
-        if: steps.post.outputs.merge == 'true'
+        if: steps.post.outputs.merge == 'true' || steps.post.outputs.disable_auto_merge == 'true'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
@@ -217,3 +219,19 @@ jobs:
             --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | any(. == "go") and any(. == "web")')"
           [[ "$required" == true ]] || { echo "::warning::main does not require the go and web checks; auto-merge not requested"; exit 0; }
           gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"
+
+      # A finding graded high on a PR already set to auto-merge: pr-review-post holds the
+      # PR for the owner with wingman:needs-owner, and this withdraws the request. A request
+      # already gone (withdrawn by automerge-withdraw.yml, or the PR merged) is skipped. As
+      # in automerge-withdraw.yml a failed withdrawal fails the job, so the run shows red,
+      # because the request would otherwise merge the PR once go and web pass.
+      - name: Withdraw auto-merge
+        if: steps.post.outputs.disable_auto_merge == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          requested="$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+          [[ "$requested" == true ]] || { echo "auto-merge is no longer requested; nothing to withdraw"; exit 0; }
+          gh pr merge "$PR" --disable-auto

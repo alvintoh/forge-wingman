@@ -12,11 +12,13 @@
 # into the record whatever happened. When pr-meta allows it, `await-0` and up to three
 # fix rounds (fix-round.yml) fix the review's findings on the PR's own branch, and
 # `record-fix-rounds` merges them into the record.
-# With `stage: plan` (FRG-33) the model job runs the plan phase alone and
+# With `stage: plan` the model job runs the plan phase alone and
 # `record-plan-stage` records it instead, while check, pr-meta, pr and record are skipped.
 # Needs the GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_MODEL_SERVICE_ACCOUNT and
-# WINGMAN_ACCOUNT variables (infra/README.md) and the OPENCODE_API_KEY secret; whether
-# a PR may auto-merge is the owner's switch and the trailing rewrite rate (`runner auto-merge`).
+# WINGMAN_ACCOUNT variables (infra/README.md) and the OPENCODE_API_KEY secret. pr-meta marks
+# a PR eligible for auto-merge, and pr-review.yml requests it for an eligible PR at the
+# reviewed commit unless the review grades a finding high; a front-end PR waits for the
+# owner, and neither the run's size nor the review sample holds a PR.
 # Workload Identity Federation trusts main only, so dispatch from main.
 name: run
 # The run's title carries the ticket and the stage, and each job's name carries the ticket: the
@@ -48,7 +50,7 @@ on:
           and the rest are backups, used when the one before is unavailable or out of allowance.
         type: string
         default: opencode-go/deepseek-v4.1-flash
-      # stage is the two-stage dispatch's phase (FRG-33): `plan` runs the plan
+      # stage is the two-stage dispatch's phase: `plan` runs the plan
       # phase alone under the read-only profile and records it; `build` (the
       # default) builds from a plan already recorded. Until the dispatcher sends
       # `plan`, only build runs, so nothing changes.
@@ -166,14 +168,14 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
-  # The trusted half of the plan stage (FRG-33): it re-checks the model job's
+  # The trusted half of the plan stage: it re-checks the model job's
   # plan, writes it and its base onto the run record, settles the run's plan
   # reservation and wakes the dispatcher for the build stage. It holds the
   # runner identity, since the model job cannot reach a run record.
   #
   # It runs even when the model job failed: a plan stage that stopped wrote no
   # artifact and nothing else would release the reservation it holds, so this job
-  # ends the run instead (FRG-88).
+  # ends the run instead.
   record-plan-stage:
     name: record-plan-stage ${{ inputs.run_id }}
     needs: [ticket, model]
@@ -307,13 +309,15 @@ jobs:
       auto_merge: ${{ steps.meta.outputs.auto_merge }}
       superseded_pr: ${{ steps.meta.outputs.superseded_pr }}
       superseded_by_retry: ${{ steps.meta.outputs.superseded_by_retry }}
-      findings_open: ${{ steps.meta.outputs.findings_open }}
+      # needs_owner is set for a front-end PR or a pre-open loop that ended with a
+      # gate still failing.
+      needs_owner: ${{ steps.meta.outputs.needs_owner }}
       # draft is the PR's own draft decision (FR-5), which the pr job opens it
       # with: the pre-PR loop's, an edit outside the run's plan, or a
       # concurrent run's plan these files touch.
       draft: ${{ steps.meta.outputs.draft }}
-      # Whether the PR gets post-PR fix rounds: size S or M, not front end,
-      # not sampled, not a draft, no failed gate.
+      # Whether the PR gets post-PR fix rounds: not front end, not a draft, no
+      # failed gate, and a recorded plan unless size S.
       fix_rounds: ${{ steps.meta.outputs.fix_rounds }}
       front_end: ${{ steps.front-end.outputs.changed }}
     steps:
@@ -607,8 +611,9 @@ jobs:
             gh pr close "$OLD" --comment "Superseded by $NEW: $why."
           fi
 
-      # The label only marks the PR eligible: pr-review.yml requests auto-merge once its
-      # review of the PR is clean. A failed label leaves the PR for the owner.
+      # The label only marks the PR eligible: pr-review.yml requests auto-merge at the
+      # commit it reviewed unless its review grades a finding high. A failed label leaves
+      # the PR for the owner.
       - id: eligible
         name: Mark the PR eligible for auto-merge
         if: needs.pr-meta.outputs.auto_merge == 'true'
@@ -620,14 +625,16 @@ jobs:
           gh pr edit "$URL" --add-label wingman:auto-merge-eligible
           echo "labelled=true" >> "$GITHUB_OUTPUT"
 
-      # A label only: it does not decide auto-merge, whose eligibility is the step above's.
-      - name: Label the PR with findings still open
-        if: needs.pr-meta.outputs.findings_open != ''
+      # Labels a front-end PR or one whose gate is still failing. A label only: it does not
+      # decide auto-merge, whose eligibility is the step above's. A finding graded high is
+      # pr-review-post's to label, so this step never races it.
+      - name: Label the PR that needs the owner
+        if: needs.pr-meta.outputs.needs_owner == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           URL: ${{ steps.open.outputs.url }}
-        run: gh pr edit "$URL" --add-label findings-open
+        run: gh pr edit "$URL" --add-label wingman:needs-owner
 
       # workflow_dispatch is the one GITHUB_TOKEN event that starts a run without approval.
       # The PR is the deliverable, so a failed dispatch leaves CI to be started by hand.
