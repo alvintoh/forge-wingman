@@ -214,7 +214,7 @@ func (r *Rewrites) Recent(ctx context.Context, limit int) ([]dispatcher.Sample, 
 		Select(sizeField, repoField, prURLField, prTitleField, prNumberField,
 			rewriteMergedAtField, mergedByField, rewriteAgentLinesField, rewriteRunnerFixField, rewriteOwnerLinesField,
 			rewriteReviewFoundField, rewriteOwnerChangeField, rewriteUnlabelledField, rewriteUnmeasuredField,
-			planModelField, stepsField).
+			planModelField, stepsField, frontEndField, revertedByField).
 		Limit(limit).
 		Documents(ctx)
 	defer iter.Stop()
@@ -252,6 +252,9 @@ func sample(id string, row map[string]any) dispatcher.Sample {
 	s.Rewrite, _ = rewriteOf(row)
 	pr, _ := row[prNumberField].(int64)
 	s.PR = int(pr)
+	s.FrontEnd, _ = row[frontEndField].(bool)
+	revertedBy, _ := row[revertedByField].(int64)
+	s.RevertedBy = int(revertedBy)
 	return s
 }
 
