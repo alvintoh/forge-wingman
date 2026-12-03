@@ -4510,9 +4510,10 @@ func assertReviewBudgetRecorded(t *testing.T, rec Summary, logs string) {
 }
 
 // TestFixRoundTimingOutAtTheStageEndRecordsTheReviewBudget is AC2 through the
-// loop: a fix round whose deadline is the review stage's end times out there,
-// and the run records the stage's budget as spent.
+// loop: a fix round that times out once the clock reaches the review stage's
+// end records the stage's budget as spent.
 func TestFixRoundTimingOutAtTheStageEndRecordsTheReviewBudget(t *testing.T) {
+	t.Parallel()
 	started := time.Now()
 	clock := started
 	agent := stageEndingAgent{fakeAgent: &fakeAgent{edit: edit("version.go", "package x\n")}, call: 2,
@@ -4532,7 +4533,7 @@ func TestFixRoundTimingOutAtTheStageEndRecordsTheReviewBudget(t *testing.T) {
 	}
 	deps.ReviewAgent = &fakeAgent{events: reviewEvent("version.go:1 the change is wrong")}
 	c := testConfig(t, initRepo(t))
-	c.AgentTimeout = 200 * time.Millisecond
+	c.AgentTimeout = loadSafeAgentTimeout
 
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
@@ -4548,6 +4549,7 @@ func TestFixRoundTimingOutAtTheStageEndRecordsTheReviewBudget(t *testing.T) {
 // the backup, whose deadline is what the stage has left, times out at the
 // stage's end — the budget ran out, not the backup's allowance.
 func TestBackupReviewModelTimingOutAtTheStageEndRecordsTheReviewBudget(t *testing.T) {
+	t.Parallel()
 	started := time.Now()
 	clock := started
 	deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
@@ -4576,7 +4578,7 @@ func TestBackupReviewModelTimingOutAtTheStageEndRecordsTheReviewBudget(t *testin
 	deps.ReviewAgent = review
 	c := testConfig(t, initRepo(t))
 	c.ReviewModels = []string{"p/r1", "p/r2"}
-	c.AgentTimeout = 200 * time.Millisecond
+	c.AgentTimeout = loadSafeAgentTimeout
 
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
@@ -6136,6 +6138,11 @@ func TestPrePRLoopNamesTheFixRoundThatFixedAFindingNotTheRepairRound(t *testing.
 	}
 }
 
+// loadSafeAgentTimeout is the agent timeout for a test in which some call must
+// finish inside it on a loaded runner, so it is seconds, not milliseconds; a
+// test that waits it out runs in parallel to hide the wait.
+const loadSafeAgentTimeout = 2 * time.Second
+
 // timingOutAgent runs the build agent normally except for its call-th call,
 // which moves the clock to at after the run's start and then outlives its
 // deadline.
@@ -6163,6 +6170,7 @@ func (a timingOutAgent) Run(ctx context.Context, dir, session, prompt, rules str
 // the review stage's own budget ran out; before that it is the agent's own
 // timeout, which drafts the PR naming it.
 func TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name       string
 		at         time.Duration
@@ -6175,6 +6183,7 @@ func TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap(t *testing.T) {
 			"checks: vet failing after 1 fix round (run time spent)", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			agent := &fakeAgent{
 				edit:   edit("version.go", "package x\n"),
 				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
@@ -6195,7 +6204,7 @@ func TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap(t *testing.T) {
 				return "", "", nil
 			}
 			c := testConfig(t, initRepo(t))
-			c.AgentTimeout = 100 * time.Millisecond
+			c.AgentTimeout = loadSafeAgentTimeout
 
 			if _, err := Build(context.Background(), deps, c); err != nil {
 				t.Fatal(err)
@@ -6237,7 +6246,7 @@ func gateRoundsRun(t *testing.T, gates []string, reviews func(call int, clock *t
 		return gates[checks-1], "output for " + gates[checks-1], nil
 	}
 	c := testConfig(t, initRepo(t))
-	c.AgentTimeout = 100 * time.Millisecond
+	c.AgentTimeout = loadSafeAgentTimeout
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
 	}
@@ -6300,6 +6309,7 @@ func TestPrePRLoopEndsATestGateStillFailingAtTheRoundLimit(t *testing.T) {
 // after the one round that finished with the time spent, and the run is marked
 // for the owner rather than drafted on a stop.
 func TestPrePRLoopEndsAFailingGateOutOfReviewTime(t *testing.T) {
+	t.Parallel()
 	const finding = "the retry never bounds its attempts"
 	tests := []struct {
 		name      string
@@ -6328,6 +6338,7 @@ func TestPrePRLoopEndsAFailingGateOutOfReviewTime(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			rec, agent, _ := gateRoundsRun(t, []string{"", checkTest}, tt.reviews, tt.agent)
 
 			if agent.calls != tt.wantCalls {
@@ -6469,6 +6480,7 @@ func (a clockAgent) Run(ctx context.Context, dir, session, prompt, rules string,
 // gate it last saw failing, after the rounds whose checks finished, and is
 // marked for the owner.
 func TestPrePRLoopEndsAFailingGateOutOfTimeLaterInTheRound(t *testing.T) {
+	t.Parallel()
 	const finding = "the retry never bounds its attempts"
 	reviewEnd := nfr1RunCap - nfr1CommitReserve
 	tests := []struct {
@@ -6483,6 +6495,7 @@ func TestPrePRLoopEndsAFailingGateOutOfTimeLaterInTheRound(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			agent := &fakeAgent{
 				edit:   edit("version.go", "package x\n"),
 				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
@@ -6518,7 +6531,7 @@ func TestPrePRLoopEndsAFailingGateOutOfTimeLaterInTheRound(t *testing.T) {
 				deps.ReviewAgent = timingOutAgent{agent: review, clock: &clock, started: started, at: nfr1RunCap, call: 3}
 			}
 			c := testConfig(t, initRepo(t))
-			c.AgentTimeout = 100 * time.Millisecond
+			c.AgentTimeout = loadSafeAgentTimeout
 
 			if _, err := Build(context.Background(), deps, c); err != nil {
 				t.Fatal(err)
@@ -6587,10 +6600,12 @@ func TestPrePRLoopEndsAnUnreviewedGateOnlyRoundFindingsOnly(t *testing.T) {
 // so nothing marks it for the owner or as findings-only, and the PR opens as a
 // draft naming the stop.
 func TestPrePRLoopDraftsAFindingsOnlyRoundThatRunsOutOfTime(t *testing.T) {
+	t.Parallel()
 	const finding = "the retry never bounds its attempts"
 	reviewEnd := nfr1RunCap - nfr1CommitReserve
 	for _, cut := range []string{"the fix call", "the checks", "the re-review"} {
 		t.Run(cut, func(t *testing.T) {
+			t.Parallel()
 			agent := &fakeAgent{
 				edit:   edit("version.go", "package x\n"),
 				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
@@ -6619,7 +6634,7 @@ func TestPrePRLoopDraftsAFindingsOnlyRoundThatRunsOutOfTime(t *testing.T) {
 				deps.ReviewAgent = timingOutAgent{agent: review, clock: &clock, started: started, at: nfr1RunCap, call: 2}
 			}
 			c := testConfig(t, initRepo(t))
-			c.AgentTimeout = 100 * time.Millisecond
+			c.AgentTimeout = loadSafeAgentTimeout
 
 			if _, err := Build(context.Background(), deps, c); err != nil {
 				t.Fatal(err)

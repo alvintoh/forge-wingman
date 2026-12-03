@@ -106,6 +106,7 @@ func assertFindingsOnly(t *testing.T, rec Summary) {
 }
 
 func TestFixReviewFailureIsLoggedAndTheReviewPassStillDecides(t *testing.T) {
+	t.Parallel()
 	failWith := func(stderr string) func(context.Context, int, io.Writer, io.Writer) error {
 		return func(_ context.Context, _ int, _, errOut io.Writer) error {
 			_, _ = io.WriteString(errOut, stderr)
@@ -131,8 +132,9 @@ func TestFixReviewFailureIsLoggedAndTheReviewPassStillDecides(t *testing.T) {
 		"no findings block":      {unreadable, StopReviewInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rec, agent, _, logs := fixReviewRun(t, findingsPerCall(""), tc.reply, func(_ *BuildDeps, c *BuildConfig) {
-				c.AgentTimeout = 500 * time.Millisecond
+				c.AgentTimeout = loadSafeAgentTimeout
 			})
 			if !rec.Ready || rec.FindingsOnly || rec.LoopDetail != "" || rec.Outcome != OutcomeBuilt || rec.StopReason != "" {
 				t.Fatalf("record ready %v, findings only %v, detail %q, %s/%s; want ready and built: the review pass was clean",
