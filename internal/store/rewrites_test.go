@@ -276,8 +276,8 @@ func TestRecentReturnsTheMeasuredMergesNewestFirst(t *testing.T) {
 }
 
 // Recent projects each row to the fields a sample reads, so a row carrying more
-// than that reads the same, and the phase models come off its steps and its
-// plan_model.
+// than that reads the same, the phase models come off its steps and its
+// plan_model, and a row with no front_end or reverted_by reads false and 0.
 func TestRecentReadsTheModelsAndTheWholeProjection(t *testing.T) {
 	_, client := queue(t)
 	ctx := context.Background()
@@ -289,7 +289,7 @@ func TestRecentReadsTheModelsAndTheWholeProjection(t *testing.T) {
 		rewriteMergedAtField:   at,
 		rewriteAgentLinesField: int64(100), rewriteRunnerFixField: int64(8), rewriteOwnerLinesField: int64(20),
 		rewriteReviewFoundField: int64(15), rewriteOwnerChangeField: int64(3), rewriteUnlabelledField: int64(2),
-		rewriteUnmeasuredField: int64(1), planModelField: "p/plan",
+		rewriteUnmeasuredField: int64(1), planModelField: "p/plan", frontEndField: true, revertedByField: int64(12),
 		stepsField: []runner.Step{
 			{Phase: runner.PhaseBuild, Model: "p/build"},
 			{Phase: runner.PhaseBuild, Round: 2, Model: "p/build"},
@@ -325,13 +325,16 @@ func TestRecentReadsTheModelsAndTheWholeProjection(t *testing.T) {
 			ReviewFoundLines: 15, OwnerChangeLines: 3, UnlabelledLines: 2,
 			UnmeasuredCommits: 1,
 		},
-		MergedBy: "wingman[bot]",
+		MergedBy: "wingman[bot]", FrontEnd: true, RevertedBy: 12,
 	}
 	if !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("sample = %+v, want %+v", got[0], want)
 	}
 	if got[1].BuildModel != "" || got[1].PlanModel != "" || got[1].ReviewModel != "" {
 		t.Fatalf("switched = %+v, want no phase model for a build that moved models", got[1])
+	}
+	if got[1].FrontEnd || got[1].RevertedBy != 0 {
+		t.Fatalf("switched = %+v, want a row with no front_end or reverted_by read as back end and not reverted", got[1])
 	}
 }
 

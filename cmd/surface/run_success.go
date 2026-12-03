@@ -7,8 +7,8 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// runSuccessMinRuns is the fewest runs a window states a rate over; the web's RUN_SUCCESS_MIN_RUNS repeats it.
-const runSuccessMinRuns = 20
+// rateMinCount is the fewest runs or PRs a window states a rate over; the web's RUN_SUCCESS_MIN_RUNS repeats it.
+const rateMinCount = 20
 
 // RunSuccessReader lists the latest settled runs, newest first, the rate is
 // counted over: the read the run history makes, twice as deep.
@@ -82,8 +82,8 @@ func countRunSuccess(runs []store.SettledRun, size int) runSuccessResponse {
 			failures[failureClass(run, kind)]++
 		}
 	}
-	out.Recent.Rate = rateOf(out.Recent)
-	out.Previous.Rate = rateOf(out.Previous)
+	out.Recent.Rate = rateOf(out.Recent.Passed, out.Recent.Runs)
+	out.Previous.Rate = rateOf(out.Previous.Passed, out.Previous.Runs)
 	out.Failure = mostCommon(failures)
 	return out
 }
@@ -97,13 +97,13 @@ func failureClass(run store.SettledRun, kind string) string {
 	return kind
 }
 
-// rateOf is a window's pass rate, nil while the window holds fewer runs than a
-// rate is stated over.
-func rateOf(w runSuccessWindow) *float64 {
-	if w.Runs < runSuccessMinRuns {
+// rateOf is a window's pass rate, nil while the window counts fewer than
+// rateMinCount.
+func rateOf(passed, counted int) *float64 {
+	if counted < rateMinCount {
 		return nil
 	}
-	rate := float64(w.Passed) / float64(w.Runs)
+	rate := float64(passed) / float64(counted)
 	return &rate
 }
 

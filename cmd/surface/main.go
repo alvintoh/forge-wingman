@@ -48,7 +48,7 @@ func run(logger *slog.Logger) error {
 		port = "8080"
 	}
 
-	// The comparison, plans, run history, running, run-success, concurrency, autonomy and peak endpoints
+	// The comparison, plans, run history, running, run-success, no-touch, concurrency, autonomy and peak endpoints
 	// read past runs, the runs in flight, the measured merges and the peak mode, so
 	// they need the store. A local run without GOOGLE_CLOUD_PROJECT has none and serves
 	// the SPA alone, answering those endpoints with 503.
@@ -237,6 +237,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("GET /api/plans", d.plans)
 	mux.HandleFunc("GET /api/run-history", d.runHistory)
 	mux.HandleFunc("GET /api/run-success", d.runSuccess)
+	mux.HandleFunc("GET /api/no-touch", d.noTouch)
 	mux.HandleFunc("GET /api/running", d.running)
 	mux.HandleFunc("GET /api/autonomy", d.autonomy)
 	mux.HandleFunc("GET /api/config", d.config)

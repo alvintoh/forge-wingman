@@ -198,6 +198,10 @@ type Sample struct {
 	// MergedBy is the account GitHub resolved the merge to, empty for a merge
 	// measured before it was kept.
 	MergedBy string
+	// FrontEnd is whether the ticket carried the area:fe label, false for a row that records none.
+	FrontEnd bool
+	// RevertedBy is the number of the revert opened for the PR, 0 while none is.
+	RevertedBy int
 }
 
 // Evidence is what the rewrite rate is read from.
