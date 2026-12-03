@@ -961,25 +961,47 @@ func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
 	}
 }
 
-// TestPROutputsMarkOnlyARedLoopForTheOwner holds needs_owner to the summary's
-// flag: true for a loop that ended red for the owner, empty otherwise.
-func TestPROutputsMarkOnlyARedLoopForTheOwner(t *testing.T) {
+// TestPROutputsMarkAFrontEndPROrARedLoopForTheOwner holds needs_owner true
+// for a front-end change, a loop that ended red for the owner, or both, and
+// empty otherwise; marking a front-end PR leaves its auto-merge decision as it
+// was.
+func TestPROutputsMarkAFrontEndPROrARedLoopForTheOwner(t *testing.T) {
 	tk := prRecord.Ticket()
+	frontEnd := prCheck{Planned: true, FrontEnd: []string{"web/"}}
 	for name, tt := range map[string]struct {
-		sum  runner.Summary
-		want string
+		sum   runner.Summary
+		check prCheck
+		want  string
 	}{
-		"red for the owner": {runner.Summary{NeedsOwner: true}, "true"},
-		"green":             {runner.Summary{Ready: true}, ""},
-		"findings only":     {runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, ""},
+		"red for the owner": {runner.Summary{NeedsOwner: true}, prCheck{Planned: true}, "true"},
+		"front end":         {runner.Summary{Ready: true}, frontEnd, "true"},
+		"front-end label":   {runner.Summary{Ready: true}, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, "true"},
+		"both":              {runner.Summary{NeedsOwner: true}, frontEnd, "true"},
+		"green":             {runner.Summary{Ready: true}, prCheck{Planned: true}, ""},
+		"findings only":     {runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{Planned: true}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := prOutputs("feat: x", tk, tt.sum, "", false, false, prCheck{Planned: true})
+			got := prOutputs("feat: x", tk, tt.sum, "", false, false, tt.check)
 			if v, ok := got["needs_owner"]; !ok || v != tt.want {
 				t.Fatalf("needs_owner = %q (present %v), want %q", v, ok, tt.want)
 			}
+			if _, ok := got["findings_open"]; ok {
+				t.Fatal("prOutputs still writes findings_open, which nothing reads")
+			}
 		})
 	}
+	t.Run("a front-end PR's auto-merge decision", func(t *testing.T) {
+		on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+		sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
+		v := decideAutoMerge(context.Background(), quietLogger(), "run-1", on, fakeRecentRewrites{}, tk, sum, "", frontEnd)
+		if v.Merge || v.WaitReason != runner.WaitFrontEnd {
+			t.Fatalf("verdict = %+v, want no merge and the front-end wait", v)
+		}
+		got := prOutputs("feat: x", tk, sum, "", v.Merge, false, frontEnd)
+		if got["auto_merge"] != "false" || got["needs_owner"] != "true" {
+			t.Fatalf("auto_merge = %q, needs_owner = %q; want false and true", got["auto_merge"], got["needs_owner"])
+		}
+	})
 }
 
 func TestSupersededOutputIsEmptyUnlessAPRIsReplaced(t *testing.T) {
@@ -1034,15 +1056,6 @@ func TestPRMetaWordsASupersedeByWhyTheOwnerMadeIt(t *testing.T) {
 				t.Fatalf("outputs = %q, want %q and %q, and not %q", out, tt.wantOutput, tt.wantInBody, tt.wantNotBody)
 			}
 		})
-	}
-}
-
-func TestOpenFindingsOutputIsEmptyWhenNoneAreOpen(t *testing.T) {
-	if got := openFindingsOutput(3); got != "3" {
-		t.Fatalf("openFindingsOutput(3) = %q, want 3", got)
-	}
-	if got := openFindingsOutput(0); got != "" {
-		t.Fatalf("openFindingsOutput(0) = %q, want empty", got)
 	}
 }
 

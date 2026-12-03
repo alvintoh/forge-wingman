@@ -174,13 +174,17 @@ With the switch on, a run's PR of any size that edits nothing outside its record
 size nor the review sample takes part any more (updated 2026-12-01). A size-M or L run
 with no recorded plan is never
 labelled, and its PR body says so; a size-S run is labelled without one.
-A run whose pre-open review left a finding unfixed (still open, or never re-checked) also
-gets the `findings-open` label on its PR, which must exist in the repository; it is a mark
-for the owner and takes no part in the auto-merge decision — and the PR opens ready, not a
-draft, when those findings are all that is open (updated 2026-12-01).
-`pr-review.yml` reviews every ready PR against its Linear ticket and, only when the review is clean, the PR carries that
+A front-end PR, and a run whose pre-open loop ended with a gate still failing after its fix
+rounds, get the `wingman:needs-owner` label on the PR when it opens, which must exist in the
+repository; it is a mark for the owner and takes no part in the auto-merge decision. A finding graded high
+is `pr-review-post`'s to label, never the open step's, so the two never race. Findings left
+unfixed by the pre-open review get no label, and the PR opens ready, not a draft, when those
+findings are all that is open (updated 2026-12-03).
+`pr-review.yml` reviews every ready PR against its Linear ticket and, when the PR carries that
 label and its head is still the commit it reviewed, requests a squash auto-merge
-pinned to that commit, and only on a run's `wingman/` branch. `pr-review-post` first reads
+pinned to that commit, and only on a run's `wingman/` branch, unless the review grades a finding
+high: then `pr-review-post` adds `wingman:needs-owner` and the post job withdraws a request
+already made (updated 2026-12-03). `pr-review-post` first reads
 `dispatch/auto-merge` again and declines the request while the switch is off, an escaped PR holds
 it, or the document cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch

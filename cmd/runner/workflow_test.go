@@ -83,36 +83,89 @@ func TestRunWorkflowMarksAutoMergeEligibilityOnlyOnPRMetasDecision(t *testing.T)
 	}
 }
 
-func TestRunWorkflowLabelsAPRThatKeepsFindingsOpenWithoutDecidingAutoMerge(t *testing.T) {
+// The open step labels a PR from pr-meta's needs_owner alone: a finding graded
+// high is pr-review-post's to label, so the two never race, and the label
+// never feeds the auto-merge decision.
+func TestRunWorkflowLabelsAPRThatNeedsTheOwnerWithoutDecidingAutoMerge(t *testing.T) {
 	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(yml)
-	if !strings.Contains(s, "findings_open: ${{ steps.meta.outputs.findings_open }}") {
-		t.Error("run.yml's pr-meta job does not declare the findings_open output")
+	if !strings.Contains(s, "needs_owner: ${{ steps.meta.outputs.needs_owner }}") {
+		t.Error("run.yml's pr-meta job does not declare the needs_owner output")
 	}
-	_, step, ok := strings.Cut(s, "      - name: Label the PR with findings still open\n")
+	for _, gone := range []string{"findings_open", "findings-open"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("run.yml still carries %q; the open step labels from needs_owner alone", gone)
+		}
+	}
+	_, step, ok := strings.Cut(s, "      - name: Label the PR that needs the owner\n")
 	if !ok {
-		t.Fatal("run.yml has no step labelling a PR with findings still open")
+		t.Fatal("run.yml has no step labelling a PR that needs the owner")
 	}
 	step, _, _ = strings.Cut(step, "\n      # ")
 	for _, want := range []string{
-		"if: needs.pr-meta.outputs.findings_open != ''\n",
+		"if: needs.pr-meta.outputs.needs_owner == 'true'\n",
 		"continue-on-error: true\n",
 		"GH_TOKEN: ${{ steps.app-token.outputs.token }}",
 		"URL: ${{ steps.open.outputs.url }}",
-		`gh pr edit "$URL" --add-label findings-open`,
+		`gh pr edit "$URL" --add-label ` + needsOwnerLabel + "\n",
 	} {
 		if !strings.Contains(step, want) {
-			t.Errorf("run.yml's findings-open step lacks %q", want)
+			t.Errorf("run.yml's needs-owner step lacks %q", want)
 		}
 	}
-	if strings.Contains(step, "labelled") || strings.Contains(step, "GITHUB_OUTPUT") {
-		t.Error("run.yml's findings-open step writes an output, so it could feed AUTO_MERGE")
+	if strings.Contains(step, "id:") || strings.Contains(step, "GITHUB_OUTPUT") {
+		t.Error("run.yml's needs-owner step writes an output, so it could feed AUTO_MERGE")
 	}
-	if strings.Contains(s, "needs.pr-meta.outputs.findings_open == 'true'") || strings.Contains(s, "AUTO_MERGE: ${{ needs.pr.outputs.findings") {
-		t.Error("run.yml reads findings_open into the auto-merge decision")
+	// The output's declaration and the label step's condition, and nothing that
+	// reaches AUTO_MERGE.
+	if n := strings.Count(s, "outputs.needs_owner"); n != 2 {
+		t.Errorf("run.yml reads needs_owner %d times, want 2: its declaration and the label step's condition", n)
+	}
+}
+
+// A review grading a finding high on a PR already set to auto-merge withdraws
+// the request with the App token, the PR's author, and a failed withdrawal
+// fails the job rather than leaving the request standing unseen.
+func TestPRReviewWorkflowWithdrawsAutoMergeWhenThePostAsks(t *testing.T) {
+	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "pr-review.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(yml)
+	_, mint, ok := strings.Cut(s, "      - id: app-token\n")
+	if !ok {
+		t.Fatal("pr-review.yml mints no App token")
+	}
+	mint, _, _ = strings.Cut(mint, "\n\n")
+	if !strings.Contains(mint, "        if: steps.post.outputs.merge == 'true' || steps.post.outputs.disable_auto_merge == 'true'\n") {
+		t.Errorf("the App token is not minted for a withdrawal:\n%s", mint)
+	}
+	if n := strings.Count(s, "actions/create-github-app-token@"); n != 1 {
+		t.Errorf("pr-review.yml mints the App token %d times, want once", n)
+	}
+	_, step, ok := strings.Cut(s, "      - name: Withdraw auto-merge\n")
+	if !ok {
+		t.Fatal("pr-review.yml has no step withdrawing auto-merge")
+	}
+	step, _, _ = strings.Cut(step, "\n\n")
+	for _, want := range []string{
+		"        if: steps.post.outputs.disable_auto_merge == 'true'\n",
+		"GH_TOKEN: ${{ steps.app-token.outputs.token }}",
+		"PR: ${{ github.event.pull_request.number }}",
+		// A request already gone (withdrawn on a push, or merged) is skipped, not failed.
+		`requested="$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')"`,
+		`[[ "$requested" == true ]] || {`,
+		`gh pr merge "$PR" --disable-auto`,
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("pr-review.yml's withdraw step lacks %q", want)
+		}
+	}
+	if strings.Contains(step, "continue-on-error") {
+		t.Error("pr-review.yml's withdraw step continues on error, so a request left standing shows green")
 	}
 }
 

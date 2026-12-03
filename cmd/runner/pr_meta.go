@@ -155,8 +155,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 
 // prOutputs is the single-line step outputs pr-meta reports: the title and
 // branch segment, whether the PR requests auto-merge, opens as a draft and gets
-// fix rounds, the PR it supersedes, the review's open findings and whether the
-// pre-open loop ended red for the owner.
+// fix rounds, the PR it supersedes and whether the PR needs the owner.
 func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate string, merge, draft bool, check prCheck) map[string]string {
 	return map[string]string{
 		"title":          title,
@@ -165,24 +164,15 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 		"draft":          strconv.FormatBool(draft),
 		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
-		"findings_open":  openFindingsOutput(sum.ReviewFindingsOpen),
-		"needs_owner":    needsOwnerOutput(sum.NeedsOwner),
+		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd()),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
 		"superseded_by_retry": retriedOutput(check.Supersedes, check.Retried),
 	}
 }
 
-// openFindingsOutput is the step output counting the review's unfixed findings,
-// empty when none, which labels the PR.
-func openFindingsOutput(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	return strconv.Itoa(n)
-}
-
-// needsOwnerOutput is the step output marking a PR for the owner's label, empty
-// when the pre-open loop did not end red for the owner.
+// needsOwnerOutput is the step output marking a PR for the owner's label: a
+// front-end change, or a pre-open loop that ended with a gate still failing.
+// Empty when neither holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
 		return "true"
@@ -270,6 +260,11 @@ func (c prCheck) ticketDrift(built string) *runner.TicketDrift {
 // or the decisions could not be read.
 func (c prCheck) unconfirmed() bool {
 	return c.ProvisionalUnread || slices.ContainsFunc(c.Provisional, func(p runner.Provisional) bool { return !p.Confirmed })
+}
+
+// frontEnd reports whether the change is front-end work, which waits for the owner.
+func (c prCheck) frontEnd() bool {
+	return len(c.FrontEnd) > 0
 }
 
 // clear reports whether nothing about the run's write set holds the PR back.
@@ -405,7 +400,7 @@ func waitReason(sum runner.Summary, check prCheck, hold runner.WaitReason) runne
 		return runner.WaitUnconfirmedDecision
 	case draftPR(sum, check):
 		return runner.WaitDraft
-	case len(check.FrontEnd) > 0:
+	case check.frontEnd():
 		return runner.WaitFrontEnd
 	}
 	return hold
@@ -489,7 +484,7 @@ func rateAttrs(d dispatcher.AutoMergeDecision) []any {
 // unconfirmed decision — so whether a PR is fixed and whether it merges itself
 // stay separate answers.
 func fixRoundsEligible(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) bool {
-	return len(check.FrontEnd) == 0 &&
+	return !check.frontEnd() &&
 		!draftPR(sum, check) &&
 		failedGate == "" &&
 		(check.Planned || t.Size == "S")
