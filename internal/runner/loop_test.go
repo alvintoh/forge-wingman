@@ -260,27 +260,53 @@ func TestRunBudgetLeft(t *testing.T) {
 
 // TestFindingsOnlyVerdictNeedsEveryCondition calls the verdict with each of its
 // conditions broken in turn: only a stage that is not ready, ended without an
-// error, left no gate failing and left a finding open is held by its findings
-// alone.
+// error, left nothing held for the owner and left a finding open or a round
+// unreviewed is held by its findings alone.
 func TestFindingsOnlyVerdictNeedsEveryCondition(t *testing.T) {
 	for _, tt := range []struct {
-		name         string
-		ready        bool
-		open         int
-		checksDetail string
-		err          error
-		want         bool
+		name       string
+		ready      bool
+		open       int
+		held       bool
+		unreviewed bool
+		err        error
+		want       bool
 	}{
-		{"findings alone", false, 1, "", nil, true},
-		{"a ready run", true, 1, "", nil, false},
-		{"no finding open", false, 0, "", nil, false},
-		{"a gate still failing", false, 1, "checks: vet failing after the fix round", nil, false},
-		{"a review that errored", false, 1, "", errors.New("exit status 1"), false},
+		{"findings alone", false, 1, false, false, nil, true},
+		{"an unreviewed round alone", false, 0, false, true, nil, true},
+		{"a ready run", true, 1, false, false, nil, false},
+		{"no finding open", false, 0, false, false, nil, false},
+		{"a gate still failing", false, 1, true, true, nil, false},
+		{"a review that errored", false, 1, false, false, errors.New("exit status 1"), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sum := &Summary{ReviewFindingsOpen: tt.open}
-			if got := findingsOnlyVerdict(sum, tt.ready, tt.checksDetail, tt.err); got != tt.want {
+			if got := findingsOnlyVerdict(sum, tt.ready, tt.held, tt.unreviewed, tt.err); got != tt.want {
 				t.Fatalf("findingsOnlyVerdict = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestNeedsOwnerVerdictNeedsEveryCondition calls the verdict with each of its
+// conditions broken in turn: only a stage that is not ready, ended without an
+// error and was held for the owner ends red for the owner.
+func TestNeedsOwnerVerdictNeedsEveryCondition(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		ready bool
+		held  bool
+		err   error
+		want  bool
+	}{
+		{"a gate still failing", false, true, nil, true},
+		{"a ready run", true, true, nil, false},
+		{"nothing held", false, false, nil, false},
+		{"a review that errored", false, true, errors.New("exit status 1"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := needsOwnerVerdict(tt.ready, tt.held, tt.err); got != tt.want {
+				t.Fatalf("needsOwnerVerdict = %v, want %v", got, tt.want)
 			}
 		})
 	}

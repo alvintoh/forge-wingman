@@ -49,7 +49,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	summary := fs.String("summary", "", "the build's summary, as JSON")
 	checkReport := fs.String("failed-gate", "", "the check job's failed_gate output")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
-	loopDetail := fs.String("loop-detail", "", "the pre-PR loop's report of why the PR is a draft (FR-5)")
+	loopDetail := fs.String("loop-detail", "", "the pre-PR loop's report of what it left open (FR-5)")
 	template := fs.String("template", runner.DefaultPRTemplate, "pull request template to render")
 	frontEndPaths := fs.String("front-end-paths", "", "the WINGMAN_FRONT_END_PATHS variable: a JSON object of repository to the path prefixes its front-end code lives under")
 	bundle := fs.String("bundle", "", "path to the bundle the model job uploaded")
@@ -155,7 +155,8 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 
 // prOutputs is the single-line step outputs pr-meta reports: the title and
 // branch segment, whether the PR requests auto-merge, opens as a draft and gets
-// fix rounds, the PR it supersedes and the review's open findings.
+// fix rounds, the PR it supersedes, the review's open findings and whether the
+// pre-open loop ended red for the owner.
 func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate string, merge, draft bool, check prCheck) map[string]string {
 	return map[string]string{
 		"title":          title,
@@ -165,6 +166,7 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
 		"findings_open":  openFindingsOutput(sum.ReviewFindingsOpen),
+		"needs_owner":    needsOwnerOutput(sum.NeedsOwner),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
 		"superseded_by_retry": retriedOutput(check.Supersedes, check.Retried),
 	}
@@ -177,6 +179,15 @@ func openFindingsOutput(n int) string {
 		return ""
 	}
 	return strconv.Itoa(n)
+}
+
+// needsOwnerOutput is the step output marking a PR for the owner's label, empty
+// when the pre-open loop did not end red for the owner.
+func needsOwnerOutput(needsOwner bool) string {
+	if needsOwner {
+		return "true"
+	}
+	return ""
 }
 
 // supersededOutput is the step output naming the superseded PR, empty when none.
@@ -353,24 +364,26 @@ func writeSetsTouch(planned, changed []string) bool {
 	return slices.ContainsFunc(planned, func(name string) bool { return slices.Contains(changed, name) })
 }
 
-// draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop found
-// something open that is not its findings alone, the run's write set is not
-// clear — an edit outside the plan, a concurrent run's plan these files touch,
-// or a write set that could not be read — or the run's ticket changed after it
-// read it. A run held back by its open findings alone opens ready, with them
-// listed in its body.
+// draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop ended
+// not ready on something other than its findings or a state it marks for the
+// owner — a review that errored — the run's write set is not clear — an edit
+// outside the plan, a concurrent run's plan these files touch, or a write set
+// that could not be read — or the run's ticket changed after it read it. A run
+// held back by its open findings alone, or by a gate still failing after its
+// fix rounds, opens ready with them in its body.
 func draftPR(sum runner.Summary, check prCheck) bool {
 	return !runReady(sum) || !check.clear() || check.ticketChanged()
 }
 
 // runReady reports whether the build left the run ready to open its PR: the
-// checks passed and the review found nothing, or the review left findings open
-// and nothing else holds the run.
-func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly }
+// checks passed and the review found nothing, the review left findings open
+// and nothing else holds the run, or the loop ended red for the owner.
+func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly || sum.NeedsOwner }
 
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
-// the run read it — failing a check gate, changing front-end code, holding a
+// the run read it — failing a check gate, a pre-open loop that ended red for the
+// owner, changing front-end code, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
 // recorded plan, or an auto-merge hold — the switch, its settings or the escape
 // latch. A size-S run needs no plan: its write set is never trusted, so the
@@ -378,7 +391,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly }
 // PR, and the rewrite rate is a guideline and holds nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
-		failedGate != "" || (!check.Planned && t.Size != "S")
+		failedGate != "" || sum.NeedsOwner || (!check.Planned && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
@@ -569,15 +582,15 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 
 // renderPR is the PR's title and body for rec's ticket, taken from the build's
 // summary: the record gains the build's fields only after the PR opens.
-// loopDetail is the pre-PR loop's report of why it is a draft, and check names
-// what pr-meta established about the write set — each of which also keeps it
-// a draft, except the loop's findings, which the body lists while the PR opens
-// ready. The summary's own findings travel with it: the pre-open review's
+// loopDetail is the pre-PR loop's report of what it left open, and check names
+// what pr-meta established about the write set — each of which keeps it a
+// draft, except the loop's findings and a gate it marks for the owner, which the
+// body lists while the PR opens ready. The summary's own findings travel with it: the pre-open review's
 // report is part of the body whether or not they kept it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,
-		sum.FindingsOnly && !draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
+		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
 		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body))

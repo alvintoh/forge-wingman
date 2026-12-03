@@ -219,10 +219,11 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		case err != nil:
 			sum.Outcome = OutcomeInfraFailure
 		}
-		// A stop is never a findings-only end: the summary carries the stop, and
-		// a summary claiming both is refused, which would lose its findings too.
+		// A stop is never a findings-only or needs-owner end: the summary carries
+		// the stop, and a summary claiming both is refused, which would lose its
+		// findings too.
 		if sum.StopReason != "" {
-			sum.FindingsOnly = false
+			sum.FindingsOnly, sum.NeedsOwner = false, false
 		}
 		if rerr := d.Report(sum); rerr != nil {
 			d.Logger.Error("summaryReportFailed", "err", truncate(rerr.Error(), logErrorLimit))
@@ -527,9 +528,9 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 	}
 	if c.Ticket.Size != "S" {
 		if extra := OutOfPlanFiles(files, planFiles); len(extra) > 0 {
-			// An edit outside the plan holds the PR itself, so open findings are
-			// not the reason it is a draft.
-			sum.Ready, sum.FindingsOnly = false, false
+			// An edit outside the plan holds the PR itself, so neither open
+			// findings nor a failing gate is the reason it is a draft.
+			sum.Ready, sum.FindingsOnly, sum.NeedsOwner = false, false, false
 			d.Logger.Info("outOfPlanEdits", "files", len(extra))
 		}
 	}

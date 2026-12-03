@@ -1856,7 +1856,7 @@ func TestPrePRLoopFormatsAFormattingFailureAfterTheFixRound(t *testing.T) {
 	if !slices.Equal(formatted, []string{checkGofmt}) {
 		t.Fatalf("formatter ran for %q, want gofmt once after the fix round", formatted)
 	}
-	if rec := reported.last(t); strings.Contains(rec.LoopDetail, "failing after the fix round") {
+	if rec := reported.last(t); strings.Contains(rec.LoopDetail, "checks: ") {
 		t.Fatalf("loop detail = %q, want no failing check: the formatter fixed it", rec.LoopDetail)
 	}
 }
@@ -2090,10 +2090,11 @@ func TestPrePRLoopRecordsNoFindingsOnlyForAReviewThatErrored(t *testing.T) {
 	assertRecordable(t, c, sum)
 }
 
-// TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing holds the same for a
-// gate the fix round left failing: a failing check, not the findings, is what
-// keeps the run from being ready.
-func TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing(t *testing.T) {
+// TestPrePRLoopMarksAGateStillFailingForTheOwnerNotFindingsOnly holds the same
+// for a gate the fix round left failing with no room for another round: a
+// failing check, not the findings, is what holds the run, so it is marked for
+// the owner rather than findings-only.
+func TestPrePRLoopMarksAGateStillFailingForTheOwnerNotFindingsOnly(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	for name, reReview := range map[string]string{
 		"a clean re-review":                     "",
@@ -2109,14 +2110,14 @@ func TestPrePRLoopRecordsNoFindingsOnlyForAGateStillFailing(t *testing.T) {
 
 			rec, _, _ := reserveRecheckRunAt(t, review, nfr1RunCap-nfr1CommitReserve, checkVet)
 
-			if rec.Ready || rec.FindingsOnly {
-				t.Fatalf("ready = %v, findings only = %v, want a draft: the gate failed after the fix round",
-					rec.Ready, rec.FindingsOnly)
+			if rec.Ready || rec.FindingsOnly || !rec.NeedsOwner {
+				t.Fatalf("ready = %v, findings only = %v, needs owner = %v, want the owner's: a gate still failing ends its fix rounds",
+					rec.Ready, rec.FindingsOnly, rec.NeedsOwner)
 			}
 			if reReview != "" && rec.ReviewFindingsOpen == 0 {
 				t.Fatalf("open = 0, want the finding the re-review still reports counted open beside the failing gate")
 			}
-			if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after the fix round") {
+			if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after 1 fix round (review time spent)") {
 				t.Fatalf("loop detail = %q, want the failing gate named", rec.LoopDetail)
 			}
 		})
@@ -2277,11 +2278,12 @@ func TestPrePRLoopCleanReReviewWithPassingChecksOpensReady(t *testing.T) {
 	}
 }
 
-// TestPrePRLoopCleanReReviewWithAFailingCheckStaysADraft covers the other side
-// of FR-59's ready decision: a clean re-review cannot open the PR when the gate
-// the fix round broke still fails after the repair round, and the detail names
-// the gate rather than a finding.
-func TestPrePRLoopCleanReReviewWithAFailingCheckStaysADraft(t *testing.T) {
+// TestPrePRLoopCleanReReviewWithAFailingCheckEndsAtTheRoundLimit covers the
+// other side of FR-59's ready decision: a clean re-review cannot leave the run
+// ready while the gate the fix round broke still fails after the repair round,
+// so the gate gets the second fix round, and once that too leaves it failing
+// the run is marked for the owner with the round limit named.
+func TestPrePRLoopCleanReReviewWithAFailingCheckEndsAtTheRoundLimit(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	agent := &fakeAgent{
 		edit:   edit("version.go", "package x\n"),
@@ -2295,8 +2297,8 @@ func TestPrePRLoopCleanReReviewWithAFailingCheckStaysADraft(t *testing.T) {
 		return reviewEvent("")
 	}}
 	deps.ReviewAgent = review
-	// The fix round breaks vet and neither the repair round nor anything else
-	// fixes it, so the gate is what holds the draft.
+	// The fix round breaks vet and neither the repair round nor the second fix
+	// round fixes it, so the gate is what holds the run.
 	deps.Checks = func(context.Context, string, []string) (string, string, error) {
 		if agent.calls >= 2 {
 			return checkVet, "vet failed: bad format", nil
@@ -2309,21 +2311,25 @@ func TestPrePRLoopCleanReReviewWithAFailingCheckStaysADraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agent.calls != 3 {
-		t.Fatalf("build agent ran %d times, want the fix round and its one repair round", agent.calls)
+	if agent.calls != 4 {
+		t.Fatalf("build agent ran %d times, want the fix round, its one repair round and the second fix round", agent.calls)
 	}
-	if review.calls != 2 {
-		t.Fatalf("review agent ran %d times, want 2: the re-review runs even when the checks fail", review.calls)
+	if review.calls != 3 {
+		t.Fatalf("review agent ran %d times, want 3: the re-review runs after each round even when the checks fail", review.calls)
 	}
-	if !strings.Contains(res.LoopDetail, checkVet) {
-		t.Fatalf("loop detail = %q, want it to name the failing gate", res.LoopDetail)
+	if want := checkFeedbackPrompt(checkVet, "vet failed: bad format"); !strings.Contains(agent.prompts[3], want) {
+		t.Fatalf("second fix round prompt = %q, want the gate alone: the re-review was clean", agent.prompts[3])
 	}
-	if strings.Contains(res.LoopDetail, "review findings open") {
+	if !strings.Contains(res.LoopDetail, "checks: vet failing after 2 fix rounds (round limit reached)") {
+		t.Fatalf("loop detail = %q, want the gate named with the round limit", res.LoopDetail)
+	}
+	if strings.Contains(res.LoopDetail, "findings open") {
 		t.Fatalf("loop detail = %q, want no findings listed: the re-review was clean", res.LoopDetail)
 	}
 	rec := reported.last(t)
-	if rec.Ready {
-		t.Fatalf("record ready = true, want false (detail %q)", rec.LoopDetail)
+	if rec.Ready || rec.FindingsOnly || !rec.NeedsOwner {
+		t.Fatalf("ready = %v, findings only = %v, needs owner = %v, want the owner's (detail %q)",
+			rec.Ready, rec.FindingsOnly, rec.NeedsOwner, rec.LoopDetail)
 	}
 }
 
@@ -2515,7 +2521,7 @@ func TestPrePRLoopLeavesTheRepairRoundsChecksTheirRoom(t *testing.T) {
 	if checks != 3 {
 		t.Fatalf("checks ran %d times, want the fix round's, the repair's and the one after it", checks)
 	}
-	if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after the fix round") {
+	if !strings.Contains(rec.LoopDetail, "checks: "+checkVet+" failing after 1 fix round (review time spent)") {
 		t.Fatalf("loop detail = %q, want the gate the checks after the repair reported", rec.LoopDetail)
 	}
 	if strings.Contains(rec.LoopDetail, "commit steps keep") {
@@ -2523,20 +2529,23 @@ func TestPrePRLoopLeavesTheRepairRoundsChecksTheirRoom(t *testing.T) {
 	}
 }
 
-// TestPrePRLoopRecordsTheRepairRoundsSpentCap covers the other side: the checks
-// after the repair find repairBudget already spent, so the run records the cap
-// it ran out of rather than a gate it never read, and still keeps the work as a
-// draft.
-func TestPrePRLoopRecordsTheRepairRoundsSpentCap(t *testing.T) {
+// TestPrePRLoopMarksTheGateForTheOwnerWhenTheRepairRoundsChecksSpendTheCap
+// covers the other side: the checks after the repair find repairBudget already
+// spent, so the run is out of time with the gate the fix round left failing,
+// and opens ready for the owner with its work kept rather than as a draft
+// naming the stop.
+func TestPrePRLoopMarksTheGateForTheOwnerWhenTheRepairRoundsChecksSpendTheCap(t *testing.T) {
 	rec, agent, _ := repairDeadlineRun(t, checkVet, nfr1RunCap-reserveRecheckFloor-repairRoundFloor,
 		repairCheckRoom+time.Minute)
 
 	if agent.calls != 3 {
 		t.Fatalf("build agent ran %d times, want the fix round and its repair round", agent.calls)
 	}
-	if rec.Outcome != OutcomeBuilt || rec.Phase != PhaseCommit || rec.Ready || !strings.Contains(rec.LoopDetail, "commit steps keep") {
-		t.Fatalf("record = %s at %s, ready = %v, detail = %q, want a draft naming the cap the repair left",
-			rec.Outcome, rec.Phase, rec.Ready, rec.LoopDetail)
+	if rec.Outcome != OutcomeBuilt || rec.Phase != PhaseCommit || rec.Ready || !rec.NeedsOwner || rec.StopReason != "" ||
+		!strings.Contains(rec.LoopDetail, "fix round 1's edits not checked or re-reviewed (run time spent)") ||
+		!strings.Contains(rec.LoopDetail, "checks: vet failing after 1 fix round (run time spent)") {
+		t.Fatalf("record = %s at %s, ready = %v, needs owner = %v, stop = %q, detail = %q, want the owner's naming the gate out of time",
+			rec.Outcome, rec.Phase, rec.Ready, rec.NeedsOwner, rec.StopReason, rec.LoopDetail)
 	}
 }
 
@@ -2621,14 +2630,15 @@ func TestPrePRLoopRepairsOnceAcrossTwoFixRounds(t *testing.T) {
 		t.Fatalf("repair rounds logged = %d, want the one across both fix rounds", got)
 	}
 	rec := reported.last(t)
-	if rec.Ready || !strings.Contains(rec.LoopDetail, "checks: vet failing after the fix round") {
-		t.Fatalf("ready = %v, detail = %q, want a draft naming the gate", rec.Ready, rec.LoopDetail)
+	if rec.Ready || !rec.NeedsOwner || !strings.Contains(rec.LoopDetail, "checks: vet failing after 2 fix rounds (round limit reached)") {
+		t.Fatalf("ready = %v, needs owner = %v, detail = %q, want the owner's naming the gate and the round limit",
+			rec.Ready, rec.NeedsOwner, rec.LoopDetail)
 	}
 }
 
 // TestPrePRLoopTakesAtMostOneRepairRound covers the repair round's ceiling: a
-// gate still failing after it is recorded in the notes and starts no second
-// round.
+// gate still failing after it goes to the second fix round, and still failing
+// after that starts no second repair round and is recorded in the notes.
 func TestPrePRLoopTakesAtMostOneRepairRound(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	agent := &fakeAgent{
@@ -2652,40 +2662,43 @@ func TestPrePRLoopTakesAtMostOneRepairRound(t *testing.T) {
 	if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
 		t.Fatal(err)
 	}
-	if agent.calls != 3 {
-		t.Fatalf("build agent ran %d times, want the fix round and one repair round only", agent.calls)
+	if agent.calls != 4 {
+		t.Fatalf("build agent ran %d times, want the fix round, one repair round and the second fix round only", agent.calls)
 	}
 	rec := reported.last(t)
 	if rec.Ready {
 		t.Fatal("ready = true, want false: vet still fails")
 	}
-	if !strings.Contains(rec.LoopDetail, "checks: vet failing after the fix round") {
+	if !strings.Contains(rec.LoopDetail, "checks: vet failing after 2 fix rounds (round limit reached)") {
 		t.Fatalf("loop detail = %q, want the gate still failing named", rec.LoopDetail)
 	}
 }
 
-// TestPrePRLoopRepairsNoTestOrLintFailureLeftByAFixRound covers the gates the
-// repair round does not answer: one that is not compile-level gets no round,
-// and the notes carry its gate.
-func TestPrePRLoopRepairsNoTestOrLintFailureLeftByAFixRound(t *testing.T) {
+// TestPrePRLoopFeedsATestOrLintFailureLeftByAFixRoundToTheSecondRound covers
+// the gates the repair round does not answer: one that is not compile-level
+// gets no repair round, and with no finding left the second fix round gets the
+// gate's name and output; once that round's checks pass and its re-check is
+// clean, the run is ready with no checks detail and nothing for the owner.
+func TestPrePRLoopFeedsATestOrLintFailureLeftByAFixRoundToTheSecondRound(t *testing.T) {
 	for _, gate := range []string{checkTest, checkLint, checkWebLint} {
 		t.Run(gate, func(t *testing.T) {
 			rec, agent, review, logs := repairRun(t, gate, time.Minute)
 
-			if agent.calls != 2 {
-				t.Fatalf("build agent ran %d times, want the build round and the fix round only", agent.calls)
+			if agent.calls != 3 {
+				t.Fatalf("build agent ran %d times, want the build round and two fix rounds", agent.calls)
 			}
-			if review.calls != 2 {
-				t.Fatalf("review agent ran %d times, want the pass and the re-review", review.calls)
+			if !strings.Contains(agent.prompts[2], "`"+gate+"`") || !strings.Contains(agent.prompts[2], "output for "+gate) {
+				t.Fatalf("second fix round prompt = %q, want %s and its output", agent.prompts[2], gate)
+			}
+			if review.calls != 3 {
+				t.Fatalf("review agent ran %d times, want the pass and a re-review after each round", review.calls)
 			}
 			if strings.Contains(logs, "msg=repairRoundRan") {
 				t.Fatalf("logs = %q, want no repair round for %s", logs, gate)
 			}
-			if rec.Ready {
-				t.Fatalf("ready = true, want false: %s still fails", gate)
-			}
-			if !strings.Contains(rec.LoopDetail, "checks: "+gate+" failing after the fix round") {
-				t.Fatalf("loop detail = %q, want %s named in the notes", rec.LoopDetail, gate)
+			if !rec.Ready || rec.NeedsOwner || rec.FindingsOnly || rec.LoopDetail != "" {
+				t.Fatalf("ready = %v, needs owner = %v, findings only = %v, detail = %q, want ready with no checks detail",
+					rec.Ready, rec.NeedsOwner, rec.FindingsOnly, rec.LoopDetail)
 			}
 		})
 	}
@@ -2721,7 +2734,7 @@ func TestPrePRLoopRepairsOnlyWithSixMinutesOfRunCapLeft(t *testing.T) {
 			if rec.Ready != tt.repairs {
 				t.Fatalf("ready = %v (detail %q), want %v", rec.Ready, rec.LoopDetail, tt.repairs)
 			}
-			if !tt.repairs && !strings.Contains(rec.LoopDetail, "checks: vet failing after the fix round") {
+			if !tt.repairs && !strings.Contains(rec.LoopDetail, "checks: vet failing after 1 fix round (review time spent)") {
 				t.Fatalf("loop detail = %q, want the gate carried in the notes when no round fits", rec.LoopDetail)
 			}
 		})
@@ -3440,10 +3453,11 @@ func TestPrePRLoopKeepsFailingChecksOpenWhateverTheReserveRecheckReads(t *testin
 			if agent.calls != 3 {
 				t.Fatalf("build agent ran %d times, want the fix round and its one repair round", agent.calls)
 			}
-			if rec.Ready {
-				t.Fatalf("ready = true, want false: the fix round left vet failing (detail %q)", rec.LoopDetail)
+			if rec.Ready || !rec.NeedsOwner {
+				t.Fatalf("ready = %v, needs owner = %v, want the owner's: the fix round left vet failing (detail %q)",
+					rec.Ready, rec.NeedsOwner, rec.LoopDetail)
 			}
-			if !strings.Contains(rec.LoopDetail, "checks: vet failing after the fix round") {
+			if !strings.Contains(rec.LoopDetail, "checks: vet failing after 1 fix round (review time spent)") {
 				t.Fatalf("loop detail = %q, want the failing gate named", rec.LoopDetail)
 			}
 		})
@@ -6144,16 +6158,21 @@ func (a timingOutAgent) Run(ctx context.Context, dir, session, prompt, rules str
 
 // TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap covers the repair round's
 // timeout label: the round is paid from the run cap, so a timeout is the cap
-// spent only when the clock is past the round's deadline against it, however
-// long ago the review stage's own budget ran out.
+// spent — the run out of time with its gate failing, opened for the owner —
+// only when the clock is past the round's deadline against it, however long ago
+// the review stage's own budget ran out; before that it is the agent's own
+// timeout, which drafts the PR naming it.
 func TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		at   time.Duration
-		want StopReason
+		name       string
+		at         time.Duration
+		want       string
+		needsOwner bool
 	}{
-		{"cap left", nfr1RunCap - reserveRecheckFloor - repairCheckRoom - time.Minute, StopAgentTimeout},
-		{"cap spent", nfr1RunCap - reserveRecheckFloor, StopRunBudget},
+		{"cap left", nfr1RunCap - reserveRecheckFloor - repairCheckRoom - time.Minute, "(" + string(StopAgentTimeout) + ")", false},
+		{"cap spent", nfr1RunCap - reserveRecheckFloor, "fix round 1's edits not checked or re-reviewed (run time spent); " +
+			"findings addressed by a fix round, not re-reviewed: the retry never bounds its attempts; " +
+			"checks: vet failing after 1 fix round (run time spent)", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			agent := &fakeAgent{
@@ -6181,8 +6200,492 @@ func TestPrePRLoopJudgesARepairRoundsTimeoutByTheRunCap(t *testing.T) {
 			if _, err := Build(context.Background(), deps, c); err != nil {
 				t.Fatal(err)
 			}
-			if rec := reported.last(t); rec.Ready || !strings.Contains(rec.LoopDetail, "("+string(tt.want)+")") {
-				t.Fatalf("ready = %v, detail = %q, want a draft stopped on %q", rec.Ready, rec.LoopDetail, tt.want)
+			if rec := reported.last(t); rec.Ready || rec.NeedsOwner != tt.needsOwner || !strings.Contains(rec.LoopDetail, tt.want) {
+				t.Fatalf("ready = %v, needs owner = %v, detail = %q, want needs owner %v and %q",
+					rec.Ready, rec.NeedsOwner, rec.LoopDetail, tt.needsOwner, tt.want)
+			}
+		})
+	}
+}
+
+// gateRoundsRun drives a one-finding run through the pre-open loop on a fixed
+// clock, with checks answering in turn from gates — the build round's first, a
+// missing entry passing — and reviews answering by call. agent wraps the build
+// agent, so a test can script a round that spends the clock.
+func gateRoundsRun(t *testing.T, gates []string, reviews func(call int, clock *time.Time, started time.Time) string,
+	agent func(a *fakeAgent, clock *time.Time, started time.Time) Agent) (rec Summary, built *fakeAgent, review *fakeAgent) {
+	t.Helper()
+	built = &fakeAgent{
+		edit:   edit("version.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), built)
+	started := time.Now()
+	clock := started
+	deps.Now = func() time.Time { return clock }
+	if agent != nil {
+		deps.Agent = agent(built, &clock, started)
+	}
+	review = &fakeAgent{eventsFn: func(call int) string { return reviews(call, &clock, started) }}
+	deps.ReviewAgent = review
+	checks := 0
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		checks++
+		if checks > len(gates) || gates[checks-1] == "" {
+			return "", "", nil
+		}
+		return gates[checks-1], "output for " + gates[checks-1], nil
+	}
+	c := testConfig(t, initRepo(t))
+	c.AgentTimeout = 100 * time.Millisecond
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	return reported.last(t), built, review
+}
+
+// TestPrePRLoopFeedsAFailingGateAndOpenFindingsToTheSecondRound covers a fix
+// round that leaves both a test gate failing and a finding its re-check still
+// reports: the second round's prompt carries the finding and the gate's name
+// and output, and a green second round leaves the run ready.
+func TestPrePRLoopFeedsAFailingGateAndOpenFindingsToTheSecondRound(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	rec, agent, _ := gateRoundsRun(t, []string{"", checkTest}, func(call int, _ *time.Time, _ time.Time) string {
+		if call <= 2 {
+			return reviewEvent(finding)
+		}
+		return reviewEvent("")
+	}, nil)
+
+	if agent.calls != 3 {
+		t.Fatalf("build agent ran %d times, want the build round and two fix rounds", agent.calls)
+	}
+	if p := agent.prompts[2]; !strings.Contains(p, finding) || !strings.Contains(p, "`"+checkTest+"`") ||
+		!strings.Contains(p, "output for "+checkTest) {
+		t.Fatalf("second fix round prompt = %q, want the finding and the test gate with its output", p)
+	}
+	if !rec.Ready || rec.NeedsOwner || rec.LoopDetail != "" {
+		t.Fatalf("ready = %v, needs owner = %v, detail = %q, want ready", rec.Ready, rec.NeedsOwner, rec.LoopDetail)
+	}
+}
+
+// TestPrePRLoopEndsATestGateStillFailingAtTheRoundLimit covers a test gate the
+// second fix round leaves failing too: no third round starts, the notes name
+// the gate with the round limit and its output, and the run is marked for the
+// owner rather than left a draft.
+func TestPrePRLoopEndsATestGateStillFailingAtTheRoundLimit(t *testing.T) {
+	rec, agent, _ := gateRoundsRun(t, []string{"", checkTest, checkTest}, func(call int, _ *time.Time, _ time.Time) string {
+		if call == 1 {
+			return reviewEvent("the retry never bounds its attempts")
+		}
+		return reviewEvent("")
+	}, nil)
+
+	if agent.calls != 3 {
+		t.Fatalf("build agent ran %d times, want the build round and two fix rounds only", agent.calls)
+	}
+	if !strings.Contains(rec.LoopDetail, "checks: test failing after 2 fix rounds (round limit reached)\n\noutput for test") {
+		t.Fatalf("loop detail = %q, want the gate, the round limit and its output", rec.LoopDetail)
+	}
+	if rec.Ready || rec.FindingsOnly || !rec.NeedsOwner || rec.StopReason != "" {
+		t.Fatalf("ready = %v, findings only = %v, needs owner = %v, stop = %q, want the owner's",
+			rec.Ready, rec.FindingsOnly, rec.NeedsOwner, rec.StopReason)
+	}
+}
+
+// TestPrePRLoopEndsAFailingGateOutOfReviewTime covers the two ways the review
+// stage's time ends the rounds while a gate fails: the second round never
+// starts because the re-check left under reviewStartRoom, or it starts and
+// times out on the stage's budget partway. Either way the notes name the gate
+// after the one round that finished with the time spent, and the run is marked
+// for the owner rather than drafted on a stop.
+func TestPrePRLoopEndsAFailingGateOutOfReviewTime(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	tests := []struct {
+		name      string
+		reviews   func(call int, clock *time.Time, started time.Time) string
+		agent     func(a *fakeAgent, clock *time.Time, started time.Time) Agent
+		wantCalls int
+		wantCut   string
+	}{
+		{"the round never started", func(call int, clock *time.Time, started time.Time) string {
+			if call == 2 {
+				*clock = started.Add(nfr1RunCap - nfr1CommitReserve - time.Minute)
+			}
+			if call == 1 {
+				return reviewEvent(finding)
+			}
+			return reviewEvent("")
+		}, nil, 2, ""},
+		{"the round timed out partway", func(call int, _ *time.Time, _ time.Time) string {
+			if call == 1 {
+				return reviewEvent(finding)
+			}
+			return reviewEvent("")
+		}, func(a *fakeAgent, clock *time.Time, started time.Time) Agent {
+			return timingOutAgent{agent: a, clock: clock, started: started, at: nfr1RunCap, call: 3}
+		}, 2, "fix round 2's edits not checked or re-reviewed (review time spent)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec, agent, _ := gateRoundsRun(t, []string{"", checkTest}, tt.reviews, tt.agent)
+
+			if agent.calls != tt.wantCalls {
+				t.Fatalf("build agent finished %d calls, want %d", agent.calls, tt.wantCalls)
+			}
+			if (tt.wantCut == "") == strings.Contains(rec.LoopDetail, "'s edits not") ||
+				!strings.Contains(rec.LoopDetail, tt.wantCut) {
+				t.Fatalf("loop detail = %q, want the cut-off round's edits named only when it ran: %q", rec.LoopDetail, tt.wantCut)
+			}
+			if !strings.Contains(rec.LoopDetail, "checks: test failing after 1 fix round (review time spent)\n\noutput for test") {
+				t.Fatalf("loop detail = %q, want the gate named with the review time spent", rec.LoopDetail)
+			}
+			if rec.Ready || rec.FindingsOnly || !rec.NeedsOwner || rec.StopReason != "" || rec.Outcome != OutcomeBuilt {
+				t.Fatalf("ready = %v, findings only = %v, needs owner = %v, stop = %q, outcome = %s, want the owner's built run",
+					rec.Ready, rec.FindingsOnly, rec.NeedsOwner, rec.StopReason, rec.Outcome)
+			}
+		})
+	}
+}
+
+// TestPrePRLoopRepairsBeforeTheReReviewWithoutSpendingAFixRound covers the
+// repair round beside the fix rounds: round one leaves vet failing, the repair
+// fixes it and a test gate then fails, so the second fix round gets the test
+// output, and a green second round leaves the run ready.
+func TestPrePRLoopRepairsBeforeTheReReviewWithoutSpendingAFixRound(t *testing.T) {
+	rec, agent, review := gateRoundsRun(t, []string{"", checkVet, checkTest}, func(call int, _ *time.Time, _ time.Time) string {
+		if call == 1 {
+			return reviewEvent("the retry never bounds its attempts")
+		}
+		return reviewEvent("")
+	}, nil)
+
+	if agent.calls != 4 {
+		t.Fatalf("build agent ran %d times, want the build round, the fix round, the repair and the second fix round", agent.calls)
+	}
+	if want := checkFeedbackPrompt(checkVet, "output for "+checkVet); !strings.Contains(agent.prompts[2], want) {
+		t.Fatalf("repair round prompt = %q, want vet's", agent.prompts[2])
+	}
+	if want := checkFeedbackPrompt(checkTest, "output for "+checkTest); !strings.Contains(agent.prompts[3], want) {
+		t.Fatalf("second fix round prompt = %q, want the test gate's output", agent.prompts[3])
+	}
+	if review.calls != 3 {
+		t.Fatalf("review agent ran %d times, want the pass and one re-review per fix round", review.calls)
+	}
+	if !rec.Ready || rec.NeedsOwner || rec.LoopDetail != "" {
+		t.Fatalf("ready = %v, needs owner = %v, detail = %q, want ready", rec.Ready, rec.NeedsOwner, rec.LoopDetail)
+	}
+}
+
+// TestFixPromptBoundsTheGatesOutput holds a large gate output to
+// checkFeedbackLimit in a fix round's prompt, with findings and without.
+func TestFixPromptBoundsTheGatesOutput(t *testing.T) {
+	failing := gateFailure{gate: checkTest, output: strings.Repeat("x", 4*checkFeedbackLimit)}
+	for name, findings := range map[string][]pendingFinding{
+		"the gate alone":   nil,
+		"beside a finding": {{key: "a", text: "a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fixPrompt(findings, failing)
+			if !strings.Contains(p, "`"+checkTest+"`") || len(p) > checkFeedbackLimit+512 {
+				t.Fatalf("prompt is %d bytes naming the gate = %v, want it bounded near %d", len(p),
+					strings.Contains(p, checkTest), checkFeedbackLimit)
+			}
+		})
+	}
+}
+
+// TestPrePRLoopClearsNeedsOwnerForAStopOrAnOutOfPlanEdit holds that a gate
+// still failing after the fix rounds marks nothing for the owner once a stop or
+// an edit outside the plan holds the run: the summary carries that instead and
+// stays one the record job accepts.
+func TestPrePRLoopClearsNeedsOwnerForAStopOrAnOutOfPlanEdit(t *testing.T) {
+	const secret = "sk-test-0123456789"
+	for name, tt := range map[string]struct {
+		file, content string
+		configure     func(*BuildConfig)
+		wantStop      StopReason
+	}{
+		"a stop": {"version.go", "package x\nconst k = \"" + secret + "\"\n",
+			func(c *BuildConfig) { c.Secrets = []string{secret} }, StopSecretInBranch},
+		"an out-of-plan edit": {"extra.go", "package x\n",
+			func(c *BuildConfig) { c.Ticket.Size, c.Ticket.PlanFiles = "M", []string{"version.go"} }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := &fakeAgent{
+				edit:   edit(tt.file, tt.content),
+				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+			deps.ReviewAgent = &fakeAgent{eventsFn: func(call int) string {
+				if call == 1 {
+					return reviewEvent("the retry never bounds its attempts")
+				}
+				return reviewEvent("")
+			}}
+			deps.Checks = func(context.Context, string, []string) (string, string, error) {
+				if agent.calls >= 2 {
+					return checkTest, "output for test", nil
+				}
+				return "", "", nil
+			}
+			c := testConfig(t, initRepo(t))
+			tt.configure(&c)
+
+			_, _ = Build(context.Background(), deps, c)
+			sum := reported.last(t)
+			if sum.NeedsOwner || sum.Ready || sum.StopReason != tt.wantStop {
+				t.Fatalf("needs owner = %v, ready = %v, stop = %q, want no needs-owner flag beside %q",
+					sum.NeedsOwner, sum.Ready, sum.StopReason, tt.wantStop)
+			}
+			if !strings.Contains(sum.LoopDetail, "checks: test failing after 2 fix rounds") && tt.wantStop == "" {
+				t.Fatalf("loop detail = %q, want the gate the loop left failing", sum.LoopDetail)
+			}
+			assertRecordable(t, c, sum)
+		})
+	}
+}
+
+// clockAgent runs a fakeAgent and, on call, first moves clock to at after
+// started, so a test can put a round's later steps out of the stage's time.
+type clockAgent struct {
+	agent   *fakeAgent
+	clock   *time.Time
+	started time.Time
+	at      time.Duration
+	call    int
+}
+
+func (a clockAgent) Run(ctx context.Context, dir, session, prompt, rules string, stdout, stderr io.Writer) error {
+	if a.agent.calls+1 == a.call {
+		*a.clock = a.started.Add(a.at)
+	}
+	return a.agent.Run(ctx, dir, session, prompt, rules, stdout, stderr)
+}
+
+// TestPrePRLoopEndsAFailingGateOutOfTimeLaterInTheRound covers the review
+// stage's time running out after the second fix round's own call: under its
+// checks, or under its re-review. Either way the run ends out of time with the
+// gate it last saw failing, after the rounds whose checks finished, and is
+// marked for the owner.
+func TestPrePRLoopEndsAFailingGateOutOfTimeLaterInTheRound(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	reviewEnd := nfr1RunCap - nfr1CommitReserve
+	tests := []struct {
+		name        string
+		checksSpend bool
+		want        string
+	}{
+		{"under the checks", true, "fix round 2's edits not checked or re-reviewed (review time spent); " +
+			"checks: test failing after 1 fix round (review time spent)"},
+		{"under the re-review", false, "fix round 2's edits not re-reviewed (review time spent); " +
+			"checks: test failing after 2 fix rounds (review time spent)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{
+				edit:   edit("version.go", "package x\n"),
+				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+			started := time.Now()
+			clock := started
+			deps.Now = func() time.Time { return clock }
+			review := &fakeAgent{eventsFn: func(call int) string {
+				if call == 1 {
+					return reviewEvent(finding)
+				}
+				return reviewEvent("")
+			}}
+			deps.ReviewAgent = review
+			checks := 0
+			deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+				checks++
+				switch {
+				case checks == 1:
+					return "", "", nil
+				case checks == 3 && tt.checksSpend:
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}
+				return checkTest, "output for test", nil
+			}
+			if tt.checksSpend {
+				// The second fix round ends with 50ms of the stage left, so its
+				// checks run out of it.
+				deps.Agent = clockAgent{agent: agent, clock: &clock, started: started, at: reviewEnd - 50*time.Millisecond, call: 3}
+			} else {
+				deps.ReviewAgent = timingOutAgent{agent: review, clock: &clock, started: started, at: nfr1RunCap, call: 3}
+			}
+			c := testConfig(t, initRepo(t))
+			c.AgentTimeout = 100 * time.Millisecond
+
+			if _, err := Build(context.Background(), deps, c); err != nil {
+				t.Fatal(err)
+			}
+			rec := reported.last(t)
+			if !strings.Contains(rec.LoopDetail, tt.want) {
+				t.Fatalf("loop detail = %q, want %q", rec.LoopDetail, tt.want)
+			}
+			if rec.Ready || !rec.NeedsOwner || rec.StopReason != "" {
+				t.Fatalf("ready = %v, needs owner = %v, stop = %q, want the owner's with no stop",
+					rec.Ready, rec.NeedsOwner, rec.StopReason)
+			}
+		})
+	}
+}
+
+// TestPrePRLoopEndsAnUnreviewedGateOnlyRoundFindingsOnly covers a second fix
+// round given only a gate that its checks then pass, with no room left for its
+// re-review or one from the commit reserve: its change counts like a finding
+// left open, so the run ends findings-only rather than ready or a bare draft.
+func TestPrePRLoopEndsAnUnreviewedGateOnlyRoundFindingsOnly(t *testing.T) {
+	agent := &fakeAgent{
+		edit:   edit("version.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, reported := testDeps(validObjects(), agent)
+	started := time.Now()
+	clock := started
+	deps.Now = func() time.Time { return clock }
+	review := &fakeAgent{eventsFn: func(call int) string {
+		if call == 1 {
+			return reviewEvent("the retry never bounds its attempts")
+		}
+		return reviewEvent("")
+	}}
+	deps.ReviewAgent = review
+	checks := 0
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		checks++
+		switch checks {
+		case 2:
+			return checkTest, "output for test", nil
+		case 3:
+			clock = started.Add(nfr1RunCap - reserveRecheckFloor - time.Minute)
+		}
+		return "", "", nil
+	}
+
+	if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
+		t.Fatal(err)
+	}
+	rec := reported.last(t)
+	if review.calls != 2 {
+		t.Fatalf("review agent ran %d times, want no re-review of the second round", review.calls)
+	}
+	if rec.Ready || !rec.FindingsOnly || rec.NeedsOwner || !strings.Contains(rec.LoopDetail, "fix round 2 not re-reviewed (") ||
+		strings.Contains(rec.LoopDetail, "checks: ") {
+		t.Fatalf("ready = %v, findings only = %v, needs owner = %v, detail = %q, want findings-only naming the unreviewed round and no gate",
+			rec.Ready, rec.FindingsOnly, rec.NeedsOwner, rec.LoopDetail)
+	}
+}
+
+// TestPrePRLoopDraftsAFindingsOnlyRoundThatRunsOutOfTime covers a fix round
+// given findings alone, with every gate passing, that the review stage's time
+// cuts off under its fix call, its checks or its re-review: no gate is failing,
+// so nothing marks it for the owner or as findings-only, and the PR opens as a
+// draft naming the stop.
+func TestPrePRLoopDraftsAFindingsOnlyRoundThatRunsOutOfTime(t *testing.T) {
+	const finding = "the retry never bounds its attempts"
+	reviewEnd := nfr1RunCap - nfr1CommitReserve
+	for _, cut := range []string{"the fix call", "the checks", "the re-review"} {
+		t.Run(cut, func(t *testing.T) {
+			agent := &fakeAgent{
+				edit:   edit("version.go", "package x\n"),
+				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+			started := time.Now()
+			clock := started
+			deps.Now = func() time.Time { return clock }
+			review := &fakeAgent{events: reviewEvent(finding)}
+			deps.ReviewAgent = review
+			checks := 0
+			deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+				checks++
+				if checks == 2 && cut == "the checks" {
+					<-ctx.Done()
+					return "", "", ctx.Err()
+				}
+				return "", "", nil
+			}
+			switch cut {
+			case "the fix call":
+				deps.Agent = timingOutAgent{agent: agent, clock: &clock, started: started, at: nfr1RunCap, call: 2}
+			case "the checks":
+				deps.Agent = clockAgent{agent: agent, clock: &clock, started: started, at: reviewEnd - 50*time.Millisecond, call: 2}
+			default:
+				deps.ReviewAgent = timingOutAgent{agent: review, clock: &clock, started: started, at: nfr1RunCap, call: 2}
+			}
+			c := testConfig(t, initRepo(t))
+			c.AgentTimeout = 100 * time.Millisecond
+
+			if _, err := Build(context.Background(), deps, c); err != nil {
+				t.Fatal(err)
+			}
+			rec := reported.last(t)
+			if rec.Ready || rec.NeedsOwner || rec.FindingsOnly || !strings.HasPrefix(rec.LoopDetail, "review: ") ||
+				strings.Contains(rec.LoopDetail, "checks: ") {
+				t.Fatalf("ready = %v, needs owner = %v, findings only = %v, detail = %q, want a draft naming the review's stop",
+					rec.Ready, rec.NeedsOwner, rec.FindingsOnly, rec.LoopDetail)
+			}
+		})
+	}
+}
+
+// TestPrePRLoopEndsAGateFailingAtTheLastRoundOnTheRoundLimit covers the second
+// fix round leaving a gate failing with no room for its re-review: whether the
+// commit reserve re-checks it or nothing does, the last round stopped on the
+// round limit, and the notes say so rather than the time.
+func TestPrePRLoopEndsAGateFailingAtTheLastRoundOnTheRoundLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		at      time.Duration
+		reviews int
+	}{
+		{"re-checked from the reserve", nfr1RunCap - nfr1CommitReserve - time.Minute, 3},
+		{"not re-checked", nfr1RunCap - reserveRecheckFloor - time.Minute, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{
+				edit:   edit("version.go", "package x\n"),
+				events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+			started := time.Now()
+			clock := started
+			deps.Now = func() time.Time { return clock }
+			review := &fakeAgent{eventsFn: func(call int) string {
+				if call == 1 {
+					return reviewEvent("the retry never bounds its attempts")
+				}
+				return reviewEvent("")
+			}}
+			deps.ReviewAgent = review
+			checks := 0
+			deps.Checks = func(context.Context, string, []string) (string, string, error) {
+				checks++
+				if checks == 1 {
+					return "", "", nil
+				}
+				if checks == 3 {
+					clock = started.Add(tt.at)
+				}
+				return checkTest, "output for test", nil
+			}
+
+			if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
+				t.Fatal(err)
+			}
+			rec := reported.last(t)
+			if review.calls != tt.reviews {
+				t.Fatalf("review agent ran %d times, want %d", review.calls, tt.reviews)
+			}
+			if rec.Ready || !rec.NeedsOwner ||
+				!strings.Contains(rec.LoopDetail, "checks: test failing after 2 fix rounds (round limit reached)") {
+				t.Fatalf("ready = %v, needs owner = %v, detail = %q, want the owner's on the round limit",
+					rec.Ready, rec.NeedsOwner, rec.LoopDetail)
 			}
 		})
 	}

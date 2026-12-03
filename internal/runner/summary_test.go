@@ -298,6 +298,16 @@ func TestParseSummaryRejects(t *testing.T) {
 			s.ReviewFindingsOpen = 1
 			s.Outcome, s.StopReason = OutcomeStopped, StopSecretInBranch
 		}},
+		{"needs-owner beside a ready run", func(s *Summary) { s.Ready, s.NeedsOwner = true, true }},
+		{"needs-owner beside findings-only", func(s *Summary) {
+			s.FindingsOnly, s.NeedsOwner = true, true
+			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
+			s.ReviewFindingsOpen = 1
+		}},
+		{"needs-owner beside a stop", func(s *Summary) {
+			s.NeedsOwner = true
+			s.Outcome, s.StopReason = OutcomeStopped, StopSecretInBranch
+		}},
 		{"more open review findings than findings", func(s *Summary) {
 			s.ReviewFindings = []ReviewFinding{{Finding: "a", Resolution: "still open"}}
 			s.ReviewFindingsOmitted = 1
@@ -777,6 +787,27 @@ func TestParseSummaryKeepsTheFindingsOnlyVerdict(t *testing.T) {
 	if !got.FindingsOnly || got.Ready {
 		t.Fatalf("findings only = %v, ready = %v, want the flag kept beside a run that is not ready",
 			got.FindingsOnly, got.Ready)
+	}
+}
+
+// TestParseSummaryKeepsTheNeedsOwnerVerdict holds the flag a red pre-open loop
+// opens its PR ready from: the parse hands it back with no finding open, never
+// as ready.
+func TestParseSummaryKeepsTheNeedsOwnerVerdict(t *testing.T) {
+	s := validSummary()
+	s.NeedsOwner = true
+	s.LoopDetail = "checks: test failing after 2 fix rounds (round limit reached)"
+	raw, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow)
+	if err != nil {
+		t.Fatalf("a run marked for the owner was refused: %v", err)
+	}
+	if !got.NeedsOwner || got.Ready || got.FindingsOnly {
+		t.Fatalf("needs owner = %v, ready = %v, findings only = %v, want the flag alone kept",
+			got.NeedsOwner, got.Ready, got.FindingsOnly)
 	}
 }
 

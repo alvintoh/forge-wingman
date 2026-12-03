@@ -265,7 +265,7 @@ language. A reusable workflow living in each target repo, called with the run id
 | the harness's read-only profile for the plan phase, edit and shell refused (omp: `--approval-mode always-ask`) | FR-3 |
 | the harness's build profile for the build phase (omp: `--approval-mode yolo`) | FR-4 — an edit outside the plan's list drafts the PR and is listed in it |
 | the repo's checks, fed back to the builder for up to 3 rounds; then one review by a different model against the ACs | FR-28 — same tier throughout, so never FR-13 escalation |
-| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks make it a draft. *Updated (2026-12-01):* open findings no longer do — a review that ended without error, with no gate failing after a fix round and no stop, opens the PR ready with each finding and how the run left it listed (FRG-386) |
+| open the PR, state decided at creation | FR-5 — never transitioned afterwards; still-failing checks make it a draft. *Updated (2026-12-01):* open findings no longer do — a review that ended without error, with no gate failing after a fix round and no stop, opens the PR ready with each finding and how the run left it listed (FRG-386). *Updated (2026-12-03), `FRG-403`:* neither do failing checks — every gate is re-run after each fix round, and a gate still failing when the fix rounds end, on the round limit or the review time, opens the PR ready and marked `needs_owner` |
 | write the run record and upload completions | FR-6, and NFR-7's stdout prohibition |
 
 ~~*Updated (2026-10-05):* the two phase rows named `opencode run`; the harness is
