@@ -321,7 +321,8 @@ code. Three jobs each hold one credential: `context` a read token, `review` the 
 key alone, `post` the comment and status writes plus the App token for the merge
 request. It posts one marked comment and the `wingman-review` status, and requests
 auto-merge for an eligible PR at the reviewed head once the owner's switch is on with no
-escaped PR, whatever the review reported, pinned to that head (`FR-16`). Branch
+escaped PR, pinned to that head (`FR-16`), unless the review graded a finding high,
+which adds `wingman:needs-owner` and holds the merge; med and low findings merge. Branch
 protection requires the `go` and `web` checks and no approval.
 
 *Updated (2026-12-01), `FRG-387`: the review reports and no longer holds.* The request is
@@ -336,6 +337,12 @@ rewrite rate is read at `pr-meta` for the PR body's line and nowhere else. Every
 names its gate in the comment and logs `prReviewMergeDeclined` with its reason, and every
 comment and no-verdict status states the decision, so a PR set to merge never says it
 waits.
+
+*Updated (2026-12-03), `FRG-404`: a high finding holds again.* A review of the reviewed head
+that grades a finding high adds `wingman:needs-owner` and requests no merge, and a PR carrying
+that label gets no merge from a review that graded nothing (timed out, or unreadable); a newer
+head's review that grades none high takes the label off an eligible PR. Med and low findings,
+a `ticket:` finding and the other cases above still request it.
 
 **Auto-merge — *Updated (2026-10-19)*, `adr/0018`.** Whether an eligible PR may merge at
 all is ~~one metric-gated rule and~~ the owner's switch: the switch is stored at

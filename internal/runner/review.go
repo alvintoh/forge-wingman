@@ -22,7 +22,16 @@ const reviewFindingsBlockInstruction = "End your final response with a fenced co
 // final message must end with, since nothing external defines a review
 // artifact format.
 const reviewFindingsInstruction = "Review the diff above against the ticket's acceptance criteria. Do not edit any " +
-	"files or run any shell commands: this phase is review only.\n\n" + reviewFindingsBlockInstruction
+	"files or run any shell commands: this phase is review only.\n\n" + reviewFindingsBlockInstruction + "\n\n" +
+	findingGradesInstruction
+
+// findingGradesInstruction asks every line of a review-findings block to begin
+// with its grade, in the words splitGrade reads, so the pre-open review, the
+// pull request review and each specialist grade findings alike.
+const findingGradesInstruction = "Begin each line of the block with its grade, spelled exactly as one of these three, " +
+	"and no list marker before it: `" + gradeHighWord + ":` when the change gives a wrong result, loses or exposes data, " +
+	"or leaves an acceptance criterion unmet; `" + gradeMedWord + ":` for a missing test or an unhandled edge the ticket " +
+	"does not name; `" + gradeLowWord + ":` for naming, comments, wording or style."
 
 // ticketFindingPrefix marks a pre-open review finding that disputes the ticket
 // rather than the diff: an acceptance criterion that is wrong, two that
@@ -55,10 +64,7 @@ const preOpenRulesCheck = "- every rule in force for this run — the convention
 
 const preOpenReviewTail = "- every fail-closed path the diff adds that no test exercises.\n\n" +
 	reviewFindingsBlockInstruction + "\n\n" +
-	"Begin each line of the block with its grade, spelled exactly as one of these three, and no list marker before it: `" + gradeHighWord + ":` when the change " +
-	"gives a wrong result, loses or exposes data, or leaves an acceptance criterion unmet; `" + gradeMedWord + ":` for a " +
-	"missing test or an unhandled edge the ticket does not name; `" + gradeLowWord + ":` for naming, comments, wording " +
-	"or style.\n\n" +
+	findingGradesInstruction + "\n\n" +
 	"If the ticket's acceptance criteria are wrong, contradict each other, or contradict code the change must keep, " +
 	"that is a finding too, even when the diff has nothing else to fix: list it in the same review-findings block, " +
 	"as its own line with `" + ticketFindingPrefix + "` right after its grade, as in `" + gradeHighWord + ": " +

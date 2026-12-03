@@ -51,6 +51,9 @@ type pull struct {
 	Base struct {
 		SHA string `json:"sha"`
 	} `json:"base"`
+	// AutoMerge is set when auto-merge is requested on the pull request; GitHub
+	// answers null when it is not.
+	AutoMerge *struct{} `json:"auto_merge"`
 }
 
 // hasLabel reports whether the pull request carries label.
@@ -114,6 +117,22 @@ func (g pullRequests) createComment(ctx context.Context, number int, body string
 
 func (g pullRequests) editComment(ctx context.Context, id int64, body string) error {
 	return g.call(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/issues/comments/%d", g.Repo, id), "", map[string]string{"body": body}, maxPullBytes, nil)
+}
+
+// addLabel puts label on the pull request; GitHub keeps a label already there.
+func (g pullRequests) addLabel(ctx context.Context, number int, label string) error {
+	return g.call(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/labels", g.Repo, number), "",
+		map[string][]string{"labels": {label}}, maxPullBytes, nil)
+}
+
+// removeLabel takes label off the pull request. GitHub answers 404 for a label
+// the pull request does not carry, which leaves it as asked, so that is done.
+func (g pullRequests) removeLabel(ctx context.Context, number int, label string) error {
+	err := g.call(ctx, http.MethodDelete, fmt.Sprintf("/repos/%s/issues/%d/labels/%s", g.Repo, number, url.PathEscape(label)), "", nil, maxPullBytes, nil)
+	if apiErr := (*apiError)(nil); errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 func (g pullRequests) setStatus(ctx context.Context, sha string, s commitStatus) error {

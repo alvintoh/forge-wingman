@@ -40,6 +40,8 @@ type fakePulls struct {
 	checksStatus int
 	pullStatus   int
 	pullDelay    time.Duration
+	// labelStatus answers every label request when set.
+	labelStatus int
 
 	mu       sync.Mutex
 	created  []string
@@ -50,6 +52,10 @@ type fakePulls struct {
 	// query string of every statuses read.
 	auth          []string
 	statusQueries []string
+	// labels is every label request, as its method, path and query, and
+	// labelBodies the body of each.
+	labels      []string
+	labelBodies []string
 }
 
 func (f *fakePulls) start(t *testing.T) func(string) string {
@@ -88,6 +94,15 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/o/r/commits/"):
 			f.statusQueries = append(f.statusQueries, r.URL.RawQuery)
 			_ = json.NewEncoder(w).Encode(f.statusList)
+		case r.Method == http.MethodPost && r.URL.RequestURI() == "/repos/o/r/issues/7/labels",
+			r.Method == http.MethodDelete && r.URL.RequestURI() == "/repos/o/r/issues/7/labels/"+needsOwnerLabel:
+			f.labels = append(f.labels, r.Method+" "+r.URL.RequestURI())
+			f.labelBodies = append(f.labelBodies, string(raw))
+			if f.labelStatus != 0 {
+				w.WriteHeader(f.labelStatus)
+				return
+			}
+			_, _ = io.WriteString(w, "[]")
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/r/issues/7/comments":
 			f.created = append(f.created, body["body"])
 			w.WriteHeader(http.StatusCreated)
@@ -366,8 +381,8 @@ func TestParseReviewCommentRoundTripsEveryComment(t *testing.T) {
 				}
 				return
 			}
-			if got.SHA != headSHA[:12] || got.Findings != v.Findings {
-				t.Fatalf("parse = %+v, want %s and %q", got, headSHA[:12], v.Findings)
+			if got.SHA != headSHA[:12] || got.Findings != gradedText(v.Findings) {
+				t.Fatalf("parse = %+v, want %s and %q", got, headSHA[:12], gradedText(v.Findings))
 			}
 		})
 	}
@@ -436,7 +451,7 @@ func TestPRReviewPost(t *testing.T) {
 		"clean, eligible and unchanged requests the merge": {verdict("clean", "", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "success", false, "merge=true", 1},
 		"clean but not eligible does not":                  {verdict("clean", "", museModel), openPull("t", "", headSHA), nil, "success", false, "merge=false", 1},
 		"clean after a push does not":                      {verdict("clean", "", museModel), openPull("t", "", movedSHA, autoMergeEligibleLabel), nil, "success", false, "merge=false", 1},
-		"findings do too":                                  {verdict("findings", "x", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "failure", false, "merge=true", 1},
+		"findings below high do too":                       {verdict("findings", "med: x", museModel), openPull("t", "", headSHA, autoMergeEligibleLabel), nil, "failure", false, "merge=true", 1},
 		"a second review edits its own comment":            {verdict("clean", "", museModel), openPull("t", "", headSHA), []map[string]any{forged, ours}, "success", true, "merge=false", 0},
 		"another author's marker is not edited":            {verdict("clean", "", museModel), openPull("t", "", headSHA), []map[string]any{forged}, "success", false, "merge=false", 1},
 	} {
@@ -466,10 +481,9 @@ func switchedOn(context.Context) (store.AutoMergeSetting, error) {
 	return store.AutoMergeSetting{Enabled: true}, nil
 }
 
-// A review requests the merge in every state it can report, and each state still
-// posts its own risk line, status and comment: the merge decision takes no part
-// in what the review reports.
-func TestPRReviewPostRequestsTheMergeWhateverTheReviewReports(t *testing.T) {
+// A review requests the merge in every state it can report short of a finding
+// graded high, and each state still posts its own risk line, status and comment.
+func TestPRReviewPostRequestsTheMergeInEveryStateBelowAHighFinding(t *testing.T) {
 	clean := "Clean: no findings from " + museModel
 	high := withSpecialists(verdict("clean", "", museModel), reviewedBy("cloud", "", 0.1))
 	cases := []struct {
@@ -481,11 +495,11 @@ func TestPRReviewPostRequestsTheMergeWhateverTheReviewReports(t *testing.T) {
 		wantMergedComment string
 	}{
 		{"a clean review", verdict("clean", "", museModel), "success", clean, "Risk: low", "set to merge"},
-		{"general findings", verdict("findings", "the retry is unbounded", museModel), "failure",
+		{"general findings", verdict("findings", "med: the retry is unbounded", museModel), "failure",
 			"Findings from " + museModel + "; see the review comment", "Risk: low", "set to merge"},
-		{"a finding that disputes the ticket", verdict("findings", "ticket: the ticket asks for paging and the diff has none", museModel), "failure",
+		{"a finding that disputes the ticket", verdict("findings", "low: ticket: the ticket asks for paging and the diff has none", museModel), "failure",
 			"Findings from " + museModel + "; see the review comment", "Risk: low", "set to merge"},
-		{"a specialist's findings", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "d1", 0.125)), "failure",
+		{"a specialist's findings", withSpecialists(verdict("clean", "", museModel), reviewedBy("data", "med: d1", 0.125)), "failure",
 			"Findings from data; see the review comment", "Risk: high (findings from data)", "set to merge"},
 		{"a high risk", high, "success", clean + "; risk high", "Risk: high (cloud ran in a high-risk area)", "set to merge"},
 		{"a specialist that did not review", withSpecialists(verdict("clean", "", museModel), missedBy("infra", runner.SpecialistReasonDeadline)), "success",
@@ -545,8 +559,9 @@ func TestPRReviewPostRequestsTheMergeOnARejectedVerdict(t *testing.T) {
 	}
 }
 
-// A review that read nothing requests nothing, whether the ticket was skipped or
-// the context job failed, and it reads no pull request to decide that.
+// A review that read nothing requests nothing and changes no label, whether the
+// ticket was skipped or the context job failed, and it reads no pull request to
+// decide that.
 func TestPRReviewPostDeclinesTheMergeWhenNoHeadWasReviewed(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -570,6 +585,9 @@ func TestPRReviewPostDeclinesTheMergeWhenNoHeadWasReviewed(t *testing.T) {
 			}
 			if got := logs.String(); strings.Contains(got, "prReviewMergeDeclined") {
 				t.Fatalf("log = %q, want no decision at all", got)
+			}
+			if got := readOutput(t, getenv); len(f.labels) != 0 || !strings.Contains(got, "disable_auto_merge=\n") {
+				t.Fatalf("label requests = %q, output = %q, want no label changed and nothing withdrawn", f.labels, got)
 			}
 			if len(f.created) != 0 {
 				t.Fatalf("comments = %v, want none", f.created)
@@ -789,7 +807,7 @@ func TestPRReviewPostPostsTheReviewWhenThePullCannotBeRead(t *testing.T) {
 
 // The decision holds one window: a read that cannot finish inside it is a
 // refusal, never a merge, and the reads after it are not attempted.
-func TestMergeDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
+func TestReviewDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
 	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel),
 		pullDelay: 100 * time.Millisecond}
 	getenv := f.start(t)
@@ -800,7 +818,7 @@ func TestMergeDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	note := mergeDecision(ctx, f.client(getenv), 7, headSHA, read)
+	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read)
 	if note.Requested || note.Reason != "pull-unread" {
 		t.Fatalf("note = %+v, want a refusal on the pull request the window closed on", note)
 	}
