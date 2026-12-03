@@ -109,6 +109,59 @@ func TestPRMetaOutputsHowManyFindingsTheRunLeftOpen(t *testing.T) {
 	}
 }
 
+// TestPRMetaMarksARedLoopForTheOwner runs pr-meta on a build whose pre-open
+// loop ended with a gate still failing, and on a green one: the red run writes
+// needs_owner as true, the green one leaves it empty. TestDraftPR holds that the
+// red run opens ready.
+func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	const note = "checks: test failing after 2 fix rounds (round limit reached)"
+	tests := []struct {
+		name string
+		edit func(*runner.Summary)
+		want string
+	}{
+		{"a gate failing after the round limit", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note }, "needs_owner=true\n"},
+		{"a green run", func(s *runner.Summary) { s.Ready = true }, "needs_owner=\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			client, err := firestore.NewClient(ctx, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			t.Cleanup(func() {
+				_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+				_ = client.Close()
+			})
+			if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+			sum := encodedSummary(t, "42-1", time.Now(), tt.edit)
+			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", sum,
+				"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			if err := run(ctx, logger, args, func(k string) string { return env[k] }); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(env["GITHUB_OUTPUT"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := "\n" + string(raw); !strings.Contains(out, "\n"+tt.want) {
+				t.Fatalf("GITHUB_OUTPUT = %q, want a %q line", raw, tt.want)
+			}
+		})
+	}
+}
+
 // TestPRMetaFailsWhenTheStepOutputsCannotBeWritten is the outputs write's own
 // error path: a file the step cannot write fails the run naming the outputs, so
 // the pr job never reads a half-written file.

@@ -22,9 +22,9 @@ const checkLoopMaxRounds = 3
 const checkFeedbackLimit = 8 << 10
 
 // maxFixRounds is FR-28's fix-round ceiling for the pre-open review: a fix
-// round and, when its re-check still reports a finding, one more. A finding
-// still open after the last stays open and is listed on the PR, which opens
-// ready when nothing else holds it.
+// round and, when its checks still report a gate failing or its re-check a
+// finding, one more. What still fails after the last stays open and is listed
+// on the PR, which opens ready when nothing else holds it.
 const maxFixRounds = 2
 
 const (
@@ -179,12 +179,28 @@ func checkFeedbackPrompt(gate, output string) string {
 		truncate(output, checkFeedbackLimit) + "\n```"
 }
 
+// gateFailure is a gate the checks after a fix round still report failing, with
+// its output; the zero value is the checks passing.
+type gateFailure struct {
+	gate   string
+	output string
+}
+
 // fixPrompt is what a fix round of the pre-open loop receives: its findings —
-// the review pass's and the guard probe's together — asking for a fix and
-// nothing else, and, when any of them disputes the ticket, the reading of the
-// ticket closest to its text, stated in a ticket-readings block.
-func fixPrompt(findings []pendingFinding) string {
+// the review pass's and the guard probe's together — and the gate the checks
+// after the round before still report failing, asking for a fix and nothing
+// else, and, when any finding disputes the ticket, the reading of the ticket
+// closest to its text, stated in a ticket-readings block. The gate's output is
+// cut to checkFeedbackLimit, as a rebuild round's is.
+func fixPrompt(findings []pendingFinding, failing gateFailure) string {
+	if len(findings) == 0 {
+		return checkFeedbackPrompt(failing.gate, failing.output)
+	}
 	prompt := "A review of this change found the following. Address it and make no unrelated change.\n\n" + findingsText(findings)
+	if failing.gate != "" {
+		prompt += "\n\nThe `" + failing.gate + "` check also failed. Fix it too:\n\n```\n" +
+			truncate(failing.output, checkFeedbackLimit) + "\n```"
+	}
 	if slices.ContainsFunc(findings, func(f pendingFinding) bool { return f.ticket }) {
 		prompt += "\n\n" + ticketReadingsInstruction
 	}
@@ -362,13 +378,35 @@ func checksWithin(ctx context.Context, d BuildDeps, wt Worktree, sum *Summary, d
 	return gate, output, err
 }
 
-// checkDetail is how the PR's notes carry a gate still failing after a fix
-// round, empty when the checks passed.
-func checkDetail(gate, output string) string {
-	if gate == "" {
+// The reasons a PR's notes give for the pre-open loop's fix rounds stopping with
+// a gate still failing: the round limit, the review stage's time, or the run
+// cap a repair round is paid from.
+const (
+	roundLimitReached = "round limit reached"
+	reviewTimeSpent   = "review time spent"
+	runTimeSpent      = "run time spent"
+)
+
+// gateNote is how the PR's notes carry a gate still failing once the pre-open
+// loop's fix rounds stop, after rounds of them and for why, empty when the
+// checks passed.
+func gateNote(failing gateFailure, rounds int, why string) string {
+	if failing.gate == "" {
 		return ""
 	}
-	return "checks: " + gate + " failing after the fix round\n\n" + truncate(output, checkFeedbackLimit)
+	noun := "rounds"
+	if rounds == 1 {
+		noun = "round"
+	}
+	return fmt.Sprintf("checks: %s failing after %d fix %s (%s)\n\n%s", failing.gate, rounds, noun, why,
+		truncate(failing.output, checkFeedbackLimit))
+}
+
+// budgetSpent reports whether err stopped on a budget running out under it: the
+// review stage's time, or the run cap a repair round is paid from.
+func budgetSpent(err error) bool {
+	var s *StopError
+	return errors.As(err, &s) && s.Reason == StopRunBudget
 }
 
 // repairBudget is the run cap less reserveRecheckFloor: what a round paid from
@@ -854,26 +892,33 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // the code around it against the ticket's acceptance criteria (AC2, AC3, AC4).
 // Findings from either get a fix round, fed back to the build agent's own
 // session the same way a check failure is, and the summary carries each one
-// with how the run left it (AC5). The checks then run once, to catch a gate the
-// fix round newly broke, and — when the review stage's own budget still allows
-// it — the mutants are probed again and the review re-run on the fixed diff.
+// with how the run left it (AC5). After each fix round every gate runs, the
+// mutants are probed again and the review re-run on the fixed diff, and
+// whatever still fails — a gate and the findings together — is the next
+// round's input, on the same session, up to maxFixRounds rounds in all. So the
+// detail lists only what the last round's checks and re-check report.
 //
-// A gate the round left failing that is compile-level — vet, web-build, or a
+// A gate a round left failing that is compile-level — vet, web-build, or a
 // format gate its own in-place pass did not fix — gets one repair round on that
 // gate's output before the mutants are probed and the diff re-reviewed, so the
 // re-review never reads code that does not build (the agent's sandbox has no
-// toolchain to see it). One round per run, started only while repairBudget
-// leaves repairRoundFloor and stopping repairCheckRoom short of it so its own
-// checks have room; a test or lint failure gets none, and a gate still failing
-// after the repair is recorded in the PR's notes.
+// toolchain to see it). One repair round per run, not counted as a fix round,
+// started only while repairBudget leaves repairRoundFloor and stopping
+// repairCheckRoom short of it so its own checks have room; a test or lint
+// failure gets none and goes to the next fix round instead.
 //
-// A re-check that still reports a finding, the round's own or one it newly
-// made, starts one more fix round on the same session, up to maxFixRounds in
-// all: a finding the last round still leaves open stays open and is listed on
-// the PR, which still opens ready when the findings are all that is open. So
-// the detail lists only what the last re-check reports. A clean re-check with
-// the checks passing leaves the run ready (FR-5), and a run whose review found
-// nothing is untouched by any of this (AC6).
+// The stage ends in one of three states. Green: a clean re-check with every
+// gate passing leaves the run ready (FR-5). Red after the round limit: what the
+// last round still leaves failing stays open and is listed on the PR. Out of
+// review time: the stage's time left no room to start the next round, or ran
+// out partway through one — its fix, its checks, its repair or its re-review —
+// while a gate was failing. A gate still failing in either red state is named
+// in the PR's notes with why the rounds stopped and sets NeedsOwner, so the PR
+// opens ready marked for the owner; so does a gate-only round whose re-review
+// never ran. Open findings alone set FindingsOnly, so the PR opens ready with
+// them listed. A review that errored — a stage that ran out of time with no
+// gate failing included — and any stop still leave it a draft. A run whose
+// review found nothing is untouched by any of this (AC6).
 //
 // A finding that disputes the ticket — its line beginning ticketFindingPrefix —
 // gets a fix round like any other, which builds the reading of the ticket
@@ -882,11 +927,6 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // finding no round stated a reading for stays open, and holds the run, even
 // when the re-check no longer reports it; so does one the stage's time left no
 // round for, whichever model raised it.
-//
-// Open findings alone never draft a PR: a stage that ends without an error,
-// with no gate failing after a fix round, sets findings_only so the PR opens
-// ready with the findings listed. A review that errored, a failing gate and any
-// stop each still leave it a draft.
 //
 // The review's budget runs from when the review begins, after the guard scan,
 // and is what the run cap still leaves once the time the run has spent and the
@@ -905,14 +945,24 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // session with the same rules it was built under — dropping them there would
 // change the resumed session's system prompt mid-conversation.
 func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, session string, buildRound int, msg *CommitMessage) (ready bool, detail string, err error) {
-	// checksDetail names a gate still failing after a fix round, which holds the
-	// run whatever its findings say. It is declared here so the verdict below
-	// reads it however the stage ends.
-	checksDetail := ""
-	// A stage that ends not ready on its findings alone records it, so pr-meta
-	// opens the PR ready with them listed (FR-5). Every return below records the
-	// verdict, so a review that errored or left a gate failing never sets it.
-	defer func() { sum.FindingsOnly = findingsOnlyVerdict(sum, ready, checksDetail, err) }()
+	// failing is the gate the checks after the latest fix round still report,
+	// and checkedRounds how many fix rounds those checks followed. unreviewed is
+	// set when a round that fixed only a gate left its change with no re-review,
+	// which counts like a finding left open.
+	// They are declared here so the verdicts below read them however the stage
+	// ends.
+	var failing gateFailure
+	checkedRounds := 0
+	unreviewed := false
+	// Every return below records the verdict: a stage that ends not ready on its
+	// findings or an unreviewed round alone sets FindingsOnly, and one a failing
+	// gate holds sets NeedsOwner, so pr-meta opens the PR ready either way
+	// (FR-5). A review that errored sets neither, so its PR stays a draft.
+	defer func() {
+		held := failing.gate != ""
+		sum.FindingsOnly = findingsOnlyVerdict(sum, ready, held, unreviewed, err)
+		sum.NeedsOwner = needsOwnerVerdict(ready, held, err)
+	}()
 	// The guard scan is charged to the build stage: it probes the diff the
 	// review reads, so it stops once the build's budget is spent and its time
 	// stays outside the review's own budget, which begins below.
@@ -957,6 +1007,33 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		sum.setReviewFindings(rows)
 		return false, "", err
 	}
+	// outOfTime ends the stage once a budget ran out partway through fix round
+	// n while a gate was failing, so the PR opens ready naming the gate rather
+	// than a draft naming the stop. inProgress is the round whose fix finished
+	// but whose re-check did not, nil when the fix itself did not finish; the
+	// findings the last re-check reported then stay open. The round's edits are
+	// committed whatever it reached, so the notes say what they missed: undone,
+	// "not checked or re-reviewed" or "not re-reviewed".
+	outOfTime := func(n int, inProgress *fixRoundResult, undone, why string) (bool, string, error) {
+		open := ""
+		if inProgress != nil {
+			rounds = append(rounds, *inProgress)
+		}
+		rows := reviewRows(rounds, true)
+		switch {
+		case inProgress == nil:
+			open = openDetail(findings, rows)
+		case len(inProgress.issued) > 0:
+			open = detailParts("findings addressed by a fix round, not re-reviewed: "+findingsText(inProgress.issued),
+				unreadTicketsDetail(rows))
+		default:
+			open = unreadTicketsDetail(rows)
+		}
+		sum.setReviewFindings(rows)
+		cut := fmt.Sprintf("fix round %d's edits %s (%s)", n, undone, why)
+		return false, detailParts(cut, open, gateNote(failing, checkedRounds, why)), nil
+	}
+	const notChecked = "not checked or re-reviewed"
 	// repaired is the run's one repair round: whichever fix round leaves a
 	// compile-level gate failing spends it, and a later round gets none.
 	repaired := false
@@ -965,23 +1042,25 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		timeout, inBudget := roundTimeout(c.AgentTimeout, reviewStarted, d.Now(), budget, reviewStartRoom)
 		if !inBudget {
 			// A stage with no budget left, or too little to finish a round,
-			// starts no round: the findings stay open and the PR says so, exactly
-			// as it did before there was a second one.
+			// starts no round: what is failing stays open and the PR says so.
 			skipped = "fix round skipped: " + stageBudgetSpent("review", budget)
 			break
 		}
 		text := findingsText(findings)
 		fixes := buildOrder(c)
-		call := agentCall{Phase: PhaseBuild, Round: round, Model: fixes[0], Session: session, Rules: rules, Detail: text,
-			Timeout: timeout}
-		fixText, resumed, ran, err := runAgentInOrder(ctx, d, c, call, fixes, d.Agent, wt.Dir, withCommitInstruction(fixPrompt(findings)), sum, reviewStarted, budget, reviewStartRoom)
+		call := agentCall{Phase: PhaseBuild, Round: round, Model: fixes[0], Session: session, Rules: rules,
+			Detail: detailParts(text, failing.gate), Timeout: timeout}
+		fixText, resumed, ran, err := runAgentInOrder(ctx, d, c, call, fixes, d.Agent, wt.Dir, withCommitInstruction(fixPrompt(findings, failing)), sum, reviewStarted, budget, reviewStartRoom)
 		if err != nil {
-			return failed(reviewCallError(err, d.Now(), reviewStarted, budget))
+			err = reviewCallError(err, d.Now(), reviewStarted, budget)
+			if failing.gate != "" && budgetSpent(err) {
+				return outOfTime(n, nil, notChecked, reviewTimeSpent)
+			}
+			return failed(err)
 		}
 		// A substitution inside the round advanced it, so the checks, the
 		// re-review and the next round continue from the round that answered.
 		round, session = ran, resumed
-		fixRound := round
 		msg.adopt(fixText, c.Ticket.ID)
 		findings = stateReadings(fixText, findings)
 		if n > 1 {
@@ -989,35 +1068,46 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 			// owner sees what it cost before deciding to keep it.
 			sum.ReviewSecondRound = lastFixRoundCost(sum)
 		}
+		// inProgress is this round until its re-check runs: what the PR shows
+		// if the time runs out before then.
+		inProgress := fixRoundResult{round: round, issued: findings}
 
 		// The checks get only what the review stage has left, so a fix round
 		// started near the stage's end cannot run them into the commit reserve.
 		gate, output, cerr := checksWithin(ctx, d, wt, sum, reviewStarted.Add(budget), round, reviewBudgetSpent(budget))
 		if cerr != nil {
+			if failing.gate != "" && budgetSpent(cerr) {
+				return outOfTime(n, &inProgress, notChecked, reviewTimeSpent)
+			}
 			return failed(cerr)
 		}
-		checksDetail = checkDetail(gate, output)
+		failing, checkedRounds = gateFailure{gate, output}, n
 
 		// A compile-level gate the round left failing is the failure its
 		// sandbox cannot see, so the gate's own output buys one repair round
 		// before anything else reads the diff. The checks then run again, out of
-		// the same reserve the round came from, and a gate still failing is
-		// recorded in the PR's notes; no second round follows. The round is
-		// priced by its own step, so ReviewSecondRound stays the second fix
-		// round's cost.
+		// the same reserve the repair came from, and whatever they report goes
+		// on like any round's checks. The repair is priced by its own step, so
+		// ReviewSecondRound stays the second fix round's cost.
 		if gate != "" && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
 			if err != nil {
+				if budgetSpent(err) {
+					return outOfTime(n, &inProgress, notChecked, runTimeSpent)
+				}
 				return failed(err)
 			}
 			if ranRepair {
 				deadline := sum.StartedAt.Add(repairBudget())
 				if gate, output, cerr = checksWithin(ctx, d, wt, sum, deadline, round, repairCapSpent()); cerr != nil {
+					if budgetSpent(cerr) {
+						return outOfTime(n, &inProgress, notChecked, runTimeSpent)
+					}
 					return failed(cerr)
 				}
-				checksDetail = checkDetail(gate, output)
+				failing = gateFailure{gate, output}
 			}
 		}
 
@@ -1033,35 +1123,53 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		}
 		sum.GuardsUntested = len(unprobed)
 		surviving = append(surviving, openUnprobed(findings, unprobed)...)
+		// The last round stops on the round limit whatever its time; an earlier
+		// one with no room for its re-check leaves none for the next round.
+		why := roundLimitReached
+		if n < maxFixRounds {
+			why = reviewTimeSpent
+		}
 		recheckTimeout, inBudget := roundTimeout(c.AgentTimeout, reviewStarted, d.Now(), budget, reviewStartRoom)
 		if !inBudget {
-			rounds = append(rounds, fixRoundResult{round: fixRound, issued: findings})
+			rounds = append(rounds, inProgress)
 			if open, ok := recheckFromReserve(ctx, d, c, wt, sum, round, rules, surviving); ok {
 				rounds[len(rounds)-1].open, rounds[len(rounds)-1].rechecked = open, true
 				rows := reviewRows(rounds, true)
 				sum.setReviewFindings(rows)
-				if len(open) == 0 {
-					ready, detail := settledVerdict(rows, checksDetail)
+				if len(open) == 0 && failing.gate == "" {
+					ready, detail := settledVerdict(rows)
 					return ready, detail, nil
 				}
-				return false, detailParts("findings open: "+findingsText(open), checksDetail), nil
+				return false, detailParts(openDetail(open, rows), gateNote(failing, checkedRounds, why)), nil
 			}
-			notRechecked := "findings addressed by a fix round, not re-reviewed: " +
-				text + " (" + stageBudgetSpent("review", budget) + ")"
+			notRechecked := fmt.Sprintf("fix round %d not re-reviewed (%s)", n, stageBudgetSpent("review", budget))
+			if len(findings) > 0 {
+				notRechecked = "findings addressed by a fix round, not re-reviewed: " +
+					text + " (" + stageBudgetSpent("review", budget) + ")"
+			} else {
+				// Nothing lists a gate-only round's change as open, so the
+				// round itself counts as one.
+				unreviewed = true
+			}
 			rows := reviewRows(rounds, true)
 			sum.setReviewFindings(rows)
-			return false, detailParts(notRechecked, unreadTicketsDetail(rows), checksDetail), nil
+			return false, detailParts(notRechecked, unreadTicketsDetail(rows), gateNote(failing, checkedRounds, why)), nil
 		}
 		remaining, err := reviewPass(ctx, d, c, wt, sum, round, rules, recheckTimeout, reviewStarted, budget)
 		if err != nil {
-			return failed(reviewCallError(err, d.Now(), reviewStarted, budget))
+			err = reviewCallError(err, d.Now(), reviewStarted, budget)
+			if failing.gate != "" && budgetSpent(err) {
+				return outOfTime(n, &inProgress, "not re-reviewed", reviewTimeSpent)
+			}
+			return failed(err)
 		}
 		open := append(surviving, remaining...)
-		rounds = append(rounds, fixRoundResult{round: fixRound, issued: findings, open: open, rechecked: true})
-		if len(open) == 0 {
+		inProgress.open, inProgress.rechecked = open, true
+		rounds = append(rounds, inProgress)
+		if len(open) == 0 && failing.gate == "" {
 			rows := reviewRows(rounds, false)
 			sum.setReviewFindings(rows)
-			ready, detail := settledVerdict(rows, checksDetail)
+			ready, detail := settledVerdict(rows)
 			return ready, detail, nil
 		}
 		findings = open
@@ -1078,19 +1186,31 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		}
 		return false, "findings open: " + findingsText(findings) + " (" + skipped + ")", nil
 	}
-	sum.setReviewFindings(reviewRows(rounds, skipped != ""))
-	return false, detailParts("findings open: "+findingsText(findings), skipped, checksDetail), nil
+	rows := reviewRows(rounds, skipped != "")
+	sum.setReviewFindings(rows)
+	why := roundLimitReached
+	if skipped != "" {
+		why = reviewTimeSpent
+	}
+	return false, detailParts(openDetail(findings, rows), skipped, gateNote(failing, checkedRounds, why)), nil
 }
 
 // settledVerdict is the verdict of a review stage whose last re-check reported
-// nothing open: ready unless a gate still fails after the fix round or a ticket
-// finding was left with no reading stated, which nothing else shows the
-// assumption for.
-func settledVerdict(rows []ReviewFinding, checksDetail string) (ready bool, detail string) {
-	if unread := unreadTicketsDetail(rows); unread != "" {
-		return false, detailParts(unread, checksDetail)
+// nothing open and whose checks pass: ready unless a ticket finding was left
+// with no reading stated, which nothing else shows the assumption for.
+func settledVerdict(rows []ReviewFinding) (ready bool, detail string) {
+	unread := unreadTicketsDetail(rows)
+	return unread == "", unread
+}
+
+// openDetail is the loop's detail for what a review stage leaves open: the
+// findings its last re-check reported or, when it reported none, each ticket
+// finding left with no reading stated.
+func openDetail(open []pendingFinding, rows []ReviewFinding) string {
+	if len(open) > 0 {
+		return "findings open: " + findingsText(open)
 	}
-	return checksDetail == "", checksDetail
+	return unreadTicketsDetail(rows)
 }
 
 // unreadTicketsDetail is the loop's detail for each ticket finding rows leave
@@ -1110,9 +1230,18 @@ func unreadTicketsDetail(rows []ReviewFinding) string {
 
 // findingsOnlyVerdict reports whether a review stage that did not leave the run
 // ready is held back by its open findings alone: it ended without an error, left
-// at least one finding open and no gate failing after a fix round. A stop is not
-// part of it, because no stop is recorded while the review runs — Build clears
-// the flag for any stop it records, so the two never travel together (FR-5).
-func findingsOnlyVerdict(sum *Summary, ready bool, checksDetail string, err error) bool {
-	return !ready && err == nil && checksDetail == "" && sum.ReviewFindingsOpen > 0
+// at least one finding open or a round's change unreviewed, and no gate failing
+// held it for the owner. A stop is not part
+// of it, because no stop is recorded while the review runs — Build clears the
+// flag for any stop it records, so the two never travel together (FR-5).
+func findingsOnlyVerdict(sum *Summary, ready, held, unreviewed bool, err error) bool {
+	return !ready && err == nil && !held && (sum.ReviewFindingsOpen > 0 || unreviewed)
+}
+
+// needsOwnerVerdict reports whether a review stage that did not leave the run
+// ready ended red for the owner: without an error, with a gate still failing
+// after its fix rounds. Build clears it
+// for any stop it records, as it does FindingsOnly.
+func needsOwnerVerdict(ready, held bool, err error) bool {
+	return !ready && err == nil && held
 }

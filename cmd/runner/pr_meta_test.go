@@ -84,6 +84,7 @@ func TestAutoMerge(t *testing.T) {
 		{"the front-end label does not", "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
 		{"a workflow file in the write set requests it", "M", "", nil, prCheck{Planned: true, Changed: []string{".github/workflows/ci.yml"}}, autoMergeHold{}, true},
 		{"a failed check gate does not", "M", "test", nil, prCheck{Planned: true}, autoMergeHold{}, false},
+		{"a loop that ended red for the owner does not", "M", "", func(s *runner.Summary) { s.Ready, s.NeedsOwner = false, true }, prCheck{Planned: true}, autoMergeHold{}, false},
 		{"an unconfirmed provisional decision does not", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, autoMergeHold{}, false},
 		{"unreadable provisional decisions do not", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, autoMergeHold{}, false},
 		{"a confirmed provisional decision does", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A", Confirmed: true}}}, autoMergeHold{}, true},
@@ -665,7 +666,7 @@ func TestDraftPR(t *testing.T) {
 		{"an unready run", runner.Summary{}, prCheck{}, true},
 		{"a findings-only run", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{}, false},
 		{"a review error", runner.Summary{LoopDetail: "review: agent exit status 1"}, prCheck{}, true},
-		{"a gate failing after a fix round", runner.Summary{ReviewFindingsOpen: 1, LoopDetail: "checks: vet failing after the fix round"}, prCheck{}, true},
+		{"a gate failing after the fix rounds", runner.Summary{NeedsOwner: true, LoopDetail: "checks: vet failing after 2 fix rounds (round limit reached)"}, prCheck{}, false},
 		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
 		{"a concurrent run's plan", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
 		{"an unread write set", runner.Summary{Ready: true}, prCheck{Unread: true}, true},
@@ -775,6 +776,24 @@ func TestRenderPRSaysTheLoopOpenedReadyOnlyWhenNothingElseDrafts(t *testing.T) {
 				t.Fatalf("body carries %d loop notes and lacks %q:\n%s", got, want, body)
 			}
 		})
+	}
+}
+
+// TestRenderPRSaysALoopMarkedForTheOwnerOpenedReady is the same decision for a
+// loop that ended with a gate still failing: its notes say the PR opens ready
+// and name the gate with why the rounds stopped.
+func TestRenderPRSaysALoopMarkedForTheOwnerOpenedReady(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	sum.Ready, sum.NeedsOwner = false, true
+	const loop = "checks: test failing after 1 fix round (review time spent)"
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", loop, prCheck{Planned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `**Pre-PR loop:** this PR opens ready — checks\: test failing after 1 fix round \(review time spent\)`; !strings.Contains(body, want) {
+		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 }
 
@@ -939,6 +958,27 @@ func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
 	}
 	if !strings.Contains(body, "**Front-end change:** waits for the owner — matched `area:fe`, `web/`; run /fe-sweep before reading the diff") {
 		t.Fatalf("body = %q, want the front-end marks named", body)
+	}
+}
+
+// TestPROutputsMarkOnlyARedLoopForTheOwner holds needs_owner to the summary's
+// flag: true for a loop that ended red for the owner, empty otherwise.
+func TestPROutputsMarkOnlyARedLoopForTheOwner(t *testing.T) {
+	tk := prRecord.Ticket()
+	for name, tt := range map[string]struct {
+		sum  runner.Summary
+		want string
+	}{
+		"red for the owner": {runner.Summary{NeedsOwner: true}, "true"},
+		"green":             {runner.Summary{Ready: true}, ""},
+		"findings only":     {runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := prOutputs("feat: x", tk, tt.sum, "", false, false, prCheck{Planned: true})
+			if v, ok := got["needs_owner"]; !ok || v != tt.want {
+				t.Fatalf("needs_owner = %q (present %v), want %q", v, ok, tt.want)
+			}
+		})
 	}
 }
 

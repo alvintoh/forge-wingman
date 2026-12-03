@@ -61,12 +61,18 @@ type Summary struct {
 	Ready bool `json:"ready"`
 	// FindingsOnly is set when a run that is not ready is held back by its open
 	// findings alone: the review stage ended without an error, left at least one
-	// finding open — a ticket finding with no reading stated included — with no
-	// gate failing after a fix round and no stop reason. The PR then opens ready
-	// with those findings listed, so only a review that errored, a failing gate
-	// or a stop still holds it (FR-5).
-	FindingsOnly bool   `json:"findings_only,omitempty"`
-	LoopDetail   string `json:"loop_detail,omitempty"`
+	// finding open — a ticket finding with no reading stated included — or a
+	// fix round's change never re-reviewed, with nothing that sets NeedsOwner
+	// and no stop reason. The PR then opens ready
+	// with those findings listed, so only a review that errored or a stop still
+	// holds it a draft (FR-5).
+	FindingsOnly bool `json:"findings_only,omitempty"`
+	// NeedsOwner is set when a run that is not ready ended its pre-open review
+	// red for the owner: a gate still failing once the fix rounds stopped, on
+	// their limit, on the review stage's time or on the run's. The PR then opens ready and pr-meta marks it for the owner.
+	// It never travels with Ready, FindingsOnly or a stop reason.
+	NeedsOwner bool   `json:"needs_owner,omitempty"`
+	LoopDetail string `json:"loop_detail,omitempty"`
 	// CommitSubject is the subject the build committed with, and the PR's title.
 	CommitSubject string `json:"commit_subject,omitempty"`
 	// CommitBody is the commit message after its subject.
@@ -596,6 +602,16 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 			return errors.New("a findings-only summary left no finding open")
 		case s.StopReason != "":
 			return errors.New("a findings-only summary also carries a stop reason")
+		}
+	}
+	if s.NeedsOwner {
+		switch {
+		case s.Ready:
+			return errors.New("a needs-owner summary is also ready")
+		case s.FindingsOnly:
+			return errors.New("a needs-owner summary is also findings-only")
+		case s.StopReason != "":
+			return errors.New("a needs-owner summary also carries a stop reason")
 		}
 	}
 	for _, n := range []int64{s.DiffLines.Added, s.DiffLines.Removed} {

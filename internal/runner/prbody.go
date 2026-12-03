@@ -51,8 +51,7 @@ type OpenFindings int
 // body, fenced, in the notes. The screenshots section becomes the one line a
 // run that captured none says, which the pr step replaces with the shots it
 // pushed. failedGate is empty when the check reported a pass. loopDetail is the
-// pre-PR loop's report of why the PR opened as a draft (FR-5), empty when it
-// did not. overlap names the in-flight run whose plan these files touch, empty
+// pre-PR loop's report of what it left open (FR-5), empty when nothing. overlap names the in-flight run whose plan these files touch, empty
 // when none does. outOfPlan are the edited files the run's plan did not name,
 // which also keep it a draft. frontEnd names what held a front-end change for
 // the owner, empty when nothing did. noPlan is set for a run no plan stage
@@ -65,9 +64,10 @@ type OpenFindings int
 // verdict for because its budget or its per-run cap ran out or a probe could
 // not run, zero for a run that gave every guard one. findingsOpen is
 // how many of the review's findings the run left unfixed, the ones reviewOmitted
-// counts included, which the Verification row reports. findingsOnlyReady is set
-// when the PR opens ready with findings open, so the notes say so rather than
-// claiming the loop kept it a draft. provisional are
+// counts included, which the Verification row reports. loopReady is set when
+// the PR opens ready with what the loop left open — findings, or a gate the
+// owner must look at — so the notes say so rather than claiming the loop kept
+// it a draft. provisional are
 // the decisions auto-pilot took the recommended option on, empty for a run that
 // took none. supersedes is the number of the PR an owner's choice replaced, zero
 // when none, and retried says that choice was a retry with a note. autoMergeHold
@@ -77,7 +77,7 @@ type OpenFindings int
 // which holds nothing. drift is the
 // ticket change the run found after it read its ticket, nil when the ticket did
 // not change.
-func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, findingsOnlyReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift) (string, error) {
+func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift) (string, error) {
 	summary := plainText(prSummary)
 	if summary == "" {
 		summary = "`" + t.ID + "`: " + t.Title
@@ -125,7 +125,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			}
 			if loopDetail != "" {
 				note := "**Pre-PR loop:** kept this a draft — " + plainText(loopDetail)
-				if findingsOnlyReady {
+				if loopReady {
 					note = "**Pre-PR loop:** this PR opens ready — " + plainText(loopDetail)
 				}
 				notes = append(notes, "", note)
