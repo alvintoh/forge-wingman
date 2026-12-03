@@ -363,11 +363,13 @@ func isDeclined(f pendingFinding, declined []DeclinedFinding) bool {
 const minQuotedFindingChars = 24
 
 // namesFinding reports whether a declined-findings entry names a finding: the
-// entry equals it, or one quotes the other at length. A model rewords one side,
-// and a mismatch only ever costs a round — a finding no round resolves stays open
-// and stops the loop anyway, so nothing is lost; a false match would skip one.
+// entry, read without its grade, equals it, or one quotes the other at length.
+// A model rewords one side, and a mismatch only ever costs a round — a finding
+// no round resolves stays open and stops the loop anyway, so nothing is lost; a
+// false match would skip one.
 func namesFinding(entry, text string) bool {
-	e, t := strings.ToLower(strings.TrimSpace(entry)), strings.ToLower(strings.TrimSpace(text))
+	_, entry = splitGrade(entry)
+	e, t := strings.ToLower(entry), strings.ToLower(strings.TrimSpace(text))
 	if e == "" || t == "" {
 		return false
 	}
@@ -613,6 +615,7 @@ func RunFixRounds(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 	}
 	for n := 1; n <= capped; n++ {
 		issued := withoutDeclined(open, declined)
+		// Post-open findings are ungraded by design (PRSpecialistPrompt), so the texts carry no grade to keep.
 		round, sha, err := RunFixRound(ctx, d, c, wt, &sum, FixRound{
 			Branch: r.Branch, Head: expected, Session: session, Rules: r.Rules,
 			Findings: findingTexts(issued), Calls: calls, StartedAt: sum.StartedAt,

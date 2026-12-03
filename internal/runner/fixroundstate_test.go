@@ -271,3 +271,21 @@ func TestWithReviewFillsTheLastRoundFromTheNextReview(t *testing.T) {
 		t.Fatalf("rounds = %+v, want none for a state with no round", none.Rounds)
 	}
 }
+
+// TestFixRoundsStateMatchesAFindingWithOrWithoutItsGrade: a decline names an
+// open finding whichever side carries the grade, so neither reaches the next
+// round, and the declines still name it after a regraded re-review. The
+// findings are short, so only an exact match names them.
+func TestFixRoundsStateMatchesAFindingWithOrWithoutItsGrade(t *testing.T) {
+	const retry, unchecked = "the retry is unbounded", "the cap is unchecked"
+	started := time.Date(2026, 11, 13, 4, 0, 0, 0, time.UTC)
+	s := NewFixRoundsState(1, 1, started, "ses_1",
+		[]string{"high: " + retry, unchecked, findingSwallow},
+		[]DeclinedFinding{{Finding: retry, Reason: "the caller owns it"}, {Finding: "low: " + unchecked, Reason: "out of scope"}})
+	if got := s.Issued(); !slices.Equal(got, []string{findingSwallow}) {
+		t.Fatalf("issued = %q, want only %q", got, findingSwallow)
+	}
+	if got := stillReported(s.Declined, reviewPending("med: "+retry+"\n"+unchecked)); len(got) != 2 {
+		t.Fatalf("still reported = %+v, want both declines", got)
+	}
+}

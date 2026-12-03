@@ -171,19 +171,9 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			}
 			if len(review) > 0 || reviewOmitted > 0 {
 				notes = append(notes, "", "**Pre-open review:** every finding it made, and how the run left it")
-				for _, f := range review {
-					line := "- " + plainText(f.Finding)
-					if strings.HasPrefix(f.Finding, ticketFindingPrefix) {
-						line += " (disputes the ticket)"
-					}
-					line += " — " + plainText(f.Resolution)
-					if f.Source != "" {
-						line += " (" + codeSpan(f.Source) + ")"
-					}
-					notes = append(notes, line)
-				}
+				notes = append(notes, reviewNotes(review)...)
 				if reviewOmitted > 0 {
-					notes = append(notes, fmt.Sprintf("- +%d more, not listed: the run's summary carries at most %d", reviewOmitted, maxReviewFindings))
+					notes = append(notes, "", fmt.Sprintf("+%d more, not listed: the run's summary carries at most %d", reviewOmitted, maxReviewFindings))
 				}
 			}
 			if guardsUntested > 0 {
@@ -203,6 +193,47 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 		return "", errTemplate
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// reviewNotes is the pre-open review's findings as the notes list them: the
+// fixed ones first, then the open ones under a heading per grade, highest
+// first, leaving out a grade with none open.
+func reviewNotes(review []ReviewFinding) []string {
+	var out []string
+	for _, f := range review {
+		if !f.open() {
+			out = append(out, reviewLine(f))
+		}
+	}
+	for _, g := range grades {
+		heading := false
+		for _, f := range review {
+			if !f.open() || f.Grade != g {
+				continue
+			}
+			if !heading {
+				w := g.String()
+				out = append(out, "", "**"+strings.ToUpper(w[:1])+w[1:]+"**")
+				heading = true
+			}
+			out = append(out, reviewLine(f))
+		}
+	}
+	return out
+}
+
+// reviewLine is one finding's list item: the finding, whether it disputes the
+// ticket, how the run left it and the model that reported it.
+func reviewLine(f ReviewFinding) string {
+	line := "- " + plainText(f.Finding)
+	if strings.HasPrefix(f.Finding, ticketFindingPrefix) {
+		line += " (disputes the ticket)"
+	}
+	line += " — " + plainText(f.Resolution)
+	if f.Source != "" {
+		line += " (" + codeSpan(f.Source) + ")"
+	}
+	return line
 }
 
 // Screenshots renders the pull request body's screenshots section: the heading
