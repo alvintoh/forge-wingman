@@ -221,6 +221,12 @@ func reviewedBy(name, findings string, cost float64) runner.SpecialistVerdict {
 		Attempts: []runner.PRReviewAttempt{{Model: specialistModel, Outcome: runner.AttemptReviewed, Cost: cost}}}
 }
 
+// gradedText is findings as a review comment shows them, each led by its grade.
+func gradedText(findings string) string {
+	graded, _ := runner.GradedFindings(findings)
+	return graded
+}
+
 // missedBy is a specialist no model reviewed, for reason, after the given attempts.
 func missedBy(name, reason string, attempts ...runner.PRReviewAttempt) runner.SpecialistVerdict {
 	s := runner.SpecialistVerdict{Name: name, Outcome: runner.SpecialistNotReviewed, Reason: reason, Attempts: append([]runner.PRReviewAttempt{}, attempts...)}
@@ -262,14 +268,14 @@ func TestPostIgnoresTheSpecialistsWithNoFindings(t *testing.T) {
 func TestRenderReviewCommentGivesEachSpecialistASectionInConfigurationOrder(t *testing.T) {
 	v := withSpecialists(verdict("findings", "x is missing", museModel),
 		missedBy("security", runner.SpecialistReasonTimedOut, runner.PRReviewAttempt{Model: specialistModel, Outcome: runner.AttemptTimedOut, Cost: 0.0625}),
-		reviewedBy("data", "a stored record has no value for the new field\nthe index no longer serves the query", 0.125),
+		reviewedBy("data", "med: a stored record has no value for the new field\nthe index no longer serves the query", 0.125),
 		missedBy("cloud", runner.SpecialistReasonDeadline),
 		reviewedBy("infra", "", 0.25),
 		reviewedBy("not-an-area", "left out", 1),
 	)
 	const want = "<!-- wingman-review -->\n" +
-		"### Wingman review: findings\n\nRisk: high (findings from data; cloud ran in a high-risk area; security ran in a high-risk area; a specialist outside the review configuration ran)\n\nAt `0123456789ab`:\n\n```text\nx is missing\n```\n" +
-		"\n### Specialist review: data\n\nAt `0123456789ab`:\n\n```text\na stored record has no value for the new field\nthe index no longer serves the query\n```\n" +
+		"### Wingman review: findings\n\nRisk: high (findings from data; cloud ran in a high-risk area; security ran in a high-risk area; a specialist outside the review configuration ran)\n\nAt `0123456789ab`:\n\n```text\nhigh: x is missing\n```\n" +
+		"\n### Specialist review: data\n\nAt `0123456789ab`:\n\n```text\nmed: a stored record has no value for the new field\nhigh: the index no longer serves the query\n```\n" +
 		"\n<sub>Model `" + specialistModel + "` · 1000 in / 50 out tokens · $0.125 across 1 attempt(s)</sub>\n" +
 		"\n### Specialist review: infra\n\nNo findings in this area.\n" +
 		"\n<sub>Model `" + specialistModel + "` · 1000 in / 50 out tokens · $0.25 across 1 attempt(s)</sub>\n" +
@@ -319,17 +325,16 @@ func TestSpecialistFindingsAreFencedAndNeutralisedLikeTheGeneralOnes(t *testing.
 	if !ok {
 		t.Fatal("the comment does not parse")
 	}
-	clean := func(s string) string { return strings.ReplaceAll(s, "\r", "") }
-	want := []specialistFindings{{Name: "data", Findings: clean(data)}, {Name: "security", Findings: "a real finding"}}
-	if got.SHA != headSHA[:12] || got.Findings != clean(general) || !slices.Equal(got.Specialists, want) {
-		t.Fatalf("parse = %+v\nwant general %q and %+v", got, clean(general), want)
+	want := []specialistFindings{{Name: "data", Findings: gradedText(data)}, {Name: "security", Findings: "high: a real finding"}}
+	if got.SHA != headSHA[:12] || got.Findings != gradedText(general) || !slices.Equal(got.Specialists, want) {
+		t.Fatalf("parse = %+v\nwant general %q and %+v", got, gradedText(general), want)
 	}
 }
 
 func TestSpecialistFindingsCannotForgeASectionOrTheFooterInAGeneralBlock(t *testing.T) {
 	general := hostileText("general")
 	got, ok := parseReviewComment(renderReviewComment(verdict("findings", general, museModel), headSHA, "", mergeNote{}))
-	if !ok || got.Findings != strings.ReplaceAll(general, "\r", "") || len(got.Specialists) != 0 {
+	if !ok || got.Findings != gradedText(general) || len(got.Specialists) != 0 {
 		t.Fatalf("parse = %+v, ok = %v, want the whole block as the general findings and no section", got, ok)
 	}
 }
@@ -341,7 +346,7 @@ func TestParseReviewCommentRoundTripsTheSpecialists(t *testing.T) {
 		missedBy("cloud", runner.SpecialistReasonDeadline),
 		reviewedBy("security", "s1", 0.5))
 	got, ok := parseReviewComment(renderReviewComment(v, headSHA, "", mergeNote{}))
-	want := []specialistFindings{{Name: "data", Findings: "d1\nping @octocat\n```go\nif x {\n```"}, {Name: "security", Findings: "s1"}}
+	want := []specialistFindings{{Name: "data", Findings: "high: d1\nhigh: ping @octocat\nhigh: ```go\nhigh: if x {\nhigh: ```"}, {Name: "security", Findings: "high: s1"}}
 	if !ok || got.SHA != headSHA[:12] || got.Findings != "" || !slices.Equal(got.Specialists, want) {
 		t.Fatalf("parse = %+v, ok = %v, want the head, no general findings and %+v", got, ok, want)
 	}
@@ -499,17 +504,38 @@ func TestAWorstCaseReviewStaysUnderTheCommentLimit(t *testing.T) {
 		t.Fatalf("the comment is %d characters, over the %d budget", n, maxReviewCommentChars)
 	}
 	got, ok := parseReviewComment(body)
-	if !ok || got.Findings != general || len(got.Specialists) != len(specialists) {
-		t.Fatalf("parse ok = %v, general intact = %v, %d sections", ok, got.Findings == general, len(got.Specialists))
+	if !ok || got.Findings != gradedText(general) || len(got.Specialists) != len(specialists) {
+		t.Fatalf("parse ok = %v, general intact = %v, %d sections", ok, got.Findings == gradedText(general), len(got.Specialists))
 	}
 	for _, s := range got.Specialists {
-		full := raw[s.Name]
+		full := gradedText(raw[s.Name])
 		if s.Findings == "" || !strings.HasPrefix(full, s.Findings) || (len(s.Findings) < len(full) && full[len(s.Findings)] != '\n') {
 			t.Fatalf("%s findings are %d of %d bytes and not a whole-line prefix", s.Name, len(s.Findings), len(full))
 		}
 	}
-	if n := strings.Count(body, specialistFindingsCutNote); n != len(specialists) {
+	if n := strings.Count(body, findingsCutNote); n != len(specialists) {
 		t.Fatalf("%d cut notes, want one for each of the %d specialists", n, len(specialists))
+	}
+}
+
+// TestAGeneralBlockTheGradesInflateIsCutToTheBudget: findings at the reader's
+// cap in one-character lines grow fourfold once each line carries its grade, so
+// the general block is cut at a line, with a note, and the comment stays inside
+// the budget.
+func TestAGeneralBlockTheGradesInflateIsCutToTheBudget(t *testing.T) {
+	general := strings.TrimSuffix(strings.Repeat("x\n", 16384), "\n")
+	v := withSpecialists(verdict("findings", general, museModel), reviewedBy("data", "med: d1", 0.125))
+	body := renderReviewComment(v, headSHA, "https://github.com/o/r/actions/runs/9", mergeNote{})
+	if n := utf8.RuneCountInString(body); n > maxReviewCommentChars {
+		t.Fatalf("the comment is %d characters, over the %d budget", n, maxReviewCommentChars)
+	}
+	got, ok := parseReviewComment(body)
+	full := gradedText(general)
+	if !ok || got.Findings == "" || len(got.Findings) >= len(full) || !strings.HasPrefix(full, got.Findings) || full[len(got.Findings)] != '\n' {
+		t.Fatalf("parse ok = %v, general findings are %d of %d bytes, want a whole-line prefix", ok, len(got.Findings), len(full))
+	}
+	if !strings.Contains(body, "```\n\n"+findingsCutNote+"\n") {
+		t.Fatal("the general block carries no cut note")
 	}
 }
 
@@ -517,18 +543,18 @@ func TestASpecialistWithRoomForNoWholeLineKeepsPartOfTheFirst(t *testing.T) {
 	long := strings.Repeat("word ", 400)
 	s := reviewedBy("data", long+"\nsecond line", 0.125)
 	section := renderSpecialist(s, headSHA, 700)
-	if utf8.RuneCountInString(section) > 700 || !strings.Contains(section, specialistFindingsCutNote) {
+	if utf8.RuneCountInString(section) > 700 || !strings.Contains(section, findingsCutNote) {
 		t.Fatalf("section of %d characters = %q", utf8.RuneCountInString(section), section)
 	}
 	parsed, ok := parseReviewComment("<!-- wingman-review -->\n### Wingman review: clean\n" + section)
-	if !ok || parsed.Specialists[0].Findings == "" || !strings.HasPrefix(long, parsed.Specialists[0].Findings) {
+	if !ok || parsed.Specialists[0].Findings == "" || !strings.HasPrefix(gradedText(long), parsed.Specialists[0].Findings) {
 		t.Fatalf("parse = %+v, ok = %v, want a prefix of the first line", parsed, ok)
 	}
 }
 
 func TestASpecialistWithNoRoomSaysItsFindingsAreNotShown(t *testing.T) {
 	section := renderSpecialist(reviewedBy("data", "d1", 0.125), headSHA, 0)
-	if !strings.Contains(section, specialistFindingsOmittedNote) || strings.Contains(section, "```") || strings.Contains(section, "d1") {
+	if !strings.Contains(section, findingsOmittedNote) || strings.Contains(section, "```") || strings.Contains(section, "d1") {
 		t.Fatalf("section = %q, want the omitted note and no block", section)
 	}
 }

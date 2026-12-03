@@ -317,13 +317,14 @@ commands instead.
 
 ## What waits for the owner
 
-Only a front-end runner PR waits for the owner's merge. Open review findings, a
-finding that disputes the ticket, size L, the review sample and a workflow edit
-merge themselves once go and web pass; a failing check, a changed ticket and an
-unconfirmed decision still hold, because none can merge safely. The review's own
-reporting holds nothing at all since FRG-387: `pr-review-post` requests the merge
-whatever the review found, so the specialist and risk holds are gone and the
-rewrite rate is a guideline only. A workflow path neither stops a run nor holds
+A front-end runner PR, and one whose review graded a finding high, wait for the
+owner's merge. Findings graded med or low, a finding that disputes the ticket,
+size L, the review sample and a workflow edit merge themselves once go and web
+pass; a failing check, a changed ticket and an unconfirmed decision still hold,
+because none can merge safely. Of the review's own reporting only a high finding
+holds: `pr-review-post` adds `wingman:needs-owner` and requests no merge, and
+takes the label off once a newer head's review grades none high. The specialist
+and risk holds are gone and the rewrite rate is a guideline only. A workflow path neither stops a run nor holds
 its PR; only GitHub refusing the App's push of it does. The owner accepted the
 trade-off that `ci.yml` runs from the PR's own copy, so a PR that edits it runs
 its own required checks.

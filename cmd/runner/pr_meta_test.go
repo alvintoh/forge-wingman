@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,6 +169,41 @@ func TestASampledRunIsDecidedLikeAnyOther(t *testing.T) {
 	}
 	if !fixRoundsEligible(tk, sum, "", check) {
 		t.Fatal("fixRoundsEligible = false for a sampled run, want true")
+	}
+}
+
+// TestTheSampleIsReportedAndHoldsNothing: a sampled run logs sampled=true, and
+// its verdict and step outputs, which the PR's labels follow, are those of the
+// same run outside the sample.
+func TestTheSampleIsReportedAndHoldsNothing(t *testing.T) {
+	const sampled = "run-0"
+	unsampled := "run-1"
+	for i := 2; runner.Sampled(unsampled); i++ {
+		unsampled = fmt.Sprintf("run-%d", i)
+	}
+	if !runner.Sampled(sampled) {
+		t.Fatalf("Sampled(%q) = false, want the run the sample selects", sampled)
+	}
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true, ReviewFindingsOpen: 2}
+	tk := prRecord.Ticket()
+	check := prCheck{Planned: true}
+	decide := func(runID string) (autoMergeVerdict, map[string]string, string) {
+		var logs bytes.Buffer
+		v := decideAutoMerge(context.Background(), quietLogger(), runID, on, fakeRecentRewrites{}, tk, sum, "", check)
+		slog.New(slog.NewTextHandler(&logs, nil)).Info("autoMergeDecided", autoMergeDecidedAttrs(v, runID, false, check)...)
+		return v, prOutputs("t", tk, sum, "", v.Merge, false, check), logs.String()
+	}
+	gotV, gotOut, gotLog := decide(sampled)
+	wantV, wantOut, _ := decide(unsampled)
+	if !reflect.DeepEqual(gotV, wantV) || gotV.Hold.present() {
+		t.Fatalf("sampled verdict = %+v, want %+v with no hold", gotV, wantV)
+	}
+	if !reflect.DeepEqual(gotOut, wantOut) {
+		t.Fatalf("sampled outputs = %v, want %v", gotOut, wantOut)
+	}
+	if !strings.Contains(gotLog, "sampled=true") {
+		t.Fatalf("log = %q, want sampled=true", gotLog)
 	}
 }
 

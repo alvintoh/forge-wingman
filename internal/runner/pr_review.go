@@ -191,6 +191,58 @@ func validAttempts(attempts []PRReviewAttempt) bool {
 	})
 }
 
+// FindingGrades counts the findings a review graded high: those it graded so,
+// and those that name no grade, which count as high too.
+type FindingGrades struct {
+	// High is every finding that counts as high, the ungraded included.
+	High int
+	// Ungraded is the findings that name no grade.
+	Ungraded int
+}
+
+// add is c with o's counts added.
+func (c FindingGrades) add(o FindingGrades) FindingGrades {
+	return FindingGrades{High: c.High + o.High, Ungraded: c.Ungraded + o.Ungraded}
+}
+
+// GradedFindings is a findings block with every finding led by its grade, as
+// the pre-open loop's splitGrade reads it, and the count of those that are
+// high. A line that names no grade is high and gains the word; a blank line, or
+// one that is only a grade, is no finding and is dropped.
+func GradedFindings(findings string) (graded string, counts FindingGrades) {
+	var lines []string
+	for _, line := range strings.Split(findings, "\n") {
+		grade, text := splitGrade(line)
+		if text == "" {
+			continue
+		}
+		if grade == GradeHigh {
+			counts.High++
+			// splitGrade keeps a line's whole text only when it names no grade.
+			if text == strings.TrimSpace(line) {
+				counts.Ungraded++
+			}
+		}
+		lines = append(lines, grade.String()+": "+text)
+	}
+	return strings.Join(lines, "\n"), counts
+}
+
+// HighFindings counts the findings the general review and every specialist
+// graded high. A review that returned no verdict has none, whatever its
+// specialists found: no review saw the change whole.
+func (v PRVerdict) HighFindings() FindingGrades {
+	if v.Outcome == PRReviewNoVerdict {
+		return FindingGrades{}
+	}
+	_, total := GradedFindings(v.Findings)
+	for _, s := range v.Specialists {
+		_, c := GradedFindings(s.Findings)
+		total = total.add(c)
+	}
+	return total
+}
+
 // AllowanceExhausted reports whether the review ended without a verdict because
 // every model reported its plan's allowance spent. Any other failed attempt is
 // a fault of the reviewer, which the marker cannot cover.

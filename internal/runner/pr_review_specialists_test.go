@@ -123,7 +123,7 @@ func TestReviewPRWithSpecialistsRunsATouchedAreaOnceAfterTheGeneralReview(t *tes
 	got := prompts[1]
 	if !strings.HasPrefix(got, prReviewPreamble) || !strings.Contains(got, area.Prompt) ||
 		!strings.Contains(got, "```diff\n"+c.Diff+"\n```") || !strings.Contains(got, c.Ticket.Text()) ||
-		!strings.HasSuffix(got, reviewFindingsBlockInstruction) {
+		!strings.HasSuffix(got, reviewFindingsBlockInstruction+"\n\n"+findingGradesInstruction) {
 		t.Fatalf("the specialist's prompt = %q", got)
 	}
 	if v.Outcome != PRReviewClean || !slices.Equal(specialistNames(v), []string{"data"}) {

@@ -144,8 +144,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err := records.SetWaitReason(ctx, *runID, verdict.WaitReason, verdict.Hold.Detail); err != nil {
 		logger.Warn("waitReasonNotRecorded", "run", *runID, "err", err.Error())
 	}
-	logger.Info("autoMergeDecided", append(verdict.attrs(), "run", *runID, "sampled", runner.Sampled(*runID),
-		"draft", draft, "frontEnd", len(check.FrontEnd), "changed", len(check.Changed), "outOfPlan", len(check.OutOfPlan), "overlap", check.Overlap, "planned", check.Planned)...)
+	logger.Info("autoMergeDecided", autoMergeDecidedAttrs(verdict, *runID, draft, check)...)
 	// The step outputs and the body share one file, so this error names which
 	// write failed.
 	if err := writeOutputs(e.output, prOutputs(title, rec.Ticket(), sum, runner.FailedGate(*checkReport), verdict.Merge, draft, check)); err != nil {
@@ -543,6 +542,14 @@ func (v autoMergeVerdict) attrs() []any {
 		attrs = append(attrs, "hold", string(v.Hold.Reason))
 	}
 	return attrs
+}
+
+// autoMergeDecidedAttrs are the autoMergeDecided line's attributes: the
+// verdict's, then the run and whether it falls in the review sample, which the
+// line reports and nothing holds on, then what pr-meta read of its write set.
+func autoMergeDecidedAttrs(v autoMergeVerdict, runID string, draft bool, check prCheck) []any {
+	return append(v.attrs(), "run", runID, "sampled", runner.Sampled(runID), "draft", draft, "frontEnd", len(check.FrontEnd),
+		"changed", len(check.Changed), "outOfPlan", len(check.OutOfPlan), "overlap", check.Overlap, "planned", check.Planned)
 }
 
 // buildSummary is raw parsed as attemptID's build of t, or the zero Summary when

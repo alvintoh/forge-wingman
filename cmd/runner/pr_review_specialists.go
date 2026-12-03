@@ -12,18 +12,17 @@ import (
 )
 
 const (
-	// maxReviewCommentChars is the budget the specialist sections are cut to fit.
-	// GitHub refuses a body over 65,536 characters; the headroom leaves room for
-	// what the sections' own measuring does not count. It covers the specialist
-	// sections only: the general block is written first and never measured, so a
-	// general review large enough to pass the limit by itself still does.
+	// maxReviewCommentChars is the budget a review comment is cut to fit. GitHub
+	// refuses a body over 65,536 characters; the headroom leaves room for what the
+	// measuring does not count. The general findings are fitted first, and the
+	// specialist sections share what they leave.
 	maxReviewCommentChars = 60000
-	// specialistFindingsCutNote follows a specialist's findings block that was
-	// shortened to keep the comment inside maxReviewCommentChars. It sits outside
-	// the fence, so a reader never takes it for a finding.
-	specialistFindingsCutNote = "Findings cut here: the comment is at GitHub's size limit."
-	// specialistFindingsOmittedNote stands for a block with no room left at all.
-	specialistFindingsOmittedNote = "Findings not shown: the comment is at GitHub's size limit."
+	// findingsCutNote follows a findings block that was shortened to keep the
+	// comment inside maxReviewCommentChars. It sits outside the fence, so a
+	// reader never takes it for a finding.
+	findingsCutNote = "Findings cut here: the comment is at GitHub's size limit."
+	// findingsOmittedNote stands for a block with no room left at all.
+	findingsOmittedNote = "Findings not shown: the comment is at GitHub's size limit."
 )
 
 // specialistHeadingLine is the heading renderSpecialist opens a section with, and
@@ -142,10 +141,9 @@ func renderSpecialists(v runner.PRVerdict, sha string, room int) string {
 	return b.String()
 }
 
-// renderSpecialist is one specialist's section: a heading, then its findings in
-// the same fenced and mention-neutralised block the general findings use, or the
-// words for no findings or for a review that did not happen, then its figures.
-// Findings that would take the section past room are cut at a line, with a note.
+// renderSpecialist is one specialist's section: a heading, then its findings
+// block, as findingsBlock writes the general one, or the words for no findings
+// or for a review that did not happen, then its figures, all in room characters.
 func renderSpecialist(s runner.SpecialistVerdict, sha string, room int) string {
 	figures := "\n<sub>" + usageLine(s.Model, s.Usage, s.Cost, len(s.Attempts)) + "</sub>\n"
 	heading := "\n" + "### Specialist review: " + s.Name + "\n\n"
@@ -159,26 +157,35 @@ func renderSpecialist(s runner.SpecialistVerdict, sha string, room int) string {
 	case !s.HasFindings():
 		return heading + "No findings in this area.\n" + figures
 	}
-	section := func(raw string, note string) string {
+	return heading + findingsBlock(sha, s.Findings, room-utf8.RuneCountInString(heading+figures)) + figures
+}
+
+// findingsBlock is findings, each led by its grade, under an At line naming sha
+// in a fenced and mention-neutralised block, in at most room characters:
+// findings that would not fit are cut at a line, with a note, and a block with
+// no room for even one character is the note that the findings are not shown.
+func findingsBlock(sha, findings string, room int) string {
+	graded, _ := runner.GradedFindings(findings)
+	block := func(raw, note string) string {
 		body := "At `" + shortSHA(sha) + "`:\n\n" + fenced(neutralise(raw)) + "\n"
 		if note != "" {
 			body += "\n" + note + "\n"
 		}
-		return heading + body + figures
+		return body
 	}
-	fits := func(raw, note string) bool { return utf8.RuneCountInString(section(raw, note)) <= room }
-	if fits(s.Findings, "") {
-		return section(s.Findings, "")
+	fits := func(raw, note string) bool { return utf8.RuneCountInString(block(raw, note)) <= room }
+	if fits(graded, "") {
+		return block(graded, "")
 	}
-	lines := strings.Split(s.Findings, "\n")
-	if k := largestFit(len(lines)-1, func(k int) bool { return fits(strings.Join(lines[:k], "\n"), specialistFindingsCutNote) }); k > 0 {
-		return section(strings.Join(lines[:k], "\n"), specialistFindingsCutNote)
+	lines := strings.Split(graded, "\n")
+	if k := largestFit(len(lines)-1, func(k int) bool { return fits(strings.Join(lines[:k], "\n"), findingsCutNote) }); k > 0 {
+		return block(strings.Join(lines[:k], "\n"), findingsCutNote)
 	}
 	first := []rune(lines[0])
-	if m := largestFit(len(first), func(m int) bool { return fits(string(first[:m]), specialistFindingsCutNote) }); m > 0 {
-		return section(string(first[:m]), specialistFindingsCutNote)
+	if m := largestFit(len(first), func(m int) bool { return fits(string(first[:m]), findingsCutNote) }); m > 0 {
+		return block(string(first[:m]), findingsCutNote)
 	}
-	return heading + specialistFindingsOmittedNote + "\n" + figures
+	return findingsOmittedNote + "\n"
 }
 
 // largestFit is the largest k in [1, n] for which fits holds, or 0 when none

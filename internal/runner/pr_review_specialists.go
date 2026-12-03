@@ -164,7 +164,8 @@ func specialistReason(attempts []PRReviewAttempt) string {
 // block means the specialist found nothing in its lens.
 const specialistLensInstruction = "Report only findings that fall in this lens and leave the rest to the other " +
 	"reviewers. Do not edit any files or run any shell commands: this phase is review only.\n\n" +
-	"Leave the review-findings block empty if you found nothing in this lens.\n\n" + reviewFindingsBlockInstruction
+	"Leave the review-findings block empty if you found nothing in this lens.\n\n" + reviewFindingsBlockInstruction +
+	"\n\n" + findingGradesInstruction
 
 // PRSpecialistPrompt is a specialist's prompt: the general review's preamble and
 // its diff and ticket, all data to review, then the area's own prompt as the

@@ -9,7 +9,7 @@ import (
 func TestReviewPromptCarriesTheDiffAndTheTicket(t *testing.T) {
 	got := ReviewPrompt("diff --git a/x.go\n+x", testTicket)
 	if !strings.Contains(got, "```diff\ndiff --git a/x.go\n+x\n```") || !strings.Contains(got, testTicket.Text()) ||
-		!strings.HasSuffix(got, "```review-findings\n```") {
+		!strings.HasSuffix(got, "```review-findings\n```\n\n"+findingGradesInstruction) {
 		t.Fatalf("prompt = %q", got)
 	}
 }
