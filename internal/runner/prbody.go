@@ -175,6 +175,10 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				if reviewOmitted > 0 {
 					notes = append(notes, "", fmt.Sprintf("+%d more, not listed: the run's summary carries at most %d", reviewOmitted, maxReviewFindings))
 				}
+				if readings := ticketReadingLines(review); len(readings) > 0 {
+					notes = append(notes, "", "**Ticket readings:** the reading of the ticket a fix round built where the review disputed it")
+					notes = append(notes, readings...)
+				}
 			}
 			if guardsUntested > 0 {
 				notes = append(notes, "", guardsNote(guardsUntested))
@@ -217,6 +221,18 @@ func reviewNotes(review []ReviewFinding) []string {
 				heading = true
 			}
 			out = append(out, reviewLine(f))
+		}
+	}
+	return out
+}
+
+// ticketReadingLines is each reading a fix round stated as the notes list it:
+// the finding, the separator, then the reading.
+func ticketReadingLines(review []ReviewFinding) []string {
+	var out []string
+	for _, f := range review {
+		if f.Reading != "" {
+			out = append(out, "- "+plainText(f.Finding)+" "+ticketReadingSeparator+" "+plainText(f.Reading))
 		}
 	}
 	return out

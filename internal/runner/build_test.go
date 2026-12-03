@@ -2037,9 +2037,9 @@ func TestPrePRLoopReviewFindingsGetTwoFixRoundsAndStayOpen(t *testing.T) {
 }
 
 // TestPrePRLoopRecordsFindingsOnlyForATicketFinding covers a finding that
-// disputes the ticket: it is still only a finding, so the summary records that
-// findings alone hold the run and the PR opens ready with the owner's question
-// listed.
+// disputes the ticket and that no fix round stated a reading for: it is still
+// only a finding, so the summary records that findings alone hold the run and
+// the PR opens ready with it listed.
 func TestPrePRLoopRecordsFindingsOnlyForATicketFinding(t *testing.T) {
 	const finding = "ticket: AC3 would stop counting the runner's own pull requests"
 	agent := &fakeAgent{
@@ -2058,8 +2058,8 @@ func TestPrePRLoopRecordsFindingsOnlyForATicketFinding(t *testing.T) {
 		t.Fatalf("ready = %v, findings only = %v, open = %d, want the ticket finding alone holding the run",
 			sum.Ready, sum.FindingsOnly, sum.ReviewFindingsOpen)
 	}
-	if len(sum.ReviewFindings) != 1 || sum.ReviewFindings[0].Resolution != waitingForOwnerText {
-		t.Fatalf("findings = %+v, want the question waiting for the owner", sum.ReviewFindings)
+	if len(sum.ReviewFindings) != 1 || sum.ReviewFindings[0].Resolution != noReadingText {
+		t.Fatalf("findings = %+v, want the finding open with no reading stated", sum.ReviewFindings)
 	}
 	assertRecordable(t, c, sum)
 }
