@@ -27,8 +27,9 @@ const reviewFindingsInstruction = "Review the diff above against the ticket's ac
 // ticketFindingPrefix marks a pre-open review finding that disputes the ticket
 // rather than the diff: an acceptance criterion that is wrong, two that
 // contradict each other, or one that contradicts code the change must keep. The
-// instruction asks for it and the loop routes every finding carrying it to the
-// owner instead of a fix round, so both read this one constant.
+// instruction asks for it and the loop asks the fix round given a finding
+// carrying it for the reading of the ticket closest to its text, so both read
+// this one constant.
 const ticketFindingPrefix = "ticket:"
 
 // preOpenReviewInstruction is what the pre-open review pass asks for: the
@@ -62,8 +63,8 @@ const preOpenReviewTail = "- every fail-closed path the diff adds that no test e
 	"If the ticket's acceptance criteria are wrong, contradict each other, or contradict code the change must keep, " +
 	"that is a finding too, even when the diff has nothing else to fix: list it in the same review-findings block, " +
 	"as its own line with `" + ticketFindingPrefix + "` right after its grade, as in `" + gradeHighWord + ": " +
-	ticketFindingPrefix + " …`. Use that prefix for nothing else: such a finding goes to the owner as a question, " +
-	"not to a fix round."
+	ticketFindingPrefix + " …`. Use that prefix for nothing else: the fix round given such a finding builds the " +
+	"reading of the ticket closest to its text and states that reading."
 
 const (
 	gradeHighWord = "high"
