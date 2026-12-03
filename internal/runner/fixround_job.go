@@ -122,6 +122,7 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		}
 	}
 	sum := Summary{DurationsMS: map[string]int64{}, StartedAt: d.Now()}
+	// Post-open findings are ungraded by design (PRSpecialistPrompt), so the texts carry no grade to keep.
 	round, sha, err := RunFixRound(ctx, d, c, wt, &sum, FixRound{
 		Branch: in.Branch, Head: in.Head, Session: state.Session, Rules: rules,
 		Findings: findingTexts(issued), Calls: state.Calls, StartedAt: state.StartedAt,

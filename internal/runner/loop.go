@@ -555,6 +555,8 @@ type pendingFinding struct {
 	// ticket is set for a finding that disputes the ticket itself: it goes to
 	// the owner as a question and never to a fix round.
 	ticket bool
+	// grade is how much the finding matters, high unless something graded it.
+	grade Grade
 }
 
 // findingsText is findings as the fix round receives them: one per line, empty
@@ -575,16 +577,17 @@ func reviewPending(findings string) []pendingFinding {
 }
 
 // lineFindings is findings given as lines — a review's block, or a state record's
-// open list — each keying itself, with blank lines dropped. Only a line that
-// begins with ticketFindingPrefix marks a ticket finding; the flag is read by
-// the pre-open loop alone, so a ticket line in a post-open state record still
-// reaches its fix round.
+// open list — each graded by splitGrade and keyed by its text without the grade,
+// so a re-review that regrades a finding still names the same one, with blank
+// lines dropped. Only a line whose text begins with ticketFindingPrefix marks a
+// ticket finding; the flag is read by the pre-open loop alone, so a ticket line
+// in a post-open state record still reaches its fix round.
 func lineFindings(lines []string) []pendingFinding {
 	var out []pendingFinding
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			out = append(out, pendingFinding{key: line, text: line, ticket: strings.HasPrefix(line, ticketFindingPrefix)})
+		grade, text := splitGrade(line)
+		if text != "" {
+			out = append(out, pendingFinding{key: text, text: text, grade: grade, ticket: strings.HasPrefix(text, ticketFindingPrefix)})
 		}
 	}
 	return out
@@ -592,7 +595,8 @@ func lineFindings(lines []string) []pendingFinding {
 
 // routeTicketFindings separates the findings that dispute the ticket from those
 // a fix round may act on, and adds each ticket finding held does not already
-// carry, so a later pass reporting one in the same words leaves it listed once.
+// carry, so a later pass reporting one in the same words leaves it listed once,
+// with the later pass's grade.
 func routeTicketFindings(held, findings []pendingFinding) (others, tickets []pendingFinding) {
 	tickets = slices.Clone(held)
 	for _, f := range findings {
@@ -600,7 +604,9 @@ func routeTicketFindings(held, findings []pendingFinding) (others, tickets []pen
 			others = append(others, f)
 			continue
 		}
-		if !slices.ContainsFunc(tickets, func(h pendingFinding) bool { return h.key == f.key }) {
+		if i := slices.IndexFunc(tickets, func(h pendingFinding) bool { return h.key == f.key }); i >= 0 {
+			tickets[i].grade = f.grade
+		} else {
 			tickets = append(tickets, f)
 		}
 	}
@@ -616,7 +622,7 @@ const waitingForOwnerText = "waiting for the owner"
 func ticketRows(tickets []pendingFinding) []ReviewFinding {
 	rows := make([]ReviewFinding, len(tickets))
 	for i, f := range tickets {
-		rows[i] = ReviewFinding{Finding: f.text, Resolution: waitingForOwnerText, Source: f.source}
+		rows[i] = ReviewFinding{Finding: f.text, Resolution: waitingForOwnerText, Source: f.source, Grade: f.grade}
 	}
 	return rows
 }
@@ -631,7 +637,7 @@ func openText(diffFindings, tickets []pendingFinding) string {
 func stillOpenRows(findings []pendingFinding) []ReviewFinding {
 	rows := make([]ReviewFinding, len(findings))
 	for i, f := range findings {
-		rows[i] = ReviewFinding{Finding: f.text, Resolution: stillOpenText, Source: f.source}
+		rows[i] = ReviewFinding{Finding: f.text, Resolution: stillOpenText, Source: f.source, Grade: f.grade}
 	}
 	return rows
 }
@@ -657,7 +663,7 @@ func resolveFindings(pending []pendingFinding, stillOpen map[string]bool, fixRou
 		if f.unrechecked && fixRound == noFixRound {
 			res = notActedOnText
 		}
-		rows = append(rows, ReviewFinding{Finding: f.text, Resolution: res, Source: f.source})
+		rows = append(rows, ReviewFinding{Finding: f.text, Resolution: res, Source: f.source, Grade: f.grade})
 	}
 	return rows
 }
@@ -707,16 +713,21 @@ func fixedIn(fixRound int) string {
 	return fixedResolutionPrefix + strconv.Itoa(fixRound)
 }
 
-// openFindings is how many of rows the run left unfixed: every resolution but
-// fixedIn's, whether the finding is still reported or was never re-checked.
-func openFindings(rows []ReviewFinding) int {
-	open := 0
+// open reports whether the run left f unfixed: every resolution but fixedIn's,
+// whether the finding is still reported or was never re-checked.
+func (f ReviewFinding) open() bool {
+	return !strings.HasPrefix(f.Resolution, fixedResolutionPrefix)
+}
+
+// openByGrade is how many of rows the run left unfixed, by grade.
+func openByGrade(rows []ReviewFinding) GradeCounts {
+	var c GradeCounts
 	for _, r := range rows {
-		if !strings.HasPrefix(r.Resolution, fixedResolutionPrefix) {
-			open++
+		if r.open() {
+			c.add(r.Grade)
 		}
 	}
-	return open
+	return c
 }
 
 // fixRoundResult is one fix round of the pre-open loop and the re-check that
@@ -751,7 +762,7 @@ func reviewRows(rounds []fixRoundResult) []ReviewFinding {
 	}
 	rows := make([]ReviewFinding, len(issued))
 	for i, f := range issued {
-		rows[i] = ReviewFinding{Finding: f.text, Source: f.source}
+		rows[i] = ReviewFinding{Finding: f.text, Source: f.source, Grade: f.grade}
 	}
 	for i, r := range rounds {
 		open := findingKeys(r.open)
@@ -778,7 +789,8 @@ func reviewRows(rounds []fixRoundResult) []ReviewFinding {
 		for _, f := range round.open {
 			// Anything a re-check reports that a later round was given is in at
 			// already, so only the last round's own new findings are listed here.
-			if _, seen := at[f.key]; seen {
+			if i, seen := at[f.key]; seen {
+				rows[i].Grade = f.grade
 				continue
 			}
 			at[f.key] = len(rows)
@@ -786,7 +798,7 @@ func reviewRows(rounds []fixRoundResult) []ReviewFinding {
 			if len(rounds) > 1 {
 				res = stillOpenAfter(round.round)
 			}
-			rows = append(rows, ReviewFinding{Finding: f.text, Resolution: res, Source: f.source})
+			rows = append(rows, ReviewFinding{Finding: f.text, Resolution: res, Source: f.source, Grade: f.grade})
 		}
 	}
 	return rows

@@ -233,11 +233,11 @@ func TestOpenFindingsCountsEveryWayAFindingCanEndUnfixed(t *testing.T) {
 		{Finding: "h", Resolution: fixedIn(1)},
 	})
 
-	if got := openFindings(rows); got != len(rows)-2 {
-		t.Fatalf("openFindings = %d of %d rows (%+v), want every row but the two fixed ones", got, len(rows), rows)
+	if got := openByGrade(rows).total(); got != len(rows)-2 {
+		t.Fatalf("open = %d of %d rows (%+v), want every row but the two fixed ones", got, len(rows), rows)
 	}
-	if got := openFindings(nil); got != 0 {
-		t.Fatalf("openFindings(nil) = %d, want 0", got)
+	if got := openByGrade(nil).total(); got != 0 {
+		t.Fatalf("openByGrade(nil).total() = %d, want 0", got)
 	}
 }
 
@@ -283,5 +283,66 @@ func TestFindingsOnlyVerdictNeedsEveryCondition(t *testing.T) {
 				t.Fatalf("findingsOnlyVerdict = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestLineFindingsKeysAFindingByItsTextWithoutTheGrade: the grade is read off,
+// a ticket prefix after it still marks a ticket finding, and a grade with no
+// finding after it is dropped.
+func TestLineFindingsKeysAFindingByItsTextWithoutTheGrade(t *testing.T) {
+	got := lineFindings([]string{"low: the name misleads", "high: ticket: AC3 is wrong", "med:", "the retry is unbounded"})
+	want := []pendingFinding{
+		{key: "the name misleads", text: "the name misleads", grade: GradeLow},
+		{key: "ticket: AC3 is wrong", text: "ticket: AC3 is wrong", grade: GradeHigh, ticket: true},
+		{key: "the retry is unbounded", text: "the retry is unbounded", grade: GradeHigh},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("findings = %+v, want %+v", got, want)
+	}
+}
+
+// TestReviewRowsKeepsOneRowWithTheNewestGrade: a re-review that regrades a
+// finding names the same one, so it stays one row, graded as last reported.
+func TestReviewRowsKeepsOneRowWithTheNewestGrade(t *testing.T) {
+	got := reviewRows([]fixRoundResult{
+		{round: 2, issued: reviewPending("low: the timeout is hard-coded"), open: reviewPending("med: the timeout is hard-coded"), rechecked: true},
+		{round: 3, issued: reviewPending("med: the timeout is hard-coded"), open: reviewPending("high: the timeout is hard-coded"), rechecked: true},
+	})
+	want := []ReviewFinding{{Finding: "the timeout is hard-coded", Resolution: "still open after round 3", Grade: GradeHigh}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows = %+v, want %+v", got, want)
+	}
+}
+
+// TestRouteTicketFindingsKeepsOneTicketRowWithTheNewestGrade: a later pass
+// regrading a ticket finding replaces its grade rather than adding a row.
+func TestRouteTicketFindingsKeepsOneTicketRowWithTheNewestGrade(t *testing.T) {
+	_, held := routeTicketFindings(nil, reviewPending("low: ticket: AC3 is wrong"))
+	_, tickets := routeTicketFindings(held, reviewPending("high: ticket: AC3 is wrong"))
+	rows := ticketRows(tickets)
+	if len(rows) != 1 || rows[0].Grade != GradeHigh {
+		t.Fatalf("rows = %+v, want one row graded high", rows)
+	}
+}
+
+// TestTicketAndStillOpenRowsKeepTheGrade: a non-high grade reaches the row
+// whether the finding waits for the owner or no fix round closed it.
+func TestTicketAndStillOpenRowsKeepTheGrade(t *testing.T) {
+	if rows := ticketRows(reviewPending("low: ticket: AC3 is wrong")); rows[0].Grade != GradeLow {
+		t.Fatalf("ticket rows = %+v, want graded low", rows)
+	}
+	if rows := stillOpenRows(reviewPending("med: no test covers the cap")); rows[0].Grade != GradeMed {
+		t.Fatalf("still-open rows = %+v, want graded med", rows)
+	}
+}
+
+// TestReviewRowsGradesAFindingOnlyTheLastReCheckMade: a finding first reported
+// by the last re-check keeps the grade it was reported with.
+func TestReviewRowsGradesAFindingOnlyTheLastReCheckMade(t *testing.T) {
+	got := reviewRows([]fixRoundResult{{
+		round: 2, issued: reviewPending("the retry is unbounded"), open: reviewPending("low: the name misleads"), rechecked: true,
+	}})
+	if len(got) != 2 || got[1].Grade != GradeLow {
+		t.Fatalf("rows = %+v, want the new finding graded low", got)
 	}
 }

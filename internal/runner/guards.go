@@ -282,10 +282,11 @@ func kindRank(m mutant) int {
 	return 1
 }
 
-// mutantPending is the finding m is reported as when it is uncovered, and the
-// key a later scan matches it by when it was left unprobed.
+// mutantPending is the finding m is reported as when it is uncovered, graded
+// med as a missing test, and the key a later scan matches it by when it was
+// left unprobed.
 func mutantPending(m mutant) pendingFinding {
-	return pendingFinding{key: m.key(), text: mutantFinding(m), stable: true}
+	return pendingFinding{key: m.key(), text: mutantFinding(m), stable: true, grade: GradeMed}
 }
 
 // changedMutants is every mutant the changed files add that d can probe, in path
