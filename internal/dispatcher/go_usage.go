@@ -26,8 +26,9 @@ const GoUsageEndpoint = "https://opencode.ai/zen/go/v1/usage"
 // binding carries the window's name and its reset time after it.
 const CeilingGoUsage = "go-usage"
 
-// GoUsageHeldPercent is the share of a window at which admission holds a run.
-const GoUsageHeldPercent = 90
+// GoUsageHeldPercent is the share of a window at which admission holds a run;
+// the rest is left for runs already started to finish.
+const GoUsageHeldPercent = 98
 
 // GoUsageRateLimited is the window status the route reports once the vendor has
 // stopped serving it.
