@@ -792,3 +792,71 @@ func TestContainerChecksKeepOnlyTheFirstBytesOfAContainersOutput(t *testing.T) {
 		t.Fatalf("kept %d bytes of stdout and %d of stderr, want the first %d of each", len(stdout), len(stderr), maxContainerOutput)
 	}
 }
+
+// TestContainerChecksRunRepairGatesInContainersWithNoNetworkAndNoLinter is the
+// repair's boundary: each gate a fresh container of the checks image with no
+// network, in the repair's order, mounting no linter it does not run.
+func TestContainerChecksRunRepairGatesInContainersWithNoNetworkAndNoLinter(t *testing.T) {
+	logFile := fakeDocker(t)
+	c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+
+	gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
+	if err != nil || gate != "" {
+		t.Fatalf("RunRepairGates = %q, %q, %v, want a clean pass", gate, output, err)
+	}
+	var commands []string
+	for _, args := range dockerCalls(t, logFile) {
+		if got := flagValues(args, "--network"); !slices.Equal(got, []string{"none"}) {
+			t.Errorf("--network %v, want none", got)
+		}
+		for _, m := range flagValues(args, "--mount") {
+			if strings.Contains(m, "golangci-lint") {
+				t.Errorf("a repair gate mounts the linter: %s", m)
+			}
+		}
+		at := slices.Index(args, c.Image)
+		if at < 0 {
+			t.Fatalf("docker run %v does not name the configured image", args)
+		}
+		commands = append(commands, strings.Join(args[at+1:], " "))
+	}
+	if want := []string{"gofmt -l .", "go vet ./...", "go build ./...", "go test ./..."}; !slices.Equal(commands, want) {
+		t.Fatalf("gates ran %q, want %q", commands, want)
+	}
+}
+
+func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"gofmt lists a file", map[string]string{"DOCKER_FAKE_LIST": "1"}, checkGofmt},
+		{"vet exits non-zero", map[string]string{"DOCKER_FAKE_FAIL": "vet"}, checkVet},
+		{"the build exits non-zero", map[string]string{"DOCKER_FAKE_FAIL": "build"}, checkBuild},
+		{"test exits non-zero", map[string]string{"DOCKER_FAKE_FAIL": "test"}, checkTest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeDocker(t)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+			gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
+			if err != nil || gate != tt.want || output == "" {
+				t.Fatalf("gate = %q, output = %q, err = %v, want %q with its output", gate, output, err, tt.want)
+			}
+		})
+	}
+	t.Run("an image not pinned", func(t *testing.T) {
+		logFile := fakeDocker(t)
+		c := ContainerChecks{Image: "golang:1", ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+		if _, _, err := c.RunRepairGates(context.Background(), initModule(t)); err == nil {
+			t.Fatal("RunRepairGates ran with an image not pinned by digest")
+		}
+		if _, err := os.Stat(logFile); !os.IsNotExist(err) {
+			t.Fatalf("docker ran for a refused configuration: %v", err)
+		}
+	})
+}

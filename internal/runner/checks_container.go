@@ -111,6 +111,58 @@ func (c ContainerChecks) Validate() error {
 	return nil
 }
 
+// ValidateRepair is Validate for RunRepairGates, which runs no linter and no web
+// step: the image pinned, and the module cache and git common directory every Go
+// gate mounts.
+func (c ContainerChecks) ValidateRepair() error {
+	if err := checkPinnedImage("checks", c.Image); err != nil {
+		return err
+	}
+	for name, p := range map[string]string{"module cache": c.ModCache, "git common dir": c.GitCommonDir} {
+		if err := checkMountPath("checks "+name, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RunRepairGates is a RepairGateRunner with the host RunRepairGates's contract,
+// each gate in a fresh container of the checks image with no network, as Run's
+// are: a resolved rebase's tests are code an agent wrote, so they run where no
+// credentials file and no API key can be read.
+func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string, string, error) {
+	if err := c.ValidateRepair(); err != nil {
+		return "", "", err
+	}
+	dir, err := c.gateDir(ctx, dir)
+	if err != nil {
+		return "", "", err
+	}
+	cache, cleanup, err := gateCache()
+	if err != nil {
+		return "", "", err
+	}
+	defer cleanup()
+
+	stdout, stderr, failed, err := c.runGate(ctx, dir, cache, checkGofmt, gofmtArgs...)
+	if err != nil {
+		return "", "", err
+	}
+	if failed || gofmtListed([]byte(stdout)) {
+		return checkGofmt, stdout + stderr, nil
+	}
+	for _, g := range repairGates {
+		stdout, stderr, failed, err := c.runGate(ctx, dir, cache, g.gate, append([]string{g.bin}, g.args...)...)
+		if err != nil {
+			return "", "", err
+		}
+		if failed {
+			return g.gate, stdout + stderr, nil
+		}
+	}
+	return "", "", nil
+}
+
 // Run is a CheckRunner with RunChecks's contract. Before the gates it
 // downloads the module's dependencies into ModCache on the host, and — when
 // changed touches webDir — web's dependencies into BunCache, running no
@@ -371,16 +423,16 @@ func (c ContainerChecks) runContainer(ctx context.Context, gate string, build fu
 	}
 }
 
-// gateRun is the hardened container for one Go gate.
+// gateRun is the hardened container for one Go gate. The linter is mounted
+// when one is configured; the repair gates run none.
 func (c ContainerChecks) gateRun(name, dir, cache string, argv []string) hardenedRun {
-	return hardenedRun{
+	run := hardenedRun{
 		Name:    name,
 		Network: "none",
 		Mounts: []string{
 			bindMount(dir, containerWorkDir, false),
 			bindMount(c.ModCache, containerModCache, true),
 			bindMount(cache, containerCache, false),
-			bindMount(c.Linter, containerLinter, true),
 			bindMount(c.GitCommonDir, c.GitCommonDir, true),
 		},
 		Workdir: containerWorkDir,
@@ -397,6 +449,10 @@ func (c ContainerChecks) gateRun(name, dir, cache string, argv []string) hardene
 		Image: c.Image,
 		Argv:  argv,
 	}
+	if c.Linter != "" {
+		run.Mounts = slices.Insert(run.Mounts, 3, bindMount(c.Linter, containerLinter, true))
+	}
+	return run
 }
 
 // webGateRun is the hardened container for one of the web job's steps: the

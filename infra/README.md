@@ -25,7 +25,7 @@ this repository — the model's included — cannot become the runner.
 | Service account | Workflows | Grants |
 |---|---|---|
 | `runner` | `run.yml`, `infra-smoke.yml` | Firestore read/write, completions create, projections read |
-| `wingman-model` | `model.yml`, `model-smoke.yml`, `fix-round.yml` | completions create, projections read |
+| `wingman-model` | `model.yml`, `model-smoke.yml`, `fix-round.yml`, `rebase-repair.yml` | completions create, projections read |
 | `wingman-publisher` | any job of the rule stack on `main` | projections create; get and overwrite of `projections/current` only |
 | `wingman-pr-review` | `pr-review.yml` | read of `linear-review-client-id` and `linear-review-client-secret`; read of the Firestore documents outside the owner database |
 | `wingman-plans-refresh` | `plans-refresh.yml` | Firestore read/write on the default database, as the runner has it; no storage, secret or Cloud Run grant |
@@ -1071,6 +1071,16 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
    workflow bindings name.
 6. Remove `runner_wif` in its own change; `smoke` passing after it proves the
    workflow bindings alone admit the runner.
+
+### The rebase-repair binding
+
+`rebase-repair.yml` runs its agent round under `wingman-model`, so its binding is applied before
+the workflow reaches `main`, or the round's first conflict fails at authentication and stops the
+run on `rebase-conflict` as if no round ran. Save the plan targeting
+`google_service_account_iam_member.model_wif["rebase-repair.yml"]`, check it reads
+`Plan: 1 to add, 0 to change, 0 to destroy` and that the one add is that member, apply the saved
+plan, then merge. The other three keys of `model_workflows` are already bound, so a destroy or a
+second add means the local set differs from what is deployed: stop and compare it with `main`.
 
 ## Tools mirror
 

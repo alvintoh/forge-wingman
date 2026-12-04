@@ -267,3 +267,42 @@ func TestRecordReadsAnyOtherPRJobFailureAsPRJob(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordWritesTheRebaseRepairRoundOntoTheRunRow(t *testing.T) {
+	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)}, "-pr-stop-reason", string(runner.StopRebaseConflict),
+		"-rebase-repair", string(runner.RebaseRepairRejected), "-rebase-repair-s", "95")
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want errRunFailed", err)
+	}
+	durations, _ := row["durations_ms"].(map[string]any)
+	if row["rebase_repair"] != string(runner.RebaseRepairRejected) || durations["rebase"] != int64(95_000) {
+		t.Fatalf("rebase_repair/durations_ms.rebase = %v/%v, want rejected/95000", row["rebase_repair"], durations["rebase"])
+	}
+}
+
+// TestRecordWritesARoundThePRJobNeverReached is a pr job that failed before its
+// rebase step, so it reported no outcome: the round still ran, so it is recorded
+// failed with its time.
+func TestRecordWritesARoundThePRJobNeverReached(t *testing.T) {
+	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)},
+		"-rebase-repair", "", "-rebase-repair-job", "success", "-rebase-repair-s", "120")
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want errRunFailed", err)
+	}
+	durations, _ := row["durations_ms"].(map[string]any)
+	if row["rebase_repair"] != string(runner.RebaseRepairFailed) || durations["rebase"] != int64(120_000) {
+		t.Fatalf("rebase_repair/durations_ms.rebase = %v/%v, want failed/120000", row["rebase_repair"], durations["rebase"])
+	}
+}
+
+func TestRecordDropsARebaseRepairOutcomeOutsideTheSet(t *testing.T) {
+	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)}, "-pr-stop-reason", string(runner.StopRebaseConflict),
+		"-rebase-repair", "merged", "-rebase-repair-s", "95")
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want the run still recorded as failed", err)
+	}
+	durations, _ := row["durations_ms"].(map[string]any)
+	if row["rebase_repair"] != "" || durations["rebase"] != nil {
+		t.Fatalf("rebase_repair/durations_ms.rebase = %v/%v, want neither written", row["rebase_repair"], durations["rebase"])
+	}
+}

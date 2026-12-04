@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -16,7 +17,7 @@ import (
 
 func init() {
 	registerCommand("rebase-repair",
-		"-bundle <p> -branch <b> -out <dir> -started <RFC3339> -model <m> -agent-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle",
+		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle",
 		envStage, runWithEnv(rebaseRepair))
 }
 
@@ -41,13 +42,13 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	branch := fs.String("branch", "", "the branch the bundle carries")
 	base := fs.String("base", runner.DefaultRepairBase, "the branch on the remote the run is rebased onto")
 	remote := fs.String("remote", runner.DefaultRepairRemote, "the remote the base is fetched from")
-	startedAt := fs.String("started", "", "when the run started, RFC3339: the round's limit is clamped to what the run's cap leaves from it")
 	model := fs.String("model", "", "model, as provider/model")
 	pointer := fs.String("pointer", runner.DefaultPointer, "object naming the current rule-stack sha")
 	ticketFile := fs.String("ticket-file", "", "path to the run's ticket, as the ticket subcommand wrote it")
 	out := fs.String("out", "", "directory to write the resolved bundle to")
 	agentImage := fs.String("agent-image", "", agentImageRequiredUsage)
 	agentEgress := fs.String("agent-egress", "", agentEgressUsage)
+	checksImage := fs.String("checks-image", "", "Go toolchain image, pinned by digest, that the repair gates run in with no network")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,11 +62,11 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	if *bundle == "" {
 		return fail(errors.New("rebase-repair needs the run's -bundle"))
 	}
-	runStart, err := rebaseRepairStart(*startedAt, time.Now())
-	if err != nil {
+	if err := requireImages(map[string]string{"agent-image": *agentImage, "checks-image": *checksImage}); err != nil {
 		return fail(err)
 	}
-	if err := requireImages(map[string]string{"agent-image": *agentImage}); err != nil {
+	gates, err := repairGateRunner(ctx, *checksImage, e.tempDir, ".")
+	if err != nil {
 		return fail(err)
 	}
 	t, err := readTicket(*ticketFile)
@@ -84,7 +85,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 				Projections: store.NewBucket(gcs, e.project+"-projections"),
 				Completions: store.NewBucket(gcs, e.project+"-completions"),
 				Agent:       runner.NewRouter(runner.ProfileBuild, contained...),
-				RepairGates: runner.RunRepairGates,
+				RepairGates: gates,
 				AgentProbe:  probe,
 				Logger:      log,
 				Now:         time.Now,
@@ -98,7 +99,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 				Identity:  e.identity,
 				Ticket:    t,
 			}, runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID,
-				Remote: *remote, Base: *base, OutDir: *out, StartedAt: runStart})
+				Remote: *remote, Base: *base, OutDir: *out})
 			return finishRebaseRepair(log, e.output, res, err)
 		})
 	if !started {
@@ -107,25 +108,25 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	return err
 }
 
-// rebaseRepairStart is when the run began, from -started: the round's limit is
-// clamped to what the run's cap leaves from it, so a step that does not say when
-// the run began cannot measure the limit and is refused. A start it cannot read,
-// the zero time or one ahead of its clock is refused too.
-func rebaseRepairStart(started string, now time.Time) (time.Time, error) {
-	if started == "" {
-		return time.Time{}, errors.New("rebase-repair needs -started, when the run began")
-	}
-	start, err := time.Parse(time.RFC3339, started)
+// repairGateRunner is the repair gates in a container of image with no network:
+// the resolved branch's tests are code an agent wrote, and this job holds the
+// model identity's credentials file and the API keys. They run no linter and no
+// web step, so the container needs only the module cache and repo's git common
+// directory, resolved now, before any agent runs.
+func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.RepairGateRunner, error) {
+	gitDir, err := runner.GitCommonDir(ctx, repo)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("rebase-repair needs -started as an RFC3339 time: %w", err)
+		return nil, fmt.Errorf("checks git common dir: %w", err)
 	}
-	if start.IsZero() {
-		return time.Time{}, errors.New("rebase-repair's -started is the zero time")
+	modCache, err := filepath.Abs(filepath.Join(tempDir, "checks-modcache"))
+	if err != nil {
+		return nil, fmt.Errorf("checks module cache: %w", err)
 	}
-	if start.After(now) {
-		return time.Time{}, errors.New("rebase-repair's -started is ahead of this step's clock")
+	c := runner.ContainerChecks{Image: image, ModCache: modCache, GitCommonDir: gitDir}
+	if err := c.ValidateRepair(); err != nil {
+		return nil, err
 	}
-	return start, nil
+	return c.RunRepairGates, nil
 }
 
 // finishRebaseRepair reports a repair to the step that reads it: the bundle and

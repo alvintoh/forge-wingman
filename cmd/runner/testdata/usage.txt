@@ -27,7 +27,7 @@ usage: runner agent-probe|auto-merge|backfill-queued-at|build|egress-proxy|enabl
   project-remove       -repo <owner/name>  unlist a project's repository
   project-resume       -repo <owner/name>  clear a project's pause
   project-stop         -repo <owner/name>  pause a project, so the next poll withholds its new claims
-  rebase-repair        -bundle <p> -branch <b> -out <dir> -started <RFC3339> -model <m> -agent-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle
+  rebase-repair        -bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle
   record               -run-id <id> -summary ...  validate the build's summary and merge it into the run record
   record-fix-rounds    -run-id <id> [-state <path>] [-await-findings <text>] ...  record why a stopped fix-round loop leaves the PR to the owner and merge its rounds, the last with the await's review, into the run record
   record-plan-stage    -run-id <id> -plan-file <path>  re-check the plan, record it, settle it and wake the dispatcher

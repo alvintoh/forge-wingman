@@ -1161,3 +1161,81 @@ func TestKnownPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestFinalizeRecordsTheRebaseRepairRound(t *testing.T) {
+	tests := []struct {
+		name        string
+		outcome     RebaseRepairOutcome
+		took        time.Duration
+		wantOutcome RebaseRepairOutcome
+		wantMS      int64
+		wantTime    bool
+	}{
+		{"a resolved round and its time", RebaseRepairResolved, 95 * time.Second, RebaseRepairResolved, 95_000, true},
+		{"a failed round and its time", RebaseRepairFailed, 8 * time.Minute, RebaseRepairFailed, 480_000, true},
+		{"a rejected round and its time", RebaseRepairRejected, 3 * time.Minute, RebaseRepairRejected, 180_000, true},
+		{"a round at the repair job's timeout", RebaseRepairFailed, 35 * time.Minute, RebaseRepairFailed, 2_100_000, true},
+		{"no round", "", 95 * time.Second, "", 0, false},
+		{"an outcome outside the set", "merged", 95 * time.Second, "", 0, false},
+		{"a round with no time", RebaseRepairFailed, 0, RebaseRepairFailed, 0, false},
+		{"a negative time", RebaseRepairResolved, -time.Second, RebaseRepairResolved, 0, false},
+		{"a time past the repair job's timeout", RebaseRepairResolved, 35*time.Minute + time.Second, RebaseRepairResolved, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := seeded(t)
+			in := FinalizeInput{RunID: testRunID, AttemptID: "1-1", Identity: testIdentity,
+				Summary: encoded(t, Summary{Outcome: OutcomeBuilt}), RunResult: "success", PRResult: "failure",
+				PRStopReason: string(StopRebaseConflict), RebaseRepair: tt.outcome, RebaseRepairDuration: tt.took}
+			if _, err := Finalize(context.Background(), store, &fakeLedger{}, nil, in, finalizeNow); err != nil {
+				t.Fatal(err)
+			}
+			got := store[testRunID]
+			if got.RebaseRepair != tt.wantOutcome {
+				t.Fatalf("rebase repair = %q, want %q", got.RebaseRepair, tt.wantOutcome)
+			}
+			ms, ok := got.DurationsMS[string(PhaseRebase)]
+			if ok != tt.wantTime || ms != tt.wantMS {
+				t.Fatalf("durations_ms.rebase = %d (set %v), want %d (set %v)", ms, ok, tt.wantMS, tt.wantTime)
+			}
+		})
+	}
+}
+
+func TestRebaseRepairOutcomeValid(t *testing.T) {
+	for _, o := range []RebaseRepairOutcome{RebaseRepairResolved, RebaseRepairRejected, RebaseRepairFailed} {
+		if !o.Valid() {
+			t.Errorf("%q.Valid() = false, want true", o)
+		}
+	}
+	for _, o := range []RebaseRepairOutcome{"", "Resolved", "skipped", "resolved ", "rejected\n"} {
+		if o.Valid() {
+			t.Errorf("%q.Valid() = true, want false", o)
+		}
+	}
+}
+
+// TestRebaseRepairOutcomeFromFallsBackToTheRound is the run whose pr job never
+// reached its rebase: a round that ran records failed, since nothing it wrote was
+// pushed, and the pr job's own verdict always wins.
+func TestRebaseRepairOutcomeFromFallsBackToTheRound(t *testing.T) {
+	tests := []struct {
+		pr   RebaseRepairOutcome
+		job  string
+		want RebaseRepairOutcome
+	}{
+		{"", "success", RebaseRepairFailed},
+		{"", "failure", RebaseRepairFailed},
+		{"", "skipped", ""},
+		{"", "", ""},
+		{"", "cancelled", ""},
+		{RebaseRepairResolved, "success", RebaseRepairResolved},
+		{RebaseRepairRejected, "success", RebaseRepairRejected},
+		{RebaseRepairFailed, "failure", RebaseRepairFailed},
+	}
+	for _, tt := range tests {
+		if got := RebaseRepairOutcomeFrom(tt.pr, tt.job); got != tt.want {
+			t.Errorf("RebaseRepairOutcomeFrom(%q, %q) = %q, want %q", tt.pr, tt.job, got, tt.want)
+		}
+	}
+}

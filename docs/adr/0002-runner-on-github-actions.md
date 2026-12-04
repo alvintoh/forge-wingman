@@ -115,6 +115,10 @@ repository, 4 vCPU / 16 GB on a public one, with a 6-hour job ceiling against
   **120 minutes**, at which the free tier is **16 runs**. Measure it before trusting
   any of this. *(Updated 2026-11-17, FRG-338: this said 90 minutes and 22 runs; before
   that, 60 minutes and 33 runs.)*
+  *(Updated 2026-12-04: a run whose branch conflicts with main when its PR is opened
+  may spend one rebase-repair round after the cap. That round runs in its own job,
+  bounded by that job's 35-minute timeout, and is not counted in the 120 minutes, so
+  such a run can bill up to about 35 minutes more than the cap.)*
 
 - ⚠️ **Run VOLUME is unresolved and is deliberately recorded as a range.** This
   record and `prd-v1`'s constraints say ~100 runs/month; `adr/0004` says ~300. They

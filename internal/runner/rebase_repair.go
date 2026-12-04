@@ -24,19 +24,29 @@ const (
 
 // repairBundleName is the bundle a rebase-repair round writes into its output
 // directory: the branch's commits replayed onto the base, named the branch, so
-// the job that pushes it pushes that ref.
+// the job that pushes it pushes that ref. run.yml's pr job reads it by this name.
 const repairBundleName = "rebase-repair.bundle"
 
-// rebaseRepairLimit is how long a rebase-repair round may take — the agent call
-// that resolves the conflict, from the round's start. rebaseRepairTimeout clamps
-// it to what NFR-1's run cap leaves, so a repair never runs past the run's own
-// ceiling.
+// rebaseRepairLimit is the repair's own budget for its agent call, measured from
+// when the job starts: the fetches and the first rebase come out of it, so the
+// round never ends later than this after the job began.
 const rebaseRepairLimit = 8 * time.Minute
 
-// rebaseRepairFloor is the least run time a repair round starts with: under it
-// the round could not finish its conflict, so no round starts and the run stays
-// stopped.
+// rebaseRepairFloor is the least of the budget a round starts with: under it the
+// round could not finish its conflict, so none starts.
 const rebaseRepairFloor = 2 * time.Minute
+
+// rebaseRepairGatesLimit bounds the repair gates together, after the round. A
+// gate still running at it is reported failed, so the repair fails closed rather
+// than running into the step's own timeout. From cold build caches, as each gate
+// container's are, this repository's vet, build and tests take about 4.6 minutes
+// on a laptop, so the limit leaves a slower runner nearly twice that.
+const rebaseRepairGatesLimit = 9 * time.Minute
+
+// rebaseRepairJobTimeout is rebase-repair.yml's repair job timeout-minutes, which
+// must agree with it: the longest a round can run, so a recorded time past it
+// is not the round's. The round runs after the build job, outside nfr1RunCap.
+const rebaseRepairJobTimeout = 35 * time.Minute
 
 // rebaseRepairFetchTimeout bounds the repair's two fetches. It is short next to
 // the pr job's own timeout so a network fault fails the repair with its reason
@@ -49,8 +59,7 @@ const conflictSideLimit = 8 << 10
 
 // RebaseRepairInput is one rebase-repair job's input: the run's bundle, the
 // branch it carries, and the remote base it is rebased onto. OutDir is where the
-// resolved bundle is written; StartedAt is when the run began, and the round's
-// limit is clamped to what the run cap leaves from it.
+// resolved bundle is written.
 type RebaseRepairInput struct {
 	Bundle string
 	Branch string
@@ -58,9 +67,6 @@ type RebaseRepairInput struct {
 	Remote string
 	Base   string
 	OutDir string
-	// StartedAt is the run's start; the zero time starts the clock at this
-	// job's own.
-	StartedAt time.Time
 }
 
 // RebaseRepairResult is what a repair hands back: the bundle it wrote, the
@@ -118,6 +124,7 @@ func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseR
 	if in.Base == "" {
 		in.Base = DefaultRepairBase
 	}
+	started := d.Now()
 	if err := os.MkdirAll(in.OutDir, 0o700); err != nil {
 		return RebaseRepairResult{}, fmt.Errorf("creating %s: %w", in.OutDir, err)
 	}
@@ -130,10 +137,6 @@ func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseR
 	base, head, err := fetchRepairRefs(ctx, c.Repo, in)
 	if err != nil {
 		return RebaseRepairResult{}, rebaseConflictf("%s", err.Error())
-	}
-	started := in.StartedAt
-	if started.IsZero() {
-		started = d.Now()
 	}
 	dir := filepath.Join(c.TempDir, "rebase-wt")
 	// The head is the one this job resolved from the ref it just fetched, so a
@@ -164,7 +167,9 @@ func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseR
 			return RebaseRepairResult{}, rebaseConflictf("checking the resolved commits for a secret: %w", err)
 		}
 	}
-	gate, output, err := d.RepairGates(ctx, wt.Dir)
+	gctx, cancel := context.WithTimeout(ctx, rebaseRepairGatesLimit)
+	defer cancel()
+	gate, output, err := d.RepairGates(gctx, wt.Dir)
 	if err != nil {
 		return RebaseRepairResult{}, rebaseConflictf("running the repair gates: %w", err)
 	}
@@ -189,13 +194,12 @@ func rebaseConflictf(format string, args ...any) error {
 	return stopWith(OutcomeStopped, StopRebaseConflict, fmt.Errorf(format, args...))
 }
 
-// rebaseRepairTimeout is the repair round's own deadline: the smallest of the
-// agent's configured timeout, rebaseRepairLimit and what NFR-1's run cap leaves
-// from the run's start, and whether a round may start at all — under
-// rebaseRepairFloor left, it could not finish its conflict, so none starts.
+// rebaseRepairTimeout is the repair round's own deadline: the smaller of the
+// agent's configured timeout and what rebaseRepairLimit leaves from the job's
+// start, and whether a round may start at all — under rebaseRepairFloor left, it
+// could not finish its conflict, so none starts.
 func rebaseRepairTimeout(configured time.Duration, started, now time.Time) (time.Duration, bool) {
-	timeout, ok := roundTimeout(configured, started, now, nfr1RunCap, rebaseRepairFloor)
-	return min(timeout, rebaseRepairLimit), ok
+	return roundTimeout(configured, started, now, rebaseRepairLimit, rebaseRepairFloor)
 }
 
 // fetchRepairRefs fetches the run's bundle and the remote's base into repo, and
