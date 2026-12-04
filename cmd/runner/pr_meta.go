@@ -491,8 +491,8 @@ func fixRoundsEligible(t runner.Ticket, sum runner.Summary, failedGate string, c
 }
 
 // autoMerge reports whether the run's PR is marked eligible for auto-merge,
-// which pr-review.yml acts on once its review is clean or ends on an exhausted
-// allowance: the owner's switch is on and readable, and neither the run nor an
+// which pr-review.yml acts on unless its review grades a finding high: the
+// owner's switch is on and readable, and neither the run nor an
 // auto-merge hold needs the owner.
 func autoMerge(switchOn bool, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return switchOn && !ownerAttention(t, sum, failedGate, check, hold)
