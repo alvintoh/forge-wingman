@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"cloud.google.com/go/storage"
 
@@ -44,9 +44,11 @@ func rebaseRepairArgs(t *testing.T, extra ...string) []string {
 	}
 	return append([]string{"rebase-repair", "-bundle", "run.bundle", "-branch", "wingman/x-7-1",
 		"-out", filepath.Join(dir, "out"), "-ticket-file", ticketFile, "-model", "p/m",
-		"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
-		"-agent-image", "agent:1@sha256:" + strings.Repeat("a", 64)}, extra...)
+		"-agent-image", "agent:1@sha256:" + strings.Repeat("a", 64), "-checks-image", testChecksImage}, extra...)
 }
+
+// testChecksImage is a checks image pinned by digest, which the step requires.
+var testChecksImage = "golang:1@sha256:" + strings.Repeat("b", 64)
 
 func TestRunDispatchesRebaseRepairAndRefusesAGitHubTokenForEachVariable(t *testing.T) {
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
@@ -104,16 +106,10 @@ func TestRebaseRepairRefusesAnIncompleteInvocation(t *testing.T) {
 	}{
 		{"no out directory", func(t *testing.T) []string { return without(t, "-out") }, "-out directory"},
 		{"no bundle", func(t *testing.T) []string { return without(t, "-bundle") }, "-bundle"},
-		{"no start", func(t *testing.T) []string { return without(t, "-started") }, "-started, when the run began"},
-		{"a start it cannot read", func(t *testing.T) []string {
-			return rebaseRepairArgs(t, "-started", "yesterday")
-		}, "RFC3339"},
-		{"the zero start", func(t *testing.T) []string {
-			return rebaseRepairArgs(t, "-started", "0001-01-01T00:00:00Z")
-		}, "zero time"},
-		{"a start ahead of the clock", func(t *testing.T) []string {
-			return rebaseRepairArgs(t, "-started", time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339))
-		}, "ahead of this step's clock"},
+		{"no checks image", func(t *testing.T) []string { return without(t, "-checks-image") }, "-checks-image required"},
+		{"a checks image not pinned", func(t *testing.T) []string {
+			return rebaseRepairArgs(t, "-checks-image", "golang:1")
+		}, "not pinned by a sha256 digest"},
 		{"a ticket it cannot read", func(t *testing.T) []string {
 			return rebaseRepairArgs(t, "-ticket-file", filepath.Join(t.TempDir(), "missing.json"))
 		}, "ticket not delivered"},
@@ -147,8 +143,7 @@ func TestRebaseRepairRefusesAnUnknownFlag(t *testing.T) {
 func TestRebaseRepairRefusesToRunTheAgentOnTheHost(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "output")
 	err := run(context.Background(), quietLogger(),
-		[]string{"rebase-repair", "-bundle", "run.bundle", "-branch", "wingman/x-7-1", "-out", t.TempDir(),
-			"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+		[]string{"rebase-repair", "-bundle", "run.bundle", "-branch", "wingman/x-7-1", "-out", t.TempDir()},
 		rebaseRepairEnv(output, nil))
 	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
 		t.Fatalf("err = %v, want a failed run", err)
@@ -269,37 +264,6 @@ func TestFinishRebaseRepairFailsOnOutputsItCannotWrite(t *testing.T) {
 	})
 }
 
-func TestRebaseRepairStartRefusesAStartItCannotMeasure(t *testing.T) {
-	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	runStart := now.Add(-90 * time.Minute)
-	tests := []struct {
-		name    string
-		started string
-		want    time.Time
-		wantErr bool
-	}{
-		{"no start at all", "", time.Time{}, true},
-		{"the run's own start", runStart.Format(time.RFC3339), runStart, false},
-		{"a start it cannot read", "yesterday", time.Time{}, true},
-		{"the zero time", "0001-01-01T00:00:00Z", time.Time{}, true},
-		{"a start ahead of the clock", now.Add(time.Hour).Format(time.RFC3339), time.Time{}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := rebaseRepairStart(tt.started, now)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("start = %s, want it refused", got.Format(time.RFC3339))
-				}
-				return
-			}
-			if err != nil || !got.Equal(tt.want) {
-				t.Fatalf("start = %s, err = %v; want %s", got.Format(time.RFC3339), err, tt.want.Format(time.RFC3339))
-			}
-		})
-	}
-}
-
 // rebaseRepairInput runs the command with the job replaced by one that records
 // its input, past the host checks an agent container would otherwise need, and
 // returns what the job was handed.
@@ -322,16 +286,12 @@ func rebaseRepairInput(t *testing.T, extra ...string) runner.RebaseRepairInput {
 }
 
 func TestRebaseRepairHandsTheJobItsRunAndRefs(t *testing.T) {
-	started := time.Now().Add(-45 * time.Minute).UTC().Truncate(time.Second)
-	in := rebaseRepairInput(t, "-started", started.Format(time.RFC3339), "-base", "trunk", "-remote", "upstream")
+	in := rebaseRepairInput(t, "-base", "trunk", "-remote", "upstream")
 	if in.RunID != "7" || in.Branch != "wingman/x-7-1" || in.Bundle != "run.bundle" {
 		t.Fatalf("input = %+v, want the run, branch and bundle from the flags", in)
 	}
 	if in.Base != "trunk" || in.Remote != "upstream" {
 		t.Fatalf("base/remote = %s/%s, want the flags'", in.Base, in.Remote)
-	}
-	if !in.StartedAt.Equal(started) {
-		t.Fatalf("started = %s, want the run's own %s", in.StartedAt.Format(time.RFC3339), started.Format(time.RFC3339))
 	}
 }
 
@@ -339,5 +299,60 @@ func TestRebaseRepairDrawsTheBaseDefaults(t *testing.T) {
 	in := rebaseRepairInput(t)
 	if in.Base != runner.DefaultRepairBase || in.Remote != runner.DefaultRepairRemote {
 		t.Fatalf("base/remote = %s/%s, want the repair's defaults", in.Base, in.Remote)
+	}
+}
+
+// TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork is the boundary the
+// job's credentials need: the gates the command hands the job run each in a
+// container of -checks-image with no network, never on the host. A docker that
+// logs its calls stands in for the real one.
+func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
+	bin := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "docker.log")
+	script := "#!/bin/sh\nprintf '%s\\037' \"$@\" >> \"" + logFile + "\"\nprintf '\\n' >> \"" + logFile + "\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	module := t.TempDir()
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.com/m\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := rebaseRepairJob
+	t.Cleanup(func() { rebaseRepairJob = orig })
+	var gate, output string
+	var gateErr error
+	rebaseRepairJob = func(ctx context.Context, d runner.BuildDeps, _ runner.BuildConfig, in runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
+		gate, output, gateErr = d.RepairGates(ctx, module)
+		return runner.RebaseRepairResult{Bundle: in.Bundle, Head: "abc"}, nil
+	}
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
+	if err := run(context.Background(), quietLogger(), rebaseRepairArgs(t),
+		rebaseRepairEnv(filepath.Join(t.TempDir(), "output"), map[string]string{"RUNNER_TEMP": t.TempDir()})); err != nil {
+		t.Fatalf("rebase-repair = %v, want the job reached", err)
+	}
+	if gateErr != nil || gate != "" {
+		t.Fatalf("gates = %q, %q, %v, want a clean pass", gate, output, gateErr)
+	}
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("docker never ran: %v", err)
+	}
+	var commands []string
+	for line := range strings.Lines(string(raw)) {
+		args := strings.Split(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\x1f"), "\x1f")
+		network := slices.Index(args, "--network")
+		if args[0] != "run" || network < 0 || args[network+1] != "none" {
+			t.Fatalf("docker %v, want docker run --network none", args)
+		}
+		at := slices.Index(args, testChecksImage)
+		if at < 0 {
+			t.Fatalf("docker run %v does not name the checks image", args)
+		}
+		commands = append(commands, strings.Join(args[at+1:], " "))
+	}
+	if want := []string{"gofmt -l .", "go vet ./...", "go build ./...", "go test ./..."}; !slices.Equal(commands, want) {
+		t.Fatalf("gates ran %q, want %q in the checks image", commands, want)
 	}
 }

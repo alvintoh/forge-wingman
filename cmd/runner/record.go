@@ -36,6 +36,9 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 	prStopReason := fs.String("pr-stop-reason", "", "the pr job's stop_reason output, empty when it pushed")
 	prStopDetail := fs.String("pr-stop-detail", "", "the pr job's own words for the stop -pr-stop-reason names")
 	prSeconds := fs.Int("pr-duration-s", 0, "wall-clock seconds the pr job took")
+	rebaseRepair := fs.String("rebase-repair", "", "how the rebase-repair round ended, resolved, rejected or failed; empty when the rebase needed none")
+	rebaseRepairSeconds := fs.Int("rebase-repair-s", 0, "wall-clock seconds the rebase-repair round ran")
+	rebaseRepairJob := fs.String("rebase-repair-job", "", "the rebase-repair job's result: success or failure when a round ran, skipped or empty when none did")
 	checkReport := fs.String("failed-gate", "", "the check job's failed_gate output, empty when it did not run")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	autoMerge := fs.Bool("auto-merge", false, "the pr job marked the PR eligible for auto-merge")
@@ -54,6 +57,12 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 		return err
 	}
 	*attemptID = buildAttempt(logger, *attemptID, e)
+	repair := runner.RebaseRepairOutcomeFrom(runner.RebaseRepairOutcome(*rebaseRepair), *rebaseRepairJob)
+	if repair != "" && !repair.Valid() {
+		// The record is written whatever the other jobs reported, so a value the
+		// repair job could not have written is dropped rather than failing it.
+		logger.Warn("rebaseRepairOutcomeInvalid", "run", *runID, "length", len(*rebaseRepair))
+	}
 
 	fsc, err := recordsClient(ctx, e.project, *runID)
 	if err != nil {
@@ -64,22 +73,24 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 	records := store.NewRecords(fsc)
 	queue := store.NewQueue(fsc)
 	rec, err := finalize(ctx, logger, records, queue, records, store.NewNotices(fsc), store.NewBreaker(fsc), runner.FinalizeInput{
-		RunID:             *runID,
-		Identity:          e.identity,
-		AttemptID:         *attemptID,
-		Summary:           *summary,
-		SummaryUnreadable: *unreadable,
-		PRURL:             *prURL,
-		RunResult:         *runResult,
-		PRResult:          *prResult,
-		PRStopReason:      *prStopReason,
-		PRStopDetail:      *prStopDetail,
-		PRDuration:        time.Duration(*prSeconds) * time.Second,
-		CheckReport:       *checkReport,
-		FailedJobLog:      failedJobLogForRun(ctx, logger, getenv),
-		RunURL:            *runURL,
-		AutoMerge:         *autoMerge,
-		Attempt:           attempt,
+		RunID:                *runID,
+		Identity:             e.identity,
+		AttemptID:            *attemptID,
+		Summary:              *summary,
+		SummaryUnreadable:    *unreadable,
+		PRURL:                *prURL,
+		RunResult:            *runResult,
+		PRResult:             *prResult,
+		PRStopReason:         *prStopReason,
+		PRStopDetail:         *prStopDetail,
+		PRDuration:           time.Duration(*prSeconds) * time.Second,
+		RebaseRepair:         repair,
+		RebaseRepairDuration: time.Duration(*rebaseRepairSeconds) * time.Second,
+		CheckReport:          *checkReport,
+		FailedJobLog:         failedJobLogForRun(ctx, logger, getenv),
+		RunURL:               *runURL,
+		AutoMerge:            *autoMerge,
+		Attempt:              attempt,
 	}, time.Now())
 	if err != nil {
 		return err

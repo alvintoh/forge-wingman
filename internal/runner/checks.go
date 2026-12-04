@@ -135,8 +135,10 @@ type CheckRunner func(ctx context.Context, dir string, changed []string) (failed
 // RepairGateRunner runs the gates a resolved rebase must pass against dir:
 // gofmt, go vet, the build and the package tests, in that order. It returns the
 // first failing gate's name and output, ("", "", nil) when every gate passes,
-// and an error for a gate that could not be run at all. It is RunRepairGates in
-// production and a fake in a test that exercises a repair with no toolchain.
+// and an error for a gate that could not be run at all. It is
+// ContainerChecks.RunRepairGates in production, RunRepairGates where a test runs
+// the gates on the host, and a fake in a test that exercises a repair with no
+// toolchain.
 type RepairGateRunner func(ctx context.Context, dir string) (failedGate, output string, err error)
 
 // Formatter fixes a failing formatting gate in place under dir; gate is

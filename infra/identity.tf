@@ -46,7 +46,7 @@ locals {
   # reusable workflow that is checked by the README's rollout step 1, not assumed.
   workflow_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_workflow_ref/${var.github_repository}/.github/workflows/%s@refs/heads/main"
   runner_workflows   = toset(["run.yml", "infra-smoke.yml"])
-  model_workflows    = toset(["model.yml", "model-smoke.yml", "fix-round.yml"])
+  model_workflows    = toset(["model.yml", "model-smoke.yml", "fix-round.yml", "rebase-repair.yml"])
 }
 
 resource "google_iam_workload_identity_pool" "github" {
