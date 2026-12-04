@@ -42,8 +42,8 @@ const (
 	// a run that spent the whole build budget still gets this much.
 	nfr1ReviewFloor = 22 * time.Minute
 	// nfr1CommitReserve is the share of nfr1RunCap kept for the commit, bundle
-	// and report steps that still run after the review. A re-check the review
-	// stage had no room for spends part of it, down to reserveRecheckFloor.
+	// and report steps that still run after the review. A repair round spends
+	// part of it, down to commitStepsFloor.
 	nfr1CommitReserve = 8 * time.Minute
 )
 
@@ -53,9 +53,9 @@ const (
 // record an agent timeout for what is really the budget running out.
 const reviewStartRoom = 3 * time.Minute
 
-// reserveRecheckFloor is what a re-check run from the commit reserve leaves of
-// the run cap for the commit, bundle and report steps that follow the review.
-const reserveRecheckFloor = 2 * time.Minute
+// commitStepsFloor is what a repair round paid from the commit reserve
+// leaves of the run cap for the commit, bundle and report steps that follow.
+const commitStepsFloor = 2 * time.Minute
 
 // repairRoundFloor is the least repairBudget leaves to start a repair round:
 // the round and the checks that follow it. Under it no round starts and the
@@ -409,11 +409,11 @@ func budgetSpent(err error) bool {
 	return errors.As(err, &s) && s.Reason == StopRunBudget
 }
 
-// repairBudget is the run cap less reserveRecheckFloor: what a round paid from
-// the commit reserve may spend, from the run's start — the review-only re-check
-// the last fix round gets, and a repair round with the checks after it.
+// repairBudget is the run cap less commitStepsFloor: what a repair round
+// and the checks after it, paid from the commit reserve, may spend from the
+// run's start.
 func repairBudget() time.Duration {
-	return nfr1RunCap - reserveRecheckFloor
+	return nfr1RunCap - commitStepsFloor
 }
 
 // repairCapSpent is the stop a repair round's checks end with when repairBudget
@@ -422,7 +422,7 @@ func repairBudget() time.Duration {
 func repairCapSpent() error {
 	return stopWith(OutcomeStopped, StopRunBudget,
 		fmt.Errorf("the run spent its %d-minute cap down to the %d minutes its commit steps keep",
-			int(nfr1RunCap/time.Minute), int(reserveRecheckFloor/time.Minute)))
+			int(nfr1RunCap/time.Minute), int(commitStepsFloor/time.Minute)))
 }
 
 // repairRound gives a fix round's failing compile-level gate one repair round
@@ -863,29 +863,6 @@ func openUnprobed(issued, unprobed []pendingFinding) []pendingFinding {
 	return open
 }
 
-// recheckFromReserve is the review-only pass the last fix round gets when the
-// review stage's budget left no room to re-check it: one pass, started only
-// while repairBudget leaves reviewStartRoom, so the commit reserve pays for it
-// and the steps after the review keep what they need. open is the findings it
-// leaves: surviving, the mutants the round's own scan found still uncovered,
-// and what the pass reports. ok is false when the pass could not run or failed,
-// which leaves the round as not re-checked — the run goes on either way, so its
-// error is logged and not returned.
-func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, round int, rules string, surviving []pendingFinding) (open []pendingFinding, ok bool) {
-	budget := repairBudget()
-	timeout, inBudget := roundTimeout(c.AgentTimeout, sum.StartedAt, d.Now(), budget, reviewStartRoom)
-	if !inBudget {
-		return nil, false
-	}
-	remaining, err := reviewPass(ctx, d, c, wt, sum, round, rules, timeout, sum.StartedAt, budget)
-	if err != nil {
-		d.Logger.Warn("reserveRecheckFailed", "round", round, "err", err.Error())
-		return nil, false
-	}
-	d.Logger.Info("reserveRecheckRan", "round", round)
-	return append(surviving, remaining...), true
-}
-
 // runReview runs the pre-PR loop (FR-28) once the checks have passed: the
 // mutants the diff adds are broken in turn, mechanically, to find the ones no
 // test covers (AC1), and a model other than the builder's checks the diff and
@@ -935,15 +912,15 @@ func recheckFromReserve(ctx context.Context, d BuildDeps, c BuildConfig, wt Work
 // or re-check starts with under reviewStartRoom of that budget left: the run
 // gives up — running no fix round — once the budget would not leave enough time
 // for one, and skips a re-check alone once it would not leave enough time for
-// that, which first gets recheckFromReserve's one pass from the commit reserve
-// and otherwise labels the findings as addressed by a fix round rather than
-// re-checked. A valid commit-message block from a fix round replaces msg. Each
-// review pass starts a fresh session, so it carries no history of its own;
-// rules is the build projection's rules, which the review pass needs to check
-// the diff against them, while the fix-review pass runs without them since its
-// findings only feed a fix round; every fix round resumes the build agent's own
-// session with the same rules it was built under — dropping them there would
-// change the resumed session's system prompt mid-conversation.
+// that, which labels the findings as addressed by a fix round rather than
+// re-checked: the commit reserve pays for no review call. A valid
+// commit-message block from a fix round replaces msg. Each review pass starts a
+// fresh session, so it carries no history of its own; rules is the build
+// projection's rules, which the review pass needs to check the diff against
+// them, while the fix-review pass runs without them since its findings only
+// feed a fix round; every fix round resumes the build agent's own session with
+// the same rules it was built under — dropping them there would change the
+// resumed session's system prompt mid-conversation.
 func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, session string, buildRound int, msg *CommitMessage) (ready bool, detail string, err error) {
 	// failing is the gate the checks after the latest fix round still report,
 	// and checkedRounds how many fix rounds those checks followed. unreviewed is
@@ -1131,17 +1108,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		}
 		recheckTimeout, inBudget := roundTimeout(c.AgentTimeout, reviewStarted, d.Now(), budget, reviewStartRoom)
 		if !inBudget {
+			inProgress.open = surviving
 			rounds = append(rounds, inProgress)
-			if open, ok := recheckFromReserve(ctx, d, c, wt, sum, round, rules, surviving); ok {
-				rounds[len(rounds)-1].open, rounds[len(rounds)-1].rechecked = open, true
-				rows := reviewRows(rounds, true)
-				sum.setReviewFindings(rows)
-				if len(open) == 0 && failing.gate == "" {
-					ready, detail := settledVerdict(rows)
-					return ready, detail, nil
-				}
-				return false, detailParts(openDetail(open, rows), gateNote(failing, checkedRounds, why)), nil
-			}
 			notRechecked := fmt.Sprintf("fix round %d not re-reviewed (%s)", n, stageBudgetSpent("review", budget))
 			if len(findings) > 0 {
 				notRechecked = "findings addressed by a fix round, not re-reviewed: " +

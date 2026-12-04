@@ -850,39 +850,6 @@ func TestATicketFindingTheSecondRoundHadNoTimeFor(t *testing.T) {
 	}
 }
 
-// TestAReserveRechecksTicketFindingHadNoRound: a ticket finding the reserve
-// re-check raises comes after the stage's time ran out, so no round saw it.
-func TestAReserveRechecksTicketFindingHadNoRound(t *testing.T) {
-	const (
-		diffFinding   = "the retry never bounds its attempts"
-		ticketFinding = "ticket: AC2 and AC4 contradict each other"
-	)
-	review := &fakeAgent{eventsFn: func(call int) string {
-		if call == 1 {
-			return reviewEvent(diffFinding)
-		}
-		return reviewEvent(ticketFinding)
-	}}
-
-	rec, agent, _ := reserveRecheckRun(t, review)
-
-	if review.calls != 2 || agent.calls != 2 {
-		t.Fatalf("review ran %d times and the build %d, want the pass and the reserve re-check, the build and one fix round",
-			review.calls, agent.calls)
-	}
-	want := []ReviewFinding{
-		{Finding: diffFinding, Resolution: "addressed in round 2; the re-review still reported findings", Source: "p/r"},
-		{Finding: ticketFinding, Resolution: "no fix round (review time spent)", Source: "p/r"},
-	}
-	if !slices.Equal(rec.ReviewFindings, want) || rec.Ready || !rec.FindingsOnly {
-		t.Fatalf("ready %v, findings only %v, findings = %+v; want not ready with its findings alone holding %+v",
-			rec.Ready, rec.FindingsOnly, rec.ReviewFindings, want)
-	}
-	if !strings.Contains(rec.LoopDetail, ticketFinding) {
-		t.Fatalf("detail = %q, want it naming the ticket finding", rec.LoopDetail)
-	}
-}
-
 // TestATicketFindingSurvivesTheNotReReviewedBranch: a round the stage had no
 // time to re-check names, in its detail, each ticket finding it stated no
 // reading for.
