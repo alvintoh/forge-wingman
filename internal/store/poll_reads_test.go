@@ -116,6 +116,7 @@ func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
 		Branches:     pollBranches{},
 		PullRequests: pollPullRequests{},
 		Rewrites:     pollRewrites{},
+		OpenRewrites: pollOpenRewrites{},
 		Escapes:      pollEscapes{},
 		Reverts:      pollReverts{},
 		Checks:       dispatcher.ChecksDeps{Runs: pollChecksRuns{}, GitHub: pollChecksGitHub{}, Branch: "main"},
@@ -292,6 +293,19 @@ func (pollRewrites) RecordRevertRefusal(context.Context, string, string) error {
 }
 func (pollRewrites) Recent(context.Context, int) ([]dispatcher.Sample, error) {
 	return nil, nil
+}
+
+// pollOpenRewrites records nothing: the polls here read the queue.
+type pollOpenRewrites struct{}
+
+func (pollOpenRewrites) Read(context.Context) ([]dispatcher.OpenRewrite, error) { return nil, nil }
+
+func (pollOpenRewrites) Fields(context.Context) (map[string]dispatcher.OpenRewriteField, error) {
+	return nil, nil
+}
+
+func (pollOpenRewrites) Record(context.Context, string, dispatcher.OpenRewriteField) error {
+	return nil
 }
 
 // pollReverts answers a main whose head no run merged, so no revert is looked for.

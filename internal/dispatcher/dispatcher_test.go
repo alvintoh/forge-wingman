@@ -653,6 +653,7 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 		// merged PR to see does nothing with either.
 		PullRequests: &fakePullRequests{},
 		Rewrites:     &fakeRewrites{},
+		OpenRewrites: &fakeOpenRewrites{},
 		Escapes:      &fakeEscapes{},
 		Reverts:      &fakeReverts{},
 		Checks:       ChecksDeps{Runs: &fakeChecksRuns{}, GitHub: &fakeChecksGitHub{required: MergeChecks()}, Branch: "main"},
@@ -942,6 +943,7 @@ func TestPollNamesTheDependencyItWasNotGiven(t *testing.T) {
 		// The rewrite measurement's own reads.
 		"PullRequests": func(d *Deps) { d.PullRequests = nil },
 		"Rewrites":     func(d *Deps) { d.Rewrites = nil },
+		"OpenRewrites": func(d *Deps) { d.OpenRewrites = nil },
 		"Escapes":      func(d *Deps) { d.Escapes = nil },
 		"RulesetMarks": func(d *Deps) { d.RulesetMarks = nil },
 	}
@@ -1971,7 +1973,7 @@ func TestPollLeavesAContendedRunQueuedWithNoOutcome(t *testing.T) {
 	}
 }
 
-func TestPollCountsOpenPRsAcrossTheAllowlistOnce(t *testing.T) {
+func TestPollCountsOpenPRsAcrossTheAllowlist(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{
 		{RunID: "run-a", Repo: "octo/a", Priority: 1},
 		{RunID: "run-b", Repo: "octo/a", Priority: 2},
@@ -1984,8 +1986,10 @@ func TestPollCountsOpenPRsAcrossTheAllowlistOnce(t *testing.T) {
 	if _, err := Poll(context.Background(), deps, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if calls["octo/a"] != 1 || calls["octo/b"] != 1 || calls["octo/idle"] != 1 {
-		t.Fatalf("reads = %v, want one per allowlisted repository", calls)
+	// One read counts the open PRs admission judges, and one measures the open
+	// runner PRs for the rewrite record.
+	if calls["octo/a"] != 2 || calls["octo/b"] != 2 || calls["octo/idle"] != 2 {
+		t.Fatalf("reads = %v, want the count read and the open-rewrite read of each allowlisted repository", calls)
 	}
 	for i, claim := range q.tryClaims {
 		if got := claim.facts; got.OpenPRs != 7 || !got.OpenPRsKnown {
@@ -2074,8 +2078,8 @@ func TestPollReadsTheOpenPRCountOfEveryRepositoryWhenNothingIsQueued(t *testing.
 	if _, err := Poll(context.Background(), deps, buildConfig); err != nil {
 		t.Fatal(err)
 	}
-	if calls["AlvinToh/Forge-Wingman"] != 1 || calls["octo/scratch"] != 1 {
-		t.Fatalf("reads = %v, want one per listed repository", calls)
+	if calls["AlvinToh/Forge-Wingman"] != 2 || calls["octo/scratch"] != 2 {
+		t.Fatalf("reads = %v, want the count read and the open-rewrite read of each listed repository", calls)
 	}
 }
 
@@ -2087,8 +2091,8 @@ func TestPollReadsEveryRepositoryAfterAnEarlyFailure(t *testing.T) {
 	if _, err := Poll(context.Background(), deps, Config{Repos: []string{"octo/a", "octo/b", "octo/c"}}); err != nil {
 		t.Fatal(err)
 	}
-	if calls["octo/a"] != 1 || calls["octo/b"] != 1 || calls["octo/c"] != 1 {
-		t.Fatalf("reads = %v, want every repository read once", calls)
+	if calls["octo/a"] != 2 || calls["octo/b"] != 2 || calls["octo/c"] != 2 {
+		t.Fatalf("reads = %v, want every repository read by the count and the open-rewrite phase", calls)
 	}
 	if got := q.tryClaims[0].facts; got.OpenPRsKnown || got.OpenPRs != 0 {
 		t.Fatalf("facts = %+v, want the count unknown while one read failed", got)

@@ -44,6 +44,11 @@ type ClosedPR struct {
 	// MergeCommit is the commit the merge made on the base branch, empty for a
 	// PR that closed unmerged.
 	MergeCommit string
+	// CreatedAt is when the PR opened, which orders the open ones the rewrite
+	// record keeps.
+	CreatedAt time.Time
+	// HeadSHA is the commit the PR's head branch pointed at in the listing.
+	HeadSHA string
 }
 
 // PullRequests reads the pull requests the rewrite rate is measured from.
@@ -177,8 +182,9 @@ var revertTitle = regexp.MustCompile(`^Revert "(.*)"$`)
 
 // measureRewrites records each merged run PR's measured lines on its run row and
 // records the escape an auto-merged PR leaves when a later merge reverts it or
-// names it as fixed. It runs after the dispatch walk, so the samples the next
-// poll's rewrite rate is computed from are already written.
+// names it as fixed. It then records every open runner PR's lines so far for the
+// Autonomy trend, repository by repository, and runs after the dispatch walk, so
+// the samples the next poll's rewrite rate is computed from are already written.
 //
 // A repository whose listing fails is logged and skipped while another one
 // listed, since the reachability record already reports it; only when every
@@ -207,6 +213,7 @@ func measureRewrites(ctx context.Context, d Deps, c Config) error {
 			d.Logger.Warn("rewriteListingFailed", "repo", f.repo, "err", f.err)
 		}
 	}
+	errs = append(errs, measureOpenRewrites(ctx, d, c))
 	return errors.Join(errs...)
 }
 

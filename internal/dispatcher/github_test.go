@@ -328,6 +328,24 @@ func TestGitHubRefusesAPullRequestPageLargerThanItsBound(t *testing.T) {
 	}
 }
 
+func TestGitHubReadsTheHeadAndOpeningTimeOfAnOpenPull(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `[{"number":7,"title":"a run's PR","created_at":"2026-10-01T12:00:00Z",`+
+			`"head":{"ref":"wingman/FRG-1-1-1","sha":"abc123","repo":{"full_name":"octo/scratch"}}}]`)
+	}))
+	defer srv.Close()
+	open, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		OpenPulls(context.Background(), "octo/scratch")
+	if err != nil || len(open) != 1 {
+		t.Fatalf("pulls %v, err %v, want the one listing entry", open, err)
+	}
+	pr := open[0]
+	want := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	if pr.HeadSHA != "abc123" || pr.HeadRepo != "octo/scratch" || !pr.CreatedAt.Equal(want) {
+		t.Fatalf("pull = %+v, want its head sha, head repository and opening time", pr)
+	}
+}
+
 func TestGitHubDispatchesTheStageAPlanStageClaimNames(t *testing.T) {
 	var inputs map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
