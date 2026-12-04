@@ -21,13 +21,20 @@ type fakePullRequests struct {
 	closed      map[string][]ClosedPR
 	pulls       map[int]ClosedPR
 	commits     map[int][]Commit
+	open        map[string][]ClosedPR
 	closedErr   error
 	failClosed  string
 	keepOnErr   bool
 	pullErr     error
 	commitErr   error
+	failCommit  int
+	openErr     error
+	failOpen    string
+	openBlock   bool
 	pulled      []int
 	commitCalls []int
+
+	openDeadline time.Time
 }
 
 func (p *fakePullRequests) Closed(_ context.Context, repo string) ([]ClosedPR, error) {
@@ -40,6 +47,24 @@ func (p *fakePullRequests) Closed(_ context.Context, repo string) ([]ClosedPR, e
 	return p.closed[repo], nil
 }
 
+func (p *fakePullRequests) OpenPulls(ctx context.Context, repo string) ([]ClosedPR, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		p.openDeadline = deadline
+	}
+	if p.openBlock {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if p.openErr != nil && (p.failOpen == "" || p.failOpen == repo) {
+		return nil, p.openErr
+	}
+	return p.open[repo], nil
+}
+
+func (p *fakePullRequests) PullOpen(context.Context, string, int) (bool, error) {
+	return true, nil
+}
+
 func (p *fakePullRequests) Pull(_ context.Context, _ string, number int) (ClosedPR, error) {
 	if p.pullErr != nil {
 		return ClosedPR{}, p.pullErr
@@ -49,7 +74,7 @@ func (p *fakePullRequests) Pull(_ context.Context, _ string, number int) (Closed
 }
 
 func (p *fakePullRequests) Commits(_ context.Context, _ string, number int) ([]Commit, error) {
-	if p.commitErr != nil {
+	if p.commitErr != nil && (p.failCommit == 0 || p.failCommit == number) {
 		return nil, p.commitErr
 	}
 	p.commitCalls = append(p.commitCalls, number)
@@ -239,12 +264,18 @@ var (
 )
 
 // rewriteDeps is the deps the measurement phase reads, with no notices raised
-// yet.
-func rewriteDeps(prs *fakePullRequests, rows *fakeRewrites) (Deps, *fakeNotices) {
+// yet. A test that asserts the open rewrite record passes its own store.
+func rewriteDeps(prs *fakePullRequests, rows *fakeRewrites, opens ...*fakeOpenRewrites) (Deps, *fakeNotices) {
 	notices := &fakeNotices{}
+	record := &fakeOpenRewrites{}
+	if len(opens) > 0 {
+		record = opens[0]
+	}
 	return Deps{
 		PullRequests: prs,
 		Rewrites:     rows,
+		OpenPRs:      prs,
+		OpenRewrites: record,
 		Escapes:      &fakeEscapes{},
 		Reverts:      &fakeReverts{},
 		Notices:      notices,

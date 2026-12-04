@@ -66,6 +66,9 @@ type Deps struct {
 	// the rate is read over.
 	PullRequests PullRequests
 	Rewrites     Rewrites
+	// OpenRewrites records each open runner PR's lines so far, which the
+	// Autonomy trend draws it at while it is still open.
+	OpenRewrites OpenRewriteStore
 	// Escapes records the auto-merged PR a later merge takes back or fixes; it is
 	// required, as without it nothing latches.
 	Escapes EscapeRecorder
@@ -135,6 +138,7 @@ func (d Deps) missing() string {
 		{"Branches", d.Branches != nil},
 		{"PullRequests", d.PullRequests != nil},
 		{"Rewrites", d.Rewrites != nil},
+		{"OpenRewrites", d.OpenRewrites != nil},
 		{"Escapes", d.Escapes != nil},
 		{"Reverts", d.Reverts != nil},
 		{"Checks", d.Checks.ready()},

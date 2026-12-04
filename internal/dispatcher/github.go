@@ -872,13 +872,15 @@ type closedPR struct {
 	} `json:"labels"`
 	Head struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 		// Repo is null when the head's repository was deleted.
 		Repo *struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
-	NodeID      string `json:"node_id"`
-	MergeCommit string `json:"merge_commit_sha"`
+	CreatedAt   *time.Time `json:"created_at"`
+	NodeID      string     `json:"node_id"`
+	MergeCommit string     `json:"merge_commit_sha"`
 }
 
 // decodeClosedPRs reads a pull request reply — a listing, or one pull request
@@ -911,7 +913,10 @@ func decodeClosedPRs(body io.Reader, repo string) ([]ClosedPR, error) {
 	}
 	out := make([]ClosedPR, 0, len(pulls))
 	for _, p := range pulls {
-		pr := ClosedPR{Number: p.Number, Title: p.Title, Body: p.Body, Head: p.Head.Ref, URL: p.URL, NodeID: p.NodeID}
+		pr := ClosedPR{Number: p.Number, Title: p.Title, Body: p.Body, Head: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.URL, NodeID: p.NodeID}
+		if p.CreatedAt != nil {
+			pr.CreatedAt = *p.CreatedAt
+		}
 		if p.Head.Repo != nil {
 			pr.HeadRepo = p.Head.Repo.FullName
 		}
