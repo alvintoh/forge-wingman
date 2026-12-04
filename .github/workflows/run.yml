@@ -654,8 +654,9 @@ jobs:
             && git diff --no-renames --name-only "$base" refs/repair/resolved | sort > "$files.resolved" \
             && git log --format= --name-only --no-renames HEAD..refs/repair/built | sed '/^$/d' | sort -u > "$files.built-commits" \
             && git log --format= --name-only --no-renames "$base"..refs/repair/resolved | sed '/^$/d' | sort -u > "$files.resolved-commits" \
-            && widened="$(comm -13 "$files.built" "$files.resolved")$(comm -13 "$files.built-commits" "$files.resolved-commits")" \
-            && [[ -z "$widened" ]]; then
+            && widened="$(comm -13 "$files.built" "$files.resolved")" \
+            && widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \
+            && [[ -z "$widened$widened_commits" ]]; then
             bundle="$repaired" repair=resolved
           elif [[ -f "$repaired" ]]; then
             base="" repair=rejected
