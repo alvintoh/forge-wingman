@@ -234,8 +234,13 @@ func TestGoUsageSpentWindow(t *testing.T) {
 		},
 		{
 			"a window at the threshold",
-			[]GoUsageWindow{ok("5h", GoUsageHeldPercent, at.Add(time.Hour))},
+			[]GoUsageWindow{ok("5h", 98, at.Add(time.Hour))},
 			"go-usage 5h resets " + at.Add(time.Hour).Format(time.RFC3339),
+		},
+		{
+			"a window at 97 percent",
+			[]GoUsageWindow{ok("week", 97, at.Add(3*time.Hour))},
+			"",
 		},
 		{
 			"an unknown status below the threshold",
@@ -249,7 +254,7 @@ func TestGoUsageSpentWindow(t *testing.T) {
 		},
 		{
 			"every window below the threshold",
-			[]GoUsageWindow{ok("5h", GoUsageHeldPercent-0.1, at.Add(time.Hour)), ok("week", 40, at.Add(3*time.Hour))},
+			[]GoUsageWindow{ok("5h", 97.9, at.Add(time.Hour)), ok("week", 40, at.Add(3*time.Hour))},
 			"",
 		},
 		{
