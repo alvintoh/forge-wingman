@@ -1,10 +1,13 @@
 # Takes a run's PR out of auto-merge when anyone pushes to its branch: withdraws a
 # request already made, so a push nobody reviewed never merges, and removes the
 # eligibility label, so no later review can request a merge. A push by the App is a
-# fix round's (fix-round.yml), so it keeps the label: pr-review re-reviews that head
-# and requests the merge unless the review grades a finding high. A branch update,
-# merging the base into the reviewed head and nothing else, keeps the label for the
-# same reason.
+# fix round's (fix-round.yml), so it keeps the label and its comment says the merge
+# waits for the re-review: pr-review re-reviews that head and requests the merge
+# unless the review grades a finding high (a finding with no grade counts as high).
+# Of what the review reports, a finding below high, a high risk and a specialist that
+# did not review do not hold it, nor does a finding disputing the ticket unless graded
+# high. A branch update, merging the base into the reviewed
+# head and nothing else, keeps the label for the same reason.
 # pull_request_target runs this file as it is on main, so a branch cannot rewrite
 # it; it never checks the branch out.
 name: automerge-withdraw
@@ -85,6 +88,8 @@ jobs:
           gh pr merge "$PR" --disable-auto
           if [[ "$update" == true ]]; then
             gh pr comment "$PR" --body "Auto-merge paused: ${PUSHER} brought the branch up to date with ${BASE_REF} at ${HEAD_SHA:0:12}. The review runs again on the new head and requests the merge as it does for any reviewed head."
+          elif [[ "$PUSHER" == "$APP_BOT" ]]; then
+            gh pr comment "$PR" --body "Auto-merge paused: ${PUSHER} pushed ${HEAD_SHA:0:12}. The merge request waits until the review of the new head requests it again."
           else
             gh pr comment "$PR" --body "Auto-merge withdrawn: ${PUSHER} pushed ${HEAD_SHA:0:12} after the run requested it. Merge by hand once reviewed."
           fi

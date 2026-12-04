@@ -194,6 +194,12 @@ func TestWithdrawWorkflowDisablesAutoMergeOnAPushToARunsBranch(t *testing.T) {
 		`any($b[]; .filename == $f and .sha == $s)`,
 		`.status != "renamed"`,
 		"update=false\n          if is_update; then update=true; fi",
+		// The App's push pauses the request for the re-review; any other push
+		// withdraws it for the owner.
+		"elif [[ \"$PUSHER\" == \"$APP_BOT\" ]]; then\n" +
+			`            gh pr comment "$PR" --body "Auto-merge paused: ${PUSHER} pushed ${HEAD_SHA:0:12}. The merge request waits until the review of the new head requests it again."` + "\n" +
+			"          else\n" +
+			`            gh pr comment "$PR" --body "Auto-merge withdrawn: ${PUSHER} pushed ${HEAD_SHA:0:12} after the run requested it. Merge by hand once reviewed."`,
 	} {
 		if !strings.Contains(string(yml), want) {
 			t.Errorf("automerge-withdraw.yml lacks %q", want)

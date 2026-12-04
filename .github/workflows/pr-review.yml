@@ -1,8 +1,12 @@
 # Reviews a ready pull request against the acceptance criteria of the Linear ticket it
 # names, posts one review comment and the wingman-review status, and requests auto-merge
 # for a PR the run marked eligible, at the head it reviewed, unless the review grades a
-# finding high. Then pr-review-post adds wingman:needs-owner and this file withdraws a
-# request already made. Main's rules hold a requested merge until go and web pass.
+# finding high (a finding with no grade counts as high). Then pr-review-post adds
+# wingman:needs-owner and this file withdraws a request already made. Of what the
+# review reports, only that grade holds the merge: a finding below high, a high risk
+# and a specialist that did not review do not, and a finding disputing the ticket
+# holds it only when graded high. pr-meta never marks a front-end PR eligible. Main's
+# rules hold a requested merge until go and web pass.
 # pull_request_target runs this file as it is on main and never checks out or runs the
 # PR's code: the diff comes from the API and is data to the reviewer. Each job holds
 # one credential: `context` the pr-review identity and a read token, `review` the model
