@@ -25,7 +25,7 @@ this repository — the model's included — cannot become the runner.
 | Service account | Workflows | Grants |
 |---|---|---|
 | `runner` | `run.yml`, `infra-smoke.yml` | Firestore read/write, completions create, projections read |
-| `wingman-model` | `model.yml`, `model-smoke.yml` | completions create, projections read |
+| `wingman-model` | `model.yml`, `model-smoke.yml`, `fix-round.yml` | completions create, projections read |
 | `wingman-publisher` | any job of the rule stack on `main` | projections create; get and overwrite of `projections/current` only |
 | `wingman-pr-review` | `pr-review.yml` | read of `linear-review-client-id` and `linear-review-client-secret`; read of the Firestore documents outside the owner database |
 | `wingman-plans-refresh` | `plans-refresh.yml` | Firestore read/write on the default database, as the runner has it; no storage, secret or Cloud Run grant |
