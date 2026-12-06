@@ -26,8 +26,16 @@ type fakePullRequests struct {
 	keepOnErr   bool
 	pullErr     error
 	commitErr   error
+	failCommit  int
 	pulled      []int
 	commitCalls []int
+	// commitBlock makes a commit read wait until its context ends, giving up
+	// after a second and setting commitOutlasted so a read with no deadline
+	// fails the test rather than hanging it. commitDeadline is the deadline the
+	// last commit read was given.
+	commitBlock     bool
+	commitOutlasted bool
+	commitDeadline  time.Time
 }
 
 func (p *fakePullRequests) Closed(_ context.Context, repo string) ([]ClosedPR, error) {
@@ -48,8 +56,18 @@ func (p *fakePullRequests) Pull(_ context.Context, _ string, number int) (Closed
 	return p.pulls[number], nil
 }
 
-func (p *fakePullRequests) Commits(_ context.Context, _ string, number int) ([]Commit, error) {
-	if p.commitErr != nil {
+func (p *fakePullRequests) Commits(ctx context.Context, _ string, number int) ([]Commit, error) {
+	p.commitDeadline, _ = ctx.Deadline()
+	if p.commitBlock {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			p.commitOutlasted = true
+			return nil, context.DeadlineExceeded
+		}
+	}
+	if p.commitErr != nil && (p.failCommit == 0 || p.failCommit == number) {
 		return nil, p.commitErr
 	}
 	p.commitCalls = append(p.commitCalls, number)

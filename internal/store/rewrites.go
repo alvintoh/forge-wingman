@@ -150,11 +150,21 @@ func (r *Rewrites) MarkUnfound(ctx context.Context, repo string, number int, at 
 	return fresh, nil
 }
 
-// unfoundDocID names the marker of one repository's unfound pull request: a
-// document id cannot carry the slash in a repository's own name, and a
-// repository's name cannot carry the # it is joined with.
+// unfoundDocID names the marker of one repository's unfound pull request.
 func unfoundDocID(repo string, number int) string {
-	return fmt.Sprintf("%s%s#%d", unfoundPrefix, strings.ReplaceAll(repo, "/", "#"), number)
+	return fmt.Sprintf("%s%s#%d", unfoundPrefix, repoDocKey(repo), number)
+}
+
+// repoDocKey names a repository in a document id or field name, which cannot
+// carry the slash in a repository's own name; a repository's name cannot carry
+// the # that replaces it.
+func repoDocKey(repo string) string {
+	return strings.ReplaceAll(repo, "/", "#")
+}
+
+// repoOfDocKey is the repository a key from repoDocKey names.
+func repoOfDocKey(key string) string {
+	return strings.ReplaceAll(key, "#", "/")
 }
 
 // Record writes m onto run id's row.

@@ -653,6 +653,7 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 		// merged PR to see does nothing with either.
 		PullRequests: &fakePullRequests{},
 		Rewrites:     &fakeRewrites{},
+		OpenRewrites: &fakeOpenRewrites{},
 		Escapes:      &fakeEscapes{},
 		Reverts:      &fakeReverts{},
 		Checks:       ChecksDeps{Runs: &fakeChecksRuns{}, GitHub: &fakeChecksGitHub{required: MergeChecks()}, Branch: "main"},
@@ -942,6 +943,7 @@ func TestPollNamesTheDependencyItWasNotGiven(t *testing.T) {
 		// The rewrite measurement's own reads.
 		"PullRequests": func(d *Deps) { d.PullRequests = nil },
 		"Rewrites":     func(d *Deps) { d.Rewrites = nil },
+		"OpenRewrites": func(d *Deps) { d.OpenRewrites = nil },
 		"Escapes":      func(d *Deps) { d.Escapes = nil },
 		"RulesetMarks": func(d *Deps) { d.RulesetMarks = nil },
 	}
