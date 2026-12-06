@@ -329,7 +329,12 @@ func TestGitHubRefusesAPullRequestPageLargerThanItsBound(t *testing.T) {
 }
 
 func TestGitHubReadsTheHeadAndOpeningTimeOfAnOpenPull(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/octo/scratch/pulls" || r.URL.RawQuery != "state=open&per_page=100&page=1" {
+			t.Errorf("request = %s?%s, want the first page of octo/scratch's open pulls", r.URL.Path, r.URL.RawQuery)
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = io.WriteString(w, `[{"number":7,"title":"a run's PR","created_at":"2026-10-01T12:00:00Z",`+
 			`"head":{"ref":"wingman/FRG-1-1-1","sha":"abc123","repo":{"full_name":"octo/scratch"}}}]`)
 	}))
