@@ -58,7 +58,7 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 	if !ok {
 		t.Fatalf("rewrite = %v, want the figures", body["rewrite"])
 	}
-	if got, want := slices.Sorted(maps.Keys(rewrite)), []string{"bars", "by_model", "by_repo", "by_size", "prs", "series", "tiles"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(rewrite)), []string{"bars", "by_model", "by_repo", "by_size", "open", "prs", "series", "tiles"}; !slices.Equal(got, want) {
 		t.Errorf("rewrite keys = %v, want %v", got, want)
 	}
 

@@ -20,6 +20,13 @@ type MeasuredReader interface {
 	Recent(ctx context.Context, limit int) ([]dispatcher.Sample, error)
 }
 
+// OpenRewriteReader reads the open runner PRs and the lines measured on them so
+// far, oldest opened first. It reads only; the measurement is written by the
+// dispatcher's poll.
+type OpenRewriteReader interface {
+	Read(ctx context.Context) ([]dispatcher.OpenRewrite, error)
+}
+
 // AutoMergeStore reads and sets the auto-merge settings: the dispatch/auto-merge
 // document the runner's pr-meta reads and the runner auto-merge command sets.
 // Like the peak mode's, the Configuration page's switch sets it and the service
@@ -48,8 +55,24 @@ func (d Deps) autonomy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setting, readErr := d.autoMergeReading(r.Context())
+	open := d.openRewritesReading(r.Context())
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(renderAutonomy(measured, repo, setting, readErr))
+	_ = json.NewEncoder(w).Encode(renderAutonomy(measured, open, repo, setting, readErr))
+}
+
+// openRewritesReading reads the open runner PRs beside the merged ones. A record
+// that cannot be read is logged and serves no open PR, so the merged figures are
+// still drawn from what was read.
+func (d Deps) openRewritesReading(ctx context.Context) []dispatcher.OpenRewrite {
+	if d.OpenRewrites == nil {
+		return nil
+	}
+	open, err := d.OpenRewrites.Read(ctx)
+	if err != nil {
+		d.Logger.Error("openRewritesUnread", "err", err.Error())
+		return nil
+	}
+	return open
 }
 
 // scopeRepo reads the repository a request scopes the figures to: empty when the
@@ -111,30 +134,31 @@ const measuredShown = 200
 
 // autonomyResponse is the autonomy endpoint's wire shape: whether auto-merge is
 // on, with the rate's verdict and the reason, and the rewrite figures of the
-// measured merges, or of one repository's when the request names it. It carries
-// no ticket text and no credential — the evidence is counts, PR numbers and
-// links, run ids and repository names — and no field of it sets anything; the
-// switch is set through its own endpoint.
+// measured merges and the open runner PRs, or of one repository's when the
+// request names it. It carries no ticket text and no credential — the evidence
+// is counts, PR numbers and links, run ids and repository names — and no field
+// of it sets anything; the switch is set through its own endpoint.
 type autonomyResponse struct {
 	// AutoMerge is the owner's switch beside the rate's verdict; both gate auto-merge.
 	AutoMerge autoMergeState `json:"auto_merge"`
-	// Rewrite is the measured merges' own figures, the rates a page draws, or
-	// one repository's alone when the request names it.
+	// Rewrite is the measured merges' own figures and the open PRs', the rates a
+	// page draws, or one repository's alone when the request names it.
 	Rewrite rewriteView `json:"rewrite"`
 }
 
 // renderAutonomy renders the auto-merge state and the rewrite figures of the
-// measured merges as JSON. The rate and the figures drawn beside it cover every
-// measured merge, whoever merged it. A repo scopes the figures to its merges and
-// never the rate, which reads every merge given.
-func renderAutonomy(samples []dispatcher.Sample, repo string, setting store.AutoMergeSetting, readErr error) autonomyResponse {
-	shown := samples
+// measured merges and the open PRs as JSON. The rate and the figures drawn beside
+// it cover every measured merge, whoever merged it. A repo scopes the figures,
+// open PRs included, to that repository and never the rate, which reads every
+// merge given.
+func renderAutonomy(samples []dispatcher.Sample, open []dispatcher.OpenRewrite, repo string, setting store.AutoMergeSetting, readErr error) autonomyResponse {
+	shown, shownOpen := samples, open
 	if repo != "" {
-		shown = dispatcher.ForRepo(samples, repo)
+		shown, shownOpen = dispatcher.ForRepo(samples, repo), openRewritesOfRepo(open, repo)
 	}
 	return autonomyResponse{
 		AutoMerge: renderAutoMerge(samples, setting, readErr),
-		Rewrite:   renderRewrite(shown),
+		Rewrite:   renderRewrite(shown, shownOpen),
 	}
 }
 

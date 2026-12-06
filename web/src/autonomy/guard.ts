@@ -3,6 +3,7 @@ import type {
   Group,
   MergeState,
   ModelRow,
+  OpenPR,
   PR,
   Point,
   RepoRow,
@@ -73,6 +74,18 @@ const isPoint = shape<Point>({
   rate_value: nullable(isNumber),
 });
 
+const isOpenPR = shape<OpenPR>({
+  repo: isString,
+  pr: isNumber,
+  url: isString,
+  title: isString,
+  opened_at: isTimestamp,
+  agent_lines: isNumber,
+  owner_lines: isNumber,
+  rate: isString,
+  rate_value: nullable(isNumber),
+});
+
 const isPR = shape<PR>({
   pr: isNumber,
   run: isString,
@@ -135,6 +148,7 @@ export const isRewrite = shape<RewriteView>({
   tiles: listOf(isTile),
   series: listOf(isPoint),
   prs: listOf(isPR),
+  open: listOf(isOpenPR),
   by_size: listOf(isSizeRow),
   by_model: isByModel,
   by_repo: listOf(isRepoRow),

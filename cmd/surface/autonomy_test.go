@@ -138,7 +138,7 @@ func TestAutonomyWithoutARepoIsTheWholeAnswer(t *testing.T) {
 	var want strings.Builder
 	if err := json.NewEncoder(&want).Encode(autonomyResponse{
 		AutoMerge: renderAutoMerge(merges, store.AutoMergeSetting{Enabled: true}, nil),
-		Rewrite:   renderRewrite(merges),
+		Rewrite:   renderRewrite(merges, nil),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -661,5 +661,276 @@ func TestAutoMergeReportsAStoreItCannotWrite(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "autoMergeSwitchNotSet") {
 		t.Fatalf("log = %q, want the failed write reported", log.String())
+	}
+}
+
+// openRowsOf is the open PR list an autonomy answer served.
+func openRowsOf(t *testing.T, body string) []map[string]any {
+	t.Helper()
+	var blocks struct {
+		Rewrite struct {
+			Open []map[string]any `json:"open"`
+		} `json:"rewrite"`
+	}
+	if err := json.Unmarshal([]byte(body), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	return blocks.Rewrite.Open
+}
+
+// rewriteWithoutOpen is an autonomy answer's rewrite block with its open list
+// dropped, so a test can compare every other field.
+func rewriteWithoutOpen(t *testing.T, body string) string {
+	t.Helper()
+	var whole map[string]any
+	if err := json.Unmarshal([]byte(body), &whole); err != nil {
+		t.Fatal(err)
+	}
+	rewrite, ok := whole["rewrite"].(map[string]any)
+	if !ok {
+		t.Fatalf("rewrite = %v, want the figures", whole["rewrite"])
+	}
+	delete(rewrite, "open")
+	out, err := json.Marshal(rewrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// openPRsNumbers is the numbers of the open PRs an answer served, in its order.
+func openPRsNumbers(t *testing.T, body string) []int {
+	t.Helper()
+	rows := openRowsOf(t, body)
+	numbers := make([]int, 0, len(rows))
+	for _, row := range rows {
+		number, _ := row["pr"].(float64)
+		numbers = append(numbers, int(number))
+	}
+	return numbers
+}
+
+// TestAutonomyServesTheOpenPRsOldestFirstWithTheirRates asserts the open list
+// carries each open runner PR's repository, number, link, title, opened time and
+// lines, with the rate the merged rows print and its number beside it, and no
+// rate for a head with an unmeasured commit (AC1).
+func TestAutonomyServesTheOpenPRsOldestFirstWithTheirRates(t *testing.T) {
+	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
+	// The rows arrive out of order, so the test proves the response orders them
+	// rather than trusting the reader.
+	open := []dispatcher.OpenRewrite{
+		{Repo: "octo/scratch", PR: 142, Title: "feat(runner): FRG-142 add the third widget",
+			URL: "https://github.com/octo/scratch/pull/142", OpenedAt: at.Add(2 * time.Hour),
+			AgentLines: 100, OwnerLines: 10, UnmeasuredCommits: 1},
+		{Repo: "octo/scratch", PR: 140, Title: "feat(runner): FRG-140 add the first widget",
+			URL: "https://github.com/octo/scratch/pull/140", OpenedAt: at,
+			AgentLines: 100, OwnerLines: 50},
+		{Repo: "octo/other", PR: 141, Title: "feat(runner): FRG-141 add the second widget",
+			URL: "https://github.com/octo/other/pull/141", OpenedAt: at.Add(time.Hour)},
+	}
+	body := getAutonomyWithOpen(t, &stubMeasured{}, &stubOpenRewrites{prs: open}, "/api/autonomy").Body.String()
+
+	rows := openRowsOf(t, body)
+	if len(rows) != 3 {
+		t.Fatalf("open = %v, want the three open PRs", rows)
+	}
+	if got, want := slices.Sorted(maps.Keys(rows[0])), []string{"agent_lines", "opened_at", "owner_lines", "pr", "rate", "rate_value", "repo", "title", "url"}; !slices.Equal(got, want) {
+		t.Errorf("open row keys = %v, want %v", got, want)
+	}
+	if got, want := openPRsNumbers(t, body), []int{140, 141, 142}; !slices.Equal(got, want) {
+		t.Errorf("open PRs = %v, want %v, oldest opened first", got, want)
+	}
+	first := rows[0]
+	if first["repo"] != "octo/scratch" || first["pr"] != 140.0 ||
+		first["url"] != "https://github.com/octo/scratch/pull/140" ||
+		first["title"] != "feat(runner): FRG-140 add the first widget" ||
+		first["opened_at"] != "2026-10-15T09:00:00Z" ||
+		first["agent_lines"] != 100.0 || first["owner_lines"] != 50.0 ||
+		first["rate"] != "50.0%" || first["rate_value"] != 0.5 {
+		t.Errorf("first open PR = %v, want its repository, number, link, title, opened time and lines at 50.0%%", first)
+	}
+	if second := rows[1]; second["rate"] != "no agent lines" || second["rate_value"] != nil {
+		t.Errorf("open PR with no agent lines = %v, want the words and no number", second)
+	}
+	if third := rows[2]; third["rate"] != "unmeasured commit" || third["rate_value"] != nil {
+		t.Errorf("open PR with an unmeasured commit = %v, want the words and no number", third)
+	}
+}
+
+// TestAutonomyOrdersOpenPRsATieByRepositoryThenNumber asserts PRs opened at the
+// same moment are ordered by repository and then by number, not by the order the
+// record's reader returned them: the tie-break is what makes the order total when
+// two rows share an opened time.
+func TestAutonomyOrdersOpenPRsATieByRepositoryThenNumber(t *testing.T) {
+	at := measuredAt()
+	open := []dispatcher.OpenRewrite{
+		{Repo: "octo/scratch", PR: 205, OpenedAt: at},
+		{Repo: "octo/other", PR: 300, OpenedAt: at},
+		{Repo: "octo/scratch", PR: 201, OpenedAt: at},
+	}
+	body := getAutonomyWithOpen(t, &stubMeasured{}, &stubOpenRewrites{prs: open}, "/api/autonomy").Body.String()
+	if got, want := openPRsNumbers(t, body), []int{300, 201, 205}; !slices.Equal(got, want) {
+		t.Errorf("open = %v, want %v: octo/other before octo/scratch, then ascending numbers", got, want)
+	}
+}
+
+// TestAutonomyServesNoOpenPRsAsAnEmptyList asserts the open list is [] rather
+// than null when the record holds nothing or the surface holds no record (AC2).
+func TestAutonomyServesNoOpenPRsAsAnEmptyList(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open OpenRewriteReader
+	}{
+		{"no record", nil},
+		{"empty record", &stubOpenRewrites{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body struct {
+				Rewrite struct {
+					Open json.RawMessage `json:"open"`
+				} `json:"rewrite"`
+			}
+			rec := getAutonomyWithOpen(t, &stubMeasured{}, tc.open, "/api/autonomy")
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(body.Rewrite.Open); got != "[]" {
+				t.Errorf("open = %s, want []", got)
+			}
+		})
+	}
+}
+
+// TestAutonomyScopedToARepositoryServesItsOwnOpenPRs asserts the repo parameter
+// narrows the open list as it narrows the merged figures, and the unscoped answer
+// keeps every repository's (AC3).
+func TestAutonomyScopedToARepositoryServesItsOwnOpenPRs(t *testing.T) {
+	at := measuredAt()
+	// The repository names differ in case from the scoped parameter, so the
+	// scoping proves it compares without regard to case.
+	open := []dispatcher.OpenRewrite{
+		{Repo: "Octo/Scratch", PR: 220, OpenedAt: at},
+		{Repo: "octo/other", PR: 221, OpenedAt: at.Add(time.Hour)},
+		{Repo: "OCTO/scratch", PR: 222, OpenedAt: at.Add(2 * time.Hour)},
+	}
+	reader := &stubMeasured{merges: twoRepositories()}
+	record := &stubOpenRewrites{prs: open}
+
+	whole := getAutonomyWithOpen(t, reader, record, "/api/autonomy").Body.String()
+	if got, want := openPRsNumbers(t, whole), []int{220, 221, 222}; !slices.Equal(got, want) {
+		t.Errorf("unscoped open = %v, want %v", got, want)
+	}
+	scoped := getAutonomyWithOpen(t, reader, record, "/api/autonomy?repo=octo/scratch").Body.String()
+	if got, want := openPRsNumbers(t, scoped), []int{220, 222}; !slices.Equal(got, want) {
+		t.Errorf("octo/scratch open = %v, want %v", got, want)
+	}
+}
+
+// TestAutonomyOpenPRsAreInNoMergedFigure asserts an open PR reaches the open
+// list alone: every other rewrite field is the one the same merges serve with no
+// open PR (AC4).
+func TestAutonomyOpenPRsAreInNoMergedFigure(t *testing.T) {
+	merges := twoRepositories()
+	without := getAutonomyWithOpen(t, &stubMeasured{merges: merges}, &stubOpenRewrites{}, "/api/autonomy").Body.String()
+	with := getAutonomyWithOpen(t, &stubMeasured{merges: merges}, &stubOpenRewrites{prs: []dispatcher.OpenRewrite{
+		{Repo: "octo/scratch", PR: 500, Title: "still open", OpenedAt: measuredAt(), AgentLines: 100, OwnerLines: 5},
+	}}, "/api/autonomy").Body.String()
+
+	if got, want := rewriteWithoutOpen(t, with), rewriteWithoutOpen(t, without); got != want {
+		t.Errorf("figures with an open PR = %s, want the same figures %s", got, want)
+	}
+	if got := openPRsNumbers(t, with); !slices.Equal(got, []int{500}) {
+		t.Errorf("open = %v, want the one open PR", got)
+	}
+}
+
+// TestAutonomyServesAPRInBothRecordsAsMergedOnly asserts a PR that merged after
+// the record was written is served as merged and dropped from the open list,
+// whatever the case of its repository (AC4).
+func TestAutonomyServesAPRInBothRecordsAsMergedOnly(t *testing.T) {
+	at := measuredAt()
+	merges := []dispatcher.Sample{{
+		Run: "run-1", Repo: "Octo/Scratch", PR: 143, MergedAt: at,
+		Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 50},
+	}}
+	open := []dispatcher.OpenRewrite{
+		{Repo: "octo/scratch", PR: 143, Title: "merged since the record", OpenedAt: at.Add(-time.Hour)},
+		{Repo: "octo/scratch", PR: 144, Title: "still open", OpenedAt: at},
+	}
+	rec := getAutonomyWithOpen(t, &stubMeasured{merges: merges}, &stubOpenRewrites{prs: open}, "/api/autonomy")
+
+	if got, want := openPRsNumbers(t, rec.Body.String()), []int{144}; !slices.Equal(got, want) {
+		t.Errorf("open = %v, want %v: a merged PR is served as merged alone", got, want)
+	}
+	var body struct {
+		Rewrite struct {
+			PRs []struct {
+				PR int `json:"pr"`
+			} `json:"prs"`
+		} `json:"rewrite"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Rewrite.PRs) != 1 || body.Rewrite.PRs[0].PR != 143 {
+		t.Errorf("prs = %v, want the merged PR 143", body.Rewrite.PRs)
+	}
+}
+
+// TestAutonomyServesAMergedPRWithNoRunRowAsOpen asserts a PR still in the record
+// after it merged is served as open while no measured run row names it, because
+// only a measured merge drops it: the poll that records the merge replaces the
+// field, and the next response serves it as merged.
+func TestAutonomyServesAMergedPRWithNoRunRowAsOpen(t *testing.T) {
+	at := measuredAt()
+	open := []dispatcher.OpenRewrite{
+		{Repo: "octo/scratch", PR: 150, Title: "merged but not yet measured", OpenedAt: at,
+			AgentLines: 100, OwnerLines: 50},
+	}
+	rec := getAutonomyWithOpen(t, &stubMeasured{}, &stubOpenRewrites{prs: open}, "/api/autonomy")
+
+	if got, want := openPRsNumbers(t, rec.Body.String()), []int{150}; !slices.Equal(got, want) {
+		t.Errorf("open = %v, want %v: a merged PR with no measured row stays open", got, want)
+	}
+	var body struct {
+		Rewrite struct {
+			PRs []struct {
+				PR int `json:"pr"`
+			} `json:"prs"`
+		} `json:"rewrite"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Rewrite.PRs) != 0 {
+		t.Errorf("prs = %v, want no measured merge", body.Rewrite.PRs)
+	}
+}
+
+// TestAutonomyServesTheMergedFiguresWhenTheOpenRecordCannotBeRead asserts a
+// record that cannot be read leaves the merged figures as they are, serves an
+// empty open list, reports the failure once and still answers 200 (AC5).
+func TestAutonomyServesTheMergedFiguresWhenTheOpenRecordCannotBeRead(t *testing.T) {
+	logger, logs := captureLogger()
+	merges := twoRepositories()
+	mux := newMux(Deps{
+		SPA: fstest.MapFS{}, Logger: logger,
+		Measured:     &stubMeasured{merges: merges},
+		OpenRewrites: &stubOpenRewrites{err: errors.New("firestore unreachable")},
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/autonomy", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if got := openPRsNumbers(t, rec.Body.String()); len(got) != 0 {
+		t.Errorf("open = %v, want none", got)
+	}
+	without := getAutonomyWithOpen(t, &stubMeasured{merges: merges}, nil, "/api/autonomy").Body.String()
+	if got, want := rewriteWithoutOpen(t, rec.Body.String()), rewriteWithoutOpen(t, without); got != want {
+		t.Errorf("figures = %s, want the merged figures %s", got, want)
+	}
+	if got := strings.Count(logs.String(), "openRewritesUnread"); got != 1 {
+		t.Errorf("openRewritesUnread logged %d times, want once: %s", got, logs.String())
 	}
 }
