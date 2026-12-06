@@ -4,4 +4,5 @@ dispatcher_settings = {
   WINGMAN_REVIEW_WIP       = "5"
   WINGMAN_TWO_STAGE        = "on"
   WINGMAN_DECISION_TIMEOUT = "24h"
+  WINGMAN_DECISIONS        = "autopilot"
 }
