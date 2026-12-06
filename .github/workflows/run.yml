@@ -5,7 +5,9 @@
 # branch's write set from its bundle and decides draft and auto-merge eligibility; `shots`
 # screenshots the branch's web/ build with no token and no secret, only when it changes web/, and
 # fails its own job, after publishing the shots, when the ticket's quoted criteria strings are
-# missing from them or a card or table is wider than its box;
+# missing from them or a card or table is wider than its box; `rebase-repair` (rebase-repair.yml)
+# gives a branch whose rebase onto current main conflicted in pr-meta's trial one agent round,
+# under the model identity and with no GitHub token, and hands the pr job the resolved bundle;
 # `pr` opens the PR with fixed steps, holding GitHub write and no GCP identity, then pushes
 # those screenshots under `pr-<n>/` of the `evidence` branch (evidence-cleanup.yml removes the
 # folder when the PR closes); `record` validates the model's summary and merges the outcome
@@ -320,6 +322,8 @@ jobs:
       # failed gate, and a recorded plan unless size S.
       fix_rounds: ${{ steps.meta.outputs.fix_rounds }}
       front_end: ${{ steps.front-end.outputs.changed }}
+      # true when the branch's rebase onto current main conflicts, which starts the repair round.
+      conflict: ${{ steps.trial.outputs.conflict }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -382,6 +386,44 @@ jobs:
           files="$(git diff --name-only HEAD...refs/shots/head -- web/)"
           if [[ -n "$files" ]]; then changed=true; else changed=false; fi
           echo "changed=${changed}" >> "$GITHUB_OUTPUT"
+
+      # The pr job's rebase, tried in a throwaway worktree with git alone, so a branch that
+      # replays cleanly starts no repair round. Rebasing runs none of the branch's code. An error
+      # leaves conflict unset: no round runs, and the pr job stops on a conflict as before. So
+      # does main moving between this trial and the pr job's rebase so that a clean trial then
+      # conflicts: no round ran, and the run stops on rebase-conflict as it would without one.
+      - id: trial
+        name: Try the rebase onto current main
+        continue-on-error: true
+        env:
+          BRANCH: ${{ needs.model.outputs.branch }}
+          # They must equal commitAuthorName/Email in internal/runner/identity.go.
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          # The hardening runGit applies in internal/runner/worktree.go, for every git below.
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: /dev/null
+          GIT_CONFIG_KEY_1: core.fsmonitor
+          GIT_CONFIG_VALUE_1: "false"
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
+          git -c transfer.fsckObjects=true fetch --quiet "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/trial/head"
+          git fetch --quiet origin main
+          trial="$RUNNER_TEMP/trial"
+          git worktree add --quiet --detach "$trial" refs/trial/head
+          conflict=false
+          if ! git -C "$trial" rebase --quiet origin/main; then
+            # Only a conflict leaves unmerged paths; any other failure is the job's own.
+            conflicted="$(git -C "$trial" diff --name-only --diff-filter=U)"
+            git -C "$trial" rebase --abort
+            [[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }
+            conflict=true
+          fi
+          git worktree remove --force "$trial"
+          echo "conflict=${conflict}" >> "$GITHUB_OUTPUT"
 
   # The branch's code is built and served here, so the job holds no token and no secret, and
   # Bun's cache stays off: this run is dispatched from main, so a cache it saved would be
@@ -472,9 +514,29 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
+  # One repair round for a branch whose rebase onto current main conflicted in pr-meta's trial
+  # (rebase-repair.yml), in its own workflow file because the round runs an agent under the model
+  # identity, which trusts that file and not this one, and holds no GitHub token. The pr job pushes
+  # the bundle it resolves, or stops on the conflict as it would without one.
+  rebase-repair:
+    name: rebase-repair ${{ inputs.run_id }}
+    needs: [ticket, model, pr-meta]
+    if: ${{ !cancelled() && inputs.stage != 'plan' && needs.model.result == 'success' && needs.model.outputs.changed == 'true' && needs.pr-meta.result == 'success' && needs.pr-meta.outputs.conflict == 'true' }}
+    uses: ./.github/workflows/rebase-repair.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      branch: ${{ needs.model.outputs.branch }}
+      model: ${{ needs.ticket.outputs.override_model || needs.ticket.outputs.model }}
+      runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+
   pr:
     name: pr ${{ inputs.run_id }}
-    needs: [ticket, model, pr-meta, shots]
+    needs: [ticket, model, pr-meta, shots, rebase-repair]
     if: ${{ !cancelled() && inputs.stage != 'plan' && needs.model.result == 'success' && needs.model.outputs.changed == 'true' && needs.pr-meta.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -488,6 +550,9 @@ jobs:
       # Names why the push could not be made, so the record job reports the
       # condition rather than a bare pr job failure.
       stop_reason: ${{ steps.rebase.outputs.stop_reason }}
+      # The repair round's final outcome, empty when none ran: resolved when its bundle was taken
+      # and replayed onto current main, rejected when it was not taken, failed otherwise.
+      rebase_repair: ${{ steps.rebase.outputs.rebase_repair }}
       auto_merge: ${{ steps.eligible.outputs.labelled }}
       # The PR and the head it opened at, which the fix rounds start from.
       number: ${{ steps.open.outputs.number }}
@@ -523,6 +588,14 @@ jobs:
           name: bundle
           path: ${{ runner.temp }}
 
+      # A failed download leaves the built bundle, whose rebase then stops on its conflict.
+      - if: needs.rebase-repair.outputs.outcome == 'resolved'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          name: rebase-repair
+          path: ${{ runner.temp }}/rebase-repair
+
       # The run built on the main current when it was dispatched; main may have
       # moved since. Rebasing onto current main first leaves the pushed branch
       # differing from main only by the run's own commits — a branch still
@@ -531,29 +604,78 @@ jobs:
       #
       # The pattern is branchPattern in internal/runner/build_test.go; the prefix pins
       # the branch to the record's ticket.
+      #
+      # A repaired bundle sits on the main the round fetched, which this checkout lacks
+      # until main is fetched, so main comes first. It is taken only when it descends
+      # from a main at or after the one the run built on and changes no file the built
+      # branch did not: pr-meta judged the built branch's write set, and the round's
+      # agent may not widen it. Any check that fails or errors keeps the built bundle,
+      # whose rebase then stops the run on its conflict.
       - id: rebase
         name: Rebase onto current main
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
           SEGMENT: ${{ needs.pr-meta.outputs.branch_segment }}
+          CONFLICT: ${{ needs.pr-meta.outputs.conflict }}
           # A rebase writes new commits and a fresh runner has no git identity, so
           # without these it fails exactly when main has moved. They must equal
           # commitAuthorName/Email in internal/runner/identity.go.
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          # The hardening runGit applies in internal/runner/worktree.go, for every git below.
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: /dev/null
+          GIT_CONFIG_KEY_1: core.fsmonitor
+          GIT_CONFIG_VALUE_1: "false"
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           prefix="wingman/${SEGMENT}-${GITHUB_RUN_ID}-"
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ && "$BRANCH" == "$prefix"* && "${BRANCH#"$prefix"}" =~ ^[0-9]+$ ]] \
             || { echo "unexpected branch name"; exit 1; }
-          git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+          set -o pipefail
           git fetch --quiet origin main
+          bundle="$RUNNER_TEMP/wingman.bundle"
+          # repairBundleName in internal/runner/rebase_repair.go.
+          repaired="$RUNNER_TEMP/rebase-repair/rebase-repair.bundle"
+          repair="" base=""
+          [[ "$CONFLICT" == true ]] && repair=failed
+          # One chain, so any step that fails, or finds a widened file, keeps the built bundle.
+          # HEAD is the main the run built on; base is the main the round rebased onto. Both the
+          # net change and every commit's files are compared, since each commit is pushed.
+          files="$RUNNER_TEMP/repair-files"
+          if [[ -f "$repaired" ]] \
+            && git -c transfer.fsckObjects=true fetch --quiet "$bundle" "refs/heads/${BRANCH}:refs/repair/built" \
+            && git -c transfer.fsckObjects=true fetch --quiet "$repaired" "refs/heads/${BRANCH}:refs/repair/resolved" \
+            && base="$(git merge-base origin/main refs/repair/resolved)" \
+            && git merge-base --is-ancestor HEAD "$base" \
+            && git diff --no-renames --name-only HEAD...refs/repair/built | sort > "$files.built" \
+            && git diff --no-renames --name-only "$base" refs/repair/resolved | sort > "$files.resolved" \
+            && git log --format= --name-only --no-renames HEAD..refs/repair/built | sed '/^$/d' | sort -u > "$files.built-commits" \
+            && git log --format= --name-only --no-renames "$base"..refs/repair/resolved | sed '/^$/d' | sort -u > "$files.resolved-commits" \
+            && widened="$(comm -13 "$files.built" "$files.resolved")" \
+            && widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \
+            && [[ -z "$widened$widened_commits" ]]; then
+            bundle="$repaired" repair=resolved
+          elif [[ -f "$repaired" ]]; then
+            base="" repair=rejected
+            echo "::warning::the repaired bundle was not taken: it changes files the build did not, does not descend from main, or could not be read"
+          fi
+          git -c transfer.fsckObjects=true fetch "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
           git checkout -q "$BRANCH"
           if ! git rebase origin/main; then
             # Only a conflict leaves unmerged paths; any other failure is the job's own.
             conflicted="$(git diff --name-only --diff-filter=U)"
             git rebase --abort
+            # A repaired branch that conflicts again met a main that moved after its round.
+            [[ "$repair" == resolved ]] && repair=failed base=""
+            echo "rebase_repair=${repair}" >> "$GITHUB_OUTPUT"
             [[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }
             echo "stop_reason=rebase-conflict" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebase_repair=${repair}" >> "$GITHUB_OUTPUT"
+            echo "repair_base=${base}" >> "$GITHUB_OUTPUT"
           fi
 
       - id: push
@@ -568,8 +690,10 @@ jobs:
       # The bundle artifact is kept, so a hand rebase recovers the run.
       - name: Stop on a conflicting rebase
         if: steps.rebase.outputs.stop_reason != ''
+        env:
+          REPAIR: ${{ steps.rebase.outputs.rebase_repair }}
         run: |
-          echo "::error::the run's commits conflict with main; rebase the bundle artifact by hand"
+          echo "::error::the run's commits conflict with main (repair round: ${REPAIR:-none}); rebase the bundle artifact by hand"
           exit 1
 
       # draft is pr-meta's own decision (FR-5), read from the trusted job rather
@@ -583,8 +707,10 @@ jobs:
           TITLE: ${{ needs.pr-meta.outputs.title }}
           BODY: ${{ needs.pr-meta.outputs.body }}
           DRAFT: ${{ needs.pr-meta.outputs.draft }}
+          REPAIR_BASE: ${{ steps.rebase.outputs.repair_base }}
         run: |
           printf '%s\n' "$BODY" > "$RUNNER_TEMP/pr-body.md"
+          [[ -z "$REPAIR_BASE" ]] || printf '\nAn agent resolved a rebase conflict with main at %s.\n' "$REPAIR_BASE" >> "$RUNNER_TEMP/pr-body.md"
           draft=(--draft)
           [[ "$DRAFT" != "true" ]] && draft=()
           url=$(gh pr create "${draft[@]}" --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/pr-body.md")
@@ -824,7 +950,7 @@ jobs:
 
   record:
     name: record ${{ inputs.run_id }}
-    needs: [ticket, model, check, pr-meta, pr]
+    needs: [ticket, model, check, pr-meta, rebase-repair, pr]
     if: always() && inputs.stage != 'plan' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -842,6 +968,10 @@ jobs:
       PR_DURATION: ${{ needs.pr.outputs.duration_s || '0' }}
       FAILED_GATE: ${{ needs.check.result != 'skipped' && (needs.check.outputs.failed_gate || 'unfinished') || '' }}
       PR_STOP_REASON: ${{ needs.pr.outputs.stop_reason }}
+      REBASE_REPAIR: ${{ needs.pr.outputs.rebase_repair }}
+      # A round that ran while the pr job never reached its rebase is recorded failed.
+      REBASE_REPAIR_JOB: ${{ needs.rebase-repair.result }}
+      REBASE_REPAIR_S: ${{ needs.rebase-repair.outputs.duration_s || '0' }}
       AUTO_MERGE: ${{ needs.pr.outputs.auto_merge == 'true' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       WINGMAN_ACCOUNT: ${{ vars.WINGMAN_ACCOUNT }}
@@ -873,6 +1003,7 @@ jobs:
           -run-id "$RUN_ID" -attempt-id "$ATTEMPT_ID" -summary "$SUMMARY" -pr-url "$PR_URL"
           -run-result "$RUN_RESULT" -pr-result "$PR_RESULT" -pr-duration-s "$PR_DURATION"
           -failed-gate "$FAILED_GATE" -pr-stop-reason "$PR_STOP_REASON" -run-url "$RUN_URL"
+          -rebase-repair "$REBASE_REPAIR" -rebase-repair-job "$REBASE_REPAIR_JOB" -rebase-repair-s "$REBASE_REPAIR_S"
           -auto-merge="$AUTO_MERGE" -attempt "$ATTEMPT"
           -dispatcher-uri "$DISPATCHER_RUN_URI"
 

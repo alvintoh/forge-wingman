@@ -125,7 +125,7 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	out := t.TempDir()
 	f := repairFixture{repo: repo, deps: deps, cfg: testConfig(t, repo), now: now}
 	f.in = RebaseRepairInput{Bundle: bundle, Branch: repairBranch, RunID: repairRunID, Remote: "origin", Base: "main",
-		OutDir: out, StartedAt: now.Add(-20 * time.Minute)}
+		OutDir: out}
 	return f
 }
 
@@ -296,14 +296,23 @@ func TestRebaseRepairGateFailuresStopOnRebaseConflict(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairLeavesRebaseConflictWhenTheRoundRunsOut is AC3: a run with too
-// little time left starts no round, and an agent call stopped by the round's own
-// limit leaves the run on rebase-conflict with no bundle.
+// TestRebaseRepairLeavesRebaseConflictWhenTheRoundRunsOut is AC2: a job whose
+// fetches spent its budget starts no round, and an agent call stopped by the
+// round's own limit leaves the run on rebase-conflict with no bundle.
 func TestRebaseRepairLeavesRebaseConflictWhenTheRoundRunsOut(t *testing.T) {
-	t.Run("no time left in the run", func(t *testing.T) {
+	t.Run("the budget spent before the round", func(t *testing.T) {
 		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
 		fix := newRepairFixture(t, agent)
-		fix.in.StartedAt = fix.now.Add(-(nfr1RunCap - time.Minute))
+		// The first read is the job's start; every later one is a minute short of
+		// its budget, under the floor a round needs.
+		reads := 0
+		fix.deps.Now = func() time.Time {
+			reads++
+			if reads == 1 {
+				return fix.now
+			}
+			return fix.now.Add(rebaseRepairLimit - time.Minute)
+		}
 
 		_, err := fix.run()
 		var stop *StopError
@@ -350,10 +359,10 @@ func (a *repairWaitAgent) Run(ctx context.Context, _, _, _, _ string, _, _ io.Wr
 	return ctx.Err()
 }
 
-// TestRebaseRepairTimeoutFitsTheRunsRemaining is AC3's bound: the round's limit
-// is named, never more than what the run's cap leaves, and no round starts with
-// less than it needs to finish.
-func TestRebaseRepairTimeoutFitsTheRunsRemaining(t *testing.T) {
+// TestRebaseRepairTimeoutFitsItsOwnBudget is the round's bound: its limit is
+// what rebaseRepairLimit leaves from the job's start, however long the run ran
+// before it, and no round starts with less than it needs to finish.
+func TestRebaseRepairTimeoutFitsItsOwnBudget(t *testing.T) {
 	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name      string
@@ -362,11 +371,10 @@ func TestRebaseRepairTimeoutFitsTheRunsRemaining(t *testing.T) {
 		wantStart bool
 	}{
 		{"nothing spent", start, rebaseRepairLimit, true},
-		{"most of the cap left", start.Add(10 * time.Minute), rebaseRepairLimit, true},
-		{"less of the cap than the limit", start.Add(nfr1RunCap - 5*time.Minute), 5 * time.Minute, true},
-		{"only the floor left", start.Add(nfr1RunCap - rebaseRepairFloor), rebaseRepairFloor, true},
-		{"under the floor", start.Add(nfr1RunCap - rebaseRepairFloor + time.Second), 0, false},
-		{"the cap spent", start.Add(nfr1RunCap), 0, false},
+		{"the fetches spent a minute", start.Add(time.Minute), rebaseRepairLimit - time.Minute, true},
+		{"only the floor left", start.Add(rebaseRepairLimit - rebaseRepairFloor), rebaseRepairFloor, true},
+		{"under the floor", start.Add(rebaseRepairLimit - rebaseRepairFloor + time.Second), 0, false},
+		{"the budget spent", start.Add(rebaseRepairLimit), 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -560,7 +568,7 @@ func TestReadConflictsReportsADeletedSide(t *testing.T) {
 	git(other, "push", "-q", "origin", "HEAD:main")
 
 	in := RebaseRepairInput{Bundle: filepath.Join(dir, "run.bundle"), Branch: repairBranch, RunID: repairRunID,
-		Remote: "origin", Base: "main", OutDir: t.TempDir(), StartedAt: time.Now()}
+		Remote: "origin", Base: "main", OutDir: t.TempDir()}
 	base, head, err := fetchRepairRefs(context.Background(), repo, in)
 	if err != nil {
 		t.Fatal(err)
@@ -659,13 +667,11 @@ func TestConflictSideReportsAMissingObject(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairMeasuresAZeroStartFromItsOwnClock is the in-library default: a
-// caller that passes no start still gets a full round, measured from this job's
-// clock rather than refused.
-func TestRebaseRepairMeasuresAZeroStartFromItsOwnClock(t *testing.T) {
+// TestRebaseRepairGivesTheRoundItsBudgetFromTheJobsStart is the round's own
+// clock: a job that starts and reaches its round at once gets the whole limit.
+func TestRebaseRepairGivesTheRoundItsBudgetFromTheJobsStart(t *testing.T) {
 	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
 	fix := newRepairFixture(t, agent)
-	fix.in.StartedAt = time.Time{}
 
 	res, err := fix.run()
 	if err != nil {
@@ -1062,4 +1068,25 @@ func TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted(t *testing.T) {
 		t.Fatalf("bundle stat = %v, want no bundle written", err)
 	}
 	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairBoundsTheGatesByTheirOwnLimit is the gates' own deadline,
+// which keeps a hung gate from running into the step's timeout.
+func TestRebaseRepairBoundsTheGatesByTheirOwnLimit(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
+	var left time.Duration
+	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("the gates ran with no deadline")
+		}
+		left = time.Until(deadline)
+		return RunRepairGates(ctx, dir)
+	}
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if left > rebaseRepairGatesLimit || left < rebaseRepairGatesLimit-time.Minute {
+		t.Fatalf("the gates' deadline was %s away, want the %s limit", left, rebaseRepairGatesLimit)
+	}
 }

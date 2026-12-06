@@ -1,0 +1,149 @@
+# One rebase-repair round for a run whose branch conflicts with current main, called by run.yml
+# only when pr-meta's trial rebase found a conflict. `runner rebase-repair` gives the agent one
+# bounded round under the model identity, which trusts this file, with no GitHub token (the
+# command refuses one), and runs the resolved branch's gates in the checks image with no network.
+# It bundles the resolved branch only once those gates pass, and pushes nothing. The bundle is
+# uploaded as `rebase-repair`, which run.yml's pr job pushes; with none it stops on the conflict.
+name: rebase-repair
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+      model:
+        type: string
+        required: true
+      runner_sha256:
+        type: string
+        required: true
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: true
+    outputs:
+      # resolved when the round uploaded a bundle, else failed. run.yml's pr job downloads the bundle
+      # on resolved and reports the round's final outcome, which may still reject it.
+      outcome:
+        value: ${{ jobs.repair.outputs.outcome }}
+      duration_s:
+        value: ${{ jobs.repair.outputs.duration_s }}
+
+permissions: {}
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+    # A repair that breaks is a run without one: the pr job then stops on the conflict.
+    continue-on-error: true
+    outputs:
+      outcome: ${{ steps.outcome.outputs.outcome }}
+      duration_s: ${{ steps.outcome.outputs.duration_s }}
+    env:
+      # model.yml's CHECKS_IMAGE: the repair gates run in the image the build's checks do.
+      CHECKS_IMAGE: golang:1.27.1@sha256:162be5298a40ed317005c8339c6de4d10d3eef336d66dc8e9259b03ab9d3a6d2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bundle
+          path: ${{ runner.temp }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ./.github/actions/runner-binary
+        with:
+          sha256: ${{ inputs.runner_sha256 }}
+
+      - name: Pull the agent and checks images
+        env:
+          AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
+        run: |
+          docker pull "$CHECKS_IMAGE" & checks=$!
+          docker pull "$AGENT_IMAGE" & agent=$!
+          wait "$checks" && wait "$agent"
+
+      # As model.yml installs it: tools/omp's lockfile pins omp and bun's version.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - name: Install omp
+        run: |
+          bun install --frozen-lockfile --cwd tools/omp
+          echo "$GITHUB_WORKSPACE/tools/omp/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(tools/omp/node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' tools/omp/package.json)"
+
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_MODEL_SERVICE_ACCOUNT }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ticket
+          path: ${{ runner.temp }}
+
+      - run: echo "REPAIR_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      # The round's budget and the gates' limit are the command's own, from when it starts; this
+      # step's timeout is the backstop above both.
+      - id: repair
+        name: Run the repair round
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ steps.auth.outputs.project_id }}
+          BRANCH: ${{ inputs.branch }}
+          MODEL: ${{ inputs.model }}
+          AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
+          AGENT_EGRESS: ${{ vars.WINGMAN_AGENT_EGRESS }}
+          WINGMAN_ACCOUNT: ${{ vars.WINGMAN_ACCOUNT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          "$RUNNER_TEMP/runner" rebase-repair -bundle "$RUNNER_TEMP/wingman.bundle" -branch "$BRANCH" \
+            -out "$RUNNER_TEMP/rebase-repair" -model "$MODEL" -ticket-file "$RUNNER_TEMP/ticket.json" \
+            -agent-image "$AGENT_IMAGE" -checks-image "$CHECKS_IMAGE" -agent-egress "$AGENT_EGRESS"
+
+      # The bundle is written only once the gates pass, and the step succeeds only after it is.
+      # Its name is repairBundleName in internal/runner/rebase_repair.go, which the pr job reads.
+      - id: upload
+        if: ${{ !cancelled() && steps.repair.outcome == 'success' && steps.repair.outputs.bundle != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rebase-repair
+          path: ${{ steps.repair.outputs.bundle }}
+          if-no-files-found: error
+          retention-days: 1
+
+      # Runs after a failed step too, so a round that broke still reports failed.
+      - id: outcome
+        name: Report the round
+        if: ${{ !cancelled() }}
+        env:
+          UPLOADED: ${{ steps.upload.outcome }}
+        run: |
+          outcome=failed
+          [[ "$UPLOADED" == success ]] && outcome=resolved
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          [[ -z "${REPAIR_STARTED:-}" ]] || echo "duration_s=$(( $(date +%s) - REPAIR_STARTED ))" >> "$GITHUB_OUTPUT"
+
+      # Removes any egress network or proxy a killed round left behind.
+      - if: always()
+        run: |
+          docker ps --all --quiet --filter name=wingman-egress-proxy- | xargs -r docker rm --force
+          docker network ls --quiet --filter name=wingman-egress-net- | xargs -r docker network rm

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -241,8 +242,8 @@ func TestRunWorkflowGatesTheStageOnTheDispatcher(t *testing.T) {
 			t.Errorf("run.yml lacks %q", want)
 		}
 	}
-	if n := strings.Count(s, "inputs.stage != 'plan'"); n != 4 {
-		t.Errorf("run.yml gates %d jobs on the stage, want 4 (check, pr-meta, pr, record)", n)
+	if n := strings.Count(s, "inputs.stage != 'plan'"); n != 5 {
+		t.Errorf("run.yml gates %d jobs on the stage, want 5 (check, pr-meta, rebase-repair, pr, record)", n)
 	}
 }
 
@@ -488,6 +489,121 @@ func TestFixRoundWorkflowGivesEachJobOneCredential(t *testing.T) {
 	} {
 		if !strings.Contains(await, w) {
 			t.Errorf("the await job lacks %q", w)
+		}
+	}
+}
+
+// checksImage is the checks image model.yml pulls and passes to the runner.
+func checksImage(t *testing.T) string {
+	t.Helper()
+	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "model.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s+CHECKS_IMAGE: (\S+)$`).FindSubmatch(yml)
+	if m == nil {
+		t.Fatal("model.yml sets no CHECKS_IMAGE")
+	}
+	return string(m[1])
+}
+
+func TestRebaseRepairWorkflowRunsTheRoundUnderTheModelIdentityAlone(t *testing.T) {
+	repair := workflowJob(t, "rebase-repair.yml", "repair")
+	if strings.Contains(repair, "GH_TOKEN") || strings.Contains(repair, "app-token") ||
+		!strings.Contains(repair, "persist-credentials: false") {
+		t.Error("the repair job can reach a GitHub token")
+	}
+	for _, w := range []string{
+		"id-token: write",
+		"service_account: ${{ vars.GCP_MODEL_SERVICE_ACCOUNT }}",
+		// The gates run in model.yml's checks image, pulled before the round.
+		`docker pull "$CHECKS_IMAGE"`,
+		`-checks-image "$CHECKS_IMAGE"`,
+		"name: Run the repair round\n        continue-on-error: true\n        timeout-minutes: ",
+		"if: ${{ !cancelled() && steps.repair.outcome == 'success' && steps.repair.outputs.bundle != '' }}",
+		"name: rebase-repair\n",
+		// The report runs after a failed round, so it still says failed.
+		"name: Report the round\n        if: ${{ !cancelled() }}\n",
+		`[[ "$UPLOADED" == success ]] && outcome=resolved`,
+	} {
+		if !strings.Contains(repair, w) {
+			t.Errorf("the repair job lacks %q", w)
+		}
+	}
+	if want := checksImage(t); !strings.Contains(repair, "CHECKS_IMAGE: "+want+"\n") {
+		t.Errorf("the repair job's CHECKS_IMAGE is not model.yml's %s", want)
+	}
+	if strings.Contains(repair, "-started") {
+		t.Error("the repair round's budget runs from the build's start, not its own")
+	}
+	caller := workflowJob(t, "run.yml", "rebase-repair")
+	for _, w := range []string{
+		"uses: ./.github/workflows/rebase-repair.yml",
+		// No round starts unless pr-meta's trial rebase conflicted.
+		"&& needs.pr-meta.outputs.conflict == 'true' }}",
+		"OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}",
+	} {
+		if !strings.Contains(caller, w) {
+			t.Errorf("run.yml's rebase-repair job lacks %q", w)
+		}
+	}
+	if strings.Contains(caller, "WINGMAN_APP_PRIVATE_KEY") {
+		t.Error("run.yml hands the repair round the App's key")
+	}
+	meta := workflowJob(t, "run.yml", "pr-meta")
+	for _, w := range []string{
+		"conflict: ${{ steps.trial.outputs.conflict }}",
+		"name: Try the rebase onto current main\n        continue-on-error: true\n",
+		"GIT_COMMITTER_NAME: github-actions[bot]",
+		`[[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }`,
+		`echo "conflict=${conflict}" >> "$GITHUB_OUTPUT"`,
+		`if ! git -C "$trial" rebase --quiet origin/main; then`,
+		"GIT_CONFIG_NOSYSTEM: \"1\"",
+		"GIT_CONFIG_KEY_0: core.hooksPath\n          GIT_CONFIG_VALUE_0: /dev/null\n",
+		"GIT_CONFIG_KEY_1: core.fsmonitor\n          GIT_CONFIG_VALUE_1: \"false\"\n",
+		"GIT_LFS_SKIP_SMUDGE: \"1\"",
+	} {
+		if !strings.Contains(meta, w) {
+			t.Errorf("pr-meta's trial lacks %q", w)
+		}
+	}
+}
+
+func TestRunWorkflowPushesARepairedBundleOnlyWithinTheBuiltWriteSet(t *testing.T) {
+	pr := workflowJob(t, "run.yml", "pr")
+	for _, w := range []string{
+		"needs: [ticket, model, pr-meta, shots, rebase-repair]",
+		"if: needs.rebase-repair.outputs.outcome == 'resolved'",
+		// main first: the repaired bundle's base is a main this checkout lacks.
+		"set -o pipefail\n          git fetch --quiet origin main\n          bundle=\"$RUNNER_TEMP/wingman.bundle\"",
+		`&& git merge-base --is-ancestor HEAD "$base" \`,
+		`git diff --no-renames --name-only HEAD...refs/repair/built`,
+		`git diff --no-renames --name-only "$base" refs/repair/resolved`,
+		`git log --format= --name-only --no-renames "$base"..refs/repair/resolved`,
+		`&& widened="$(comm -13 "$files.built" "$files.resolved")" \`,
+		`&& widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \`,
+		`&& [[ -z "$widened$widened_commits" ]]; then`,
+		"GIT_CONFIG_KEY_0: core.hooksPath\n          GIT_CONFIG_VALUE_0: /dev/null\n",
+		`git -c transfer.fsckObjects=true fetch "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"`,
+		`echo "stop_reason=rebase-conflict" >> "$GITHUB_OUTPUT"`,
+		"if: steps.rebase.outputs.stop_reason == ''",
+		"rebase_repair: ${{ steps.rebase.outputs.rebase_repair }}",
+		"REPAIR_BASE: ${{ steps.rebase.outputs.repair_base }}",
+		`printf '\nAn agent resolved a rebase conflict with main at %s.\n' "$REPAIR_BASE" >> "$RUNNER_TEMP/pr-body.md"`,
+	} {
+		if !strings.Contains(pr, w) {
+			t.Errorf("the pr job lacks %q", w)
+		}
+	}
+	record := workflowJob(t, "run.yml", "record")
+	for _, w := range []string{
+		// The pr job's verdict, which knows whether the bundle was taken.
+		"REBASE_REPAIR: ${{ needs.pr.outputs.rebase_repair }}",
+		"REBASE_REPAIR_JOB: ${{ needs.rebase-repair.result }}",
+		`-rebase-repair "$REBASE_REPAIR" -rebase-repair-job "$REBASE_REPAIR_JOB" -rebase-repair-s "$REBASE_REPAIR_S"`,
+	} {
+		if !strings.Contains(record, w) {
+			t.Errorf("the record job lacks %q", w)
 		}
 	}
 }

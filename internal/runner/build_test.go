@@ -4866,8 +4866,8 @@ func TestRunWorkflowChecksTheBranchPattern(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != 4 {
-		t.Fatalf("run.yml checks the branch pattern %d times, want 4 (check, pr-meta, shots and pr)", n)
+	if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != 5 {
+		t.Fatalf("run.yml checks the branch pattern %d times, want 5 (check, pr-meta twice, shots and pr)", n)
 	}
 }
 
@@ -4882,6 +4882,45 @@ func TestTheModelWorkflowCapsTheBuildAtNFR1RunCap(t *testing.T) {
 	}
 	if got := jobTimeout(t, "model.yml", string(raw), "build"); got != nfr1RunCap {
 		t.Fatalf("model.yml's build job allows %s, want the runner's own cap %s", got, nfr1RunCap)
+	}
+}
+
+// TestTheRebaseRepairStepOutlastsTheRoundItBacksUp holds the repair step's own
+// timeout above the round's fetches, its agent budget and its gates' limit with a
+// margin for the bundle and the container starts, so the step never kills a
+// repair its own limits still allow, and the job's timeout above the step's.
+func TestTheRebaseRepairStepOutlastsTheRoundItBacksUp(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "rebase-repair.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yml := string(raw)
+	i := strings.Index(yml, "        name: Run the repair round\n")
+	if i < 0 {
+		t.Fatal("rebase-repair.yml has no repair step")
+	}
+	step, _, _ := strings.Cut(yml[i:], "        run: |")
+	j := strings.Index(step, "timeout-minutes: ")
+	if j < 0 {
+		t.Fatal("the repair step declares no timeout-minutes")
+	}
+	line, _, _ := strings.Cut(step[j+len("timeout-minutes: "):], "\n")
+	n, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatalf("the repair step's timeout-minutes %q is not a whole number of minutes", line)
+	}
+	stepTimeout := time.Duration(n) * time.Minute
+	const margin = 3 * time.Minute
+	if floor := rebaseRepairFetchTimeout + rebaseRepairLimit + rebaseRepairGatesLimit + margin; stepTimeout < floor {
+		t.Fatalf("the repair step allows %s, want at least the fetches, the agent budget, the gates' limit and a %s margin, %s",
+			stepTimeout, margin, floor)
+	}
+	job := jobTimeout(t, "rebase-repair.yml", yml, "repair")
+	if job <= stepTimeout {
+		t.Fatalf("the repair job allows %s, want more than its repair step's %s", job, stepTimeout)
+	}
+	if job != rebaseRepairJobTimeout {
+		t.Fatalf("the repair job allows %s, want rebaseRepairJobTimeout %s, which bounds the recorded time", job, rebaseRepairJobTimeout)
 	}
 }
 
@@ -5139,7 +5178,7 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 		t.Errorf("rebase committer = %s <%s>, want the run's identity %s <%s>",
 			committerName, committerEmail, CommitAuthorName, CommitAuthorEmail)
 	}
-	start := strings.Index(step, "git fetch --quiet origin main")
+	start := strings.Index(step, "set -o pipefail")
 	end := strings.LastIndex(step, "\n          fi\n")
 	if start < 0 || end < 0 {
 		t.Fatal("rebase step lacks its fetch-and-rebase block")
@@ -5150,14 +5189,29 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 		name       string
 		mainFile   string
 		noIdentity bool
-		wantFail   bool
-		wantStop   bool
-		wantOnTop  bool
+		// repaired is the repair round's bundle: none, one resolving the conflict, one
+		// that also changes a file the build did not, one that does so by a rename, one
+		// on a history of its own, and one git cannot read.
+		repaired  string
+		wantFail  bool
+		wantStop  bool
+		wantOnTop bool
+		// wantRepair is the round's final outcome the step reports.
+		wantRepair string
 	}{
-		{"main moved without a conflict", "other.txt", false, false, false, true},
-		{"main moved with a conflict", "run.txt", false, false, true, false},
+		{"main moved without a conflict", "other.txt", false, "", false, false, true, ""},
+		{"main moved with a conflict", "run.txt", false, "", false, true, false, "failed"},
 		// A failure that is not a conflict must fail the job, never read as one.
-		{"a rebase that fails without a conflict", "other.txt", true, true, false, false},
+		{"a rebase that fails without a conflict", "other.txt", true, "", true, false, false, ""},
+		{"a repaired bundle is pushed in place of the conflicting one", "run.txt", false, "resolved", false, false, true, "resolved"},
+		{"a repaired bundle that widens the write set is not taken", "run.txt", false, "widened", false, true, false, "rejected"},
+		{"a repaired bundle that renames a file the build did not touch is not taken", "run.txt", false, "renamed", false, true, false, "rejected"},
+		{"a repaired bundle on a history of its own is not taken", "run.txt", false, "orphan", false, true, false, "rejected"},
+		{"a repaired bundle on a main older than the build's is not taken", "run.txt", false, "stale", false, true, false, "rejected"},
+		{"a repaired bundle whose commits touch a file the build did not is not taken", "run.txt", false, "intermediate", false, true, false, "rejected"},
+		// main moves again after the round, so the taken bundle conflicts in turn.
+		{"a repaired bundle that conflicts with a main moved since its round fails", "run.txt", false, "moved-again", false, true, false, "failed"},
+		{"a repaired bundle git cannot read is not taken", "run.txt", false, "unreadable", false, true, false, "rejected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -5175,15 +5229,31 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 			origin, work := filepath.Join(dir, "origin"), filepath.Join(dir, "work")
 			git(dir, "init", "-q", "--bare", "-b", "main", origin)
 			git(dir, "clone", "-q", origin, work)
-			git(work, "commit", "-q", "--allow-empty", "-m", "base")
+			untouched := "a file the run never touches\n" + strings.Repeat("its line\n", 8)
+			if err := os.WriteFile(filepath.Join(work, "untouched.txt"), []byte(untouched), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(work, "add", "untouched.txt")
+			git(work, "commit", "-q", "-m", "base")
+			git(work, "commit", "-q", "--allow-empty", "-m", "the main the run built on")
 			git(work, "push", "-q", "origin", "HEAD:main")
 			git(work, "checkout", "-q", "-b", "wingman/x-1-1")
 			if err := os.WriteFile(filepath.Join(work, "run.txt"), []byte("run\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			git(work, "add", "run.txt")
+			if err := os.WriteFile(filepath.Join(work, "new.txt"), []byte(untouched+"its new line\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(work, "add", "run.txt", "new.txt")
 			git(work, "commit", "-q", "-m", "the run's work")
 			git(work, "checkout", "-q", "--detach", "main")
+			// The branch reaches the step only as the build's bundle.
+			temp := filepath.Join(dir, "temp")
+			if err := os.MkdirAll(filepath.Join(temp, "rebase-repair"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git(work, "bundle", "create", "-q", filepath.Join(temp, "wingman.bundle"), "main..wingman/x-1-1")
+			git(work, "branch", "-q", "-D", "wingman/x-1-1")
 			// Main moves after the run was dispatched.
 			other := filepath.Join(dir, "other")
 			git(dir, "clone", "-q", origin, other)
@@ -5193,6 +5263,69 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 			git(other, "add", tc.mainFile)
 			git(other, "commit", "-q", "-m", "main moved")
 			git(other, "push", "-q", "origin", "HEAD:main")
+			repairedBundle := filepath.Join(temp, "rebase-repair", "rebase-repair.bundle")
+			switch tc.repaired {
+			case "":
+			case "unreadable":
+				if err := os.WriteFile(repairedBundle, []byte("not a bundle\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				// The round's bundle: the run's work resolved onto the main it fetched.
+				switch tc.repaired {
+				case "orphan":
+					git(other, "checkout", "-q", "--orphan", "wingman/x-1-1")
+					git(other, "rm", "-q", "-r", "--cached", ".")
+				case "stale":
+					git(other, "checkout", "-q", "-B", "wingman/x-1-1", "HEAD~2")
+				default:
+					git(other, "checkout", "-q", "-B", "wingman/x-1-1", "HEAD")
+				}
+				if err := os.WriteFile(filepath.Join(other, "run.txt"), []byte("main\nrun\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				files := []string{"run.txt", "new.txt"}
+				if tc.repaired == "renamed" {
+					// new.txt made by moving a file the build never touched, which a
+					// rename-detecting diff reports as new.txt alone.
+					git(other, "mv", "untouched.txt", "new.txt")
+					if err := os.WriteFile(filepath.Join(other, "new.txt"), []byte(untouched+"its new line\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(filepath.Join(other, "new.txt"), []byte(untouched+"its new line\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.repaired == "widened" {
+					if err := os.WriteFile(filepath.Join(other, "extra.txt"), []byte("x\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					files = append(files, "extra.txt")
+				}
+				if tc.repaired == "intermediate" {
+					// A commit that changes a file outside the set and one that puts it
+					// back: the net change is the build's, the pushed history is not.
+					if err := os.WriteFile(filepath.Join(other, "untouched.txt"), []byte("changed\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					git(other, "commit", "-q", "-am", "outside the set")
+					git(other, "revert", "--no-edit", "HEAD")
+				}
+				git(other, append([]string{"add"}, files...)...)
+				git(other, "commit", "-q", "-m", "the run's work, resolved")
+				rng := "origin/main..wingman/x-1-1"
+				if tc.repaired == "orphan" {
+					rng = "wingman/x-1-1"
+				}
+				git(other, "bundle", "create", "-q", repairedBundle, rng)
+				if tc.repaired == "moved-again" {
+					git(other, "checkout", "-q", "--detach", "origin/main")
+					if err := os.WriteFile(filepath.Join(other, "run.txt"), []byte("main again\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					git(other, "commit", "-q", "-am", "main moved again")
+					git(other, "push", "-q", "origin", "HEAD:main")
+				}
+			}
 
 			output := filepath.Join(dir, "github_output")
 			cmd := exec.Command("bash", "-e", "-c", script)
@@ -5201,7 +5334,11 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 			// macOS does, so a missing committer fails here as it does on the runner.
 			cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.useConfigOnly", "GIT_CONFIG_VALUE_0=true",
-				"BRANCH=wingman/x-1-1", "GITHUB_OUTPUT="+output)
+				"BRANCH=wingman/x-1-1", "GITHUB_OUTPUT="+output, "RUNNER_TEMP="+temp)
+			if tc.repaired != "" || tc.wantStop {
+				// pr-meta's trial found the conflict a round was started for.
+				cmd.Env = append(cmd.Env, "CONFLICT=true")
+			}
 			if !tc.noIdentity {
 				cmd.Env = append(cmd.Env, "GIT_COMMITTER_NAME="+committerName, "GIT_COMMITTER_EMAIL="+committerEmail)
 			}
@@ -5211,6 +5348,16 @@ func TestRunWorkflowRebaseStepRunsOnAFreshRunner(t *testing.T) {
 			written, _ := os.ReadFile(output)
 			if got := strings.Contains(string(written), "stop_reason=rebase-conflict"); got != tc.wantStop {
 				t.Errorf("stop_reason written = %v, want %v (output %q)", got, tc.wantStop, written)
+			}
+			if !tc.wantFail && !strings.Contains(string(written), "rebase_repair="+tc.wantRepair+"\n") {
+				t.Errorf("outputs = %q, want rebase_repair=%s", written, tc.wantRepair)
+			}
+			wantBase := ""
+			if tc.wantRepair == "resolved" {
+				wantBase = git(work, "rev-parse", "origin/main")
+			}
+			if got := strings.Contains(string(written), "repair_base="+wantBase+"\n"); !tc.wantStop && !tc.wantFail && !got {
+				t.Errorf("outputs = %q, want repair_base=%s", written, wantBase)
 			}
 			onTop := git(work, "rev-parse", "wingman/x-1-1~1") == git(work, "rev-parse", "origin/main")
 			if onTop != tc.wantOnTop {
@@ -6559,5 +6706,119 @@ func TestPrePRLoopEndsAGateFailingAtTheLastRoundOnTheRoundLimit(t *testing.T) {
 		!strings.Contains(rec.LoopDetail, "checks: test failing after 2 fix rounds (round limit reached)") {
 		t.Fatalf("ready = %v, needs owner = %v, detail = %q, want the owner's on the round limit",
 			rec.Ready, rec.NeedsOwner, rec.LoopDetail)
+	}
+}
+
+// TestPRMetaTrialRebaseReportsOnlyAConflict runs pr-meta's trial step as written:
+// a branch that replays cleanly reports no conflict and one that conflicts
+// reports one, neither leaves the checkout's HEAD moved or a worktree behind, and
+// a rebase that fails for another reason fails the step rather than reading as
+// a conflict.
+func TestPRMetaTrialRebaseReportsOnlyAConflict(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := string(yml)
+	at := strings.Index(run, "      - id: trial\n")
+	if at < 0 {
+		t.Fatal("pr-meta has no trial step")
+	}
+	_, body, ok := strings.Cut(run[at:], "        run: |\n")
+	if !ok {
+		t.Fatal("the trial step has no run block")
+	}
+	var lines []string
+	for line := range strings.Lines(body) {
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "          ") {
+			break
+		}
+		lines = append(lines, strings.TrimPrefix(line, "          "))
+	}
+	script := strings.Join(lines, "")
+
+	for _, tc := range []struct {
+		name         string
+		mainFile     string
+		noIdentity   bool
+		wantFail     bool
+		wantConflict string
+	}{
+		{"main moved without a conflict", "other.txt", false, false, "false"},
+		{"main moved with a conflict", "run.txt", false, false, "true"},
+		{"a rebase that fails without a conflict", "other.txt", true, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(cwd string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=setup", "-c", "user.email=setup@example.com"}, args...)...)
+				cmd.Dir = cwd
+				cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			origin, work, other := filepath.Join(dir, "origin"), filepath.Join(dir, "work"), filepath.Join(dir, "other")
+			git(dir, "init", "-q", "--bare", "-b", "main", origin)
+			git(dir, "clone", "-q", origin, work)
+			git(work, "commit", "-q", "--allow-empty", "-m", "base")
+			git(work, "push", "-q", "origin", "HEAD:main")
+			git(work, "checkout", "-q", "-b", "wingman/x-1-1")
+			if err := os.WriteFile(filepath.Join(work, "run.txt"), []byte("run\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(work, "add", "run.txt")
+			git(work, "commit", "-q", "-m", "the run's work")
+			git(work, "checkout", "-q", "--detach", "main")
+			temp := filepath.Join(dir, "temp")
+			if err := os.MkdirAll(temp, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git(work, "bundle", "create", "-q", filepath.Join(temp, "wingman.bundle"), "main..wingman/x-1-1")
+			git(work, "branch", "-q", "-D", "wingman/x-1-1")
+			git(dir, "clone", "-q", origin, other)
+			if err := os.WriteFile(filepath.Join(other, tc.mainFile), []byte("main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(other, "add", tc.mainFile)
+			git(other, "commit", "-q", "-m", "main moved")
+			git(other, "push", "-q", "origin", "HEAD:main")
+			head := git(work, "rev-parse", "HEAD")
+
+			output := filepath.Join(dir, "github_output")
+			cmd := exec.Command("bash", "-e", "-c", script)
+			cmd.Dir = work
+			cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.useConfigOnly", "GIT_CONFIG_VALUE_0=true",
+				"BRANCH=wingman/x-1-1", "GITHUB_RUN_ID=1", "GITHUB_OUTPUT="+output, "RUNNER_TEMP="+temp)
+			if !tc.noIdentity {
+				cmd.Env = append(cmd.Env, "GIT_COMMITTER_NAME="+CommitAuthorName, "GIT_COMMITTER_EMAIL="+CommitAuthorEmail)
+			}
+			if out, err := cmd.CombinedOutput(); (err != nil) != tc.wantFail {
+				t.Fatalf("trial error = %v, want failure %v\n%s", err, tc.wantFail, out)
+			}
+			written, _ := os.ReadFile(output)
+			if tc.wantConflict == "" {
+				if strings.Contains(string(written), "conflict=") {
+					t.Errorf("outputs = %q, want no conflict reported", written)
+				}
+			} else if !strings.Contains(string(written), "conflict="+tc.wantConflict+"\n") {
+				t.Errorf("outputs = %q, want conflict=%s", written, tc.wantConflict)
+			}
+			if got := git(work, "rev-parse", "HEAD"); got != head {
+				t.Errorf("the checkout's HEAD moved from %s to %s", head, got)
+			}
+			if !tc.wantFail {
+				if _, err := os.Stat(filepath.Join(temp, "trial")); !os.IsNotExist(err) {
+					t.Errorf("the trial worktree outlived the step: %v", err)
+				}
+			}
+		})
 	}
 }
