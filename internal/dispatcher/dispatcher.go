@@ -32,8 +32,10 @@ type Result struct {
 	// models the run held before.
 	unchecked map[string]bool
 	// openPulls is each listed repository's open pull requests as the count
-	// read them, which the branch update considers rather than listing again.
-	openPulls map[string][]ClosedPR
+	// read them, which the branch update and the open rewrite record consider
+	// rather than listing again, and openPullsAt is when that read began.
+	openPulls   map[string][]ClosedPR
+	openPullsAt time.Time
 }
 
 // Poll admits every issue still delegated, records each in-flight run whose
@@ -43,7 +45,7 @@ type Result struct {
 // every run Admit lets start, tells each deferred build why it waits in its
 // ticket's agent session once the claims are dispatched, abandons the claims
 // that outlived their window, measures the merges that landed since the last
-// poll, raises a notice for each run stuck past its limit and for each listed
+// poll and every open runner PR's lines so far, raises a notice for each run stuck past its limit and for each listed
 // repository whose branch rules stopped requiring the merge checks, records
 // whether each listed repository could be read and the names of the Linear
 // projects an added one may be picked from, posts the notices waiting,
@@ -72,7 +74,10 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	sweepErr := sweepAbandoned(ctx, d)
 	LogPhase(d.Logger, "sweep", start, d.Now())
 	start = d.Now()
-	rewriteErr := measureRewrites(ctx, d, c)
+	rewriteErr := errors.Join(
+		measureRewrites(ctx, d, c),
+		measureOpenRewrites(ctx, d, c.Repos, res.openPulls, res.openPullsAt, openRewriteTimeout),
+	)
 	LogPhase(d.Logger, "rewrite", start, d.Now())
 	start = d.Now()
 	checksCtx, cancelChecks := context.WithTimeout(ctx, checksTimeout)
@@ -176,7 +181,7 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	var prs openPRCount
 	if listed {
 		prs, res.Reach = countOpenPRs(ctx, d, c.Repos)
-		res.openPulls = prs.byRepo
+		res.openPulls, res.openPullsAt = prs.byRepo, prs.readAt
 	}
 	LogPhase(d.Logger, "openPRs", start, d.Now())
 	start = d.Now()

@@ -456,6 +456,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				// and recorded on the run rows the queue holds.
 				PullRequests: gh,
 				Rewrites:     store.NewRewrites(fsc),
+				OpenRewrites: store.NewOpenRewrites(fsc),
 				Escapes:      store.NewAutoMergeSwitches(fsc),
 				Reverts:      gh,
 				Checks:       dispatcher.ChecksDeps{Runs: store.NewChecks(fsc), GitHub: gh, Branch: runBranch},

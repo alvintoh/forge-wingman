@@ -44,6 +44,11 @@ type ClosedPR struct {
 	// MergeCommit is the commit the merge made on the base branch, empty for a
 	// PR that closed unmerged.
 	MergeCommit string
+	// CreatedAt is when the PR opened, which orders the open ones the rewrite
+	// record keeps.
+	CreatedAt time.Time
+	// HeadSHA is the commit the PR's head branch pointed at in the listing.
+	HeadSHA string
 }
 
 // PullRequests reads the pull requests the rewrite rate is measured from.

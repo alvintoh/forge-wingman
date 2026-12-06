@@ -3,17 +3,20 @@ package dispatcher
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // openPRCount is the open PR count across the allowlist, whether every read
-// behind it succeeded, and each repository's open pull requests as that read
-// listed them, which the branch update considers rather than listing again.
+// behind it succeeded, each repository's open pull requests as that read listed
+// them, which later phases consider rather than listing again, and when the read
+// began.
 type openPRCount struct {
 	count  int
 	known  bool
 	byRepo map[string][]ClosedPR
+	readAt time.Time
 }
 
 // countOpenPRs reads every listed repository, continuing past a failed read so
@@ -37,10 +40,11 @@ func countOpenPRs(ctx context.Context, d Deps, repos []string) (openPRCount, []R
 		total += reviewCount(pulls)
 		byRepo[repo] = pulls
 	}
-	if !known {
-		return openPRCount{byRepo: byRepo}, reaches
+	out := openPRCount{byRepo: byRepo, readAt: checkedAt}
+	if known {
+		out.count, out.known = total, true
 	}
-	return openPRCount{count: total, known: true, byRepo: byRepo}, reaches
+	return out, reaches
 }
 
 // reviewCount is how many of pulls await the owner's review: every open PR,
