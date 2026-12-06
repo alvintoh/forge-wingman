@@ -115,7 +115,8 @@ func measureOpenRewrites(ctx context.Context, d Deps, repos []string, listed map
 // no commit when the head is the one they were measured at. A commit read that
 // fails keeps prev whole, so the next poll retries it; with nothing recorded the
 // PR is left out of this read rather than recorded unmeasured. An opening time
-// ahead of the clock is clamped to it, so the trim cannot keep that PR forever.
+// ahead of the clock, or missing, is recorded as the clock, so the trim neither
+// keeps that PR forever nor drops it first.
 func openRewriteOf(ctx context.Context, d Deps, repo string, pr ClosedPR, prev OpenRewrite, recorded bool) (OpenRewrite, bool) {
 	var entry OpenRewrite
 	entry.Repo = repo
@@ -123,7 +124,7 @@ func openRewriteOf(ctx context.Context, d Deps, repo string, pr ClosedPR, prev O
 	entry.Title = pr.Title
 	entry.URL = pr.URL
 	entry.OpenedAt = pr.CreatedAt
-	if now := d.Now(); entry.OpenedAt.After(now) {
+	if now := d.Now(); entry.OpenedAt.IsZero() || entry.OpenedAt.After(now) {
 		entry.OpenedAt = now
 	}
 	entry.HeadSHA = pr.HeadSHA

@@ -283,6 +283,19 @@ func TestMeasureOpenRewritesClampsAnOpeningTimeAheadOfTheClock(t *testing.T) {
 	}
 }
 
+func TestMeasureOpenRewritesRecordsAMissingOpeningTimeAsTheClock(t *testing.T) {
+	pr := runPull(1, "sha-1")
+	pr.CreatedAt = time.Time{}
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
+	opens := &fakeOpenRewrites{}
+	if err := measureOpen(openRewriteDeps(prs, opens), map[string][]ClosedPR{scratch: {pr}}, mergedAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := opens.byRepo[scratch]; len(got) != 1 || !got[0].OpenedAt.Equal(mergedAt) {
+		t.Fatalf("recorded %+v, want a missing opening time recorded as %v", got, mergedAt)
+	}
+}
+
 func TestMeasureOpenRewritesKeepsAPRWhoseCommitsCannotBeRead(t *testing.T) {
 	listed := map[string][]ClosedPR{scratch: {runPull(1, "sha-1"), runPull(2, "sha-2")}}
 	prs := &fakePullRequests{commits: map[int][]Commit{
