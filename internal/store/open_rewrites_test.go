@@ -192,12 +192,12 @@ func TestOpenRewritesKeepsTheNewestTwentyAcrossRepositories(t *testing.T) {
 	if len(got) != dispatcher.OpenRewritesKept {
 		t.Fatalf("read %d PRs, want %d", len(got), dispatcher.OpenRewritesKept)
 	}
-	if got[0].Repo != "octo/alpha" || got[0].PR != 6 {
-		t.Fatalf("oldest kept = %+v, want alpha's PR 6: the five opened before it were dropped", got[0])
+	if got[0].Repo != "octo/beta" || got[0].PR != 6 {
+		t.Fatalf("oldest kept = %+v, want beta's PR 6: the five opened before it were dropped", got[0])
 	}
 	last := got[len(got)-1]
-	if last.Repo != "octo/beta" || last.PR != 25 {
-		t.Fatalf("newest kept = %+v, want beta's PR 25", last)
+	if last.Repo != "octo/alpha" || last.PR != 25 {
+		t.Fatalf("newest kept = %+v, want alpha's PR 25", last)
 	}
 	for _, pr := range got {
 		if pr.Repo == "" {
