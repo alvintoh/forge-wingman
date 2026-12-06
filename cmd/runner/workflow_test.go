@@ -650,7 +650,7 @@ func TestRunWorkflowRecordsAWorkflowPushGitHubRefuses(t *testing.T) {
 		"stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.push.outputs.stop_reason }}",
 		"stop_detail: ${{ steps.push.outputs.stop_detail }}",
 		`if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then`,
-		`refusal="$(grep -m1 -i "without .workflows. permission" "$RUNNER_TEMP/push.err" || true)"`,
+		`refusal="$(grep -m1 -F "refusing to allow a GitHub App to create or update workflow" "$RUNNER_TEMP/push.err" || true)"`,
 		`echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"`,
 	} {
 		if !strings.Contains(pr, w) {

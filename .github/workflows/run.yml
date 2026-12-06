@@ -688,8 +688,9 @@ jobs:
         run: |
           if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then
             cat "$RUNNER_TEMP/push.err" >&2
-            # GitHub refuses an App's push of a workflow file it holds no workflows permission for.
-            refusal="$(grep -m1 -i "without .workflows. permission" "$RUNNER_TEMP/push.err" || true)"
+            # GitHub's refusal of an App's workflow push, matched as fix-push matches it
+            # (internal/runner/fixpush.go githubWorkflowRefusal).
+            refusal="$(grep -m1 -F "refusing to allow a GitHub App to create or update workflow" "$RUNNER_TEMP/push.err" || true)"
             if [[ -n "$refusal" ]]; then
               echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"
               echo "stop_detail=${refusal}" >> "$GITHUB_OUTPUT"
