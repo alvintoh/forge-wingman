@@ -549,7 +549,9 @@ jobs:
       duration_s: ${{ steps.open.outputs.duration_s }}
       # Names why the push could not be made, so the record job reports the
       # condition rather than a bare pr job failure.
-      stop_reason: ${{ steps.rebase.outputs.stop_reason }}
+      stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.push.outputs.stop_reason }}
+      # GitHub's own words for a refused push, which the record job keeps as the stop detail.
+      stop_detail: ${{ steps.push.outputs.stop_detail }}
       # The repair round's final outcome, empty when none ran: resolved when its bundle was taken
       # and replayed onto current main, rejected when it was not taken, failed otherwise.
       rebase_repair: ${{ steps.rebase.outputs.rebase_repair }}
@@ -684,7 +686,17 @@ jobs:
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
         run: |
-          git push origin "refs/heads/${BRANCH}"
+          if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then
+            cat "$RUNNER_TEMP/push.err" >&2
+            # GitHub's refusal of an App's workflow push, matched as fix-push matches it
+            # (internal/runner/fixpush.go githubWorkflowRefusal).
+            refusal="$(grep -m1 -F "refusing to allow a GitHub App to create or update workflow" "$RUNNER_TEMP/push.err" || true)"
+            if [[ -n "$refusal" ]]; then
+              echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"
+              echo "stop_detail=${refusal}" >> "$GITHUB_OUTPUT"
+            fi
+            exit 1
+          fi
           echo "head_sha=$(git rev-parse "refs/heads/${BRANCH}")" >> "$GITHUB_OUTPUT"
 
       # The bundle artifact is kept, so a hand rebase recovers the run.
@@ -968,6 +980,7 @@ jobs:
       PR_DURATION: ${{ needs.pr.outputs.duration_s || '0' }}
       FAILED_GATE: ${{ needs.check.result != 'skipped' && (needs.check.outputs.failed_gate || 'unfinished') || '' }}
       PR_STOP_REASON: ${{ needs.pr.outputs.stop_reason }}
+      PR_STOP_DETAIL: ${{ needs.pr.outputs.stop_detail }}
       REBASE_REPAIR: ${{ needs.pr.outputs.rebase_repair }}
       # A round that ran while the pr job never reached its rebase is recorded failed.
       REBASE_REPAIR_JOB: ${{ needs.rebase-repair.result }}
@@ -1002,7 +1015,7 @@ jobs:
           "$RUNNER_TEMP/runner" record
           -run-id "$RUN_ID" -attempt-id "$ATTEMPT_ID" -summary "$SUMMARY" -pr-url "$PR_URL"
           -run-result "$RUN_RESULT" -pr-result "$PR_RESULT" -pr-duration-s "$PR_DURATION"
-          -failed-gate "$FAILED_GATE" -pr-stop-reason "$PR_STOP_REASON" -run-url "$RUN_URL"
+          -failed-gate "$FAILED_GATE" -pr-stop-reason "$PR_STOP_REASON" -pr-stop-detail "$PR_STOP_DETAIL" -run-url "$RUN_URL"
           -rebase-repair "$REBASE_REPAIR" -rebase-repair-job "$REBASE_REPAIR_JOB" -rebase-repair-s "$REBASE_REPAIR_S"
           -auto-merge="$AUTO_MERGE" -attempt "$ATTEMPT"
           -dispatcher-uri "$DISPATCHER_RUN_URI"

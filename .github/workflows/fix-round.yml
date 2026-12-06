@@ -227,6 +227,7 @@ jobs:
           private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: read
+          permission-workflows: write
 
       # Whole history: the bundle carries only the round's commit, so its parent must be here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
