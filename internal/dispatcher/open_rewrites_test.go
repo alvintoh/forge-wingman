@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"strings"
@@ -59,10 +60,15 @@ func (f *fakeOpenRewrites) Read(ctx context.Context) ([]OpenRewrite, error) {
 	return out, nil
 }
 
-func (f *fakeOpenRewrites) Record(_ context.Context, repo string, field OpenRewriteField) error {
+// Record fails on an ended context as the store's write would, so a write made
+// under the read's expired deadline is caught.
+func (f *fakeOpenRewrites) Record(ctx context.Context, repo string, field OpenRewriteField) error {
 	f.recordCalls++
 	if f.recordErr != nil {
 		return f.recordErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if f.byRepo == nil {
 		f.byRepo = map[string][]OpenRewrite{}
@@ -73,39 +79,54 @@ func (f *fakeOpenRewrites) Record(_ context.Context, repo string, field OpenRewr
 	return nil
 }
 
-// openRewriteFixture is one repository's open PR, which a good poll records.
-func openRewriteFixture() (*fakePullRequests, *fakeOpenRewrites) {
-	prs := &fakePullRequests{
-		open: map[string][]ClosedPR{scratch: {
-			{Number: 1, Title: "a run's PR", Head: "wingman/FRG-1-1-1", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
-		}},
-		commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}},
+// openRewriteDeps is the deps the open rewrite record reads, its clock at
+// mergedAt.
+func openRewriteDeps(prs *fakePullRequests, opens *fakeOpenRewrites) Deps {
+	return Deps{
+		PullRequests: prs,
+		OpenRewrites: opens,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:          func() time.Time { return mergedAt },
 	}
-	return prs, &fakeOpenRewrites{}
+}
+
+// measureOpen records scratch's open PRs from listed, as the poll's count read
+// them at listedAt.
+func measureOpen(d Deps, listed map[string][]ClosedPR, listedAt time.Time) error {
+	return measureOpenRewrites(context.Background(), d, []string{scratch}, listed, listedAt, openRewriteTimeout)
+}
+
+// runPull is an open PR of scratch on a runner branch, opened an hour before
+// mergedAt.
+func runPull(number int, head string) ClosedPR {
+	return ClosedPR{
+		Number: number, Title: fmt.Sprintf("run PR %d", number), Head: runner.BranchPrefix + fmt.Sprint(number),
+		HeadRepo: scratch, HeadSHA: head, CreatedAt: mergedAt.Add(-time.Hour),
+	}
 }
 
 func TestMeasureOpenRewritesRecordsOnlyTheRepositoriesOwnRunPulls(t *testing.T) {
-	prs := &fakePullRequests{
-		open: map[string][]ClosedPR{scratch: {
-			{Number: 1, Title: "a run's PR", Head: "wingman/a", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
-			{Number: 2, Title: "a run's draft", Head: "wingman/b", HeadRepo: scratch, HeadSHA: "sha-2", CreatedAt: mergedAt.Add(-30 * time.Minute), Draft: true},
-			{Number: 3, Title: "the owner's PR", Head: "feature/x", HeadRepo: scratch, HeadSHA: "sha-3"},
-			{Number: 4, Title: "a fork's PR", Head: "wingman/c", HeadRepo: "octo/fork", HeadSHA: "sha-4"},
-			{Number: 5, Title: "a gone head", Head: "wingman/d", HeadSHA: "sha-5"},
-		}},
-		commits: map[int][]Commit{
-			1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
-			2: {{Login: runner.CommitAuthorLogin, Additions: 4}, {Unmeasured: true}},
-		},
-	}
+	listed := map[string][]ClosedPR{scratch: {
+		{Number: 1, Title: "a run's PR", Head: "wingman/a", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
+		{Number: 2, Title: "a run's draft", Head: "wingman/b", HeadRepo: scratch, HeadSHA: "sha-2", CreatedAt: mergedAt.Add(-30 * time.Minute), Draft: true},
+		{Number: 3, Title: "the owner's PR", Head: "feature/x", HeadRepo: scratch, HeadSHA: "sha-3"},
+		{Number: 4, Title: "a fork's PR", Head: "wingman/c", HeadRepo: "octo/fork", HeadSHA: "sha-4"},
+		{Number: 5, Title: "a gone head", Head: "wingman/d", HeadSHA: "sha-5"},
+		// GitHub may name the head repository in another case than the allowlist.
+		{Number: 6, Title: "a run's PR, cased", Head: "wingman/e", HeadRepo: "Octo/Scratch", HeadSHA: "sha-6", CreatedAt: mergedAt.Add(-10 * time.Minute)},
+	}}
+	prs := &fakePullRequests{commits: map[int][]Commit{
+		1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
+		2: {{Login: runner.CommitAuthorLogin, Additions: 4}, {Unmeasured: true}},
+		6: {{Login: runner.CommitAuthorLogin, Additions: 1}},
+	}}
 	opens := &fakeOpenRewrites{}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	if err := measureOpen(openRewriteDeps(prs, opens), listed, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	got := opens.byRepo[scratch]
-	if len(got) != 2 {
-		t.Fatalf("recorded %+v, want the two wingman PRs of the repository", got)
+	if len(got) != 3 {
+		t.Fatalf("recorded %+v, want the three wingman PRs of the repository", got)
 	}
 	if got[0].PR != 1 || got[0].AgentLines != 10 || got[0].HeadSHA != "sha-1" {
 		t.Fatalf("first entry = %+v, want PR 1 at its 10 measured lines", got[0])
@@ -113,34 +134,32 @@ func TestMeasureOpenRewritesRecordsOnlyTheRepositoriesOwnRunPulls(t *testing.T) 
 	if got[1].PR != 2 || got[1].AgentLines != 4 || got[1].UnmeasuredCommits != 1 {
 		t.Fatalf("second entry = %+v, want the draft measured with its unmeasured commit counted", got[1])
 	}
-	if want := []int{1, 2}; len(prs.commitCalls) != len(want) || prs.commitCalls[0] != want[0] || prs.commitCalls[1] != want[1] {
+	if got[2].PR != 6 || got[2].AgentLines != 1 {
+		t.Fatalf("third entry = %+v, want the PR whose head repository differs only in case", got[2])
+	}
+	if want := []int{1, 2, 6}; fmt.Sprint(prs.commitCalls) != fmt.Sprint(want) {
 		t.Fatalf("commitCalls = %v, want only the qualifying PRs read", prs.commitCalls)
 	}
 }
 
 func TestMeasureOpenRewritesReusesTheRecordedLinesOfAnUnchangedHead(t *testing.T) {
-	prs := &fakePullRequests{
-		open: map[string][]ClosedPR{scratch: {
-			{Number: 1, Title: "unchanged", Head: "wingman/a", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
-			{Number: 2, Title: "changed", Head: "wingman/b", HeadRepo: scratch, HeadSHA: "sha-2", CreatedAt: mergedAt.Add(-30 * time.Minute)},
-		}},
-		commits: map[int][]Commit{
-			1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
-			2: {{Login: runner.CommitAuthorLogin, Additions: 3}},
-		},
-	}
+	listed := map[string][]ClosedPR{scratch: {runPull(1, "sha-1"), runPull(2, "sha-2")}}
+	prs := &fakePullRequests{commits: map[int][]Commit{
+		1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
+		2: {{Login: runner.CommitAuthorLogin, Additions: 3}},
+	}}
 	opens := &fakeOpenRewrites{}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	deps := openRewriteDeps(prs, opens)
+	if err := measureOpen(deps, listed, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	if want := []int{1, 2}; fmt.Sprint(prs.commitCalls) != fmt.Sprint(want) {
 		t.Fatalf("commitCalls = %v, want both heads read once", prs.commitCalls)
 	}
 	// Only the second head moved, so only its commits are read again.
-	prs.open[scratch][1].HeadSHA = "sha-3"
+	listed[scratch][1].HeadSHA = "sha-3"
 	prs.commits[2] = []Commit{{Login: runner.CommitAuthorLogin, Additions: 8}}
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	if err := measureOpen(deps, listed, mergedAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if want := []int{1, 2, 2}; fmt.Sprint(prs.commitCalls) != fmt.Sprint(want) {
@@ -160,66 +179,106 @@ func TestMeasureOpenRewritesReusesTheRecordedLinesOfAnUnchangedHead(t *testing.T
 	}
 }
 
+// An entry recorded with no head sha cannot show its head unchanged, so a
+// listing with none either reads the commits again.
+func TestMeasureOpenRewritesRereadsAnEntryRecordedWithNoHead(t *testing.T) {
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 5}}}}
+	opens := &fakeOpenRewrites{byRepo: map[string][]OpenRewrite{scratch: {{Repo: scratch, PR: 1, AgentLines: 99}}}, readAt: map[string]time.Time{}}
+	if err := measureOpen(openRewriteDeps(prs, opens), map[string][]ClosedPR{scratch: {runPull(1, "")}}, mergedAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := opens.byRepo[scratch]; len(got) != 1 || got[0].AgentLines != 5 {
+		t.Fatalf("recorded %+v, want the commits read again", got)
+	}
+}
+
+// A good poll, one whose listing failed, and one whose commit reads outlast the
+// read's own deadline, in order: the failed listing writes nothing, and the
+// timed-out read keeps the previous entry while its repository is still written.
 func TestMeasureOpenRewritesKeepsARepositoryWhoseListingFailsOrTimesOut(t *testing.T) {
-	prs, opens := openRewriteFixture()
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	before := time.Now()
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	listed := map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
+	opens := &fakeOpenRewrites{}
+	deps := openRewriteDeps(prs, opens)
+	if err := measureOpen(deps, listed, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	if len(opens.byRepo[scratch]) != 1 || opens.byRepo[scratch][0].AgentLines != 7 {
 		t.Fatalf("recorded %+v, want the good poll's one PR", opens.byRepo[scratch])
 	}
-	if prs.openDeadline.IsZero() || prs.openDeadline.Before(before.Add(openRewriteTimeout-time.Minute)) ||
-		prs.openDeadline.After(time.Now().Add(openRewriteTimeout+time.Second)) {
-		t.Fatalf("the open listing was read under deadline %v, want about %v from the poll", prs.openDeadline, openRewriteTimeout)
-	}
-	prs.openErr, prs.failOpen = errFirestore, scratch
 	writes := opens.recordCalls
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	if err := measureOpen(deps, map[string][]ClosedPR{}, mergedAt.Add(time.Minute)); err != nil {
 		t.Fatalf("err = %v, want a failed listing to change that repository only", err)
-	}
-	if len(opens.byRepo[scratch]) != 1 || opens.byRepo[scratch][0].AgentLines != 7 || opens.byRepo[scratch][0].HeadSHA != "sha-1" {
-		t.Fatalf("after a failed listing = %+v, want the previous entries kept", opens.byRepo[scratch])
 	}
 	if opens.recordCalls != writes {
 		t.Fatalf("record wrote %d times, want the failed listing to write none", opens.recordCalls-writes)
 	}
-	// An expired poll leaves the repository's listing waiting past its deadline,
-	// the read the phase ends before the next repository.
-	prs.openErr, prs.failOpen, prs.openBlock = nil, "", true
-	timeoutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := measureRewrites(timeoutCtx, deps, oneRepo); err != nil {
-		t.Fatalf("err = %v, want a timed-out listing to change that repository only", err)
+	listed[scratch][0].HeadSHA = "sha-2"
+	prs.commitBlock = true
+	timedOutAt := mergedAt.Add(2 * time.Minute)
+	if err := measureOpenRewrites(context.Background(), deps, []string{scratch}, listed, timedOutAt, 20*time.Millisecond); err != nil {
+		t.Fatalf("err = %v, want a timed-out read to keep that PR's entry", err)
 	}
-	if len(opens.byRepo[scratch]) != 1 || opens.byRepo[scratch][0].AgentLines != 7 || opens.byRepo[scratch][0].HeadSHA != "sha-1" {
-		t.Fatalf("after a timed-out listing = %+v, want the previous entries kept", opens.byRepo[scratch])
+	if prs.commitOutlasted {
+		t.Fatal("the commit read waited past the read's deadline, want it ended by that deadline")
+	}
+	if got := opens.byRepo[scratch]; len(got) != 1 || got[0].AgentLines != 7 || got[0].HeadSHA != "sha-1" {
+		t.Fatalf("after a timed-out read = %+v, want the previous entry kept", got)
+	}
+	if !opens.readAt[scratch].Equal(timedOutAt) {
+		t.Fatalf("read at %v, want the repository written at %v after its read timed out", opens.readAt[scratch], timedOutAt)
+	}
+}
+
+// A repository listed with no open PR is written empty, so a PR closed since the
+// last read is gone.
+func TestMeasureOpenRewritesEmptiesARepositoryListedWithNoOpenPR(t *testing.T) {
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
+	opens := &fakeOpenRewrites{}
+	deps := openRewriteDeps(prs, opens)
+	if err := measureOpen(deps, map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}, mergedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := measureOpen(deps, map[string][]ClosedPR{scratch: nil}, mergedAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := opens.byRepo[scratch]; len(got) != 0 {
+		t.Fatalf("recorded %+v, want the closed PR gone", got)
+	}
+}
+
+// An opening time ahead of the clock is recorded as the clock, so the trim, which
+// keeps the newest opened, does not keep that PR forever.
+func TestMeasureOpenRewritesClampsAnOpeningTimeAheadOfTheClock(t *testing.T) {
+	pr := runPull(1, "sha-1")
+	pr.CreatedAt = mergedAt.Add(365 * 24 * time.Hour)
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
+	opens := &fakeOpenRewrites{}
+	if err := measureOpen(openRewriteDeps(prs, opens), map[string][]ClosedPR{scratch: {pr}}, mergedAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := opens.byRepo[scratch]; len(got) != 1 || !got[0].OpenedAt.Equal(mergedAt) {
+		t.Fatalf("recorded %+v, want its opening time clamped to %v", got, mergedAt)
 	}
 }
 
 func TestMeasureOpenRewritesKeepsAPRWhoseCommitsCannotBeRead(t *testing.T) {
-	prs := &fakePullRequests{
-		open: map[string][]ClosedPR{scratch: {
-			{Number: 1, Title: "unread", Head: "wingman/a", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
-			{Number: 2, Title: "read", Head: "wingman/b", HeadRepo: scratch, HeadSHA: "sha-2", CreatedAt: mergedAt.Add(-30 * time.Minute)},
-		}},
-		commits: map[int][]Commit{
-			1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
-			2: {{Login: runner.CommitAuthorLogin, Additions: 3}},
-		},
-	}
+	listed := map[string][]ClosedPR{scratch: {runPull(1, "sha-1"), runPull(2, "sha-2")}}
+	prs := &fakePullRequests{commits: map[int][]Commit{
+		1: {{Login: runner.CommitAuthorLogin, Additions: 10}},
+		2: {{Login: runner.CommitAuthorLogin, Additions: 3}},
+	}}
 	opens := &fakeOpenRewrites{}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	deps := openRewriteDeps(prs, opens)
+	if err := measureOpen(deps, listed, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	// Both heads moved, and only the second PR's commits can be read.
-	prs.open[scratch][0].HeadSHA = "sha-3"
-	prs.open[scratch][1].HeadSHA = "sha-4"
+	listed[scratch][0].HeadSHA = "sha-3"
+	listed[scratch][1].HeadSHA = "sha-4"
 	prs.commits[2] = []Commit{{Login: runner.CommitAuthorLogin, Additions: 9}}
 	prs.commitErr, prs.failCommit = errFirestore, 1
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	if err := measureOpen(deps, listed, mergedAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got := opens.byRepo[scratch]
@@ -235,15 +294,14 @@ func TestMeasureOpenRewritesKeepsAPRWhoseCommitsCannotBeRead(t *testing.T) {
 }
 
 func TestMeasureOpenRewritesFailsWhenTheRecordCannotBeRead(t *testing.T) {
-	prs, _ := openRewriteFixture()
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
 	opens := &fakeOpenRewrites{readErr: errFirestore}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	err := measureRewrites(context.Background(), deps, oneRepo)
+	err := measureOpen(openRewriteDeps(prs, opens), map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}, mergedAt)
 	if !errors.Is(err, errFirestore) {
 		t.Fatalf("err = %v, want the record's read failure", err)
 	}
-	if !prs.openDeadline.IsZero() {
-		t.Fatalf("a listing was read at %v, want none before the record could be read", prs.openDeadline)
+	if len(prs.commitCalls) != 0 {
+		t.Fatalf("commits read for %v, want none before the record could be read", prs.commitCalls)
 	}
 	if opens.recordCalls != 0 {
 		t.Fatalf("record wrote %d times, want none after the record could not be read", opens.recordCalls)
@@ -251,10 +309,9 @@ func TestMeasureOpenRewritesFailsWhenTheRecordCannotBeRead(t *testing.T) {
 }
 
 func TestMeasureOpenRewritesFailsWhenARepositoryCannotBeRecorded(t *testing.T) {
-	prs, _ := openRewriteFixture()
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
 	opens := &fakeOpenRewrites{recordErr: errFirestore}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
-	err := measureRewrites(context.Background(), deps, oneRepo)
+	err := measureOpen(openRewriteDeps(prs, opens), map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}, mergedAt)
 	if !errors.Is(err, errFirestore) {
 		t.Fatalf("err = %v, want the repository's write failure", err)
 	}
@@ -266,18 +323,12 @@ func TestMeasureOpenRewritesFailsWhenARepositoryCannotBeRecorded(t *testing.T) {
 // A PR the record has never held and whose commits cannot be read has no entry
 // to keep, so it is left out of the read with a warning and retried next poll.
 func TestMeasureOpenRewritesLeavesOutAFirstSeenPRWhoseCommitsCannotBeRead(t *testing.T) {
-	prs := &fakePullRequests{
-		open: map[string][]ClosedPR{scratch: {
-			{Number: 1, Title: "a run's PR", Head: "wingman/a", HeadRepo: scratch, HeadSHA: "sha-1", CreatedAt: mergedAt.Add(-time.Hour)},
-		}},
-		commitErr:  errFirestore,
-		failCommit: 1,
-	}
+	prs := &fakePullRequests{commitErr: errFirestore, failCommit: 1}
 	opens := &fakeOpenRewrites{}
-	deps, _ := rewriteDeps(prs, &fakeRewrites{}, opens)
+	deps := openRewriteDeps(prs, opens)
 	var logs bytes.Buffer
 	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+	if err := measureOpen(deps, map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	if len(opens.byRepo[scratch]) != 0 {
@@ -285,5 +336,35 @@ func TestMeasureOpenRewritesLeavesOutAFirstSeenPRWhoseCommitsCannotBeRead(t *tes
 	}
 	if !strings.Contains(logs.String(), "openRewriteCommitUnread") {
 		t.Fatalf("logs = %q, want the unreadable commit named", logs.String())
+	}
+}
+
+// A poll records the open runner PRs from the listing its count read, listing
+// each repository once, and reads their commits under the record's own
+// 60-second deadline.
+func TestPollRecordsOpenRewritesFromItsOneListingUnderTheReadDeadline(t *testing.T) {
+	deps := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	calls := map[string]int{}
+	deps.OpenPRs = fakeOpenPRs{pulls: map[string][]ClosedPR{scratch: {runPull(1, "sha-1")}}, calls: calls}
+	prs := &fakePullRequests{commits: map[int][]Commit{1: {{Login: runner.CommitAuthorLogin, Additions: 7}}}}
+	opens := &fakeOpenRewrites{}
+	deps.PullRequests, deps.OpenRewrites = prs, opens
+	before := time.Now()
+	if _, err := Poll(context.Background(), deps, oneRepo); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now()
+	if calls[scratch] != 1 {
+		t.Fatalf("listed %s %d times, want once", scratch, calls[scratch])
+	}
+	if got := opens.byRepo[scratch]; len(got) != 1 || got[0].AgentLines != 7 {
+		t.Fatalf("recorded %+v, want the listed run PR measured", got)
+	}
+	if !opens.readAt[scratch].Equal(pollAt) {
+		t.Fatalf("read at %v, want the listing's time %v", opens.readAt[scratch], pollAt)
+	}
+	const deadline = 60 * time.Second
+	if prs.commitDeadline.Before(before.Add(deadline)) || prs.commitDeadline.After(after.Add(deadline)) {
+		t.Fatalf("commits read under deadline %v, want %v after the read began", prs.commitDeadline, deadline)
 	}
 }

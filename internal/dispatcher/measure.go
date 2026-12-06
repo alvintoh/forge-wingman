@@ -182,9 +182,8 @@ var revertTitle = regexp.MustCompile(`^Revert "(.*)"$`)
 
 // measureRewrites records each merged run PR's measured lines on its run row and
 // records the escape an auto-merged PR leaves when a later merge reverts it or
-// names it as fixed. It then records every open runner PR's lines so far for the
-// Autonomy trend, repository by repository, and runs after the dispatch walk, so
-// the samples the next poll's rewrite rate is computed from are already written.
+// names it as fixed. It runs after the dispatch walk, so the samples the next
+// poll's rewrite rate is computed from are already written.
 //
 // A repository whose listing fails is logged and skipped while another one
 // listed, since the reachability record already reports it; only when every
@@ -213,7 +212,6 @@ func measureRewrites(ctx context.Context, d Deps, c Config) error {
 			d.Logger.Warn("rewriteListingFailed", "repo", f.repo, "err", f.err)
 		}
 	}
-	errs = append(errs, measureOpenRewrites(ctx, d, c))
 	return errors.Join(errs...)
 }
 

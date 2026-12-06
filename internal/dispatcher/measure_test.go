@@ -21,20 +21,21 @@ type fakePullRequests struct {
 	closed      map[string][]ClosedPR
 	pulls       map[int]ClosedPR
 	commits     map[int][]Commit
-	open        map[string][]ClosedPR
 	closedErr   error
 	failClosed  string
 	keepOnErr   bool
 	pullErr     error
 	commitErr   error
 	failCommit  int
-	openErr     error
-	failOpen    string
-	openBlock   bool
 	pulled      []int
 	commitCalls []int
-
-	openDeadline time.Time
+	// commitBlock makes a commit read wait until its context ends, giving up
+	// after a second and setting commitOutlasted so a read with no deadline
+	// fails the test rather than hanging it. commitDeadline is the deadline the
+	// last commit read was given.
+	commitBlock     bool
+	commitOutlasted bool
+	commitDeadline  time.Time
 }
 
 func (p *fakePullRequests) Closed(_ context.Context, repo string) ([]ClosedPR, error) {
@@ -47,24 +48,6 @@ func (p *fakePullRequests) Closed(_ context.Context, repo string) ([]ClosedPR, e
 	return p.closed[repo], nil
 }
 
-func (p *fakePullRequests) OpenPulls(ctx context.Context, repo string) ([]ClosedPR, error) {
-	if deadline, ok := ctx.Deadline(); ok {
-		p.openDeadline = deadline
-	}
-	if p.openBlock {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	if p.openErr != nil && (p.failOpen == "" || p.failOpen == repo) {
-		return nil, p.openErr
-	}
-	return p.open[repo], nil
-}
-
-func (p *fakePullRequests) PullOpen(context.Context, string, int) (bool, error) {
-	return true, nil
-}
-
 func (p *fakePullRequests) Pull(_ context.Context, _ string, number int) (ClosedPR, error) {
 	if p.pullErr != nil {
 		return ClosedPR{}, p.pullErr
@@ -73,7 +56,17 @@ func (p *fakePullRequests) Pull(_ context.Context, _ string, number int) (Closed
 	return p.pulls[number], nil
 }
 
-func (p *fakePullRequests) Commits(_ context.Context, _ string, number int) ([]Commit, error) {
+func (p *fakePullRequests) Commits(ctx context.Context, _ string, number int) ([]Commit, error) {
+	p.commitDeadline, _ = ctx.Deadline()
+	if p.commitBlock {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			p.commitOutlasted = true
+			return nil, context.DeadlineExceeded
+		}
+	}
 	if p.commitErr != nil && (p.failCommit == 0 || p.failCommit == number) {
 		return nil, p.commitErr
 	}
@@ -264,18 +257,12 @@ var (
 )
 
 // rewriteDeps is the deps the measurement phase reads, with no notices raised
-// yet. A test that asserts the open rewrite record passes its own store.
-func rewriteDeps(prs *fakePullRequests, rows *fakeRewrites, opens ...*fakeOpenRewrites) (Deps, *fakeNotices) {
+// yet.
+func rewriteDeps(prs *fakePullRequests, rows *fakeRewrites) (Deps, *fakeNotices) {
 	notices := &fakeNotices{}
-	record := &fakeOpenRewrites{}
-	if len(opens) > 0 {
-		record = opens[0]
-	}
 	return Deps{
 		PullRequests: prs,
 		Rewrites:     rows,
-		OpenPRs:      prs,
-		OpenRewrites: record,
 		Escapes:      &fakeEscapes{},
 		Reverts:      &fakeReverts{},
 		Notices:      notices,

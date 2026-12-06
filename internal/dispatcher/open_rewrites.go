@@ -14,8 +14,8 @@ import (
 // one document's size as the repositories it covers change.
 const OpenRewritesKept = 20
 
-// openRewriteTimeout bounds one repository's open-PR read: its listing, and the
-// commits of every head that changed since the recorded one.
+// openRewriteTimeout bounds the open-PR read of one poll: the commits of every
+// head that changed since the recorded one, across every repository.
 const openRewriteTimeout = 60 * time.Second
 
 // OpenRewrite is one open runner PR as the rewrite record keeps it: the lines
@@ -52,23 +52,21 @@ type OpenRewriteStore interface {
 	// a reader can tell how old the entries are.
 	Fields(ctx context.Context) (map[string]OpenRewriteField, error)
 	// Record replaces repo's own field of the record with field, keeping every
-	// other repository's field and at most OpenRewritesKept PRs overall. A
-	// repository the allowlist no longer lists keeps its field until age trims
-	// it.
+	// other repository's field and at most OpenRewritesKept PRs overall. A field
+	// already read later than field.ReadAt is kept, so an overlapping poll's
+	// older listing cannot replace a newer one. A repository the allowlist no
+	// longer lists keeps its field until age trims it.
 	Record(ctx context.Context, repo string, field OpenRewriteField) error
 }
 
-// measureOpenRewrites records every open runner PR's lines so far, repository
-// by repository: each repository is replaced on its own, so a listing that
-// fails, times out or names fewer PRs than the last poll changes that
-// repository alone. A head unchanged since the recorded one keeps its lines and
-// asks GitHub for no commit, which is what keeps a poll's reads to the heads
-// that moved.
-//
-// This is the record's own read, bounded by openRewriteTimeout; the open-PR
-// count admission reads is a separate listing and its pages are not counted
-// here.
-func measureOpenRewrites(ctx context.Context, d Deps, c Config) error {
+// measureOpenRewrites records every open runner PR's lines so far from listed,
+// the open pull requests the poll's count read at listedAt, so a poll lists each
+// repository once. Each repository is replaced on its own: one absent from listed
+// failed to list and keeps its previous entries. The commit reads share one
+// deadline of timeout while the record's own read and writes do not, so what was
+// read before it expired is still recorded. A head unchanged since the recorded
+// one keeps its lines and asks GitHub for no commit.
+func measureOpenRewrites(ctx context.Context, d Deps, repos []string, listed map[string][]ClosedPR, listedAt time.Time, timeout time.Duration) error {
 	fields, err := d.OpenRewrites.Fields(ctx)
 	if err != nil {
 		return err
@@ -81,13 +79,12 @@ func measureOpenRewrites(ctx context.Context, d Deps, c Config) error {
 		}
 		before[repo] = byNumber
 	}
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var errs []error
-	for _, repo := range c.Repos {
-		readCtx, cancel := context.WithTimeout(ctx, openRewriteTimeout)
-		pulls, err := d.OpenPRs.OpenPulls(readCtx, repo)
-		if err != nil {
-			cancel()
-			d.Logger.Warn("openRewriteListingFailed", "repo", repo, "err", err.Error())
+	for _, repo := range repos {
+		pulls, ok := listed[repo]
+		if !ok {
 			continue
 		}
 		kept := make([]OpenRewrite, 0, len(pulls))
@@ -95,13 +92,12 @@ func measureOpenRewrites(ctx context.Context, d Deps, c Config) error {
 			if !strings.HasPrefix(pr.Head, runner.BranchPrefix) || !strings.EqualFold(pr.HeadRepo, repo) {
 				continue
 			}
-			entry, ok := openRewriteOf(readCtx, d, repo, pr, before[repo][pr.Number])
-			if ok {
+			prev, recorded := before[repo][pr.Number]
+			if entry, ok := openRewriteOf(readCtx, d, repo, pr, prev, recorded); ok {
 				kept = append(kept, entry)
 			}
 		}
-		cancel()
-		if err := d.OpenRewrites.Record(ctx, repo, OpenRewriteField{ReadAt: d.Now(), PRs: kept}); err != nil {
+		if err := d.OpenRewrites.Record(ctx, repo, OpenRewriteField{ReadAt: listedAt, PRs: kept}); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -110,18 +106,21 @@ func measureOpenRewrites(ctx context.Context, d Deps, c Config) error {
 
 // openRewriteOf measures pr, a run's open PR, keeping prev's lines and reading
 // no commit when the head is the one they were measured at. A commit read that
-// fails keeps prev whole, so the next poll retries it; with no prev to keep the
-// PR is left out of this read rather than recorded unmeasured.
-func openRewriteOf(ctx context.Context, d Deps, repo string, pr ClosedPR, prev OpenRewrite) (OpenRewrite, bool) {
+// fails keeps prev whole, so the next poll retries it; with nothing recorded the
+// PR is left out of this read rather than recorded unmeasured. An opening time
+// ahead of the clock is clamped to it, so the trim cannot keep that PR forever.
+func openRewriteOf(ctx context.Context, d Deps, repo string, pr ClosedPR, prev OpenRewrite, recorded bool) (OpenRewrite, bool) {
 	var entry OpenRewrite
 	entry.Repo = repo
 	entry.PR = pr.Number
 	entry.Title = pr.Title
 	entry.URL = pr.URL
 	entry.OpenedAt = pr.CreatedAt
+	if now := d.Now(); entry.OpenedAt.After(now) {
+		entry.OpenedAt = now
+	}
 	entry.HeadSHA = pr.HeadSHA
-	recorded := prev.PR == pr.Number && prev.Repo == repo
-	if recorded && prev.HeadSHA != "" && prev.HeadSHA == pr.HeadSHA {
+	if prev.HeadSHA != "" && prev.HeadSHA == pr.HeadSHA {
 		entry.AgentLines, entry.OwnerLines, entry.UnmeasuredCommits = prev.AgentLines, prev.OwnerLines, prev.UnmeasuredCommits
 		return entry, true
 	}
