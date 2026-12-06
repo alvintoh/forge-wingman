@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -47,34 +48,18 @@ func openRewriteFieldAt(at time.Time, prs ...dispatcher.OpenRewrite) dispatcher.
 	return dispatcher.OpenRewriteField{ReadAt: at, PRs: prs}
 }
 
-// Two repositories written at once keep both their fields: a write replaces its
-// own repository's field and no other.
-func TestOpenRewritesKeepsBothRepositoriesWrittenAtOnce(t *testing.T) {
+// The document is the contract the serving ticket reads: one dispatch document,
+// one field per repository keyed with #, and one row per PR with the names
+// below.
+func TestOpenRewritesStoresTheDocumentTheServingTicketReads(t *testing.T) {
 	o, client := openRewritesOver(t)
 	ctx := context.Background()
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	repos := []struct {
-		repo string
-		pr   dispatcher.OpenRewrite
-	}{
-		{"octo/alpha", openRewrite("octo/alpha", 1, base, 10)},
-		{"octo/beta", openRewrite("octo/beta", 2, base.Add(time.Minute), 4)},
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(base, openRewrite("octo/alpha", 1, base, 10))); err != nil {
+		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	errs := make(chan error, len(repos))
-	for _, r := range repos {
-		wg.Add(1)
-		go func(repo string, pr dispatcher.OpenRewrite) {
-			defer wg.Done()
-			errs <- o.Record(ctx, repo, openRewriteFieldAt(base, pr))
-		}(r.repo, r.pr)
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
+	if err := o.Record(ctx, "octo/beta", openRewriteFieldAt(base, openRewrite("octo/beta", 2, base.Add(time.Minute), 4))); err != nil {
+		t.Fatal(err)
 	}
 	got, err := o.Read(ctx)
 	if err != nil {
@@ -86,9 +71,6 @@ func TestOpenRewritesKeepsBothRepositoriesWrittenAtOnce(t *testing.T) {
 	if got[0].Repo != "octo/alpha" || got[0].PR != 1 || got[1].Repo != "octo/beta" || got[1].PR != 2 {
 		t.Fatalf("read %+v, want each repository's own PR, oldest first", got)
 	}
-	// The document is the contract the serving ticket reads: one dispatch
-	// document, one field per repository keyed with #, and one row per PR with
-	// the names below.
 	snap, err := client.Collection("dispatch").Doc("open-rewrites").Get(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -381,5 +363,169 @@ func TestTrimOpenRewritesDropsTheOldestOpenedBeyondTheCap(t *testing.T) {
 	}
 	if slices.Contains(kept, int64(1)) || !slices.Contains(kept, int64(25)) {
 		t.Fatalf("kept %v, want the five opened before PR 6 dropped", kept)
+	}
+}
+
+// memoryDoc is the record's document in memory, written as a Firestore
+// transaction writes it: a write whose snapshot another write committed over is
+// retried on the newer row.
+type memoryDoc struct {
+	mu      sync.Mutex
+	row     map[string]any
+	version int
+}
+
+// pauseKey carries a func a write calls once, between its first read of the row
+// and its commit, so a test can commit another write in that gap.
+type pauseKey struct{}
+
+func (m *memoryDoc) record() *OpenRewrites {
+	get := func(context.Context) (map[string]any, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return maps.Clone(m.row), nil
+	}
+	write := func(ctx context.Context, mutate func(map[string]any) map[string]any) error {
+		pause, _ := ctx.Value(pauseKey{}).(func())
+		for {
+			m.mu.Lock()
+			row, version := maps.Clone(m.row), m.version
+			m.mu.Unlock()
+			if row == nil {
+				row = map[string]any{}
+			}
+			if pause != nil {
+				pause()
+				pause = nil
+			}
+			next := mutate(row)
+			m.mu.Lock()
+			if m.version == version {
+				m.row, m.version = next, version+1
+				m.mu.Unlock()
+				return nil
+			}
+			m.mu.Unlock()
+		}
+	}
+	return openRewritesWithOps(get, write)
+}
+
+// Two repositories written at once keep both their fields: beta's write commits
+// between alpha's read and alpha's commit, and alpha's retry keeps it.
+func TestOpenRewritesKeepsBothRepositoriesWrittenAtOnce(t *testing.T) {
+	doc := &memoryDoc{}
+	o := doc.record()
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	alphaRead, betaDone := make(chan struct{}), make(chan struct{})
+	alphaCtx := context.WithValue(context.Background(), pauseKey{}, func() {
+		close(alphaRead)
+		<-betaDone
+	})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs <- o.Record(alphaCtx, "octo/alpha", openRewriteFieldAt(base, openRewrite("octo/alpha", 1, base, 10)))
+	}()
+	go func() {
+		defer wg.Done()
+		defer close(betaDone)
+		<-alphaRead
+		errs <- o.Record(context.Background(), "octo/beta", openRewriteFieldAt(base, openRewrite("octo/beta", 2, base.Add(time.Minute), 4)))
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := o.Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Repo != "octo/alpha" || got[1].Repo != "octo/beta" {
+		t.Fatalf("read %+v, want both repositories' entries", got)
+	}
+}
+
+// Of two overlapping polls, the one whose listing is older writes last: the
+// newer listing stays, and one at the same or a later read time replaces it.
+func TestOpenRewritesKeepsAFieldReadLaterThanTheWrite(t *testing.T) {
+	o := (&memoryDoc{}).record()
+	ctx := context.Background()
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	newer, older := base.Add(5*time.Minute), base
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(newer, openRewrite("octo/alpha", 2, base, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(older, openRewrite("octo/alpha", 1, base, 3))); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := o.Fields(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := fields["octo/alpha"]
+	if !field.ReadAt.Equal(newer) || len(field.PRs) != 1 || field.PRs[0].PR != 2 {
+		t.Fatalf("field = %+v, want the newer listing kept", field)
+	}
+	// A write at the same read time, a retry of that listing, replaces it.
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(newer, openRewrite("octo/alpha", 4, base, 8))); err != nil {
+		t.Fatal(err)
+	}
+	if fields, err = o.Fields(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if field := fields["octo/alpha"]; len(field.PRs) != 1 || field.PRs[0].PR != 4 {
+		t.Fatalf("field = %+v, want a write at the same read time to replace it", field)
+	}
+	latest := base.Add(10 * time.Minute)
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(latest, openRewrite("octo/alpha", 3, base, 1))); err != nil {
+		t.Fatal(err)
+	}
+	fields, err = o.Fields(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if field := fields["octo/alpha"]; !field.ReadAt.Equal(latest) || len(field.PRs) != 1 || field.PRs[0].PR != 3 {
+		t.Fatalf("field = %+v, want the latest listing to replace it", field)
+	}
+}
+
+// PRs opened at one moment are dropped in the reader's order: by repository
+// name, not its # key, then by number, not by where the list holds them.
+func TestTrimOpenRewritesDropsATieInTheReadersOrder(t *testing.T) {
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	// "octo-a/b" sorts before "octo/a", while its key "octo-a#b" sorts after
+	// "octo#a"; its list holds the highest number first.
+	var dashed, plain []dispatcher.OpenRewrite
+	for n := 10; n >= 1; n-- {
+		dashed = append(dashed, openRewrite("octo-a/b", n, base, 1))
+	}
+	for n := 1; n <= 11; n++ {
+		plain = append(plain, openRewrite("octo/a", n, base, 1))
+	}
+	row := map[string]any{
+		"octo-a#b": openRewritesRawField(base, dashed...),
+		"octo#a":   openRewritesRawField(base, plain...),
+	}
+	got := trimOpenRewrites(row)
+	field, _ := got["octo-a#b"].(map[string]any)
+	list, _ := field["prs"].([]any)
+	var kept []int64
+	for _, item := range list {
+		pr, _ := item.(map[string]any)
+		n, _ := pr["pr"].(int64)
+		kept = append(kept, n)
+	}
+	if len(kept) != 9 || slices.Contains(kept, int64(1)) {
+		t.Fatalf("octo-a/b kept %v, want only its PR 1 dropped", kept)
+	}
+	plainField, _ := got["octo#a"].(map[string]any)
+	if plainList, _ := plainField["prs"].([]any); len(plainList) != 11 {
+		t.Fatalf("octo/a kept %d PRs, want all 11", len(plainList))
 	}
 }

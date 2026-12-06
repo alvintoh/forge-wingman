@@ -89,6 +89,11 @@ func openRewritesKey(repo string) string {
 	return strings.ReplaceAll(repo, "/", "#")
 }
 
+// openRewritesRepo is the repository a field's key names.
+func openRewritesRepo(key string) string {
+	return strings.ReplaceAll(key, "#", "/")
+}
+
 // Read returns every kept PR, oldest opened first, each naming its repository.
 // A document missing entirely is no kept PR rather than an error.
 func (o *OpenRewrites) Read(ctx context.Context) ([]dispatcher.OpenRewrite, error) {
@@ -107,15 +112,19 @@ func (o *OpenRewrites) Read(ctx context.Context) ([]dispatcher.OpenRewrite, erro
 // orderOpenRewrites sorts prs oldest opened first, by repository and then by
 // number when two opened at the same moment.
 func orderOpenRewrites(prs []dispatcher.OpenRewrite) {
-	sort.SliceStable(prs, func(i, j int) bool {
-		if !prs[i].OpenedAt.Equal(prs[j].OpenedAt) {
-			return prs[i].OpenedAt.Before(prs[j].OpenedAt)
-		}
-		if prs[i].Repo != prs[j].Repo {
-			return prs[i].Repo < prs[j].Repo
-		}
-		return prs[i].PR < prs[j].PR
-	})
+	sort.SliceStable(prs, func(i, j int) bool { return openRewriteBefore(prs[i], prs[j]) })
+}
+
+// openRewriteBefore reports whether a comes before b in the record's order, which
+// the reader returns and the trim drops from the front of.
+func openRewriteBefore(a, b dispatcher.OpenRewrite) bool {
+	if !a.OpenedAt.Equal(b.OpenedAt) {
+		return a.OpenedAt.Before(b.OpenedAt)
+	}
+	if a.Repo != b.Repo {
+		return a.Repo < b.Repo
+	}
+	return a.PR < b.PR
 }
 
 // Fields returns each repository's field, its PRs and when they were read, so
@@ -128,7 +137,7 @@ func (o *OpenRewrites) Fields(ctx context.Context) (map[string]dispatcher.OpenRe
 	}
 	out := make(map[string]dispatcher.OpenRewriteField, len(row))
 	for key, raw := range row {
-		repo := strings.ReplaceAll(key, "#", "/")
+		repo := openRewritesRepo(key)
 		field, _ := raw.(map[string]any)
 		var stored dispatcher.OpenRewriteField
 		stored.ReadAt, _ = field[openRewritesReadAtField].(time.Time)
@@ -144,10 +153,16 @@ func (o *OpenRewrites) Fields(ctx context.Context) (map[string]dispatcher.OpenRe
 
 // Record replaces repo's field of the record with field in one transaction:
 // two repositories written at once keep both their fields, and the oldest
-// opened PR beyond OpenRewritesKept is dropped after each replacement.
+// opened PR beyond OpenRewritesKept is dropped after each replacement. A field
+// stored with a later read time is left as it is, so of two overlapping polls
+// the older listing never replaces the newer.
 func (o *OpenRewrites) Record(ctx context.Context, repo string, field dispatcher.OpenRewriteField) error {
 	key := openRewritesKey(repo)
 	err := o.ops.write(ctx, func(row map[string]any) map[string]any {
+		stored, _ := row[key].(map[string]any)
+		if readAt, ok := stored[openRewritesReadAtField].(time.Time); ok && readAt.After(field.ReadAt) {
+			return row
+		}
 		row[key] = map[string]any{openRewritesReadAtField: field.ReadAt, openRewritesPRsField: openRewriteRows(field.PRs)}
 		return trimOpenRewrites(row)
 	})
@@ -193,13 +208,14 @@ func openRewriteOf(repo string, row map[string]any) dispatcher.OpenRewrite {
 }
 
 // trimOpenRewrites keeps at most OpenRewritesKept PRs across every repository's
-// field, dropping those opened earliest first. A repository keeps its field with
-// whatever of its PRs survived, so its read time is not lost.
+// field, dropping first those the reader returns first: opened earliest, then by
+// repository and number. A repository keeps its field with whatever of its PRs
+// survived, so its read time is not lost.
 func trimOpenRewrites(row map[string]any) map[string]any {
 	type entry struct {
 		key    string
 		pr     map[string]any
-		opened time.Time
+		ranked dispatcher.OpenRewrite
 	}
 	var entries []entry
 	for key, raw := range row {
@@ -207,18 +223,14 @@ func trimOpenRewrites(row map[string]any) map[string]any {
 		list, _ := field[openRewritesPRsField].([]any)
 		for _, item := range list {
 			pr, _ := item.(map[string]any)
-			opened, _ := pr[openRewriteOpenedAtField].(time.Time)
-			entries = append(entries, entry{key: key, pr: pr, opened: opened})
+			entries = append(entries, entry{key: key, pr: pr, ranked: openRewriteOf(openRewritesRepo(key), pr)})
 		}
 	}
 	if len(entries) <= dispatcher.OpenRewritesKept {
 		return row
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
-		if !entries[i].opened.Equal(entries[j].opened) {
-			return entries[i].opened.Before(entries[j].opened)
-		}
-		return entries[i].key < entries[j].key
+		return openRewriteBefore(entries[i].ranked, entries[j].ranked)
 	})
 	kept := entries[len(entries)-dispatcher.OpenRewritesKept:]
 	fields := make(map[string]map[string]any, len(row))
