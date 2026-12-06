@@ -643,3 +643,30 @@ func TestFixLoopWorkflowCommandStepsReportBeforeTheyFail(t *testing.T) {
 		t.Error("fix-round.yml's push step drops its refusal when fix-push fails")
 	}
 }
+
+func TestRunWorkflowRecordsAWorkflowPushGitHubRefuses(t *testing.T) {
+	pr := workflowJob(t, "run.yml", "pr")
+	for _, w := range []string{
+		"stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.push.outputs.stop_reason }}",
+		"stop_detail: ${{ steps.push.outputs.stop_detail }}",
+		`if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then`,
+		`refusal="$(grep -m1 -i "without .workflows. permission" "$RUNNER_TEMP/push.err" || true)"`,
+		`echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"`,
+	} {
+		if !strings.Contains(pr, w) {
+			t.Errorf("run.yml's pr job lacks %q", w)
+		}
+	}
+	record := workflowJob(t, "run.yml", "record")
+	for _, w := range []string{
+		"PR_STOP_DETAIL: ${{ needs.pr.outputs.stop_detail }}",
+		`-pr-stop-detail "$PR_STOP_DETAIL"`,
+	} {
+		if !strings.Contains(record, w) {
+			t.Errorf("run.yml's record job lacks %q", w)
+		}
+	}
+	if !strings.Contains(workflowJob(t, "fix-round.yml", "push"), "permission-workflows: write") {
+		t.Error("fix-round.yml's push token does not ask for workflows: write")
+	}
+}
