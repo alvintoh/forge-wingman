@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -82,18 +81,6 @@ func (o *OpenRewrites) doc() *firestore.DocumentRef {
 	return o.client.Collection(dispatchCollection).Doc(openRewritesDocID)
 }
 
-// openRewritesKey names a repository's field: a field name cannot carry the
-// slash in a repository's own name, and a repository's name cannot carry the #
-// it is joined with.
-func openRewritesKey(repo string) string {
-	return strings.ReplaceAll(repo, "/", "#")
-}
-
-// openRewritesRepo is the repository a field's key names.
-func openRewritesRepo(key string) string {
-	return strings.ReplaceAll(key, "#", "/")
-}
-
 // Read returns every kept PR, oldest opened first, each naming its repository.
 // A document missing entirely is no kept PR rather than an error.
 func (o *OpenRewrites) Read(ctx context.Context) ([]dispatcher.OpenRewrite, error) {
@@ -137,7 +124,7 @@ func (o *OpenRewrites) Fields(ctx context.Context) (map[string]dispatcher.OpenRe
 	}
 	out := make(map[string]dispatcher.OpenRewriteField, len(row))
 	for key, raw := range row {
-		repo := openRewritesRepo(key)
+		repo := repoOfDocKey(key)
 		field, _ := raw.(map[string]any)
 		var stored dispatcher.OpenRewriteField
 		stored.ReadAt, _ = field[openRewritesReadAtField].(time.Time)
@@ -157,7 +144,7 @@ func (o *OpenRewrites) Fields(ctx context.Context) (map[string]dispatcher.OpenRe
 // stored with a later read time is left as it is, so of two overlapping polls
 // the older listing never replaces the newer.
 func (o *OpenRewrites) Record(ctx context.Context, repo string, field dispatcher.OpenRewriteField) error {
-	key := openRewritesKey(repo)
+	key := repoDocKey(repo)
 	err := o.ops.write(ctx, func(row map[string]any) map[string]any {
 		stored, _ := row[key].(map[string]any)
 		if readAt, ok := stored[openRewritesReadAtField].(time.Time); ok && readAt.After(field.ReadAt) {
@@ -223,7 +210,7 @@ func trimOpenRewrites(row map[string]any) map[string]any {
 		list, _ := field[openRewritesPRsField].([]any)
 		for _, item := range list {
 			pr, _ := item.(map[string]any)
-			entries = append(entries, entry{key: key, pr: pr, ranked: openRewriteOf(openRewritesRepo(key), pr)})
+			entries = append(entries, entry{key: key, pr: pr, ranked: openRewriteOf(repoOfDocKey(key), pr)})
 		}
 	}
 	if len(entries) <= dispatcher.OpenRewritesKept {
