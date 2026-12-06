@@ -54,15 +54,19 @@ type OpenRewriteStore interface {
 	// Record replaces repo's own field of the record with field, keeping every
 	// other repository's field and at most OpenRewritesKept PRs overall. A field
 	// already read later than field.ReadAt is kept, so an overlapping poll's
-	// older listing cannot replace a newer one. A repository the allowlist no
-	// longer lists keeps its field until age trims it.
+	// older listing cannot replace a newer one.
 	Record(ctx context.Context, repo string, field OpenRewriteField) error
+	// Prune drops the field of every repository repos does not name, so a
+	// repository taken off the allowlist stops reading as open. An empty repos
+	// drops nothing.
+	Prune(ctx context.Context, repos []string) error
 }
 
 // measureOpenRewrites records every open runner PR's lines so far from listed,
 // the open pull requests the poll's count read at listedAt, so a poll lists each
 // repository once. Each repository is replaced on its own: one absent from listed
-// failed to list and keeps its previous entries. The commit reads share one
+// failed to list and keeps its previous entries, while one repos no longer names
+// loses its field. The commit reads share one
 // deadline of timeout while the record's own read and writes do not, so what was
 // read before it expired is still recorded. A head unchanged since the recorded
 // one keeps its lines and asks GitHub for no commit.
@@ -100,6 +104,9 @@ func measureOpenRewrites(ctx context.Context, d Deps, repos []string, listed map
 		if err := d.OpenRewrites.Record(ctx, repo, OpenRewriteField{ReadAt: listedAt, PRs: kept}); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := d.OpenRewrites.Prune(ctx, repos); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

@@ -308,6 +308,8 @@ func (pollOpenRewrites) Record(context.Context, string, dispatcher.OpenRewriteFi
 	return nil
 }
 
+func (pollOpenRewrites) Prune(context.Context, []string) error { return nil }
+
 // pollReverts answers a main whose head no run merged, so no revert is looked for.
 type pollReverts struct{}
 

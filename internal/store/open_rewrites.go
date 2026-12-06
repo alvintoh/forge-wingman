@@ -31,9 +31,8 @@ const (
 )
 
 // OpenRewrites keeps the dispatch/open-rewrites document: every open runner
-// PR's lines so far, keyed by the repository it lives in. A repository a poll
-// no longer lists keeps its field until the cap trims its PRs by age; only a
-// listed repository's field is replaced.
+// PR's lines so far, keyed by the repository it lives in. Only a listed
+// repository's field is replaced, and one a poll no longer lists is pruned.
 type OpenRewrites struct {
 	client *firestore.Client
 	ops    openRewriteOps
@@ -155,6 +154,32 @@ func (o *OpenRewrites) Record(ctx context.Context, repo string, field dispatcher
 	})
 	if err != nil {
 		return fmt.Errorf("recording the open rewrites of %s: %w", repo, err)
+	}
+	return nil
+}
+
+// Prune drops, in one transaction, the field of every repository repos does not
+// name. An empty repos drops nothing: the poll passes an empty allowlist both
+// when it holds no repository and when it could not be read, and an unread
+// allowlist must not wipe the record.
+func (o *OpenRewrites) Prune(ctx context.Context, repos []string) error {
+	if len(repos) == 0 {
+		return nil
+	}
+	keep := make(map[string]bool, len(repos))
+	for _, repo := range repos {
+		keep[repoDocKey(repo)] = true
+	}
+	err := o.ops.write(ctx, func(row map[string]any) map[string]any {
+		for key := range row {
+			if !keep[key] {
+				delete(row, key)
+			}
+		}
+		return row
+	})
+	if err != nil {
+		return fmt.Errorf("pruning the open rewrites: %w", err)
 	}
 	return nil
 }

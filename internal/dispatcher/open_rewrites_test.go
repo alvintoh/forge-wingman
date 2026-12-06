@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,6 +24,8 @@ type fakeOpenRewrites struct {
 	readErr     error
 	recordErr   error
 	recordCalls int
+	pruneErr    error
+	pruneCalls  int
 }
 
 func (f *fakeOpenRewrites) Fields(_ context.Context) (map[string]OpenRewriteField, error) {
@@ -76,6 +79,24 @@ func (f *fakeOpenRewrites) Record(ctx context.Context, repo string, field OpenRe
 	}
 	f.byRepo[repo] = field.PRs
 	f.readAt[repo] = field.ReadAt
+	return nil
+}
+
+// Prune drops every repository repos does not name, as the store does.
+func (f *fakeOpenRewrites) Prune(_ context.Context, repos []string) error {
+	f.pruneCalls++
+	if f.pruneErr != nil {
+		return f.pruneErr
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	for repo := range f.byRepo {
+		if !slices.Contains(repos, repo) {
+			delete(f.byRepo, repo)
+			delete(f.readAt, repo)
+		}
+	}
 	return nil
 }
 
@@ -366,5 +387,38 @@ func TestPollRecordsOpenRewritesFromItsOneListingUnderTheReadDeadline(t *testing
 	const deadline = 60 * time.Second
 	if prs.commitDeadline.Before(before.Add(deadline)) || prs.commitDeadline.After(after.Add(deadline)) {
 		t.Fatalf("commits read under deadline %v, want %v after the read began", prs.commitDeadline, deadline)
+	}
+}
+
+// A poll prunes once, after recording: a repository it no longer lists loses its
+// field, while a listed one whose listing failed keeps its previous entries.
+func TestPollPrunesTheRepositoriesItNoLongerLists(t *testing.T) {
+	deps := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	deps.OpenPRs = fakeOpenPRs{pulls: map[string][]ClosedPR{scratch: nil}, err: errFirestore, failOnly: "octo/failed"}
+	kept := []OpenRewrite{{Repo: "octo/failed", PR: 4, HeadSHA: "sha-4", AgentLines: 3}}
+	opens := &fakeOpenRewrites{
+		byRepo: map[string][]OpenRewrite{"octo/failed": kept, "octo/gone": {{Repo: "octo/gone", PR: 9}}},
+		readAt: map[string]time.Time{"octo/failed": mergedAt, "octo/gone": mergedAt},
+	}
+	deps.OpenRewrites = opens
+	if _, err := Poll(context.Background(), deps, Config{Repos: []string{scratch, "octo/failed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if opens.pruneCalls != 1 {
+		t.Fatalf("pruned %d times, want once per poll", opens.pruneCalls)
+	}
+	if _, ok := opens.byRepo["octo/gone"]; ok {
+		t.Fatalf("record = %+v, want the unlisted repository's field gone", opens.byRepo)
+	}
+	if got := opens.byRepo["octo/failed"]; len(got) != 1 || got[0].PR != 4 || got[0].AgentLines != 3 {
+		t.Fatalf("failed listing's field = %+v, want its previous entries kept", got)
+	}
+}
+
+func TestMeasureOpenRewritesFailsWhenTheRecordCannotBePruned(t *testing.T) {
+	opens := &fakeOpenRewrites{pruneErr: errFirestore}
+	err := measureOpen(openRewriteDeps(&fakePullRequests{}, opens), map[string][]ClosedPR{scratch: nil}, mergedAt)
+	if !errors.Is(err, errFirestore) {
+		t.Fatalf("err = %v, want the prune's failure", err)
 	}
 }

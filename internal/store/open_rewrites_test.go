@@ -529,3 +529,56 @@ func TestTrimOpenRewritesDropsATieInTheReadersOrder(t *testing.T) {
 		t.Fatalf("octo/a kept %d PRs, want all 11", len(plainList))
 	}
 }
+
+// A prune drops the field of every repository the allowlist no longer names and
+// keeps every one it names, however old that field's read.
+func TestOpenRewritesPruneDropsTheRepositoriesNoLongerListed(t *testing.T) {
+	o := (&memoryDoc{}).record()
+	ctx := context.Background()
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	for _, repo := range []string{"octo/alpha", "octo/beta", "octo/gone"} {
+		if err := o.Record(ctx, repo, openRewriteFieldAt(base, openRewrite(repo, 1, base, 1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := o.Prune(ctx, []string{"octo/alpha", "octo/beta"}); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := o.Fields(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 2 || len(fields["octo/alpha"].PRs) != 1 || len(fields["octo/beta"].PRs) != 1 {
+		t.Fatalf("fields = %+v, want only the listed repositories kept whole", fields)
+	}
+}
+
+// An empty allowlist drops nothing, since an allowlist that could not be read
+// reaches the prune as empty too.
+func TestOpenRewritesPruneKeepsEverythingForAnEmptyAllowlist(t *testing.T) {
+	doc := &memoryDoc{}
+	o := doc.record()
+	ctx := context.Background()
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	if err := o.Record(ctx, "octo/alpha", openRewriteFieldAt(base, openRewrite("octo/alpha", 1, base, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Prune(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fields, err := o.Fields(ctx); err != nil || len(fields["octo/alpha"].PRs) != 1 {
+		t.Fatalf("fields = %+v, %v, want the record left whole", fields, err)
+	}
+	if doc.version != 1 {
+		t.Fatalf("document written %d times, want the empty prune to write nothing", doc.version)
+	}
+}
+
+func TestOpenRewritesPruneFailsWhenTheDocumentCannotBeWritten(t *testing.T) {
+	o := openRewritesWithOps(nil, func(context.Context, func(map[string]any) map[string]any) error {
+		return errOpenRewrites
+	})
+	if err := o.Prune(context.Background(), []string{"octo/alpha"}); !errors.Is(err, errOpenRewrites) {
+		t.Fatalf("err = %v, want the write's failure", err)
+	}
+}
