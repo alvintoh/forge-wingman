@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -353,6 +354,60 @@ func TestRecordPhaseCachePinsTheFirstRequestAndMovesTheShare(t *testing.T) {
 func TestCachedShareIsZeroWithoutInput(t *testing.T) {
 	if got := CachedShare(0, 0); got != 0 {
 		t.Fatalf("share = %v, want 0 for a run that read no input", got)
+	}
+}
+
+// TestCachedShareCountsANegativeTokenCountAsZero asserts a negative count reads
+// as no tokens rather than shrinking the denominator or the numerator.
+func TestCachedShareCountsANegativeTokenCountAsZero(t *testing.T) {
+	if got := CachedShare(-5, 10); got != 1 {
+		t.Fatalf("share = %v, want 1: a negative fresh count reads as zero", got)
+	}
+	if got := CachedShare(10, -5); got != 0 {
+		t.Fatalf("share = %v, want 0: a negative cached count reads as zero", got)
+	}
+	// Holds with or without the clamp, since a negative total is no share too;
+	// it records the both-below-zero case.
+	if got := CachedShare(-5, -5); got != 0 {
+		t.Fatalf("share = %v, want 0: two counts below zero read as zero", got)
+	}
+}
+
+// TestCachedShareStaysWithinOneWhenTheCountsOverflow asserts the share comes
+// from the counts widened to float64, not from their int64 sum, which overflows
+// for two counts near the maximum.
+func TestCachedShareStaysWithinOneWhenTheCountsOverflow(t *testing.T) {
+	const nearMax = math.MaxInt64 - 1
+	if got := CachedShare(nearMax, math.MaxInt64); got < 0 || got > 1 || math.Abs(got-0.5) > 1e-9 {
+		t.Fatalf("share = %v, want 0.5 from two counts near the maximum", got)
+	}
+}
+
+// TestAddTokensReadsANegativeCountAsZero asserts a negative total or count adds
+// nothing, a zero count adds nothing, and a positive count adds what it holds.
+func TestAddTokensReadsANegativeCountAsZero(t *testing.T) {
+	if got := AddTokens(10, -5); got != 10 {
+		t.Fatalf("total = %v, want 10: the -5 token count reads as zero", got)
+	}
+	if got := AddTokens(-5, 10); got != 10 {
+		t.Fatalf("total = %v, want 10: the -5 total reads as zero", got)
+	}
+	if got := AddTokens(10, 0); got != 10 {
+		t.Fatalf("total = %v, want 10: a zero count adds nothing", got)
+	}
+	if got := AddTokens(0, 5); got != 5 {
+		t.Fatalf("total = %v, want 5 from a total of zero", got)
+	}
+	if got := AddTokens(10, 5); got != 15 {
+		t.Fatalf("total = %v, want 15", got)
+	}
+}
+
+// TestAddTokensStopsAtTheInt64Maximum asserts a total near the maximum cannot
+// wrap negative.
+func TestAddTokensStopsAtTheInt64Maximum(t *testing.T) {
+	if got := AddTokens(math.MaxInt64-1, 5); got != math.MaxInt64 {
+		t.Fatalf("total = %v, want the int64 maximum", got)
 	}
 }
 

@@ -69,6 +69,53 @@ func TestRankEligibleSplitsTheInputByTheModelsOwnCacheShare(t *testing.T) {
 	}
 }
 
+// TestRankEligibleCountsANegativeTokenCountAsZero asserts that a record with a
+// negative token count does not move its model's totals: it counts as zero, so
+// the model ranks as it would with that record's tokens missing. Each case
+// names the order that summing the counts as stored would produce instead.
+func TestRankEligibleCountsANegativeTokenCountAsZero(t *testing.T) {
+	// Clamped, Flash reads a 0.5 share at $0.08850, ahead of Muse's 0.1 share at
+	// $0.09420; summed as stored it would read 0.333 and $0.11300, behind Muse.
+	t.Run("a negative cached count reads as zero", func(t *testing.T) {
+		records := []ModelRecord{
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100, CacheRead: 100},
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, CacheRead: -50},
+			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
+		}
+		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, muse}) {
+			t.Fatalf("ranked %v, want Flash first: its -50 cached tokens count as zero", got)
+		}
+	})
+
+	// Clamped, Flash reads a 0.5 share at $0.08850, behind Muse's 0.2 share at
+	// $0.08440; summed as stored it would read 0.667 and $0.06400, ahead of Muse.
+	t.Run("a negative fresh count reads as zero", func(t *testing.T) {
+		records := []ModelRecord{
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100, CacheRead: 100},
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: -50},
+			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 80, CacheRead: 20},
+		}
+		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{muse, flash}) {
+			t.Fatalf("ranked %v, want Muse first: Flash's -50 fresh tokens count as zero", got)
+		}
+	})
+
+	// A model's fresh and cached counts stay in their own totals: 100 fresh and
+	// 1000 cached tokens price it at a 0.909 share, $0.02836, ahead of Muse's
+	// 0.1 share at $0.09420, where exchanging the two fields would read 0.091
+	// and $0.14864 instead.
+	t.Run("fresh and cached counts stay in their own totals", func(t *testing.T) {
+		records := []ModelRecord{
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, CacheRead: 1000},
+			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100},
+			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
+		}
+		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, muse}) {
+			t.Fatalf("ranked %v, want Flash first: its fresh and cached totals are not exchanged", got)
+		}
+	})
+}
+
 func TestRankEligibleWorkedExampleCosts(t *testing.T) {
 	for _, tt := range []struct {
 		model string

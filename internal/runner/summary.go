@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,12 +212,26 @@ type PhaseCache struct {
 }
 
 // CachedShare is the share of a fresh + cached input total that came from the
-// provider's cache, zero when nothing was read at all.
+// provider's cache, zero when neither count is positive. A count below zero
+// reads as zero, and the two are widened to float64 before summing so their
+// int64 sum cannot overflow and the share stays between zero and one.
 func CachedShare(fresh, cached int64) float64 {
-	if total := fresh + cached; total > 0 {
-		return float64(cached) / float64(total)
+	fresh, cached = max(fresh, 0), max(cached, 0)
+	if total := float64(fresh) + float64(cached); total > 0 {
+		return float64(cached) / total
 	}
 	return 0
+}
+
+// AddTokens adds one token count n to a running total, reading a negative total
+// or n as zero and stopping at the int64 maximum so a total of counts cannot
+// wrap.
+func AddTokens(total, n int64) int64 {
+	total, n = max(total, 0), max(n, 0)
+	if total > math.MaxInt64-n {
+		return math.MaxInt64
+	}
+	return total + n
 }
 
 const (
