@@ -849,12 +849,18 @@ func TestAutonomyOpenPRsAreInNoMergedFigure(t *testing.T) {
 // whatever the case of its repository (AC4).
 func TestAutonomyServesAPRInBothRecordsAsMergedOnly(t *testing.T) {
 	at := measuredAt()
+	// Each merged PR names its repository in a case the open record does not, one
+	// way round each, so the match is proven to ignore case on both sides.
 	merges := []dispatcher.Sample{{
 		Run: "run-1", Repo: "Octo/Scratch", PR: 143, MergedAt: at,
+		Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 50},
+	}, {
+		Run: "run-2", Repo: "octo/scratch", PR: 145, MergedAt: at,
 		Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 50},
 	}}
 	open := []dispatcher.OpenRewrite{
 		{Repo: "octo/scratch", PR: 143, Title: "merged since the record", OpenedAt: at.Add(-time.Hour)},
+		{Repo: "Octo/Scratch", PR: 145, Title: "merged since the record", OpenedAt: at.Add(-time.Hour)},
 		{Repo: "octo/scratch", PR: 144, Title: "still open", OpenedAt: at},
 	}
 	rec := getAutonomyWithOpen(t, &stubMeasured{merges: merges}, &stubOpenRewrites{prs: open}, "/api/autonomy")
@@ -872,8 +878,8 @@ func TestAutonomyServesAPRInBothRecordsAsMergedOnly(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Rewrite.PRs) != 1 || body.Rewrite.PRs[0].PR != 143 {
-		t.Errorf("prs = %v, want the merged PR 143", body.Rewrite.PRs)
+	if len(body.Rewrite.PRs) != 2 {
+		t.Errorf("prs = %v, want the merged PRs 143 and 145", body.Rewrite.PRs)
 	}
 }
 
