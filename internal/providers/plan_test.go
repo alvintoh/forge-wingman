@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -133,8 +134,25 @@ func TestCapTextNeverSplitsARuneAndReplacesInvalidUTF8(t *testing.T) {
 	if got := CapText("a€b", 2); got != "a" {
 		t.Fatalf("CapText = %q, want a: the cap falls inside the three-byte €", got)
 	}
+	if got := CapText("héllo", 2); got != "h" {
+		t.Fatalf("CapText = %q, want h: the cap falls inside the two-byte é", got)
+	}
 	if got := CapText("a\xffb", 10); got != "a\uFFFDb" {
 		t.Fatalf("CapText = %q, want the invalid byte replaced", got)
+	}
+}
+
+func TestCapTextTreatsALimitBelowZeroAsZero(t *testing.T) {
+	for _, n := range []int{-1, math.MinInt} {
+		if got := CapText("abc", n); got != "" {
+			t.Fatalf("CapText(%q, %d) = %q, want an empty string", "abc", n, got)
+		}
+		if got := CapText("", n); got != "" {
+			t.Fatalf("CapText(%q, %d) = %q, want an empty string", "", n, got)
+		}
+	}
+	if got := CapText("abc", 0); got != "" {
+		t.Fatalf("CapText(%q, 0) = %q, want an empty string", "abc", got)
 	}
 }
 
