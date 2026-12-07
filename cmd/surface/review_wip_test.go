@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -162,20 +163,24 @@ func TestReviewWIPFallsBackToTheEnvironmentForAValueOutOfRange(t *testing.T) {
 	}
 }
 
-// TestReviewWIPServesASaveDespiteAMalformedEnvironment: a malformed
+// TestReviewWIPServesASaveDespiteAnUnusableEnvironment: an unusable
 // WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a saved value.
-func TestReviewWIPServesASaveDespiteAMalformedEnvironment(t *testing.T) {
+func TestReviewWIPServesASaveDespiteAnUnusableEnvironment(t *testing.T) {
 	store := &stubReviewWIP{n: 8, saved: true}
-	env := map[string]string{"WINGMAN_REVIEW_WIP": "zero"}
-	if got := decodeReviewWIP(t, getReviewWIP(t, store, env)); got != 8 {
-		t.Fatalf("review WIP = %d, want the saved 8", got)
+	for _, value := range []string{"zero", strconv.Itoa(dispatcher.MaxReviewWIP + 1)} {
+		env := map[string]string{"WINGMAN_REVIEW_WIP": value}
+		if got := decodeReviewWIP(t, getReviewWIP(t, store, env)); got != 8 {
+			t.Fatalf("%q: review WIP = %d, want the saved 8", value, got)
+		}
 	}
 }
 
-func TestReviewWIPReportsAnUnreadableEnvironment(t *testing.T) {
-	env := map[string]string{"WINGMAN_REVIEW_WIP": "zero"}
-	if rec := getReviewWIP(t, &stubReviewWIP{}, env); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+func TestReviewWIPReportsAnUnusableEnvironment(t *testing.T) {
+	for _, value := range []string{"zero", strconv.Itoa(dispatcher.MaxReviewWIP + 1)} {
+		env := map[string]string{"WINGMAN_REVIEW_WIP": value}
+		if rec := getReviewWIP(t, &stubReviewWIP{}, env); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%q: status = %d, want %d", value, rec.Code, http.StatusInternalServerError)
+		}
 	}
 }
 

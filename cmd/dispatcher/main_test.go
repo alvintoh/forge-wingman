@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,9 @@ func TestLoadConfigReadsTheDispatchSettings(t *testing.T) {
 	}
 	if _, err := loadConfig(configEnv(map[string]string{"WINGMAN_REVIEW_WIP": "many"})); err == nil {
 		t.Fatal("an unusable WINGMAN_REVIEW_WIP was accepted")
+	}
+	if _, err := loadConfig(configEnv(map[string]string{"WINGMAN_REVIEW_WIP": strconv.Itoa(dispatcher.MaxReviewWIP + 1)})); err == nil {
+		t.Fatal("a WINGMAN_REVIEW_WIP above the maximum was accepted")
 	}
 }
 
