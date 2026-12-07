@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -455,6 +456,66 @@ func TestPeakWindowEnd(t *testing.T) {
 	midnight := Peak{Hours: []HourRange{{From: 0, To: 4}}}
 	if got, found := midnight.WindowEnd(time.Time{}, time.Hour); found || !got.IsZero() {
 		t.Fatalf("WindowEnd(unknown start) = %v, %v, want no end", got, found)
+	}
+}
+
+// TestPeakNegativeDuration asserts a negative duration counts as zero, so an
+// open peak window is never hidden by a span that ends before it starts. Each
+// duration is paired with the instant where the clamp changes the answer, and a
+// nanosecond needs a window's first instant because anywhere inside the window
+// hour it reads the same with or without the clamp.
+func TestPeakNegativeDuration(t *testing.T) {
+	peak := Peak{Multiplier: 2, Hours: []HourRange{{From: 6, To: 10}}}
+	// 2026-12-07 is a Monday.
+	at := func(hour, minute int) time.Time {
+		return time.Date(2026, 12, 7, hour, minute, 0, 0, time.UTC)
+	}
+	for name, tt := range map[string]struct {
+		from time.Time
+		d    time.Duration
+	}{
+		"an hour below zero, inside the window":        {at(7, 30), -time.Hour},
+		"a nanosecond below zero, at the window start": {at(6, 0), -time.Nanosecond},
+		"the smallest duration, inside the window":     {at(7, 30), math.MinInt64},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !peak.Spans(tt.from, tt.d) {
+				t.Fatalf("Spans(%v, %v) = false, want true", tt.from, tt.d)
+			}
+			got, found := peak.WindowEnd(tt.from, tt.d)
+			if want := at(10, 0); !found || !got.Equal(want) {
+				t.Fatalf("WindowEnd(%v, %v) = %v, %v, want %v, true", tt.from, tt.d, got, found, want)
+			}
+			if peak.Spans(at(12, 30), tt.d) {
+				t.Fatalf("Spans(12:30, %v) = true, want false", tt.d)
+			}
+			if got, found := peak.WindowEnd(at(12, 30), tt.d); found || !got.IsZero() {
+				t.Fatalf("WindowEnd(12:30, %v) = %v, %v, want no end", tt.d, got, found)
+			}
+		})
+	}
+	// At 07:30 every negative duration also equals a zero span, which is the
+	// open window and its end. A nanosecond here reads the same with or without
+	// the clamp; the window's first instant above is where it shows.
+	for _, d := range []time.Duration{-time.Hour, -time.Nanosecond, math.MinInt64} {
+		if !peak.Spans(at(7, 30), d) {
+			t.Fatalf("Spans(07:30, %v) = false, want true", d)
+		}
+		if got, found := peak.WindowEnd(at(7, 30), d); !found || !got.Equal(at(10, 0)) {
+			t.Fatalf("WindowEnd(07:30, %v) = %v, %v, want %v, true", d, got, found, at(10, 0))
+		}
+	}
+}
+
+// TestPeakWindowEndLongSpan asserts the largest duration still names the last
+// window it touches, in bounded time.
+func TestPeakWindowEndLongSpan(t *testing.T) {
+	peak := Peak{Multiplier: 2, Hours: []HourRange{{From: 6, To: 10}}}
+	from := time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC)
+	got, found := peak.WindowEnd(from, math.MaxInt64)
+	want := time.Date(2319, 3, 19, 10, 0, 0, 0, time.UTC)
+	if !found || !got.Equal(want) {
+		t.Fatalf("WindowEnd(%v, MaxInt64) = %v, %v, want %v, true", from, got, found, want)
 	}
 }
 

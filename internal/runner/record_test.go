@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +20,13 @@ import (
 
 var finalizeNow = time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 
-const testRunID = "run-abc-12"
+const (
+	testRunID = "run-abc-12"
+	// overflowDurationMS is one millisecond past the largest a step's recorded
+	// duration can span without the milliseconds-to-duration multiplication
+	// wrapping negative.
+	overflowDurationMS = math.MaxInt64/int64(time.Millisecond) + 1
+)
 
 func TestRunWorkflowRunsTheRunnersGates(t *testing.T) {
 	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
@@ -1085,6 +1092,8 @@ func TestTimeOfUseIsTheBucketTheRunsOwnStepsFellIn(t *testing.T) {
 		"a step priced off peak":                      {[]Step{{Model: priced, At: offPeak}}, TimeOfUseOffPeak},
 		"a step that runs into a peak window":         {[]Step{{Model: priced, At: beforePeak, DurationMS: 20 * 60 * 1000}}, TimeOfUsePeak},
 		"a step that ends before the window opens":    {[]Step{{Model: priced, At: beforePeak, DurationMS: 5 * 60 * 1000}}, TimeOfUseOffPeak},
+		"a step whose duration overflows at peak":     {[]Step{{Model: priced, At: peak, DurationMS: overflowDurationMS}}, TimeOfUsePeak},
+		"a step whose duration overflows off peak":    {[]Step{{Model: priced, At: offPeak, DurationMS: overflowDurationMS}}, TimeOfUseOffPeak},
 		"a weekend step inside the hours":             {[]Step{{Model: priced, At: weekend}}, TimeOfUseOffPeak},
 		"any peak step wins over the rest":            {[]Step{{Model: priced, At: offPeak}, {Model: priced, At: peak}}, TimeOfUsePeak},
 		"a plan that does not price by the hour":      {[]Step{{Model: "gemini/gemini-3.8-flash", At: peak}}, ""},
