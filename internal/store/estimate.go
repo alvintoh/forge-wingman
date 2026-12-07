@@ -25,7 +25,8 @@ const estimateScanLimit = 20
 // run — any size — when none exist for that size yet. A brand new system with
 // no settled runs at all estimates zero, so its own first runs are what seeds
 // every estimate after them, rather than blocking on data that cannot exist
-// yet.
+// yet. A settled run or step whose duration a stored summary could not carry
+// is left out of the mean, so one corrupt row cannot drive it.
 type Estimates struct {
 	client *firestore.Client
 }
@@ -45,17 +46,27 @@ func (e *Estimates) Estimate(ctx context.Context, size string) (dispatcher.Estim
 			return dispatcher.Estimate{}, err
 		}
 	}
-	if len(recs) == 0 {
-		return dispatcher.Estimate{}, nil
-	}
+	return meanEstimate(recs), nil
+}
+
+// meanEstimate is the mean cost and duration over recs, leaving out a record
+// whose phase durations a stored summary could not carry: such a record's cost
+// is no sounder than its durations. A mean over nothing is zero.
+func meanEstimate(recs []runner.Record) dispatcher.Estimate {
 	var costSum money.Micros
-	var minutesSum int64
+	var minutesSum, n int64
 	for _, r := range recs {
+		if !runner.DurationsInRange(r.DurationsMS) {
+			continue
+		}
 		costSum += r.SettledProviderCostMicros
 		minutesSum += runner.BillableMinutes(r.DurationsMS)
+		n++
 	}
-	n := int64(len(recs))
-	return dispatcher.Estimate{ProviderCost: costSum / money.Micros(n), Minutes: minutesSum / n}, nil
+	if n == 0 {
+		return dispatcher.Estimate{}
+	}
+	return dispatcher.Estimate{ProviderCost: costSum / money.Micros(n), Minutes: minutesSum / n}
 }
 
 // settledBySize is the latest estimateScanLimit settled runs of size, newest
@@ -119,11 +130,13 @@ func (e *Estimates) EstimatePlan(ctx context.Context, size string) (dispatcher.E
 	}, nil
 }
 
-// planSteps sums the cost and duration of every plan-phase step across recs.
+// planSteps sums the cost and duration of every plan-phase step across recs,
+// leaving out a step whose duration a stored summary could not carry, so no
+// stored step can drive the mean.
 func planSteps(recs []runner.Record) (cost float64, ms int64, n int64) {
 	for _, r := range recs {
 		for _, s := range r.Steps {
-			if s.Phase != runner.PhasePlan {
+			if s.Phase != runner.PhasePlan || !runner.DurationInRange(s.DurationMS) {
 				continue
 			}
 			cost += s.Tokens.Cost

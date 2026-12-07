@@ -708,8 +708,8 @@ func hasStep(steps []Step, phase Phase) bool {
 	return false
 }
 
-// validate checks a step's model, harness, tokens and completions object
-// against attemptID's run.
+// validate checks a step's model, harness, tokens, duration and completions
+// object against attemptID's run.
 func (st Step) validate(attemptID string) error {
 	if !ValidModel(st.Model) {
 		return errors.New("model is not provider/model")
@@ -719,6 +719,9 @@ func (st Step) validate(attemptID string) error {
 	}
 	if err := st.Tokens.validate(); err != nil {
 		return err
+	}
+	if !DurationInRange(st.DurationMS) {
+		return fmt.Errorf("step duration %d ms is out of range", st.DurationMS)
 	}
 	if st.PeakContextTokens < 0 || st.PeakContextTokens > maxCount {
 		return fmt.Errorf("step peak context tokens %d is out of range", st.PeakContextTokens)

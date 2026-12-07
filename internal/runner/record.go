@@ -458,6 +458,15 @@ const (
 // msPerMinute is how many milliseconds GitHub Actions bills as one minute.
 const msPerMinute = 60_000
 
+// maxBillableMinutes is the largest figure BillableMinutes reports, chosen so
+// the dispatcher's time.Duration(minutes)*time.Minute over a mean of settled
+// minutes (peak.go, deferral.go) stays inside int64.
+const maxBillableMinutes = 100_000_000
+
+// maxPhaseMS is the total phase time that bills as maxBillableMinutes once
+// rounded up.
+const maxPhaseMS = maxBillableMinutes * msPerMinute
+
 // BillableMinutes approximates a run's own GitHub Actions minutes from its
 // timed phases (projection, worktree, agent-start, build, commit, pr) — not the
 // checks, whose time those phases already hold — rounding up since GitHub bills
@@ -465,6 +474,10 @@ const msPerMinute = 60_000
 // run does not time, and is only knowable from GitHub's own API once the whole
 // workflow has finished — which is after the record job itself runs — so this
 // is a deliberate estimate of it (FR-22), not the billed truth.
+//
+// A phase below zero counts as zero, and the total saturates at
+// maxBillableMinutes, so a corrupt stored phase can neither wrap the figure
+// negative nor make one stored record an unbounded mean.
 func BillableMinutes(durationsMS map[string]int64) int64 {
 	totalMS := phaseMS(durationsMS)
 	if totalMS <= 0 {
@@ -473,14 +486,36 @@ func BillableMinutes(durationsMS map[string]int64) int64 {
 	return (totalMS + msPerMinute - 1) / msPerMinute
 }
 
+// DurationInRange reports whether ms is a phase or step duration a stored
+// summary can carry.
+func DurationInRange(ms int64) bool {
+	return ms >= 0 && ms <= maxPhaseDuration.Milliseconds()
+}
+
+// DurationsInRange reports whether every phase duration is one a stored
+// summary can carry, so a corrupt row can be left out of a mean.
+func DurationsInRange(durationsMS map[string]int64) bool {
+	for _, ms := range durationsMS {
+		if !DurationInRange(ms) {
+			return false
+		}
+	}
+	return true
+}
+
 // phaseMS is the run's time across its phases, leaving out the check time
-// they already hold.
+// they already hold. A negative phase counts as zero, and the total saturates
+// at maxPhaseMS rather than overflowing.
 func phaseMS(durationsMS map[string]int64) int64 {
 	var totalMS int64
 	for p, ms := range durationsMS {
-		if p != checksDuration {
-			totalMS += ms
+		if p == checksDuration || ms <= 0 {
+			continue
 		}
+		if ms >= maxPhaseMS-totalMS {
+			return maxPhaseMS
+		}
+		totalMS += ms
 	}
 	return totalMS
 }
