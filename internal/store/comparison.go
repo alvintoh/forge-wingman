@@ -275,8 +275,8 @@ func (r *Records) ModelRecords(ctx context.Context, since time.Time) ([]dispatch
 		}
 		for _, step := range rec.Steps {
 			if step.Phase == runner.PhaseBuild && step.Model == model {
-				t.FreshInput += step.Tokens.Input
-				t.CacheRead += step.Tokens.CacheRead
+				t.FreshInput = runner.AddTokens(t.FreshInput, step.Tokens.Input)
+				t.CacheRead = runner.AddTokens(t.CacheRead, step.Tokens.CacheRead)
 			}
 		}
 	}

@@ -638,3 +638,27 @@ func TestModelRecordsMeasuresTheCacheShareFromTheCreditedModelsBuildSteps(t *tes
 		t.Fatalf("records = %+v, want only the build step's tokens", got)
 	}
 }
+
+// TestModelRecordsReadsANegativeBuildStepCountAsZero asserts a build step with
+// a negative token count adds nothing to its model's record. The step must not
+// net against another step's positive count inside the totals the ranking
+// clamps.
+func TestModelRecordsReadsANegativeBuildStepCountAsZero(t *testing.T) {
+	_, client := queue(t)
+	model := "command-code/" + fresh("records-negative")
+	id := fresh("rec-negative")
+	forget(t, client, id)
+	leading := []runner.Step{{Phase: runner.PhaseBuild, Round: 1, Model: model,
+		Tokens: runner.Usage{Input: 100, CacheRead: 90}, At: queueAt}}
+	comparedRecord(t, client, id, comparedRun{model: model, size: "M", settledAt: queueAt,
+		outcome: runner.OutcomePROpened, input: 10, cacheRead: -90, leadingSteps: leading})
+	got, err := NewRecords(client).ModelRecords(context.Background(), queueAt.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = slices.DeleteFunc(got, func(r dispatcher.ModelRecord) bool { return r.Model != model })
+	want := []dispatcher.ModelRecord{{Model: model, Size: "M", Settled: 1, Passed: 1, FreshInput: 110, CacheRead: 90}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("records = %+v, want the negative step count read as zero", got)
+	}
+}
