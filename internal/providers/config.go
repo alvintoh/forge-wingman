@@ -125,12 +125,16 @@ func (p Peak) windowAt(t time.Time) (HourRange, bool) {
 }
 
 // WindowEnd returns the end of the last peak window the span of length d from
-// from touches, and whether any part of the span falls in one. The windows are
-// whole hours, so walking the hours the span touches finds each one it crosses
-// and the span's own end, and the end is the instant that last window closes.
+// from touches, and whether any part of the span falls in one; a negative
+// duration counts as zero. The windows are whole hours, so walking the hours
+// the span touches finds each one it crosses and the span's own end, and the
+// end is the instant that last window closes.
 func (p Peak) WindowEnd(from time.Time, d time.Duration) (time.Time, bool) {
 	if from.IsZero() {
 		return time.Time{}, false
+	}
+	if d < 0 {
+		d = 0
 	}
 	end := from.Add(d)
 	var last time.Time
@@ -148,9 +152,10 @@ func (p Peak) WindowEnd(from time.Time, d time.Duration) (time.Time, bool) {
 }
 
 // Spans reports whether any part of the span of length d from from falls in one
-// of the peak windows; a zero from, an unknown time, spans peak. The windows are
-// whole hours, so walking the hours the span touches is exact, and a span ending
-// on the first instant of a window touches it.
+// of the peak windows; a zero from, an unknown time, spans peak, and a
+// negative duration counts as zero. The windows are whole hours, so walking the
+// hours the span touches is exact, and a span ending on the first instant of a
+// window touches it.
 func (p Peak) Spans(from time.Time, d time.Duration) bool {
 	if from.IsZero() {
 		return true

@@ -143,6 +143,7 @@ func TestDeferralBody(t *testing.T) {
 		"a blocker it cannot name":                {binding: ConditionBlocked, rel: Relations{Known: true}, want: "Build held: waiting for the run in flight on a related ticket to finish."},
 		"a peak window it reaches":                {binding: ConditionPeakHours, model: peakModel, minutes: 15, want: "Build held: waiting for peak hours to end at 04:00 UTC."},
 		"a peak with no rate card":                {binding: ConditionPeakHours, model: flatModel, minutes: 15, want: "Build held: waiting for peak hours to pass."},
+		"a peak estimate too large to hold":       {binding: ConditionPeakHours, model: peakModel, minutes: overflowMinutes, want: "Build held: waiting for peak hours to end at 04:00 UTC."},
 		"an unmapped condition":                   {binding: "mystery", want: "Build held: waiting on mystery."},
 	} {
 		t.Run(name, func(t *testing.T) {

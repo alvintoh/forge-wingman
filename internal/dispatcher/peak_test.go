@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,9 @@ import (
 const (
 	peakModel = "opencode-go/deepseek-v4.1-flash"
 	flatModel = "gemini/gemini-3.8-flash"
+	// overflowMinutes is one minute past the largest a run estimate can span
+	// without the minutes-to-duration multiplication wrapping negative.
+	overflowMinutes = math.MaxInt64/int64(time.Minute) + 1
 )
 
 // fakePeakModes reports the peak mode configured, or fails to read it.
@@ -67,6 +71,8 @@ func TestPollHoldsARunWhileItsModelsPeakWindowIsOpenOrReached(t *testing.T) {
 		"a weekend inside the hours":           {PeakOffPeakOnly, time.Date(2026, 9, 26, 2, 0, 0, 0, time.UTC), 30, false},
 		"always, inside the window":            {PeakAlways, monday(2, 0), 30, false},
 		"always, reaching the window":          {PeakAlways, monday(0, 45), 30, false},
+		"an overflowing estimate":              {PeakOffPeakOnly, monday(2, 0), overflowMinutes, true},
+		"an overflowing estimate off peak":     {PeakOffPeakOnly, monday(12, 0), overflowMinutes, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q, w, res := peakPoll(t, Candidate{RunID: "run-a", Repo: "octo/scratch", Size: "M"}, peakConfig(), tt.mode, tt.at, tt.minutes)
