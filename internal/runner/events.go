@@ -34,8 +34,9 @@ type ToolUse struct {
 // event is one line of the agent's own event stream: every harness translates
 // its frames into this shape, so the parsers below stay harness-neutral.
 type event struct {
-	Type string `json:"type"`
-	Part struct {
+	Type    string `json:"type"`
+	Message string `json:"message,omitempty"`
+	Part    struct {
 		Tokens struct {
 			Input     int64 `json:"input"`
 			Output    int64 `json:"output"`
@@ -75,6 +76,32 @@ func newTextEvent(text string) textEvent {
 	e.Type = "text"
 	e.Part.Text = text
 	return e
+}
+
+// errorEvent is a harness's own fatal-error report in the runner's event shape,
+// written only from its structured error field, never from model text.
+type errorEvent struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+func newErrorEvent(message string) errorEvent {
+	return errorEvent{Type: "error", Message: message}
+}
+
+// LastError returns the message of the last error event in the agent's JSON
+// event stream, and whether one appeared.
+func LastError(r io.Reader) (string, bool, error) {
+	var message string
+	found := false
+	if err := scanEvents(r, func(e event) {
+		if e.Type == "error" && e.Message != "" {
+			message, found = e.Message, true
+		}
+	}); err != nil {
+		return "", false, err
+	}
+	return message, found, nil
 }
 
 // scanEvents calls visit for every JSON event in the agent's event stream,
@@ -176,9 +203,8 @@ func FinalText(r io.Reader) (string, error) {
 }
 
 // SessionID returns the session id the agent's JSON event stream reports,
-// read from the first event that carries one — every event does, including
-// an error, so this works even on a run that never completed. Empty when
-// none appeared.
+// read from the first event that carries one, so this works even on a run that
+// never completed. Empty when none appeared.
 func SessionID(r io.Reader) (string, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, min(64*1024, maxEventLine)), maxEventLine)

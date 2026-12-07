@@ -278,8 +278,8 @@ func decodeArtifact(raw []byte, limit int, out any) error {
 // ReviewPR reviews c on each model in turn, each in a fresh directory under its
 // own timeout, until one returns readable findings. When none does the verdict
 // is PRReviewNoVerdict, each attempt carrying why its model failed — an
-// exhausted allowance among them, read from the plan's markers; only a cancelled
-// ctx or a directory that cannot be made is an error.
+// exhausted allowance among them, read from the harness's own report; only a
+// cancelled ctx or a directory that cannot be made is an error.
 func ReviewPR(ctx context.Context, agent Agent, models []string, timeout time.Duration, c PRReviewContext, secrets []string) (PRVerdict, error) {
 	ans, err := reviewOnModels(ctx, agent, models, timeout, PRReviewPrompt(c.Diff, c.Ticket), secrets, nil)
 	if err != nil {

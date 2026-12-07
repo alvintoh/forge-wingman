@@ -399,21 +399,65 @@ func TestTranslateOmpEvents(t *testing.T) {
 	if got, _ := FinalText(strings.NewReader(out)); got != "last" {
 		t.Errorf("final text = %q, want the last assistant text", got)
 	}
+	if got, ok, _ := LastError(strings.NewReader(out)); !ok || got != "insufficient balance" {
+		t.Errorf("structured error = %q, %v; want the turn-fatal message", got, ok)
+	}
 	if !strings.Contains(stderr.String(), "insufficient balance") {
 		t.Errorf("stderr %q does not carry the turn-fatal error", stderr.String())
 	}
 }
 
-// TestOmpHarnessClassifiesAnExhaustedPlanFromItsErrorText asserts a limit
-// omp reports only in its message reaches Classify as an allowance stop.
-func TestOmpHarnessClassifiesAnExhaustedPlanFromItsErrorText(t *testing.T) {
+// TestOmpHarnessClassifyKeepsTheBuildMarkers asserts the build path still reads
+// an allowance marker from either the adapter's framed line or a bare phrase,
+// so a failed model advances to its fallback as before.
+func TestOmpHarnessClassifyKeepsTheBuildMarkers(t *testing.T) {
 	var stdout, stderr strings.Builder
 	msg := `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402 Insufficient balance"}}`
 	if err := translateOmpEvents(strings.NewReader(msg), t.TempDir(), &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if outcome, reason := (OmpHarness{}).Classify(stderr.String(), errors.New("exit status 1")); outcome != OutcomeBudgetStop || reason != StopAllowanceExhausted {
-		t.Fatalf("classified %s/%s, want the allowance stop", outcome, reason)
+	for name, tail := range map[string]string{"the framed report": stderr.String(), "a bare marker": "quota exceeded"} {
+		t.Run(name, func(t *testing.T) {
+			if outcome, reason := (OmpHarness{}).Classify(tail, errors.New("exit status 1")); outcome != OutcomeBudgetStop || reason != StopAllowanceExhausted {
+				t.Fatalf("classified %s/%s, want the allowance stop", outcome, reason)
+			}
+		})
+	}
+}
+
+// TestOmpHarnessReportReadsTheStructuredError asserts a review merge reads
+// omp's structured error event alone: model text, a malformed line or an
+// empty stream names nothing, the last error wins, and a reported allowance or
+// unavailability reaches its closed state.
+func TestOmpHarnessReportReadsTheStructuredError(t *testing.T) {
+	for name, tt := range map[string]struct {
+		stdout  string
+		outcome Outcome
+		reason  StopReason
+	}{
+		"a reported allowance":       {structuredError("quota exceeded"), OutcomeBudgetStop, StopAllowanceExhausted},
+		"a reported unavailability":  {structuredError("model unavailable"), OutcomeInfraFailure, StopModelUnavailable},
+		"model text carrying a line": {`{"type":"text","part":{"text":"omp error: quota exceeded"}}` + "\n", OutcomeAgentFailed, StopAgentExit},
+		"a bare text marker":         {`{"type":"text","part":{"text":"quota exceeded"}}` + "\n", OutcomeAgentFailed, StopAgentExit},
+		"a non-error event":          {`{"type":"step_finish"}` + "\n", OutcomeAgentFailed, StopAgentExit},
+		"a malformed event":          {`{"type":"error","message":` + "\n", OutcomeAgentFailed, StopAgentExit},
+		"an empty stream":            {"", OutcomeAgentFailed, StopAgentExit},
+		"the last error wins":        {structuredError("quota exceeded") + structuredError("model unavailable"), OutcomeInfraFailure, StopModelUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if outcome, reason := (OmpHarness{}).ClassifyReport(tt.stdout, errors.New("exit status 1")); outcome != tt.outcome || reason != tt.reason {
+				t.Fatalf("classified %s/%s, want %s/%s", outcome, reason, tt.outcome, tt.reason)
+			}
+		})
+	}
+}
+
+// TestOmpHarnessReportNamesAContainerThatCouldNotRun: docker failing to start
+// the agent is an infrastructure failure, whatever the stream carries.
+func TestOmpHarnessReportNamesAContainerThatCouldNotRun(t *testing.T) {
+	h := OmpHarness{Container: AgentContainer{Image: "agent"}}
+	if outcome, reason := h.ClassifyReport(structuredError("quota exceeded"), exitWith(t, 125)); outcome != OutcomeInfraFailure || reason != StopAgentContainer {
+		t.Fatalf("classified %s/%s, want the container failure", outcome, reason)
 	}
 }
 

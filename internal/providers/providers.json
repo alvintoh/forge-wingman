@@ -8,11 +8,11 @@
     "gemini"
   ],
   "allowance_markers": [
-    "allowance exhausted",
-    "insufficient credit",
-    "insufficient balance",
-    "quota exceeded",
-    "payment required"
+    {"marker": "allowance exhausted", "confirmation": "unconfirmed"},
+    {"marker": "insufficient credit", "confirmation": "unconfirmed"},
+    {"marker": "insufficient balance", "confirmation": "unconfirmed"},
+    {"marker": "quota exceeded", "confirmation": "unconfirmed"},
+    {"marker": "payment required", "confirmation": "unconfirmed"}
   ],
   "availability_markers": [
     "model not found",

@@ -83,12 +83,15 @@ func TestReviewPRWithSpecialistsMakesTheGeneralCallsAloneForADiffTouchingNoArea(
 			`{"outcome":"findings","findings":"x is missing","model":"gemini/gemini-3.8-flash","priced":true,` + usage + `,` + reviewed + `}`},
 		"no verdict": {failing, nil,
 			`{"outcome":"no-verdict","findings":"","model":"","priced":false,` + noUsage + `,"attempts":[{"model":"gemini/gemini-3.8-flash","outcome":"agent failed","cost":0}]}`},
-		"allowance exhausted": {failing, map[string]string{freeReviewModel: allowanceStderr},
+		"allowance exhausted": {failingWithError(allowanceStderr), map[string]string{freeReviewModel: reviewAllowanceReport},
 			`{"outcome":"no-verdict","findings":"","model":"","priced":false,` + noUsage + `,"attempts":[{"model":"gemini/gemini-3.8-flash","outcome":"allowance exhausted","cost":0}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var prompts []string
-			agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: tt.reply}, prompts: &prompts, stderr: tt.stderr}
+			agent := harnessClassified{
+				modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: tt.reply}, prompts: &prompts, stderr: tt.stderr},
+				h:          OmpHarness{},
+			}
 			c := validPRContext()
 			v, err := ReviewPRWithSpecialists(context.Background(), agent, []string{freeReviewModel}, time.Minute, c, nil, passOf(ReviewAreas()...))
 			if err != nil {
@@ -210,7 +213,7 @@ func TestReviewPRWithSpecialistsKeepsAFailedSpecialistAndRunsTheRest(t *testing.
 		"every model failing":     {failing, "", SpecialistReasonFailed, 0, AttemptFailed},
 		"every model timing out":  {hanging, "", SpecialistReasonTimedOut, 0, AttemptTimedOut},
 		"every model unreadable":  {replyWith(tokensCosting("0.25") + planEvent("no block")), "", SpecialistReasonUnreadable, 0.5, AttemptUnreadable},
-		"every allowance spent":   {failing, allowanceStderr, SpecialistReasonExhausted, 0, AttemptExhausted},
+		"every allowance spent":   {failingWithError(allowanceStderr), reviewAllowanceReport, SpecialistReasonExhausted, 0, AttemptExhausted},
 		"a timeout and a failure": {nil, "", SpecialistReasonFailed, 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -223,7 +226,7 @@ func TestReviewPRWithSpecialistsKeepsAFailedSpecialistAndRunsTheRest(t *testing.
 			if tt.reply == nil {
 				replies[specModelA], replies[specModelB] = hanging, failing
 			}
-			agent := modelAgent{replies: replies, prompts: &prompts, stderr: stderr}
+			agent := harnessClassified{modelAgent: modelAgent{replies: replies, prompts: &prompts, stderr: stderr}, h: OmpHarness{}}
 			v, err := ReviewPRWithSpecialists(context.Background(), agent, []string{freeReviewModel}, 50*time.Millisecond, contextTouching(), nil,
 				passOf(areaOf(t, "data", specModelA, specModelB), areaOf(t, "infra", "opencode-go/spec-c")))
 			if err != nil {

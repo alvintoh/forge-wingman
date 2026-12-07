@@ -983,7 +983,9 @@ func classifyAgentFailure(agent Agent, provider, stderrPath string, exitErr erro
 // classifyAgentStderr classifies a failed run from the stderr its caller hands
 // it, in this order: a provider's refusal naming a plan setting, returned as the
 // third result, then the agent's own harness rules when it has them, and
-// otherwise the assumed provider markers.
+// otherwise the build path's assumed provider markers. A failed model there only
+// advances to its fallback; a review does not use this fallback, since its merge
+// reads only the harness report (classifyReviewFailure).
 func classifyAgentStderr(agent Agent, provider, stderr string, exitErr error) (Outcome, StopReason, string) {
 	if setting, ok := providers.SettingFor(provider, stderr); ok {
 		return OutcomeStopped, StopProviderSetting, setting

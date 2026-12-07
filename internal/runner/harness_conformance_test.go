@@ -224,7 +224,7 @@ func runHarnessConformance(t *testing.T, hc harnessCase) {
 		code, stderrTail := hc.LimitExit, ""
 		switch {
 		case hc.LimitByMarker:
-			markers := providers.AllowanceMarkers()
+			markers := providers.AllowanceMarkerPhrases()
 			if len(markers) == 0 {
 				t.Fatal("no allowance marker is configured, so a limit reported in text cannot be classified")
 			}

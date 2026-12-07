@@ -179,6 +179,27 @@ func TestRouterClassifiesAnUnservedModelAsAnAgentFailure(t *testing.T) {
 	}
 }
 
+// TestRouterClassifyReportFailsClosedWithoutAReportingHarness asserts a review
+// that routes through a harness with no report classifies as an ordinary
+// failure, even with a structured error event and a marker on stderr.
+func TestRouterClassifyReportFailsClosedWithoutAReportingHarness(t *testing.T) {
+	r := testRouter(ProfileReview, fakeHarness{}).WithModel("p/x").(Router)
+	stdout := `{"type":"error","message":"quota exceeded"}` + "\n"
+	if outcome, reason := r.ClassifyReport(stdout, errors.New("exit status 1")); outcome != OutcomeAgentFailed || reason != StopAgentExit {
+		t.Fatalf("ClassifyReport = %s/%s, want the ordinary agent failure", outcome, reason)
+	}
+}
+
+// TestRouterClassifyReportReadsTheOmpHarnessReport asserts a review routed
+// through the omp harness reads that harness's structured report, so the
+// allowance a merge can rest on reaches the review through the real router.
+func TestRouterClassifyReportReadsTheOmpHarnessReport(t *testing.T) {
+	r := newRouter(planOrders(map[string][]string{"opencode-go": {"omp"}}), ProfileReview, OmpHarness{}).WithModel(ompTestModel).(Router)
+	if outcome, reason := r.ClassifyReport(structuredError("quota exceeded"), errors.New("exit status 1")); outcome != OutcomeBudgetStop || reason != StopAllowanceExhausted {
+		t.Fatalf("ClassifyReport = %s/%s, want the reported allowance", outcome, reason)
+	}
+}
+
 // planOrders is a plan-to-harness resolver a case below varies.
 func planOrders(orders map[string][]string) harnessOrder {
 	return func(plan string) []string { return orders[plan] }

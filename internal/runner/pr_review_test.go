@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -194,6 +196,45 @@ func (a modelAgent) Run(ctx context.Context, _, _, prompt, _ string, stdout, std
 	return a.replies[a.model](ctx, stdout)
 }
 
+// harnessClassified runs modelAgent's script and classifies failures by the
+// harness that produced them, as a Router does, so a review test exercises the
+// harness's own report rather than a phrase the diff could print.
+type harnessClassified struct {
+	modelAgent
+	h Harness
+}
+
+func (a harnessClassified) WithModel(model string) Agent { a.model = model; return a }
+
+func (a harnessClassified) ClassifyReport(stdout string, err error) (Outcome, StopReason) {
+	if c, ok := a.h.(reportClassifier); ok {
+		return c.ClassifyReport(stdout, err)
+	}
+	return OutcomeAgentFailed, StopAgentExit
+}
+
+// reviewAllowanceReport is the stderr line a live exhaustion logs: the
+// adapter's prefix, then the provider's own message. The review's classification
+// comes from the structured event, not this line.
+const reviewAllowanceReport = ompErrorPrefix + allowanceStderr
+
+// structuredError renders the adapter's own error event for a test stream.
+func structuredError(message string) string {
+	b, _ := json.Marshal(newErrorEvent(message))
+	return string(b) + "\n"
+}
+
+// failingWithError is a model reply that reports message as the harness's own
+// error event, then fails the run.
+func failingWithError(message string) func(context.Context, io.Writer) error {
+	return func(_ context.Context, w io.Writer) error {
+		if _, err := io.WriteString(w, structuredError(message)); err != nil {
+			return err
+		}
+		return errors.New("exit status 1")
+	}
+}
+
 func replyWith(events string) func(context.Context, io.Writer) error {
 	return func(_ context.Context, w io.Writer) error {
 		_, err := io.WriteString(w, events)
@@ -204,6 +245,7 @@ func replyWith(events string) func(context.Context, io.Writer) error {
 func TestReviewPR(t *testing.T) {
 	const second = "opencode-go/second/model"
 	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
+	exhausted := failingWithError(allowanceStderr)
 	hanging := func(ctx context.Context, _ io.Writer) error { <-ctx.Done(); return ctx.Err() }
 	for name, tt := range map[string]struct {
 		first, then  func(context.Context, io.Writer) error
@@ -226,14 +268,17 @@ func TestReviewPR(t *testing.T) {
 			nil, "clean", second, "", []string{"timed out", "reviewed"}, false},
 		"every model failing is no verdict": {failing, replyWith(planEvent("no block")),
 			nil, "no-verdict", "", "", []string{"agent failed", "findings unreadable"}, false},
-		"every model out of allowance": {failing, failing,
-			map[string]string{freeReviewModel: allowanceStderr, second: allowanceStderr},
+		"every model out of allowance": {exhausted, exhausted,
+			map[string]string{freeReviewModel: reviewAllowanceReport, second: reviewAllowanceReport},
 			"no-verdict", "", "", []string{"allowance exhausted", "allowance exhausted"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var prompts []string
-			agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: tt.first, second: tt.then},
-				prompts: &prompts, stderr: tt.stderr}
+			agent := harnessClassified{
+				modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: tt.first, second: tt.then},
+					prompts: &prompts, stderr: tt.stderr},
+				h: OmpHarness{},
+			}
 			v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel, second}, 50*time.Millisecond, validPRContext(), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -263,17 +308,25 @@ func TestReviewPRKeepsASpentAllowanceApartFromAFailure(t *testing.T) {
 	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
 	for name, tt := range map[string]struct {
 		stderr map[string]string
+		spent  bool
 		want   []string
 	}{
-		"one spent, one failed": {map[string]string{freeReviewModel: allowanceStderr},
+		"one spent, one failed": {map[string]string{freeReviewModel: reviewAllowanceReport}, true,
 			[]string{"allowance exhausted", "agent failed"}},
-		"both unavailable": {map[string]string{freeReviewModel: "Error: model unavailable", second: "Error: model unavailable"},
+		"both unavailable": {map[string]string{freeReviewModel: "Error: model unavailable", second: "Error: model unavailable"}, false,
 			[]string{"agent failed", "agent failed"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var prompts []string
-			agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: failing, second: failing},
-				prompts: &prompts, stderr: tt.stderr}
+			first := failing
+			if tt.spent {
+				first = failingWithError(allowanceStderr)
+			}
+			agent := harnessClassified{
+				modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: first, second: failing},
+					prompts: &prompts, stderr: tt.stderr},
+				h: OmpHarness{},
+			}
 			v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel, second}, 50*time.Millisecond, validPRContext(), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -289,40 +342,85 @@ func TestReviewPRKeepsASpentAllowanceApartFromAFailure(t *testing.T) {
 	}
 }
 
-// TestReviewPRClassifiesTheEndOfAModelsStderr: an allowance message is the
-// process's last output, so the review classifies the same bounded tail the
-// build reads. A marker named earlier in a runaway stream claims nothing.
-func TestReviewPRClassifiesTheEndOfAModelsStderr(t *testing.T) {
-	var prompts []string
+// TestReviewPRWaitsForAHarnessReportForAnAllowance: the harness reaches the
+// classifier, and stderr alone names no exhausted allowance — a bare phrase or
+// the adapter's own line echoed at column zero both read as a failure.
+func TestReviewPRWaitsForAHarnessReportForAnAllowance(t *testing.T) {
 	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
-	early := allowanceStderr + strings.Repeat("\n", classifyStderrTail)
-	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: failing},
-		prompts: &prompts, stderr: map[string]string{freeReviewModel: early}}
+	for name, stderr := range map[string]string{
+		"a bare marker":      allowanceStderr,
+		"the adapter line":   ompErrorPrefix + allowanceStderr,
+		"a marker in a tail": strings.Repeat("x", 4096) + "\n" + allowanceStderr,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var prompts []string
+			agent := harnessClassified{
+				modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: failing},
+					prompts: &prompts, stderr: map[string]string{freeReviewModel: stderr}},
+				h: OmpHarness{},
+			}
+			v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel}, time.Minute, validPRContext(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(v.Attempts) != 1 || v.Attempts[0].Outcome != AttemptFailed || v.AllowanceExhausted() {
+				t.Fatalf("verdict = %+v, want a failure with no harness report", v)
+			}
+		})
+	}
+}
+
+// TestReviewPRFailsClosedWithoutAReportClassifier: an agent that classifies
+// nothing of its own leaves a review an ordinary failure, even with a
+// structured error event and a marker on stderr.
+func TestReviewPRFailsClosedWithoutAReportClassifier(t *testing.T) {
+	var prompts []string
+	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: failingWithError("quota exceeded")},
+		prompts: &prompts, stderr: map[string]string{freeReviewModel: allowanceStderr}}
 	v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel}, time.Minute, validPRContext(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(v.Attempts) != 1 || v.Attempts[0].Outcome != AttemptFailed || v.AllowanceExhausted() {
-		t.Fatalf("verdict = %+v, want a failure, not an allowance named before the tail", v)
+		t.Fatalf("verdict = %+v, want a failure with no report classifier", v)
 	}
 }
 
-// An exhausted allowance counts only in the end of a failed review's stderr: a
-// marker followed by a full tail of other output is a failure, and one inside the
-// tail is an exhausted allowance.
-func TestReviewPRReadsAnAllowanceOnlyInTheLastOfTheStderr(t *testing.T) {
-	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
-	for name, tt := range map[string]struct {
-		stderr string
+// TestReviewPRReadsAnAllowanceFromTheStructuredError holds the classifier to
+// the harness's own error event: a reported event is an exhausted allowance,
+// and stderr alone — a quoted prompt or diff line, a raw column-zero echo, or
+// an earlier marker — claims nothing.
+func TestReviewPRReadsAnAllowanceFromTheStructuredError(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		events string
 		want   string
 	}{
-		"a marker followed by a full tail": {allowanceStderr + "\n" + strings.Repeat("x", reviewClassifyTail), AttemptFailed},
-		"a marker inside the tail":         {strings.Repeat("x", reviewClassifyTail) + "\n" + allowanceStderr, AttemptExhausted},
+		{"reported.stderr", structuredError("402 Insufficient balance"), AttemptExhausted},
+		{"quoted-diff.stderr", "", AttemptFailed},
+		{"quoted-prompt.stderr", "", AttemptFailed},
+		{"quoted-prefix.stderr", "", AttemptFailed},
+		{"quoted-prefix-prompt.stderr", "", AttemptFailed},
+		{"raw-echo.stderr", "", AttemptFailed},
+		{"earlier.stderr", "", AttemptFailed},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
+			stderr, err := os.ReadFile(filepath.Join("testdata", "review_allowance", tt.name))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var prompts []string
-			agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: failing},
-				prompts: &prompts, stderr: map[string]string{freeReviewModel: tt.stderr}}
+			reply := func(_ context.Context, w io.Writer) error {
+				if _, err := io.WriteString(w, tt.events); err != nil {
+					return err
+				}
+				return errors.New("exit status 1")
+			}
+			agent := harnessClassified{
+				modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{freeReviewModel: reply},
+					prompts: &prompts, stderr: map[string]string{freeReviewModel: string(stderr)}},
+				h: OmpHarness{},
+			}
 			v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel}, time.Minute, validPRContext(), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -334,8 +432,9 @@ func TestReviewPRReadsAnAllowanceOnlyInTheLastOfTheStderr(t *testing.T) {
 	}
 }
 
-// harnessAgent runs modelAgent's script and classifies every failure itself, as
-// a Router does, so a test can drive a verdict the plan's markers do not name.
+// harnessAgent runs modelAgent's script and answers a review's failure from its
+// own report, as a harness with a report does, so a test can drive a verdict the
+// configured markers do not name.
 type harnessAgent struct {
 	modelAgent
 	outcome Outcome
@@ -347,11 +446,13 @@ func (a harnessAgent) WithModel(model string) Agent {
 	return a
 }
 
-func (a harnessAgent) Classify(string, error) (Outcome, StopReason) { return a.outcome, a.reason }
+func (a harnessAgent) ClassifyReport(string, error) (Outcome, StopReason) {
+	return a.outcome, a.reason
+}
 
-// TestReviewPRReadsAHarnessClassifiedAllowance: a harness that classifies its
-// failures reaches the same closed state the plan's markers name, so the review
-// does not rest on the assumed marker wording alone.
+// TestReviewPRReadsAHarnessClassifiedAllowance: a harness that reports its own
+// failure reaches the exhausted state, so the review does not rest on free-text
+// marker wording.
 func TestReviewPRReadsAHarnessClassifiedAllowance(t *testing.T) {
 	var prompts []string
 	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
@@ -411,16 +512,39 @@ func TestPRReviewTicket(t *testing.T) {
 	}
 }
 
+// TestReviewPRReadsASettingOnlyInTheStderrTail: a setting's phrase earlier
+// than the last reviewSettingTail bytes of stderr, as an echoed diff could
+// print it, does not relabel the failure; the harness's report decides.
+func TestReviewPRReadsASettingOnlyInTheStderrTail(t *testing.T) {
+	const model = "opencode-go/muse-spark-1.3-contributor"
+	var prompts []string
+	early := "This Go model is hosted outside Europe and the United States\n" + strings.Repeat("x", reviewSettingTail)
+	agent := harnessClassified{
+		modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{model: failingWithError(allowanceStderr)},
+			prompts: &prompts, stderr: map[string]string{model: early}},
+		h: OmpHarness{},
+	}
+	v, err := ReviewPR(context.Background(), agent, []string{model}, time.Minute, validPRContext(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.AllowanceExhausted() {
+		t.Fatalf("verdict = %+v, want the reported allowance: the setting's phrase lies outside the tail", v)
+	}
+}
+
 // TestReviewPRReadsAProviderSettingBeforeAnAllowance: a failure that names both
 // the provider's own setting and a spent allowance is the setting's, so the
 // review reads it as a failure and not as an allowance spent.
 func TestReviewPRReadsAProviderSettingBeforeAnAllowance(t *testing.T) {
 	const model = "opencode-go/muse-spark-1.3-contributor"
 	var prompts []string
-	failing := func(context.Context, io.Writer) error { return errors.New("exit status 1") }
-	both := "This Go model is hosted outside Europe and the United States\n" + allowanceStderr
-	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{model: failing},
-		prompts: &prompts, stderr: map[string]string{model: both}}
+	both := "This Go model is hosted outside Europe and the United States\n" + reviewAllowanceReport
+	agent := harnessClassified{
+		modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{model: failingWithError(allowanceStderr)},
+			prompts: &prompts, stderr: map[string]string{model: both}},
+		h: OmpHarness{},
+	}
 	v, err := ReviewPR(context.Background(), agent, []string{model}, time.Minute, validPRContext(), nil)
 	if err != nil {
 		t.Fatal(err)
