@@ -11,7 +11,7 @@ on:
 
 permissions: {}
 
-# Two cleanups would race for the branch tip; queue them instead.
+# Two cleanups would race for the branch tip; cancel-in-progress: false queues the second behind the first rather than cancelling it.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
