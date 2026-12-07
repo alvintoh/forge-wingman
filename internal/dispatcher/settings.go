@@ -46,7 +46,9 @@ func ConcurrencySettings(getenv func(string) string) (Limits, Tuning, error) {
 		}
 		*s.into = f
 	}
-	if eff := t.OrDefault(); eff.HalveBeyond <= eff.RiseWithin {
+	// t.filled, not t.OrDefault: OrDefault reads an inverted band as the
+	// defaults, which would accept a setting this function exists to refuse.
+	if filled := t.filled(); filled.HalveBeyond <= filled.RiseWithin {
 		return l, t, errors.New("WINGMAN_HALVE_BEYOND must exceed WINGMAN_RISE_WITHIN")
 	}
 	return l, t, nil

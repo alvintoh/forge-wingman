@@ -2,6 +2,7 @@ package runner
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -56,6 +57,39 @@ func TestTicketDriftLinesFallsBackPastTheTableCap(t *testing.T) {
 	}
 	if got[0] != "- old" || got[len(got)-1] != "+ new" {
 		t.Fatalf("TicketDriftLines = first %q last %q, want the removed and added lines", got[0], got[len(got)-1])
+	}
+}
+
+// swappedDescriptions builds two descriptions of n numbered lines that differ
+// only in the order of two of them, so only the table diff can see a change.
+// Both sides must hold the same lines for the set diff to find none.
+func swappedDescriptions(n int) (built, current string) {
+	lines := make([]string, n)
+	for i := range lines {
+		lines[i] = "criterion " + strconv.Itoa(i+1)
+	}
+	built = strings.Join(lines, "\n")
+	lines[1000], lines[1001] = lines[1001], lines[1000]
+	return built, strings.Join(lines, "\n")
+}
+
+// 2,001 by 2,001 is past maxDriftCells line pairs, so the set diff runs and
+// finds no line whose count differs. A reorder above the cap is therefore not
+// detected, the accepted limit of the fallback.
+func TestTicketDriftLinesUsesTheSetDiffPastTheTableCap(t *testing.T) {
+	built, current := swappedDescriptions(2001)
+	if got := TicketDriftLines(built, current); len(got) != 0 {
+		t.Fatalf("TicketDriftLines = %q, want no drift lines from the set diff", got)
+	}
+}
+
+// 2,000 by 2,000 is exactly maxDriftCells line pairs, so the table diff runs
+// and quotes the line the swap moved.
+func TestTicketDriftLinesUsesTheTableDiffAtTheTableCap(t *testing.T) {
+	built, current := swappedDescriptions(2000)
+	want := []string{"- criterion 1001", "+ criterion 1001"}
+	if got := TicketDriftLines(built, current); !slices.Equal(got, want) {
+		t.Fatalf("TicketDriftLines = %q, want %q", got, want)
 	}
 }
 

@@ -7,8 +7,8 @@ import (
 )
 
 // maxDriftCells bounds the line table TicketDriftLines builds. A description
-// pair past it falls back to a membership difference, which quotes the same
-// lines without the order-preserving walk.
+// pair past it falls back to a membership difference: it quotes lines whose
+// count differs, and so does not detect a reorder above the cap.
 const maxDriftCells = 4_000_000
 
 // TicketDrift is what a run's PR notes report when its ticket changed after the
