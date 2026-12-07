@@ -494,7 +494,7 @@ report — built 2026-12-07 (`FRG-340`).** Each entry in `allowance_markers`
 (`internal/providers/providers.json`) states its `confirmation`: the live message it
 was confirmed from, with the provider and date, or `unconfirmed`. **All five are
 unconfirmed:** no live exhaustion has been recorded yet, and the first one that does
-becomes the recorded fixture (`FRG-340`'s remaining criterion); the stderr fixtures
+becomes the recorded fixture (`FRG-416`); the stderr fixtures
 committed with the classifier are synthetic. `internal/providers/config.go` refuses an
 entry that leaves its confirmation out, names it blank, or states a message that does
 not carry the phrase. Because a merge can rest on the classification, a failed
