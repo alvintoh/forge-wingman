@@ -512,6 +512,27 @@ func TestPRReviewTicket(t *testing.T) {
 	}
 }
 
+// TestReviewPRReadsASettingOnlyInTheStderrTail: a setting's phrase earlier
+// than the last reviewSettingTail bytes of stderr, as an echoed diff could
+// print it, does not relabel the failure; the harness's report decides.
+func TestReviewPRReadsASettingOnlyInTheStderrTail(t *testing.T) {
+	const model = "opencode-go/muse-spark-1.3-contributor"
+	var prompts []string
+	early := "This Go model is hosted outside Europe and the United States\n" + strings.Repeat("x", reviewSettingTail)
+	agent := harnessClassified{
+		modelAgent: modelAgent{replies: map[string]func(context.Context, io.Writer) error{model: failingWithError(allowanceStderr)},
+			prompts: &prompts, stderr: map[string]string{model: early}},
+		h: OmpHarness{},
+	}
+	v, err := ReviewPR(context.Background(), agent, []string{model}, time.Minute, validPRContext(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.AllowanceExhausted() {
+		t.Fatalf("verdict = %+v, want the reported allowance: the setting's phrase lies outside the tail", v)
+	}
+}
+
 // TestReviewPRReadsAProviderSettingBeforeAnAllowance: a failure that names both
 // the provider's own setting and a spent allowance is the setting's, so the
 // review reads it as a failure and not as an allowance spent.

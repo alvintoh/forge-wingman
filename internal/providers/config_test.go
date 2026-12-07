@@ -881,6 +881,10 @@ func TestParseConfigReadsAllowanceConfirmations(t *testing.T) {
 	if _, err := parseConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), "names no phrase") {
 		t.Fatalf("err = %v, want a refusal of the empty phrase", err)
 	}
+	upper := strings.Replace(doc, `"marker":"quota exceeded"`, `"marker":"Quota exceeded"`, 1)
+	if _, err := parseConfig([]byte(upper)); err == nil || !strings.Contains(err.Error(), "not lower case") {
+		t.Fatalf("err = %v, want a refusal of a marker that could never match", err)
+	}
 	unnamed := strings.Replace(doc, `,"confirmation":"`+live+`"`, "", 1)
 	if _, err := parseConfig([]byte(unnamed)); err == nil || !strings.Contains(err.Error(), "does not name its confirmation") {
 		t.Fatalf("err = %v, want a refusal of a marker that names no confirmation", err)

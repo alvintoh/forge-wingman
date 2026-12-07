@@ -280,6 +280,8 @@ type AllowanceMarker struct {
 	Marker string `json:"marker"`
 	// Confirmation is allowanceUnconfirmed until a live exhausted-allowance
 	// message confirms the phrase, then that message with the provider and date.
+	// Every marker providers.json ships is unconfirmed: no live exhaustion has
+	// been recorded yet.
 	Confirmation string `json:"confirmation"`
 }
 
@@ -506,6 +508,8 @@ func (c Config) validate() error {
 		switch {
 		case strings.TrimSpace(m.Marker) == "":
 			return errors.New("an allowance marker names no phrase")
+		case m.Marker != strings.ToLower(m.Marker):
+			return fmt.Errorf("allowance marker %q is not lower case, so it would never match", m.Marker)
 		case strings.TrimSpace(m.Confirmation) == "":
 			return fmt.Errorf("allowance marker %q names no confirmation", m.Marker)
 		case m.Confirmation != allowanceUnconfirmed &&

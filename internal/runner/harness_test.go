@@ -190,6 +190,16 @@ func TestRouterClassifyReportFailsClosedWithoutAReportingHarness(t *testing.T) {
 	}
 }
 
+// TestRouterClassifyReportReadsTheOmpHarnessReport asserts a review routed
+// through the omp harness reads that harness's structured report, so the
+// allowance a merge can rest on reaches the review through the real router.
+func TestRouterClassifyReportReadsTheOmpHarnessReport(t *testing.T) {
+	r := newRouter(planOrders(map[string][]string{"opencode-go": {"omp"}}), ProfileReview, OmpHarness{}).WithModel(ompTestModel).(Router)
+	if outcome, reason := r.ClassifyReport(structuredError("quota exceeded"), errors.New("exit status 1")); outcome != OutcomeBudgetStop || reason != StopAllowanceExhausted {
+		t.Fatalf("ClassifyReport = %s/%s, want the reported allowance", outcome, reason)
+	}
+}
+
 // planOrders is a plan-to-harness resolver a case below varies.
 func planOrders(orders map[string][]string) harnessOrder {
 	return func(plan string) []string { return orders[plan] }

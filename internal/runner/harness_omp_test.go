@@ -452,6 +452,15 @@ func TestOmpHarnessReportReadsTheStructuredError(t *testing.T) {
 	}
 }
 
+// TestOmpHarnessReportNamesAContainerThatCouldNotRun: docker failing to start
+// the agent is an infrastructure failure, whatever the stream carries.
+func TestOmpHarnessReportNamesAContainerThatCouldNotRun(t *testing.T) {
+	h := OmpHarness{Container: AgentContainer{Image: "agent"}}
+	if outcome, reason := h.ClassifyReport(structuredError("quota exceeded"), exitWith(t, 125)); outcome != OutcomeInfraFailure || reason != StopAgentContainer {
+		t.Fatalf("classified %s/%s, want the container failure", outcome, reason)
+	}
+}
+
 // TestBuildRunsTheOmpHarnessFromTheRecordedFixtures drives the real adapter
 // against the recorded normal run: the recorded usage, final text and session
 // reach the Step, priced from the plan's card at the off-peak hour it ran in.

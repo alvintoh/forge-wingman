@@ -173,11 +173,7 @@ func (r Router) Run(ctx context.Context, dir, session, prompt, rules string, std
 // before any ran, and the plan's first registered harness classifies it rather
 // than a bare agent failure (AC3).
 func (r Router) Classify(stderrTail string, exitErr error) (Outcome, StopReason) {
-	plan := Provider(r.model)
-	h, err := pickHarness(r.harnesses, r.order, plan, r.optIn)
-	if err != nil {
-		h = routedHarness(r.harnesses, r.order, plan)
-	}
+	h := r.classifyingHarness()
 	if h == nil {
 		return OutcomeAgentFailed, StopAgentExit
 	}
@@ -189,15 +185,22 @@ func (r Router) Classify(stderrTail string, exitErr error) (Outcome, StopReason)
 // with no such report leaves the review an ordinary failure rather than resting
 // a merge on text a prompt or diff could print.
 func (r Router) ClassifyReport(stdout string, exitErr error) (Outcome, StopReason) {
+	if c, ok := r.classifyingHarness().(reportClassifier); ok {
+		return c.ClassifyReport(stdout, exitErr)
+	}
+	return OutcomeAgentFailed, StopAgentExit
+}
+
+// classifyingHarness is the harness Run picked for the router's model, or the
+// plan's first registered harness when none was ready, and nil when the plan
+// registers none.
+func (r Router) classifyingHarness() Harness {
 	plan := Provider(r.model)
 	h, err := pickHarness(r.harnesses, r.order, plan, r.optIn)
 	if err != nil {
 		h = routedHarness(r.harnesses, r.order, plan)
 	}
-	if c, ok := h.(reportClassifier); ok {
-		return c.ClassifyReport(stdout, exitErr)
-	}
-	return OutcomeAgentFailed, StopAgentExit
+	return h
 }
 
 // Gate reports whether the run is configured to use model, refusing one whose

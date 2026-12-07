@@ -187,6 +187,11 @@ var ErrReviewOutput = errors.New("findings unreadable")
 // inference from the missing verdict.
 var ErrReviewAllowance = errors.New("review model allowance exhausted")
 
+// reviewSettingTail is how much of a failed review's stderr is read for a
+// provider setting's refusal, which the provider prints last; a bounded tail
+// keeps a phrase earlier in an echoed diff from relabelling the failure.
+const reviewSettingTail = 4 << 10
+
 // classifyReviewFailure classifies a failed review from the harness's own
 // report alone: its structured events or a documented exit status, through the
 // agent that ran it. A free-text marker with no harness report is an ordinary
@@ -230,6 +235,9 @@ func Review(ctx context.Context, agent Agent, model, dir, prompt string, secrets
 			return ReviewResult{}, fmt.Errorf("review agent on %s: %w", model, ctxErr)
 		}
 		stderr := errOut.String()
+		if len(stderr) > reviewSettingTail {
+			stderr = stderr[len(stderr)-reviewSettingTail:]
+		}
 		errOut.WriteString("\n" + err.Error())
 		detail := redactedTail(errOut.Bytes(), smokeTextLimit, secrets)
 		if _, reason := classifyReviewFailure(run, Provider(model), out.String(), stderr, err); reason == StopAllowanceExhausted {
