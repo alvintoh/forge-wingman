@@ -39,7 +39,8 @@ type Harness interface {
 	Capabilities(plan string) providers.HarnessCapabilities
 	// Agent returns the agent that runs profile p on model.
 	Agent(p Profile, model string) Agent
-	// Classify maps a failed run's stderr tail and exit error to an outcome.
+	// Classify maps a failed run's stderr tail and exit error to an outcome for
+	// the build path. A review uses ClassifyReport where the adapter has one.
 	Classify(stderrTail string, exitErr error) (Outcome, StopReason)
 	// Ready reports whether the run is configured to use the harness for plan,
 	// nil when it is (AC7). A refusal is recorded as a missing credential, which
@@ -183,6 +184,22 @@ func (r Router) Classify(stderrTail string, exitErr error) (Outcome, StopReason)
 	return h.Classify(stderrTail, exitErr)
 }
 
+// ClassifyReport classifies a failed review through the harness Run picked,
+// when that harness reports from its own event stream or exit status. A harness
+// with no such report leaves the review an ordinary failure rather than resting
+// a merge on text a prompt or diff could print.
+func (r Router) ClassifyReport(stdout string, exitErr error) (Outcome, StopReason) {
+	plan := Provider(r.model)
+	h, err := pickHarness(r.harnesses, r.order, plan, r.optIn)
+	if err != nil {
+		h = routedHarness(r.harnesses, r.order, plan)
+	}
+	if c, ok := h.(reportClassifier); ok {
+		return c.ClassifyReport(stdout, exitErr)
+	}
+	return OutcomeAgentFailed, StopAgentExit
+}
+
 // Gate reports whether the run is configured to use model, refusing one whose
 // plan names no harness the run may run it through (AC7).
 func (r Router) Gate(model string) error {
@@ -289,6 +306,13 @@ func routedHarness(harnesses []Harness, order harnessOrder, plan string) Harness
 // failures, so the classification rules of each harness stay with it (AC3).
 type failureClassifier interface {
 	Classify(stderrTail string, exitErr error) (Outcome, StopReason)
+}
+
+// reportClassifier is implemented by an Agent whose harness can classify a
+// failed review from its own report — a structured error event, or a documented
+// limit exit status — so a merge may rest on it.
+type reportClassifier interface {
+	ClassifyReport(stdout string, exitErr error) (Outcome, StopReason)
 }
 
 // modelGate is implemented by an Agent that can veto a model before it runs.
@@ -410,12 +434,12 @@ func writeAgentFile(path, body string) error {
 
 // classifyMarkers classifies a failed run's stderr by the configured allowance
 // and availability phrases (providers.json), falling back to the ordinary
-// agent-failure classification. The phrases are UNVERIFIED against a live
-// exhaustion or outage: no probe has confirmed a provider's actual wording, so
-// they are documented assumptions pending that verification.
+// agent-failure classification. This is the build path's reading, where a
+// failed model only advances the run to its fallback; a review's merge reads
+// only the harness's own report, through reportClassifier.
 func classifyMarkers(stderrTail string) (Outcome, StopReason) {
 	lower := strings.ToLower(stderrTail)
-	for _, marker := range providers.AllowanceMarkers() {
+	for _, marker := range providers.AllowanceMarkerPhrases() {
 		if strings.Contains(lower, marker) {
 			return OutcomeBudgetStop, StopAllowanceExhausted
 		}

@@ -489,15 +489,29 @@ document (so a re-run of a head overwrites the first run's spend), and a new hea
 identity holds only `roles/datastore.viewer`, so the write is refused until that role is
 `roles/datastore.user` (`infra/identity.tf`).
 
-**The markers are a documented assumption, not a verified message.** The phrases in
-`internal/providers/providers.json` have never been confirmed against a live exhaustion
-or outage — `internal/providers/config.go` records them as UNVERIFIED — so a provider
-whose wording they do not cover still reads as *no verdict: failed*. That is the safe
-direction: an unrecognised allowance costs the owner a look at an eligible PR, while a
-marker guessed too broadly would report a spent allowance for a review that merely
-failed. Because a merge can now rest on the classification, only the last 4 KiB of a
-failed review's stderr is read for a marker, and one named earlier in the stream claims
-nothing.
+**The markers name their confirmation, and a review reads only the harness's own
+report — built 2026-12-07 (`FRG-340`).** Each entry in `allowance_markers`
+(`internal/providers/providers.json`) states its `confirmation`: the live message it
+was confirmed from, with the provider and date, or `unconfirmed`. **All five are
+unconfirmed:** no live exhaustion has been recorded yet, and the first one that does
+becomes the recorded fixture (`FRG-340`'s remaining criterion); the stderr fixtures
+committed with the classifier are synthetic. `internal/providers/config.go` refuses an
+entry that leaves its confirmation out, names it blank, or states a message that does
+not carry the phrase. Because a merge can rest on the classification, a failed
+review's allowance is read only from its harness's own report: omp's structured
+error event, written from the message's error field, which the model cannot produce
+as text. Stderr is not read for an allowance, so a phrase inside quoted prompt or
+diff text — including a raw `omp error:` echo at column zero — claims nothing, and a
+free-text marker with no harness report reads *no verdict: failed*. A future harness
+that reports a limit only by an exit status would answer that report from the status;
+no registered harness does today. The build path is unchanged: a failed model there
+still reads the configured phrases from its whole stderr and advances to the next
+model, since no merge rests on it. One residual remains in the review: a provider's
+own error message that itself quotes a marker still reads as exhausted, which is the
+provider's report rather than text the runner can check. That keeps the safe
+direction: an unrecognised allowance costs the owner a look at an eligible PR, while
+a marker guessed too broadly would report a spent allowance for a review that merely
+failed.
 
 ### Surface — Cloud Run service behind IAP
 

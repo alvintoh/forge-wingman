@@ -248,10 +248,11 @@ type Config struct {
 	RunnerFreeMinutes int64
 	// AllowanceMarkers and AvailabilityMarkers are the phrases a failed run's
 	// stderr may carry when a provider's own allowance is exhausted and when
-	// the requested model is unavailable. UNVERIFIED against a live exhaustion
-	// or outage: no probe has confirmed a provider's actual wording, so these
-	// are a documented assumption pending that verification.
-	AllowanceMarkers    []string
+	// the requested model is unavailable. Each allowance phrase states its
+	// confirmation, or names itself unconfirmed. AvailabilityMarkers remain
+	// UNVERIFIED against a live outage: no probe has confirmed a provider's
+	// wording.
+	AllowanceMarkers    []AllowanceMarker
 	AvailabilityMarkers []string
 	// SettingMarkers are the phrases a provider refuses a model with until the
 	// owner changes one of the plan's own settings.
@@ -266,6 +267,27 @@ type Config struct {
 	// named its model. Empty for a configuration whose one paid plan is the
 	// default model's.
 	PaidPlans []string
+}
+
+// allowanceUnconfirmed names an allowance phrase no live exhaustion has shown
+// yet, so a marker entry always states its confirmation.
+const allowanceUnconfirmed = "unconfirmed"
+
+// AllowanceMarker is one phrase a provider's exhausted-allowance message
+// carries, and the confirmation for it.
+type AllowanceMarker struct {
+	// Marker is the phrase, matched case-insensitively.
+	Marker string `json:"marker"`
+	// Confirmation is allowanceUnconfirmed until a live exhausted-allowance
+	// message confirms the phrase, then that message with the provider and date.
+	Confirmation string `json:"confirmation"`
+}
+
+// allowanceMarkerDoc is an allowance marker as providers.json writes it: its
+// phrase, and a confirmation the document must always state.
+type allowanceMarkerDoc struct {
+	Marker       string  `json:"marker"`
+	Confirmation *string `json:"confirmation"`
 }
 
 // SettingMarker is a provider's refusal phrase, matched case-insensitively on
@@ -283,7 +305,7 @@ type configDoc struct {
 	RunnerFreeMinutes   int64                  `json:"runner_free_minutes"`
 	LastResortPlans     []string               `json:"last_resort_plans"`
 	PaidPlans           []string               `json:"paid_plans"`
-	AllowanceMarkers    []string               `json:"allowance_markers"`
+	AllowanceMarkers    []allowanceMarkerDoc   `json:"allowance_markers"`
 	AvailabilityMarkers []string               `json:"availability_markers"`
 	SettingMarkers      []SettingMarker        `json:"setting_markers"`
 	Providers           map[string]providerDoc `json:"providers"`
@@ -399,10 +421,15 @@ func parseConfig(b []byte) (Config, error) {
 		RunnerFreeMinutes:   doc.RunnerFreeMinutes,
 		LastResortPlans:     doc.LastResortPlans,
 		PaidPlans:           doc.PaidPlans,
-		AllowanceMarkers:    doc.AllowanceMarkers,
 		AvailabilityMarkers: doc.AvailabilityMarkers,
 		SettingMarkers:      doc.SettingMarkers,
 		Providers:           make(map[string]Provider, len(doc.Providers)),
+	}
+	for _, m := range doc.AllowanceMarkers {
+		if m.Confirmation == nil {
+			return Config{}, fmt.Errorf("allowance marker %q does not name its confirmation", m.Marker)
+		}
+		cfg.AllowanceMarkers = append(cfg.AllowanceMarkers, AllowanceMarker{Marker: m.Marker, Confirmation: *m.Confirmation})
 	}
 	for name, p := range doc.Providers {
 		provider := Provider{
@@ -474,6 +501,17 @@ func (c Config) validate() error {
 	}
 	if len(c.Providers) == 0 {
 		return errors.New("no provider is configured")
+	}
+	for _, m := range c.AllowanceMarkers {
+		switch {
+		case strings.TrimSpace(m.Marker) == "":
+			return errors.New("an allowance marker names no phrase")
+		case strings.TrimSpace(m.Confirmation) == "":
+			return fmt.Errorf("allowance marker %q names no confirmation", m.Marker)
+		case m.Confirmation != allowanceUnconfirmed &&
+			!strings.Contains(strings.ToLower(m.Confirmation), strings.ToLower(m.Marker)):
+			return fmt.Errorf("allowance marker %q is confirmed by %q, which does not carry it", m.Marker, m.Confirmation)
+		}
 	}
 	for _, m := range c.SettingMarkers {
 		if strings.TrimSpace(m.Marker) == "" || strings.TrimSpace(m.Setting) == "" {
@@ -1074,9 +1112,15 @@ func CashLimit() money.Micros { return embeddedConfig.CashLimit }
 // RunnerFreeMinutes is NFR-1's free GitHub Actions minutes on a private target.
 func RunnerFreeMinutes() int64 { return embeddedConfig.RunnerFreeMinutes }
 
-// AllowanceMarkers are the phrases a failed run's stderr may carry when a
-// provider's own allowance is exhausted.
-func AllowanceMarkers() []string { return embeddedConfig.AllowanceMarkers }
+// AllowanceMarkerPhrases are the configured allowance phrases, matched
+// case-insensitively against a failed run's own error report.
+func AllowanceMarkerPhrases() []string {
+	phrases := make([]string, len(embeddedConfig.AllowanceMarkers))
+	for i, m := range embeddedConfig.AllowanceMarkers {
+		phrases[i] = m.Marker
+	}
+	return phrases
+}
 
 // AvailabilityMarkers are the phrases a failed run's stderr may carry when the
 // requested model is unavailable.

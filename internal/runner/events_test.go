@@ -96,3 +96,30 @@ func TestSessionID(t *testing.T) {
 		})
 	}
 }
+
+func TestLastError(t *testing.T) {
+	tests := []struct {
+		name   string
+		stream string
+		want   string
+		ok     bool
+	}{
+		{"no error event", `{"type":"text","part":{"text":"omp error: quota exceeded"}}`, "", false},
+		{"an error event", `{"type":"error","message":"quota exceeded"}`, "quota exceeded", true},
+		{"the last error wins", `{"type":"error","message":"quota exceeded"}` + "\n" + `{"type":"error","message":"model unavailable"}`, "model unavailable", true},
+		{"an error with no message", `{"type":"error","sessionID":"ses_1"}`, "", false},
+		{"a malformed line", `{"type":"error","message":`, "", false},
+		{"an empty stream", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok, err := LastError(strings.NewReader(tt.stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("LastError = %q, %v; want %q, %v", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}

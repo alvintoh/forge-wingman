@@ -1,0 +1,3 @@
+Echoing the prompt under review:
+diff --git a/internal/providers/providers.json b/internal/providers/providers.json
++    {"marker": "quota exceeded", "confirmation": "unconfirmed"}

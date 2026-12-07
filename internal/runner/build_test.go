@@ -4671,7 +4671,7 @@ func TestPrePRLoopStillCommitsAsADraftWhenTheReviewPassFails(t *testing.T) {
 	}
 }
 
-func TestClassifyAgentFailure(t *testing.T) {
+func TestClassifyAgentFailureFallsBackToTheAssumedMarkers(t *testing.T) {
 	dir := t.TempDir()
 	write := func(content string) string {
 		path := filepath.Join(dir, "stderr-"+strings.ReplaceAll(content, " ", "_"))

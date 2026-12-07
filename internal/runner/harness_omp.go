@@ -164,14 +164,37 @@ func (h OmpHarness) Ready(plan string) error {
 	return nil
 }
 
-// Classify classifies a failed run by the assumed provider markers: omp exits 1
-// for every turn-fatal error, so its exit code carries no class of its own, bar
+// ompErrorPrefix marks the fatal error omp reports in a message event on
+// stderr, for the run's detail and log; a review merge reads the structured
+// event instead, so text the prompt or diff echoes cannot stand in for it.
+const ompErrorPrefix = "omp error: "
+
+// Classify classifies a failed run by the assumed provider markers. This is the
+// build path's reading, which only advances to the next model; omp exits 1 for
+// every turn-fatal error, so its exit code carries no class of its own, bar
 // docker failing to run it in a container.
 func (h OmpHarness) Classify(stderrTail string, exitErr error) (Outcome, StopReason) {
 	if h.Container.failedToRun(exitErr) {
 		return OutcomeInfraFailure, StopAgentContainer
 	}
 	return classifyMarkers(stderrTail)
+}
+
+// ClassifyReport classifies a failed review from omp's structured error event,
+// which the adapter writes from the message's error field and the model cannot
+// produce as text. Stderr is never read here, so an echoed prompt or diff line —
+// including a raw `omp error: <marker>` at column zero — cannot request a merge.
+// A provider's own error message that quotes a marker still reads that way,
+// which is the provider's report rather than text the runner can check.
+func (h OmpHarness) ClassifyReport(stdout string, exitErr error) (Outcome, StopReason) {
+	if h.Container.failedToRun(exitErr) {
+		return OutcomeInfraFailure, StopAgentContainer
+	}
+	message, ok, err := LastError(strings.NewReader(stdout))
+	if err != nil || !ok {
+		return OutcomeAgentFailed, StopAgentExit
+	}
+	return classifyMarkers(message)
 }
 
 // OmpAgent runs the omp CLI for one profile.
@@ -282,8 +305,9 @@ type ompUsage struct {
 // stamped with the request's time and carrying the tool calls that request
 // made — this harness reports a request's usage before the calls it decided on,
 // so the step is held until the tools that follow it have run. A turn-fatal
-// error, which omp reports only in the message, is echoed to stderr, where
-// Classify reads it (AC3).
+// error, which omp reports only in the message, becomes the runner's error
+// event and is echoed to stderr for the detail; ClassifyReport reads the event
+// and the build path's Classify reads the stderr (AC3).
 func translateOmpEvents(r io.Reader, dir string, stdout, stderr io.Writer) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, min(64*1024, maxEventLine)), maxEventLine)
@@ -355,7 +379,8 @@ func translateOmpEvents(r io.Reader, dir string, stdout, stderr io.Writer) error
 }
 
 // emitOmpText writes one assistant message's text parts, and the turn-fatal
-// error it reports in the message alone, which Classify reads on stderr.
+// error it reports in the message alone as the runner's error event, echoed to
+// stderr for the detail.
 func emitOmpText(enc *json.Encoder, stderr io.Writer, m ompMessage) error {
 	for _, c := range m.Content {
 		if c.Type == "text" && c.Text != "" {
@@ -367,7 +392,10 @@ func emitOmpText(enc *json.Encoder, stderr io.Writer, m ompMessage) error {
 	if m.StopReason != "error" || m.ErrorMessage == "" {
 		return nil
 	}
-	_, err := fmt.Fprintf(stderr, "omp error: %s\n", m.ErrorMessage)
+	if err := enc.Encode(newErrorEvent(m.ErrorMessage)); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(stderr, "%s%s\n", ompErrorPrefix, m.ErrorMessage)
 	return err
 }
 

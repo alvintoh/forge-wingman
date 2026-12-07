@@ -187,10 +187,21 @@ var ErrReviewOutput = errors.New("findings unreadable")
 // inference from the missing verdict.
 var ErrReviewAllowance = errors.New("review model allowance exhausted")
 
-// reviewClassifyTail is how much of a failed review's stderr is read for an
-// exhausted allowance, which a merge can rest on: the message is the process's
-// last output, so text further back claims nothing.
-const reviewClassifyTail = 4 << 10
+// classifyReviewFailure classifies a failed review from the harness's own
+// report alone: its structured events or a documented exit status, through the
+// agent that ran it. A free-text marker with no harness report is an ordinary
+// failure, because a review's merge can rest on an exhausted allowance and a
+// PR's diff can print any phrase in its own stderr. A provider setting's
+// refusal wins, since it names why the model never ran.
+func classifyReviewFailure(agent Agent, provider, stdout, stderrTail string, exitErr error) (Outcome, StopReason) {
+	if _, ok := providers.SettingFor(provider, stderrTail); ok {
+		return OutcomeStopped, StopProviderSetting
+	}
+	if c, ok := agent.(reportClassifier); ok {
+		return c.ClassifyReport(stdout, exitErr)
+	}
+	return OutcomeAgentFailed, StopAgentExit
+}
 
 // ReviewResult is what one model's review produced and cost.
 type ReviewResult struct {
@@ -207,9 +218,10 @@ type ReviewResult struct {
 // Review runs prompt on model in dir and meters the run against the plan's rates.
 //
 // A run that fails, or outlives ctx, is an error; its message carries the end of
-// the agent's stderr with every secret redacted. A failure the plan's allowance
-// markers name is ErrReviewAllowance. A final message with no review-findings
-// block is ErrReviewOutput, returned with the metered result.
+// the agent's stderr with every secret redacted. A failure the harness's own
+// report names with a plan allowance marker is ErrReviewAllowance. A final
+// message with no review-findings block is ErrReviewOutput, returned with the
+// metered result.
 func Review(ctx context.Context, agent Agent, model, dir, prompt string, secrets []string) (ReviewResult, error) {
 	var out, errOut bytes.Buffer
 	run := bindModel(agent, model)
@@ -220,10 +232,7 @@ func Review(ctx context.Context, agent Agent, model, dir, prompt string, secrets
 		stderr := errOut.String()
 		errOut.WriteString("\n" + err.Error())
 		detail := redactedTail(errOut.Bytes(), smokeTextLimit, secrets)
-		if len(stderr) > reviewClassifyTail {
-			stderr = stderr[len(stderr)-reviewClassifyTail:]
-		}
-		if _, reason, _ := classifyAgentStderr(run, Provider(model), stderr, err); reason == StopAllowanceExhausted {
+		if _, reason := classifyReviewFailure(run, Provider(model), out.String(), stderr, err); reason == StopAllowanceExhausted {
 			return ReviewResult{}, fmt.Errorf("%w: review agent on %s: %s", ErrReviewAllowance, model, detail)
 		}
 		return ReviewResult{}, fmt.Errorf("review agent on %s: %s", model, detail)

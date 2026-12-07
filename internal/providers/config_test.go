@@ -863,3 +863,45 @@ func TestRatesVersionChangesWithAPriceAndNothingElse(t *testing.T) {
 		t.Errorf("parsing providers.json again gives %s, want the embedded %s", got, RatesVersion())
 	}
 }
+
+// TestParseConfigReadsAllowanceConfirmations: an entry's live message is kept,
+// and one that names no phrase is refused.
+func TestParseConfigReadsAllowanceConfirmations(t *testing.T) {
+	const live = "2026-12-10 gemini: 429 RESOURCE_EXHAUSTED: quota exceeded"
+	doc := `{"cash_limit_usd":30,"runner_free_minutes":2000,"allowance_markers":[{"marker":"quota exceeded","confirmation":"` + live + `"}],` +
+		`"providers":{"p":{` + providerFacts + `}}}`
+	cfg, err := parseConfig([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AllowanceMarkers; len(got) != 1 || got[0].Marker != "quota exceeded" || got[0].Confirmation != live {
+		t.Fatalf("markers = %+v, want the confirmed entry", got)
+	}
+	bad := strings.Replace(doc, `"marker":"quota exceeded"`, `"marker":" "`, 1)
+	if _, err := parseConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), "names no phrase") {
+		t.Fatalf("err = %v, want a refusal of the empty phrase", err)
+	}
+	unnamed := strings.Replace(doc, `,"confirmation":"`+live+`"`, "", 1)
+	if _, err := parseConfig([]byte(unnamed)); err == nil || !strings.Contains(err.Error(), "does not name its confirmation") {
+		t.Fatalf("err = %v, want a refusal of a marker that names no confirmation", err)
+	}
+	blank := strings.Replace(doc, `"confirmation":"`+live+`"`, `"confirmation":""`, 1)
+	if _, err := parseConfig([]byte(blank)); err == nil || !strings.Contains(err.Error(), "names no confirmation") {
+		t.Fatalf("err = %v, want a refusal of an empty confirmation", err)
+	}
+	wrong := strings.Replace(doc, `"confirmation":"`+live+`"`, `"confirmation":"a different message"`, 1)
+	if _, err := parseConfig([]byte(wrong)); err == nil || !strings.Contains(err.Error(), "does not carry it") {
+		t.Fatalf("err = %v, want a refusal of a message that does not carry the phrase", err)
+	}
+}
+
+// TestEmbeddedAllowanceMarkersPassValidation: the shipped configuration names
+// allowance phrases and every entry states a confirmation the validator accepts.
+func TestEmbeddedAllowanceMarkersPassValidation(t *testing.T) {
+	if len(embeddedConfig.AllowanceMarkers) == 0 {
+		t.Fatal("no allowance marker is configured")
+	}
+	if err := embeddedConfig.validate(); err != nil {
+		t.Fatalf("embedded configuration is invalid: %v", err)
+	}
+}
