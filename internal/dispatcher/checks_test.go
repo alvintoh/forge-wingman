@@ -126,6 +126,11 @@ func stalePendingRun() UnsettledRun {
 	return UnsettledRun{ID: "run-1", PRURL: checksPR, StartedAt: checksAt.Add(-25 * time.Hour)}
 }
 
+// futurePendingRun is a run whose start time sits a year ahead of the clock.
+func futurePendingRun() UnsettledRun {
+	return UnsettledRun{ID: "run-1", PRURL: checksPR, StartedAt: checksAt.AddDate(1, 0, 0)}
+}
+
 func checksFixture(outcome string, runs ...UnsettledRun) (Deps, *fakeChecksRuns, *fakeChecksGitHub, *bytes.Buffer) {
 	if len(runs) == 0 {
 		runs = []UnsettledRun{{ID: "run-1", PRURL: checksPR, StartedAt: checksAt.Add(-time.Hour)}}
@@ -273,6 +278,41 @@ func TestSettleChecksSaysNothingOfAStaleMarkTheRowDeclined(t *testing.T) {
 		t.Fatalf("recorded %+v for a row that moved on", store.recorded)
 	}
 	for _, token := range []string{"checksPendingStale", "checksUnresolvedMarked"} {
+		if strings.Contains(logs.String(), token) {
+			t.Fatalf("logs = %s, want no %s for a row that moved on", logs, token)
+		}
+	}
+}
+
+func TestSettleChecksLeavesAFutureStartMarkUnrecordedWhenTheWriteFails(t *testing.T) {
+	d, store, _, logs := checksFixture(CheckPending, futurePendingRun())
+	store.recordErr = errFirestore
+	if err := settleChecks(context.Background(), d); err != nil {
+		t.Fatalf("a failed write for one run failed the phase: %v", err)
+	}
+	if len(store.recorded) != 0 {
+		t.Fatalf("recorded %+v after a failed write", store.recorded)
+	}
+	if !strings.Contains(logs.String(), "checksRecordFailed") {
+		t.Fatalf("logs = %s, want checksRecordFailed", logs)
+	}
+	for _, token := range []string{"checksStartedInFuture", "checksUnresolvedMarked"} {
+		if strings.Contains(logs.String(), token) {
+			t.Fatalf("logs = %s, want no %s for a mark that was not written", logs, token)
+		}
+	}
+}
+
+func TestSettleChecksSaysNothingOfAFutureStartMarkTheRowDeclined(t *testing.T) {
+	d, store, _, logs := checksFixture(CheckPending, futurePendingRun())
+	store.stale = true
+	if err := settleChecks(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.recorded) != 0 {
+		t.Fatalf("recorded %+v for a row that moved on", store.recorded)
+	}
+	for _, token := range []string{"checksStartedInFuture", "checksUnresolvedMarked"} {
 		if strings.Contains(logs.String(), token) {
 			t.Fatalf("logs = %s, want no %s for a row that moved on", logs, token)
 		}
@@ -560,6 +600,53 @@ func TestSettleChecksDoesNotCallARunWithNoStartStale(t *testing.T) {
 	}
 	if len(store.recorded) != 0 {
 		t.Fatalf("recorded %+v for a pending run with no start, want it left for the next poll", store.recorded)
+	}
+}
+
+func TestSettleChecksMarksARunStartedAYearAheadUnresolvedWithItsStartTime(t *testing.T) {
+	run := futurePendingRun()
+	d, store, _, logs := checksFixture(CheckPending, run)
+	if err := settleChecks(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	want := []checksRecord{{"run-1", checksPR, "agent1", CheckUnresolved}}
+	if !slices.Equal(store.recorded, want) {
+		t.Fatalf("recorded %+v, want %+v", store.recorded, want)
+	}
+	wantLine := "msg=checksStartedInFuture run=run-1 repo=octo/scratch pr=7 sha=agent1 " +
+		"started_at=" + run.StartedAt.Format("2006-01-02T15:04:05.000Z")
+	if got := strings.Count(logs.String(), wantLine); got != 1 {
+		t.Fatalf("logs = %s, want one %q", logs, wantLine)
+	}
+	if strings.Contains(logs.String(), "checksPendingStale") {
+		t.Fatalf("logs = %s, want no checksPendingStale for a run whose start is ahead", logs)
+	}
+}
+
+func TestSettleChecksWaitsOnAFutureStartWithinTheHour(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		startedAt time.Time
+		marked    bool
+	}{
+		{"half an hour ahead", checksAt.Add(30 * time.Minute), false},
+		{"exactly an hour ahead", checksAt.Add(time.Hour), false},
+		{"an hour and a minute ahead", checksAt.Add(time.Hour + time.Minute), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, store, _, _ := checksFixture(CheckPending,
+				UnsettledRun{ID: "run-1", PRURL: checksPR, StartedAt: tt.startedAt})
+			if err := settleChecks(context.Background(), d); err != nil {
+				t.Fatal(err)
+			}
+			var want []checksRecord
+			if tt.marked {
+				want = []checksRecord{{"run-1", checksPR, "agent1", CheckUnresolved}}
+			}
+			if !slices.Equal(store.recorded, want) {
+				t.Fatalf("recorded %+v for a start %v, want %+v", store.recorded, tt.startedAt, want)
+			}
+		})
 	}
 }
 
