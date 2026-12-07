@@ -1,7 +1,7 @@
 {
   "auto_merge": {
     "switch_on": true,
-    "rate_value": "7.4%",
+    "rate_value": "12.2%",
     "guideline": "20.0%",
     "window": 10,
     "effective": true,
@@ -14,25 +14,48 @@
     "escape_days": 7
   },
   "rewrite": {
-    "open": [],
+    "open": [
+      {
+        "repo": "acme/widgets",
+        "pr": 178,
+        "url": "https://github.com/acme/widgets/pull/178",
+        "title": "feat(runner): DEMO-178 draw the open PRs",
+        "opened_at": "2026-03-02T09:00:00Z",
+        "agent_lines": 460,
+        "owner_lines": 83,
+        "rate": "18.0%",
+        "rate_value": 0.18
+      },
+      {
+        "repo": "acme/gadgets",
+        "pr": 179,
+        "url": "https://github.com/acme/gadgets/pull/179",
+        "title": "feat(runner): DEMO-179 label the open slots",
+        "opened_at": "2026-03-03T09:00:00Z",
+        "agent_lines": 610,
+        "owner_lines": 0,
+        "rate": "0.0%",
+        "rate_value": 0
+      }
+    ],
     "tiles": [
       {
         "prs": [108, 107, 204, 106, 105, 203, 104, 103, 202, 102],
         "asked": 10,
         "agent_lines": 5450,
-        "owner_lines": 401,
-        "rate": "7.4%",
-        "rate_value": 0.074,
-        "previous_rate_value": 0.081,
-        "trend": "down"
+        "owner_lines": 665,
+        "rate": "12.2%",
+        "rate_value": 0.122,
+        "previous_rate_value": 0.1168,
+        "trend": "up"
       },
       {
         "prs": [108, 107, 204, 106, 105],
         "asked": 5,
         "agent_lines": 2720,
-        "owner_lines": 200,
-        "rate": "7.4%",
-        "rate_value": 0.074,
+        "owner_lines": 334,
+        "rate": "12.3%",
+        "rate_value": 0.1228,
         "previous_rate_value": null,
         "trend": "flat"
       },
@@ -40,9 +63,9 @@
         "prs": [108],
         "asked": 1,
         "agent_lines": 520,
-        "owner_lines": 31,
-        "rate": "6.0%",
-        "rate_value": 0.06,
+        "owner_lines": 61,
+        "rate": "11.7%",
+        "rate_value": 0.1173,
         "previous_rate_value": 0.052,
         "trend": "up"
       }
@@ -66,71 +89,71 @@
         "repo": "acme/widgets",
         "pr": 102,
         "merged_at": "2026-02-08T15:00:00Z",
-        "rate": "4.7%",
-        "rate_value": 0.047
+        "rate": "8.3%",
+        "rate_value": 0.0833
       },
       {
         "repo": "acme/gadgets",
         "pr": 202,
         "merged_at": "2026-02-10T15:00:00Z",
-        "rate": "9.5%",
-        "rate_value": 0.095
+        "rate": "16.2%",
+        "rate_value": 0.1615
       },
       {
         "repo": "acme/widgets",
         "pr": 103,
         "merged_at": "2026-02-12T15:00:00Z",
-        "rate": "5.8%",
-        "rate_value": 0.058
+        "rate": "11.6%",
+        "rate_value": 0.1156
       },
       {
         "repo": "acme/widgets",
         "pr": 104,
         "merged_at": "2026-02-14T15:00:00Z",
-        "rate": "7.1%",
-        "rate_value": 0.071
+        "rate": "11.8%",
+        "rate_value": 0.1179
       },
       {
         "repo": "acme/gadgets",
         "pr": 203,
         "merged_at": "2026-02-16T15:00:00Z",
-        "rate": "10.5%",
-        "rate_value": 0.105
+        "rate": "14.8%",
+        "rate_value": 0.1475
       },
       {
         "repo": "acme/widgets",
         "pr": 105,
         "merged_at": "2026-02-18T15:00:00Z",
-        "rate": "7.6%",
-        "rate_value": 0.076
+        "rate": "14.5%",
+        "rate_value": 0.1447
       },
       {
         "repo": "acme/widgets",
         "pr": 106,
         "merged_at": "2026-02-20T15:00:00Z",
-        "rate": "6.1%",
-        "rate_value": 0.061
+        "rate": "9.9%",
+        "rate_value": 0.0986
       },
       {
         "repo": "acme/gadgets",
         "pr": 204,
         "merged_at": "2026-02-22T15:00:00Z",
-        "rate": "9.4%",
-        "rate_value": 0.094
+        "rate": "14.8%",
+        "rate_value": 0.1479
       },
       {
         "repo": "acme/widgets",
         "pr": 107,
         "merged_at": "2026-02-24T15:00:00Z",
-        "rate": "8.1%",
-        "rate_value": 0.081
+        "rate": "12.2%",
+        "rate_value": 0.1219
       },
       {
         "repo": "acme/widgets",
         "pr": 108,
         "merged_at": "2026-02-27T15:00:00Z",
-        "rate": "6.0%",
-        "rate_value": 0.06
+        "rate": "12.2%",
+        "rate_value": 0.122
       }
     ],
     "prs": [
@@ -141,16 +164,16 @@
         "size": "M",
         "title": "Add the widget table",
         "agent_lines": 520,
-        "owner_lines": 31,
-        "rate": "6.0%",
-        "rate_value": 0.06,
+        "owner_lines": 61,
+        "rate": "11.7%",
+        "rate_value": 0.1173,
         "merged_at": "2026-02-27T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/108",
         "plan_model": "deepseek-v4.1-flash",
         "build_model": "deepseek-v4.1-flash",
         "review_model": "deepseek-v4.1-flash",
-        "trailing_10": "7.4%",
-        "trailing_10_value": 0.0736
+        "trailing_10": "12.2%",
+        "trailing_10_value": 0.122
       },
       {
         "pr": 107,
@@ -159,16 +182,16 @@
         "size": "M",
         "title": "Redraw the widget card",
         "agent_lines": 640,
-        "owner_lines": 52,
-        "rate": "8.1%",
-        "rate_value": 0.081,
+        "owner_lines": 78,
+        "rate": "12.2%",
+        "rate_value": 0.1219,
         "merged_at": "2026-02-24T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/107",
         "plan_model": "deepseek-v4.1-flash",
         "build_model": "deepseek-v4.1-flash",
         "review_model": "deepseek-v4.1-flash",
-        "trailing_10": "7.4%",
-        "trailing_10_value": 0.0737
+        "trailing_10": "11.7%",
+        "trailing_10_value": 0.1168
       },
       {
         "pr": 204,
@@ -177,16 +200,16 @@
         "size": "L",
         "title": "Gadget list filters",
         "agent_lines": 480,
-        "owner_lines": 45,
-        "rate": "9.4%",
-        "rate_value": 0.094,
+        "owner_lines": 71,
+        "rate": "14.8%",
+        "rate_value": 0.1479,
         "merged_at": "2026-02-22T15:00:00Z",
         "pr_url": "https://github.com/acme/gadgets/pull/204",
         "plan_model": "muse-spark-1.3",
         "build_model": "deepseek-v4.1-flash",
         "review_model": "deepseek-v4.1-flash",
-        "trailing_10": "7.2%",
-        "trailing_10_value": 0.0721
+        "trailing_10": "11.3%",
+        "trailing_10_value": 0.1127
       },
       {
         "pr": 106,
@@ -195,9 +218,9 @@
         "size": "S",
         "title": "Widget detail drawer",
         "agent_lines": 700,
-        "owner_lines": 43,
-        "rate": "6.1%",
-        "rate_value": 0.061,
+        "owner_lines": 69,
+        "rate": "9.9%",
+        "rate_value": 0.0986,
         "merged_at": "2026-02-20T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/106",
         "plan_model": "deepseek-v4.1-flash",
@@ -213,9 +236,9 @@
         "size": "S",
         "title": "Fix widget pagination",
         "agent_lines": 380,
-        "owner_lines": 29,
-        "rate": "7.6%",
-        "rate_value": 0.076,
+        "owner_lines": 55,
+        "rate": "14.5%",
+        "rate_value": 0.1447,
         "merged_at": "2026-02-18T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/105",
         "plan_model": "deepseek-v4.1-flash",
@@ -231,9 +254,9 @@
         "size": "L",
         "title": "Gadget settings page",
         "agent_lines": 610,
-        "owner_lines": 64,
-        "rate": "10.5%",
-        "rate_value": 0.105,
+        "owner_lines": 90,
+        "rate": "14.8%",
+        "rate_value": 0.1475,
         "merged_at": "2026-02-16T15:00:00Z",
         "pr_url": "https://github.com/acme/gadgets/pull/203",
         "plan_model": "muse-spark-1.3",
@@ -249,9 +272,9 @@
         "size": "M",
         "title": "Widget search keys",
         "agent_lines": 560,
-        "owner_lines": 40,
-        "rate": "7.1%",
-        "rate_value": 0.071,
+        "owner_lines": 66,
+        "rate": "11.8%",
+        "rate_value": 0.1179,
         "merged_at": "2026-02-14T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/104",
         "plan_model": "deepseek-v4.1-flash",
@@ -267,9 +290,9 @@
         "size": "S",
         "title": "Widget empty state",
         "agent_lines": 450,
-        "owner_lines": 26,
-        "rate": "5.8%",
-        "rate_value": 0.058,
+        "owner_lines": 52,
+        "rate": "11.6%",
+        "rate_value": 0.1156,
         "merged_at": "2026-02-12T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/103",
         "plan_model": "deepseek-v4.1-flash",
@@ -285,9 +308,9 @@
         "size": "M",
         "title": "Gadget export",
         "agent_lines": 390,
-        "owner_lines": 37,
-        "rate": "9.5%",
-        "rate_value": 0.095,
+        "owner_lines": 63,
+        "rate": "16.2%",
+        "rate_value": 0.1615,
         "merged_at": "2026-02-10T15:00:00Z",
         "pr_url": "https://github.com/acme/gadgets/pull/202",
         "plan_model": "muse-spark-1.3",
@@ -303,9 +326,9 @@
         "size": "S",
         "title": "Widget table sort",
         "agent_lines": 720,
-        "owner_lines": 34,
-        "rate": "4.7%",
-        "rate_value": 0.047,
+        "owner_lines": 60,
+        "rate": "8.3%",
+        "rate_value": 0.0833,
         "merged_at": "2026-02-08T15:00:00Z",
         "pr_url": "https://github.com/acme/widgets/pull/102",
         "plan_model": "deepseek-v4.1-flash",
@@ -355,15 +378,15 @@
       {
         "size": "S",
         "prs": 6,
-        "rate": "5.9%",
-        "rate_value": 0.059,
+        "rate": "9.3%",
+        "rate_value": 0.0932,
         "median": null,
         "median_value": null,
         "p90": null,
         "p90_value": null,
         "agent_lines": 3080,
-        "owner_lines": 183,
-        "review_found_lines": 90,
+        "owner_lines": 287,
+        "review_found_lines": 194,
         "owner_change_lines": 60,
         "unlabelled_lines": 33,
         "no_agent_lines_prs": 0,
@@ -372,15 +395,15 @@
       {
         "size": "M",
         "prs": 4,
-        "rate": "7.6%",
-        "rate_value": 0.076,
+        "rate": "12.7%",
+        "rate_value": 0.127,
         "median": null,
         "median_value": null,
         "p90": null,
         "p90_value": null,
         "agent_lines": 2110,
-        "owner_lines": 160,
-        "review_found_lines": 80,
+        "owner_lines": 268,
+        "review_found_lines": 188,
         "owner_change_lines": 50,
         "unlabelled_lines": 30,
         "no_agent_lines_prs": 0,
@@ -389,15 +412,15 @@
       {
         "size": "L",
         "prs": 2,
-        "rate": "10.0%",
-        "rate_value": 0.1,
+        "rate": "14.8%",
+        "rate_value": 0.1477,
         "median": null,
         "median_value": null,
         "p90": null,
         "p90_value": null,
         "agent_lines": 1090,
-        "owner_lines": 109,
-        "review_found_lines": 50,
+        "owner_lines": 161,
+        "review_found_lines": 102,
         "owner_change_lines": 40,
         "unlabelled_lines": 19,
         "no_agent_lines_prs": 0,
@@ -409,15 +432,15 @@
         {
           "model": "deepseek-v4.1-flash",
           "prs": 8,
-          "rate": "6.4%",
-          "rate_value": 0.064,
+          "rate": "10.5%",
+          "rate_value": 0.1054,
           "median": null,
           "median_value": null,
           "p90": null,
           "p90_value": null,
           "agent_lines": 4470,
-          "owner_lines": 285,
-          "review_found_lines": 140,
+          "owner_lines": 471,
+          "review_found_lines": 326,
           "owner_change_lines": 95,
           "unlabelled_lines": 50,
           "no_agent_lines_prs": 0,
@@ -426,15 +449,15 @@
         {
           "model": "muse-spark-1.3",
           "prs": 4,
-          "rate": "9.2%",
-          "rate_value": 0.092,
+          "rate": "13.5%",
+          "rate_value": 0.1354,
           "median": null,
           "median_value": null,
           "p90": null,
           "p90_value": null,
           "agent_lines": 1810,
-          "owner_lines": 167,
-          "review_found_lines": 80,
+          "owner_lines": 245,
+          "review_found_lines": 158,
           "owner_change_lines": 55,
           "unlabelled_lines": 32,
           "no_agent_lines_prs": 0,
@@ -445,15 +468,15 @@
         {
           "model": "deepseek-v4.1-flash",
           "prs": 12,
-          "rate": "7.2%",
-          "rate_value": 0.072,
+          "rate": "11.4%",
+          "rate_value": 0.114,
           "median": "40.2%",
           "median_value": 0.402,
           "p90": "100.0%",
           "p90_value": 1.0,
           "agent_lines": 6280,
-          "owner_lines": 452,
-          "review_found_lines": 220,
+          "owner_lines": 716,
+          "review_found_lines": 484,
           "owner_change_lines": 150,
           "unlabelled_lines": 82,
           "no_agent_lines_prs": 0,
@@ -464,15 +487,15 @@
         {
           "model": "deepseek-v4.1-flash",
           "prs": 11,
-          "rate": "7.2%",
-          "rate_value": 0.072,
+          "rate": "11.7%",
+          "rate_value": 0.1168,
           "median": "7.1%",
           "median_value": 0.071,
           "p90": "9.5%",
           "p90_value": 0.095,
           "agent_lines": 5950,
-          "owner_lines": 431,
-          "review_found_lines": 210,
+          "owner_lines": 695,
+          "review_found_lines": 474,
           "owner_change_lines": 140,
           "unlabelled_lines": 81,
           "no_agent_lines_prs": 0,
@@ -513,63 +536,63 @@
             "repo": "acme/widgets",
             "pr": 102,
             "merged_at": "2026-02-08T15:00:00Z",
-            "rate": "4.7%",
-            "rate_value": 0.047
+            "rate": "8.3%",
+            "rate_value": 0.0833
           },
           {
             "repo": "acme/widgets",
             "pr": 103,
             "merged_at": "2026-02-12T15:00:00Z",
-            "rate": "5.8%",
-            "rate_value": 0.058
+            "rate": "11.6%",
+            "rate_value": 0.1156
           },
           {
             "repo": "acme/widgets",
             "pr": 104,
             "merged_at": "2026-02-14T15:00:00Z",
-            "rate": "7.1%",
-            "rate_value": 0.071
+            "rate": "11.8%",
+            "rate_value": 0.1179
           },
           {
             "repo": "acme/widgets",
             "pr": 105,
             "merged_at": "2026-02-18T15:00:00Z",
-            "rate": "7.6%",
-            "rate_value": 0.076
+            "rate": "14.5%",
+            "rate_value": 0.1447
           },
           {
             "repo": "acme/widgets",
             "pr": 106,
             "merged_at": "2026-02-20T15:00:00Z",
-            "rate": "6.1%",
-            "rate_value": 0.061
+            "rate": "9.9%",
+            "rate_value": 0.0986
           },
           {
             "repo": "acme/widgets",
             "pr": 107,
             "merged_at": "2026-02-24T15:00:00Z",
-            "rate": "8.1%",
-            "rate_value": 0.081
+            "rate": "12.2%",
+            "rate_value": 0.1219
           },
           {
             "repo": "acme/widgets",
             "pr": 108,
             "merged_at": "2026-02-27T15:00:00Z",
-            "rate": "6.0%",
-            "rate_value": 0.06
+            "rate": "11.7%",
+            "rate_value": 0.1173
           }
         ],
         "average": {
           "prs": 8,
-          "rate": "6.4%",
-          "rate_value": 0.064,
+          "rate": "10.5%",
+          "rate_value": 0.1054,
           "median": null,
           "median_value": null,
           "p90": null,
           "p90_value": null,
           "agent_lines": 4470,
-          "owner_lines": 285,
-          "review_found_lines": 140,
+          "owner_lines": 471,
+          "review_found_lines": 326,
           "owner_change_lines": 95,
           "unlabelled_lines": 50,
           "no_agent_lines_prs": 0,
@@ -591,35 +614,35 @@
             "repo": "acme/gadgets",
             "pr": 202,
             "merged_at": "2026-02-10T15:00:00Z",
-            "rate": "9.5%",
-            "rate_value": 0.095
+            "rate": "16.2%",
+            "rate_value": 0.1615
           },
           {
             "repo": "acme/gadgets",
             "pr": 203,
             "merged_at": "2026-02-16T15:00:00Z",
-            "rate": "10.5%",
-            "rate_value": 0.105
+            "rate": "14.8%",
+            "rate_value": 0.1475
           },
           {
             "repo": "acme/gadgets",
             "pr": 204,
             "merged_at": "2026-02-22T15:00:00Z",
-            "rate": "9.4%",
-            "rate_value": 0.094
+            "rate": "14.8%",
+            "rate_value": 0.1479
           }
         ],
         "average": {
           "prs": 4,
-          "rate": "9.2%",
-          "rate_value": 0.092,
+          "rate": "13.5%",
+          "rate_value": 0.1354,
           "median": null,
           "median_value": null,
           "p90": null,
           "p90_value": null,
           "agent_lines": 1810,
-          "owner_lines": 167,
-          "review_found_lines": 80,
+          "owner_lines": 245,
+          "review_found_lines": 158,
           "owner_change_lines": 55,
           "unlabelled_lines": 32,
           "no_agent_lines_prs": 0,

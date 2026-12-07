@@ -16,7 +16,7 @@ function rateSentence(merge: MergeState): string {
   if (!merge.rate_value.endsWith("%") || !measured) {
     return reasonText(merge.rate_reason);
   }
-  return `Rewrite rate over the trailing ${merge.window} PRs a human merged is ${merge.rate_value}; guideline ${whole(guidelineOf(merge.guideline))}`;
+  return `Rewrite rate over the trailing ${merge.window} merged PRs is ${merge.rate_value}; guideline ${whole(guidelineOf(merge.guideline))}`;
 }
 
 /**

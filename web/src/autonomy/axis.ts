@@ -1,5 +1,5 @@
 import { textWidth, utcDay, whole } from "./format";
-import type { Group, PR, Point } from "./types";
+import type { Group, OpenPR, PR, Point } from "./types";
 
 // The rate a trend and a strip stop at; a value above it is a triangle in a band.
 export const CAP = 0.6;
@@ -33,8 +33,9 @@ export function prKey(repo: string, pr: number): string {
   return `${repo}#${pr}`;
 }
 
-// A slot is one merged PR on the merge axis.
-type Slot = { repo: string; pr: number; at: number };
+// A slot is one PR on the merge axis: a merged PR, or an open one drawn
+// after them.
+type Slot = { repo: string; pr: number; at: number; open?: boolean };
 
 // mergeSlots is the merge axis of a series and its PRs: every PR either draws,
 // oldest to newest, the newest 25 kept. The trend draws a point only where the
@@ -58,6 +59,28 @@ export function mergeSlots(series: Point[], prs: PR[]): Slot[] {
     }
   }
   return [...slots.values()].sort((a, b) => a.at - b.at).slice(-MAX_SLOTS);
+}
+
+// openOnSlots is the open PRs that take a slot: those not already merged on
+// them. A PR both open and merged is drawn once, as the merged PR it is.
+function openOnSlots(slots: Slot[], open: OpenPR[]): OpenPR[] {
+  const merged = new Set(slots.map((slot) => prKey(slot.repo, slot.pr)));
+  return open.filter((pr) => !merged.has(prKey(pr.repo, pr.pr)));
+}
+
+// openOnTrend is the open PRs a trend draws: the ones not already merged.
+export function openOnTrend(series: Point[], prs: PR[], open: OpenPR[]): OpenPR[] {
+  return openOnSlots(mergeSlots(series, prs), open);
+}
+
+// trendSlots is the trend's merge axis: its merged slots, then one slot for each
+// open PR after the last merged point, in the order it opened.
+export function trendSlots(series: Point[], prs: PR[], open: OpenPR[]): Slot[] {
+  const slots = mergeSlots(series, prs);
+  for (const pr of openOnSlots(slots, open)) {
+    slots.push({ repo: pr.repo, pr: pr.pr, at: Date.parse(pr.opened_at), open: true });
+  }
+  return slots;
 }
 
 type AxisOptions = {
@@ -161,6 +184,10 @@ type DateGroup = { label: string; first: number; last: number };
 export function dateGroups(slots: Slot[]): DateGroup[] {
   const groups: DateGroup[] = [];
   slots.forEach((slot, i) => {
+    // An open PR has no merge date: its slot is labelled before the dates.
+    if (slot.open) {
+      return;
+    }
     const label = utcDay(slot.at);
     const last = groups[groups.length - 1];
     if (last !== undefined && last.label === label) {

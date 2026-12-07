@@ -1,4 +1,4 @@
-import type { Group, MergeState, Phase, Point, PR, Tile } from "./types";
+import type { Group, MergeState, OpenPR, Phase, Point, PR, Tile } from "./types";
 
 // The model the endpoint names a phase that ran none, or more than one.
 export const UNKNOWN_MODEL = "unknown";
@@ -134,7 +134,7 @@ export function reasonText(reason: string): string {
     case "escaped":
       return "An auto-merged PR escaped the owner's read.";
     case "too-few-measured":
-      return "Too few PRs a human merged are measured, or one carries an unmeasured commit.";
+      return "Too few merged PRs are measured, or one carries an unmeasured commit.";
     case "no-agent-lines":
       return "The measured PRs carry no agent lines, so there is no rate.";
     case "above-guideline":
@@ -150,7 +150,7 @@ export function reasonText(reason: string): string {
 function rateMissing(merge: MergeState, reason: string): string {
   switch (reason) {
     case "too-few-measured":
-      return `the rate cannot be computed: fewer than ${merge.window} PRs a human merged are measured`;
+      return `the rate cannot be computed: fewer than ${merge.window} merged PRs are measured`;
     case "no-agent-lines":
       return "the rate cannot be computed: the measured PRs carry no agent lines";
     case "evidence-unread":
@@ -161,7 +161,7 @@ function rateMissing(merge: MergeState, reason: string): string {
 }
 
 /**
- * rateAgainstGuideline words the trailing rate over the PRs a human merged beside where it sits against
+ * rateAgainstGuideline words the trailing rate over the merged PRs beside where it sits against
  * the 20% guideline, or why it cannot be computed. The guideline blocks nothing, so the words never
  * say the rate holds a merge.
  */
@@ -174,7 +174,7 @@ function rateAgainstGuideline(merge: MergeState): string {
   const place = isRed(guidelineOf(merge.rate_value), guidelineOf(merge.guideline))
     ? "above"
     : "at or under";
-  return `the trailing rewrite rate is ${merge.rate_value} over the last ${merge.window} PRs a human merged, ${place} the ${guideline} guideline`;
+  return `the trailing rewrite rate is ${merge.rate_value} over the last ${merge.window} merged PRs, ${place} the ${guideline} guideline`;
 }
 
 /**
@@ -371,12 +371,16 @@ export function referenceLabel(guideline: number): string {
   return `${whole(guideline)}: the guideline`;
 }
 
-// seriesLabel is the one sentence a screen reader gets for the trend; the Data
-// table lists every figure.
-export function seriesLabel(series: Point[]): string {
+// seriesLabel is the one sentence a screen reader gets for the trend, naming
+// the open PRs after the latest rate; the Data table lists every measured figure.
+export function seriesLabel(series: Point[], open: OpenPR[] = []): string {
   const last = series[series.length - 1];
   const latest = last === undefined || last.rate_value === null ? "" : `, latest ${last.rate}`;
-  return `Rolling rewrite rate after each of the last ${series.length} merged PRs${latest}. The Data section lists every figure.`;
+  const opens =
+    open.length === 0
+      ? ""
+      : ` Open, not in the rate: ${open.map((pr) => `#${pr.pr}, ${pr.rate} so far`).join("; ")}.`;
+  return `Rolling rewrite rate after each of the last ${series.length} merged PRs${latest}.${opens} The Data section lists every figure.`;
 }
 
 // lastPrRepo names the repository of the last-PR tile's PR where the merged PRs span

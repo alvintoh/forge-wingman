@@ -8,7 +8,7 @@ import type { MergeState } from "./types";
 function state(overrides: Partial<MergeState>): MergeState {
   return {
     switch_on: true,
-    rate_value: "9.8%",
+    rate_value: "12.2%",
     guideline: "20.0%",
     window: 10,
     effective: true,
@@ -27,7 +27,7 @@ describe("rateLine", () => {
   it("words a rate under the guideline as being at or under it, and says nothing of a hold", () => {
     const line = rateLine(state({}));
     expect(line).toBe(
-      "on: the trailing rewrite rate is 9.8% over the last 10 PRs a human merged, at or under the 20% guideline",
+      "on: the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
     );
     expect(line).not.toContain("hold");
     expect(line).not.toContain("bar");
@@ -42,29 +42,32 @@ describe("rateLine", () => {
       state({ reason: "on", rate_reason: "above-guideline", rate_value: "25.0%" }),
     );
     expect(line).toBe(
-      "on: the trailing rewrite rate is 25.0% over the last 10 PRs a human merged, above the 20% guideline",
+      "on: the trailing rewrite rate is 25.0% over the last 10 merged PRs, above the 20% guideline",
     );
     expect(line).not.toContain("off");
   });
 
   it("keeps the rate beside a switched-off line", () => {
     expect(rateLine(state({ switch_on: false, effective: false, reason: "switch-off" }))).toBe(
-      "off: switched off by you; the trailing rewrite rate is 9.8% over the last 10 PRs a human merged, at or under the 20% guideline",
+      "off: switched off by you; the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
     );
   });
 
   it("keeps the rate beside an unreadable switch", () => {
     expect(rateLine(state({ switch_on: false, effective: false, reason: "switch-unread" }))).toBe(
-      "off: the auto-merge settings could not be read; the trailing rewrite rate is 9.8% over the last 10 PRs a human merged, at or under the 20% guideline",
+      "off: the auto-merge settings could not be read; the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
     );
   });
 
   it("says which rate could not be computed", () => {
     expect(rateLine(state({ rate_reason: "too-few-measured" }))).toContain(
-      "the rate cannot be computed: fewer than 10 PRs a human merged are measured",
+      "the rate cannot be computed: fewer than 10 merged PRs are measured",
     );
     expect(rateLine(state({ rate_reason: "too-few-measured", window: 12 }))).toContain(
-      "fewer than 12 PRs a human merged are measured",
+      "fewer than 12 merged PRs are measured",
+    );
+    expect(rateLine(state({ reason: "too-few-measured", rate_reason: "too-few-measured" }))).toBe(
+      "Too few merged PRs are measured, or one carries an unmeasured commit.",
     );
     expect(rateLine(state({ rate_reason: "no-agent-lines" }))).toContain(
       "the measured PRs carry no agent lines",

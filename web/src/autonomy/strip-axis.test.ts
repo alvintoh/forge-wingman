@@ -1,8 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import autonomy from "../../fixtures/autonomy.json";
-import { CAP, TREND_TICKS, buildAxis, mergeSlots } from "./axis";
+import {
+  CAP,
+  TREND_TICKS,
+  buildAxis,
+  dateGroups,
+  mergeSlots,
+  openOnTrend,
+  trendSlots,
+} from "./axis";
 import { isAutonomy } from "./guard";
 import { STRIP_PRS } from "./pr-strip";
+import type { OpenPR } from "./types";
 
 describe("the strip's own axis", () => {
   it("spreads its PRs over the strip's whole plot, however many merges the trend spans", () => {
@@ -28,5 +37,34 @@ describe("the strip's own axis", () => {
   it("draws the trend and the strip on a 0 to 60% axis whose last tick is the cap", () => {
     expect(CAP).toBe(0.6);
     expect(TREND_TICKS).toEqual([0, 0.2, 0.4, 0.6]);
+  });
+});
+
+describe("the trend's axis", () => {
+  it("appends open PRs after the merged slots, skipping one already merged", () => {
+    if (!isAutonomy(autonomy)) {
+      throw new Error("the Autonomy fixture no longer matches the endpoint's shape");
+    }
+    const { series, prs } = autonomy.rewrite;
+    const merged = mergeSlots(series, prs);
+    const [first] = merged;
+    const duplicate: OpenPR = {
+      repo: first?.repo ?? "",
+      pr: first?.pr ?? 0,
+      url: "",
+      title: "",
+      opened_at: "2026-03-01T00:00:00Z",
+      agent_lines: 1,
+      owner_lines: 0,
+      rate: "0.0%",
+      rate_value: 0,
+    };
+    const open: OpenPR = { ...duplicate, pr: 999, opened_at: "2026-03-02T00:00:00Z" };
+    const slots = trendSlots(series, prs, [duplicate, open]);
+
+    expect(slots).toHaveLength(merged.length + 1);
+    expect(slots.at(-1)).toMatchObject({ pr: 999, open: true });
+    expect(openOnTrend(series, prs, [duplicate, open])).toEqual([open]);
+    expect(dateGroups(slots)).toEqual(dateGroups(merged));
   });
 });

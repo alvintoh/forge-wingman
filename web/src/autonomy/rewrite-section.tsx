@@ -115,6 +115,8 @@ export function RewriteSection({ rewrite, scope, busy }: RewriteSectionProps) {
           <TrendCard
             series={rewrite.series}
             prs={rewrite.prs}
+            open={rewrite.open}
+            repo={scope?.repository ?? null}
             bar={bar}
             aside={trendAside}
             lead={partial ? tiles : undefined}
