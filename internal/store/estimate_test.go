@@ -28,15 +28,14 @@ func settledRecord(t *testing.T, client *firestore.Client, id, size string, cost
 	}
 }
 
-func TestMeanEstimateLeavesACorruptRecordOut(t *testing.T) {
-	good := runner.Record{DurationsMS: map[string]int64{"build": 120_000}, SettledProviderCostMicros: 2 * money.Dollar}
-	bad := runner.Record{DurationsMS: map[string]int64{"build": math.MaxInt64}, SettledProviderCostMicros: 100 * money.Dollar}
+func TestSoundRecordsLeavesACorruptRecordOut(t *testing.T) {
+	good := runner.Record{DurationsMS: map[string]int64{"build": 120_000}}
+	bad := runner.Record{DurationsMS: map[string]int64{"build": math.MaxInt64}}
+	neg := runner.Record{DurationsMS: map[string]int64{"build": -1}}
 
-	if got := meanEstimate([]runner.Record{good, bad}); got.ProviderCost != 2*money.Dollar || got.Minutes != 2 {
-		t.Fatalf("mean = %+v, want the good record's cost and 2 minutes alone", got)
-	}
-	if got := meanEstimate([]runner.Record{bad}); got != (dispatcher.Estimate{}) {
-		t.Fatalf("mean = %+v, want zero when every record is corrupt", got)
+	got := soundRecords([]runner.Record{good, bad, neg})
+	if len(got) != 1 || got[0].DurationsMS["build"] != 120_000 {
+		t.Fatalf("sound records = %+v, want only the good record", got)
 	}
 }
 
@@ -83,6 +82,42 @@ func TestEstimateLeavesACorruptRecordOutOfTheMean(t *testing.T) {
 	}
 	if got.ProviderCost != 2*money.Dollar || got.Minutes != 2 {
 		t.Fatalf("estimate = %+v, want the good run's cost and 2 minutes alone", got)
+	}
+}
+
+func TestEstimateFallsBackWhenEverySizeRunIsCorrupt(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	// A project of its own, so the first-ever settled run is the one seeded here.
+	client, err := firestore.NewClient(ctx, "forge-wingman-test-corrupt-size")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	settledRecord(t, client, "est-first", "S-other", 3*money.Dollar, 120_000, queueAt)
+	settledRecord(t, client, "est-corrupt", "S-only-corrupt", 100*money.Dollar, math.MaxInt64, queueAt.Add(time.Hour))
+
+	got, err := NewEstimates(client).Estimate(ctx, "S-only-corrupt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != 3*money.Dollar || got.Minutes != 2 {
+		t.Fatalf("estimate = %+v, want the first-ever settled run's figures", got)
+	}
+}
+
+func TestEstimateIsZeroWhenTheFirstEverRunIsCorrupt(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	client, err := firestore.NewClient(ctx, "forge-wingman-test-corrupt-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	settledRecord(t, client, "est-corrupt-first", "S-any", 100*money.Dollar, math.MaxInt64, queueAt)
+
+	if got, err := NewEstimates(client).Estimate(ctx, "S-unseen"); err != nil || got != (dispatcher.Estimate{}) {
+		t.Fatalf("estimate = %+v, err %v, want zero rather than the corrupt run's figures", got, err)
 	}
 }
 
