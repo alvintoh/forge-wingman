@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -39,9 +40,48 @@ func TestEnvironmentReviewWIPIsTheDefaultWhenUnset(t *testing.T) {
 
 func TestEnvironmentReviewWIPRefusesAnUnusableValue(t *testing.T) {
 	for _, value := range []string{"0", "-1", "many", "1.5"} {
-		if n, err := EnvironmentReviewWIP(envOf(map[string]string{"WINGMAN_REVIEW_WIP": value})); err == nil {
+		n, err := EnvironmentReviewWIP(envOf(map[string]string{"WINGMAN_REVIEW_WIP": value}))
+		if err == nil {
 			t.Fatalf("%q = %d, want it refused", value, n)
 		}
+		if strings.Contains(err.Error(), "above the maximum") {
+			t.Fatalf("%q: err = %q, want the not-positive refusal", value, err)
+		}
+	}
+}
+
+// TestEnvironmentReviewWIPRefusesAValueAboveTheMaximum names the key, the value
+// and the maximum in its error, including for a value past int range.
+func TestEnvironmentReviewWIPRefusesAValueAboveTheMaximum(t *testing.T) {
+	for _, value := range []string{strconv.Itoa(MaxReviewWIP + 1), "99999999999999999999"} {
+		n, err := EnvironmentReviewWIP(envOf(map[string]string{"WINGMAN_REVIEW_WIP": value}))
+		if err == nil {
+			t.Fatalf("%q = %d, want it refused", value, n)
+		}
+		for _, want := range []string{"WINGMAN_REVIEW_WIP", value, strconv.Itoa(MaxReviewWIP)} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%q: err = %q, want it to name %s", value, err, want)
+			}
+		}
+	}
+}
+
+func TestEnvironmentReviewWIPAcceptsTheMaximum(t *testing.T) {
+	n, err := EnvironmentReviewWIP(envOf(map[string]string{"WINGMAN_REVIEW_WIP": strconv.Itoa(MaxReviewWIP)}))
+	if err != nil || n != MaxReviewWIP {
+		t.Fatalf("review WIP = %d, %v, want the maximum %d", n, err, MaxReviewWIP)
+	}
+}
+
+// TestEnvironmentReviewWIPRefusesANegativePastIntRangeAsNotPositive: a value
+// below int range is refused as not positive, never as above the maximum.
+func TestEnvironmentReviewWIPRefusesANegativePastIntRangeAsNotPositive(t *testing.T) {
+	n, err := EnvironmentReviewWIP(envOf(map[string]string{"WINGMAN_REVIEW_WIP": "-99999999999999999999"}))
+	if err == nil {
+		t.Fatalf("review WIP = %d, want it refused", n)
+	}
+	if !strings.Contains(err.Error(), "is not a positive whole number") || strings.Contains(err.Error(), "above the maximum") {
+		t.Fatalf("err = %q, want the not-positive refusal", err)
 	}
 }
 

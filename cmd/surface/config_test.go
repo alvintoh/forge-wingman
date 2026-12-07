@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
@@ -95,12 +97,14 @@ func TestConfigServesTheSavedReviewWIP(t *testing.T) {
 	}
 }
 
-// TestConfigServesASavedReviewWIPDespiteAMalformedEnvironment: a malformed
+// TestConfigServesASavedReviewWIPDespiteAnUnusableEnvironment: an unusable
 // WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a saved value.
-func TestConfigServesASavedReviewWIPDespiteAMalformedEnvironment(t *testing.T) {
-	got := configWithReviewWIP(t, &stubReviewWIP{n: 8, saved: true}, map[string]string{"WINGMAN_REVIEW_WIP": "zero"}, discardLogger())
-	if got.ReviewWIP != 8 {
-		t.Fatalf("review WIP = %d, want the saved 8", got.ReviewWIP)
+func TestConfigServesASavedReviewWIPDespiteAnUnusableEnvironment(t *testing.T) {
+	for _, value := range []string{"zero", strconv.Itoa(dispatcher.MaxReviewWIP + 1)} {
+		got := configWithReviewWIP(t, &stubReviewWIP{n: 8, saved: true}, map[string]string{"WINGMAN_REVIEW_WIP": value}, discardLogger())
+		if got.ReviewWIP != 8 {
+			t.Fatalf("%q: review WIP = %d, want the saved 8", value, got.ReviewWIP)
+		}
 	}
 }
 
@@ -144,9 +148,11 @@ func TestConfigReadsTheProcessEnvironmentWithoutAnInjectedReader(t *testing.T) {
 	}
 }
 
-func TestConfigAnswers500ForAMalformedSetting(t *testing.T) {
-	if rec := getConfig(t, map[string]string{"WINGMAN_REVIEW_WIP": "many"}); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", rec.Code)
+func TestConfigAnswers500ForAnUnusableSetting(t *testing.T) {
+	for _, value := range []string{"many", strconv.Itoa(dispatcher.MaxReviewWIP + 1)} {
+		if rec := getConfig(t, map[string]string{"WINGMAN_REVIEW_WIP": value}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%q: status = %d, want 500", value, rec.Code)
+		}
 	}
 }
 

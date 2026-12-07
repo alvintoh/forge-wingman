@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -129,13 +130,16 @@ func TestConcurrencyServesTheSavedReviewWIP(t *testing.T) {
 	}
 }
 
-// TestConcurrencyServesASavedReviewWIPDespiteAMalformedEnvironment: a malformed
-// WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a saved value.
-func TestConcurrencyServesASavedReviewWIPDespiteAMalformedEnvironment(t *testing.T) {
-	rec := serveConcurrencyWith(&stubConcurrency{}, &stubRunsPerRepo{n: 5}, &stubReviewWIP{n: 8, saved: true},
-		map[string]string{"WINGMAN_REVIEW_WIP": "zero"}, discardLogger())
-	if got := decodeConcurrency(t, rec).ReviewWIP; got != 8 {
-		t.Fatalf("review WIP = %d, want the saved 8", got)
+// TestConcurrencyServesASavedReviewWIPDespiteAnUnusableEnvironment: an
+// unusable WINGMAN_REVIEW_WIP is only the fallback, so it must not mask a
+// saved value.
+func TestConcurrencyServesASavedReviewWIPDespiteAnUnusableEnvironment(t *testing.T) {
+	for _, value := range []string{"zero", strconv.Itoa(dispatcher.MaxReviewWIP + 1)} {
+		rec := serveConcurrencyWith(&stubConcurrency{}, &stubRunsPerRepo{n: 5}, &stubReviewWIP{n: 8, saved: true},
+			map[string]string{"WINGMAN_REVIEW_WIP": value}, discardLogger())
+		if got := decodeConcurrency(t, rec).ReviewWIP; got != 8 {
+			t.Fatalf("%q: review WIP = %d, want the saved 8", value, got)
+		}
 	}
 }
 
@@ -167,6 +171,7 @@ func TestConcurrencyAnswersAnErrorForEachReadThatFails(t *testing.T) {
 		{"the stats", &stubConcurrency{err: errors.New("deadline exceeded")}, &stubRunsPerRepo{n: 5}, nil, http.StatusInternalServerError},
 		{"the runs per repo cap", ok, &stubRunsPerRepo{readErr: errors.New("no document")}, nil, http.StatusInternalServerError},
 		{"a dispatcher setting", ok, &stubRunsPerRepo{n: 5}, map[string]string{"WINGMAN_REVIEW_WIP": "zero"}, http.StatusInternalServerError},
+		{"a dispatcher setting above the maximum", ok, &stubRunsPerRepo{n: 5}, map[string]string{"WINGMAN_REVIEW_WIP": strconv.Itoa(dispatcher.MaxReviewWIP + 1)}, http.StatusInternalServerError},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if rec := serveConcurrency(tt.reader, tt.repoCap, tt.env); rec.Code != tt.want {

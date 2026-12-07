@@ -35,7 +35,7 @@ func writeReviewWIP(w http.ResponseWriter, n int) {
 
 // reviewWIPValue is the Review WIP admission holds: the owner's saved value
 // while one is saved and in range, or WINGMAN_REVIEW_WIP while none is, which is
-// the default when the variable is unset. The save is read first, so a malformed
+// the default when the variable is unset. The save is read first, so an unusable
 // environment never masks one, and an out-of-range save falls back as it does in
 // the poll.
 func (d Deps) reviewWIPValue(ctx context.Context, getenv func(string) string) (int, error) {

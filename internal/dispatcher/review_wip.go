@@ -2,8 +2,15 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 )
+
+// reviewWIPEnvKey is the variable EnvironmentReviewWIP reads.
+const reviewWIPEnvKey = "WINGMAN_REVIEW_WIP"
 
 // ReviewWIPReader is the owner's saved Review WIP as a reader reads it: the
 // value and whether one is saved.
@@ -12,18 +19,37 @@ type ReviewWIPReader interface {
 }
 
 // EnvironmentReviewWIP reads WINGMAN_REVIEW_WIP, the value admission holds
-// while the owner has saved none: the saved value supersedes it, so a reader
-// resolves that first and parses this only when nothing is saved. Unset is
-// DefaultLimits.ReviewWIP, and one that is set must be a positive whole number.
+// while the owner has saved none. The dispatcher parses it unconditionally at
+// startup, so an unusable one stops the job even when a saved Review WIP would
+// supersede it; a reader that resolves the save first parses it only when
+// nothing is saved. Unset is DefaultLimits.ReviewWIP, and one that is set must
+// be a whole number from MinReviewWIP to MaxReviewWIP.
 func EnvironmentReviewWIP(getenv func(string) string) (int, error) {
+	raw := strings.TrimSpace(getenv(reviewWIPEnvKey))
+	if aboveIntRange(raw) {
+		return 0, fmt.Errorf("%s = %q is above the maximum %d", reviewWIPEnvKey, raw, MaxReviewWIP)
+	}
 	var n int
-	if err := positiveInt(getenv, "WINGMAN_REVIEW_WIP", &n); err != nil {
+	if err := positiveInt(getenv, reviewWIPEnvKey, &n); err != nil {
 		return 0, err
 	}
 	if n == 0 {
 		n = DefaultLimits.ReviewWIP
 	}
+	if n > MaxReviewWIP {
+		return 0, fmt.Errorf("%s = %q is above the maximum %d", reviewWIPEnvKey, raw, MaxReviewWIP)
+	}
 	return n, nil
+}
+
+// aboveIntRange reports whether raw is a whole number too large for int, which
+// Atoi refuses as a range error rather than a value to compare with the
+// maximum.
+func aboveIntRange(raw string) bool {
+	if _, err := strconv.Atoi(raw); !errors.Is(err, strconv.ErrRange) {
+		return false
+	}
+	return !strings.HasPrefix(raw, "-")
 }
 
 // SavedReviewWIP returns the owner's saved Review WIP while one is saved and in
