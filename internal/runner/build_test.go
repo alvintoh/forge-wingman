@@ -4764,7 +4764,7 @@ func TestClassifyAgentFailureFallsBackToTheAssumedMarkers(t *testing.T) {
 	}
 }
 
-func TestTruncateKeepsValidUTF8(t *testing.T) {
+func TestTruncateCapsOnRuneBoundaryAndClampsANonPositiveLimit(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
 		n    int
@@ -4774,6 +4774,13 @@ func TestTruncateKeepsValidUTF8(t *testing.T) {
 		{"abcdef", 3, "abc…"},
 		{"éé", 3, "é…"},
 		{"a\xffb", 5, "a\uFFFDb"},
+		{"abc", 3, "abc"},
+		{"héllo", 2, "h…"},
+		{"abc", 0, "…"},
+		{"abc", -1, "…"},
+		{"", -1, ""},
+		{"abc", math.MinInt, "…"},
+		{"", math.MinInt, ""},
 	} {
 		got := truncate(tc.in, tc.n)
 		if got != tc.want || !utf8.ValidString(got) {
