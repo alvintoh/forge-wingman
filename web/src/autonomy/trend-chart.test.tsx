@@ -79,7 +79,7 @@ describe("the open PRs", () => {
 
   it("names the open PRs in the text alternative after the latest rate", () => {
     expect(chart(rewrite.open)).toContain(
-      `Rolling rewrite rate after each of the last ${rewrite.series.length} merged PRs, latest ${latest?.rate}. ${openWords} The Data section lists every figure.`,
+      `Rolling rewrite rate after each of the last ${rewrite.series.length} merged PRs, latest 12.2%. ${openWords} The Data section lists every figure.`,
     );
   });
 
@@ -120,6 +120,7 @@ describe("the open PRs", () => {
     expect(only(markup, 'data-mark="open-label"')).toHaveLength(0);
     expect(only(markup, 'data-mark="open-key"')).toHaveLength(0);
     expect(markup).not.toContain("Open, not in the rate");
+    expect(markup).toBe(chart([], null, 1280, []));
   });
 
   it("draws only the picked repository's rings and name", () => {
@@ -180,6 +181,17 @@ describe("the open PRs", () => {
         rate: "unmeasured commit",
         rate_value: null,
       },
+      {
+        repo: "acme/widgets",
+        pr: 183,
+        url: "https://github.com/acme/widgets/pull/183",
+        title: "an open PR with a zero rate and no agent lines",
+        opened_at: "2026-03-07T09:00:00Z",
+        agent_lines: 0,
+        owner_lines: 0,
+        rate: "0.0%",
+        rate_value: 0,
+      },
     ];
     const markup = chart(unplottable);
     expect(only(markup, 'data-mark="open-dot"')).toHaveLength(0);
@@ -187,7 +199,7 @@ describe("the open PRs", () => {
     expect(markup).not.toContain("open PR: its own rate so far, not in the trailing 10");
     expect(only(markup, 'data-mark="open-label"')).toHaveLength(1);
     expect(markup).toContain(
-      "Open, not in the rate: #180, no agent lines so far; #181, 80.0% so far; #182, unmeasured commit so far.",
+      "Open, not in the rate: #180, no agent lines so far; #181, 80.0% so far; #182, unmeasured commit so far; #183, 0.0% so far.",
     );
   });
 

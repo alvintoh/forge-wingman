@@ -350,7 +350,7 @@ export function TrendCard({
         const hasTrend = series.length > 0;
         const scoped = repo === null ? open : open.filter((pr) => sameRepository(pr.repo, repo));
         const presented = openOnTrend(series, prs, scoped);
-        const slots = hasTrend ? trendSlots(series, prs, presented) : mergeSlots(series, prs);
+        const slots = trendSlots(series, prs, presented);
         const gutter = hasTrend ? (side ? GUTTER : 0) : KEY_GUTTER;
         const axis = buildAxis(slots, {
           width,

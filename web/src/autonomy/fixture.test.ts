@@ -27,12 +27,13 @@ describe("the Autonomy fixture", () => {
     expect([open[1]?.agent_lines, open[1]?.owner_lines]).toEqual([610, 0]);
   });
 
-  it("serves one trailing-10 rate for the tile, the newest PR and auto-merge", () => {
+  it("serves one trailing-10 rate for the tile, the newest PR, the series' last point and auto-merge", () => {
     const tile = autonomy.rewrite.tiles[0];
     const window = autonomy.rewrite.prs.filter((pr) => tile?.prs.includes(pr.pr));
     expect(tile?.rate).toBe("12.2%");
     expect(autonomy.auto_merge.rate_value).toBe(tile?.rate);
     expect(autonomy.rewrite.prs[0]?.trailing_10).toBe(tile?.rate);
+    expect(autonomy.rewrite.series.at(-1)?.rate).toBe(tile?.rate);
     expect(tile?.owner_lines).toBe(window.reduce((sum, pr) => sum + pr.owner_lines, 0));
     expect(tile?.agent_lines).toBe(window.reduce((sum, pr) => sum + pr.agent_lines, 0));
     expect(tile?.rate_value).toBeCloseTo((tile?.owner_lines ?? 0) / (tile?.agent_lines ?? 1), 3);
