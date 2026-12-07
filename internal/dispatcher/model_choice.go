@@ -23,7 +23,7 @@ type ModelRecord struct {
 	Passed  int
 	// FreshInput and CacheRead are the runs' input tokens read uncached and
 	// served from the provider's cache, which the model's cache share is
-	// measured from.
+	// measured from. A count below zero reads as zero in the ranking.
 	FreshInput int64
 	CacheRead  int64
 }
@@ -88,7 +88,7 @@ func eligible(r ModelRecord) bool {
 // cheapest first: each priced over the reference mix at the rates in force at
 // at, its input split by the model's own cache share across every size, ties
 // broken by name. A candidate with no rate card, or no record clearing the bar
-// for size, is left out.
+// for size, is left out, and a record's negative token count reads as zero.
 //
 // Worked example, off-peak, both models at a 95% cache share over the
 // reference mix of 1M input and 20k output tokens:
@@ -102,8 +102,7 @@ func RankEligible(records []ModelRecord, size string, candidates []string, rates
 	fresh, cached := map[string]int64{}, map[string]int64{}
 	passed := map[string]bool{}
 	for _, r := range records {
-		fresh[r.Model] += r.FreshInput
-		cached[r.Model] += r.CacheRead
+		fresh[r.Model], cached[r.Model] = runner.AddTokens(fresh[r.Model], r.FreshInput), runner.AddTokens(cached[r.Model], r.CacheRead)
 		if r.Size == size && eligible(r) {
 			passed[r.Model] = true
 		}
