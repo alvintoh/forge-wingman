@@ -249,8 +249,10 @@ func checkURL(raw string) error {
 
 // CapText caps s at n bytes on a character boundary, replacing invalid UTF-8,
 // since Firestore rejects a document holding a string that is not valid UTF-8.
+// A limit below zero is treated as zero.
 func CapText(s string, n int) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
+	n = max(n, 0)
 	if len(s) <= n {
 		return s
 	}
