@@ -1087,8 +1087,11 @@ func detail(err error) string {
 }
 
 // truncate caps s at n bytes on a character boundary, replacing invalid UTF-8,
-// since Firestore rejects a record holding a string that is not valid UTF-8.
+// since Firestore rejects a record holding a string that is not valid UTF-8. A
+// non-positive n is clamped to zero, so for non-empty s the result is the
+// ellipsis alone, three bytes over the cap.
 func truncate(s string, n int) string {
+	n = max(n, 0)
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
