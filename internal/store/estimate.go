@@ -40,32 +40,43 @@ func (e *Estimates) Estimate(ctx context.Context, size string) (dispatcher.Estim
 	if err != nil {
 		return dispatcher.Estimate{}, err
 	}
+	recs = soundRecords(recs)
 	if len(recs) == 0 {
 		recs, err = e.firstSettled(ctx)
 		if err != nil {
 			return dispatcher.Estimate{}, err
 		}
+		recs = soundRecords(recs)
 	}
 	return meanEstimate(recs), nil
 }
 
-// meanEstimate is the mean cost and duration over recs, leaving out a record
-// whose phase durations a stored summary could not carry: such a record's cost
-// is no sounder than its durations. A mean over nothing is zero.
-func meanEstimate(recs []runner.Record) dispatcher.Estimate {
-	var costSum money.Micros
-	var minutesSum, n int64
+// soundRecords is recs without a record whose phase durations a stored summary
+// could not carry: such a record's cost is no sounder than its durations, and a
+// size whose every run is corrupt falls back like a size with no runs.
+func soundRecords(recs []runner.Record) []runner.Record {
+	var out []runner.Record
 	for _, r := range recs {
-		if !runner.DurationsInRange(r.DurationsMS) {
-			continue
+		if runner.DurationsInRange(r.DurationsMS) {
+			out = append(out, r)
 		}
-		costSum += r.SettledProviderCostMicros
-		minutesSum += runner.BillableMinutes(r.DurationsMS)
-		n++
 	}
-	if n == 0 {
+	return out
+}
+
+// meanEstimate is the mean cost and duration over recs; a mean over nothing is
+// zero.
+func meanEstimate(recs []runner.Record) dispatcher.Estimate {
+	if len(recs) == 0 {
 		return dispatcher.Estimate{}
 	}
+	var costSum money.Micros
+	var minutesSum int64
+	for _, r := range recs {
+		costSum += r.SettledProviderCostMicros
+		minutesSum += runner.BillableMinutes(r.DurationsMS)
+	}
+	n := int64(len(recs))
 	return dispatcher.Estimate{ProviderCost: costSum / money.Micros(n), Minutes: minutesSum / n}
 }
 

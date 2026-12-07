@@ -638,6 +638,7 @@ func TestDurationsInRangeRejectsACorruptPhase(t *testing.T) {
 		want        bool
 	}{
 		{"within the bound", map[string]int64{"build": maxPhaseDuration.Milliseconds()}, true},
+		{"zero", map[string]int64{"build": 0}, true},
 		{"a negative phase", map[string]int64{"build": -1}, false},
 		{"past the bound", map[string]int64{"build": maxPhaseDuration.Milliseconds() + 1}, false},
 		{"no phases", map[string]int64{}, true},
