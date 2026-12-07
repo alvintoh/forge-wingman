@@ -1,26 +1,45 @@
 package main
 
 import (
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 )
 
-// rewriteView is the measured merges' rewrite figures as a page draws them: the
-// pooled rate over each trailing window, the rolling rate behind them, the PRs
-// they are measured on, and the same figures split by size, by the model of each
-// phase and by repository. Every headline rate is the pooled owner lines over the
-// agent lines, never a mean of the PRs' own rates; a group's median and p90 are
-// the spread of those own rates. Each rate printed as text has a number beside it.
+// rewriteView is the measured merges' and open runner PRs' rewrite figures as a
+// page draws them: the pooled rate over each trailing window, the rolling rate
+// behind them, the PRs they are measured on, the runner PRs still open, and the
+// same figures split by size, by the model of each phase and by repository.
+// Every headline rate is the pooled owner lines over the agent lines, never a
+// mean of the PRs' own rates; a group's median and p90 are the spread of those
+// own rates. Each rate printed as text has a number beside it.
 type rewriteView struct {
-	Tiles   []rewriteTile  `json:"tiles"`
-	Series  []rewritePoint `json:"series"`
-	PRs     []rewritePR    `json:"prs"`
-	BySize  []sizeRate     `json:"by_size"`
-	ByModel modelsView     `json:"by_model"`
-	ByRepo  []repoRewrite  `json:"by_repo"`
-	Bars    bars           `json:"bars"`
+	Tiles  []rewriteTile  `json:"tiles"`
+	Series []rewritePoint `json:"series"`
+	PRs    []rewritePR    `json:"prs"`
+	// Open is the runner PRs still open, oldest opened first, each measured as
+	// far as its head goes.
+	Open    []openRewritePR `json:"open"`
+	BySize  []sizeRate      `json:"by_size"`
+	ByModel modelsView      `json:"by_model"`
+	ByRepo  []repoRewrite   `json:"by_repo"`
+	Bars    bars            `json:"bars"`
+}
+
+// openRewritePR is one open runner PR as the list shows it, with the lines
+// measured so far and their rate. A PR still open names no merge.
+type openRewritePR struct {
+	Repo       string    `json:"repo"`
+	PR         int       `json:"pr"`
+	URL        string    `json:"url"`
+	Title      string    `json:"title"`
+	OpenedAt   time.Time `json:"opened_at"`
+	AgentLines int64     `json:"agent_lines"`
+	OwnerLines int64     `json:"owner_lines"`
+	Rate       string    `json:"rate"`
+	RateValue  *float64  `json:"rate_value"`
 }
 
 // bars are the lines a chart of the rate draws.
@@ -126,19 +145,84 @@ type repoRewrite struct {
 }
 
 // renderRewrite renders the rewrite figures of the measured merges, newest
-// first. Every list is rendered whether or not it holds anything, so a view
-// narrowing to one of them reads an empty list rather than a null.
-func renderRewrite(samples []dispatcher.Sample) rewriteView {
+// first, and the still-open runner PRs, oldest opened first. Every list is
+// rendered whether or not it holds anything, so a view narrowing to one of them
+// reads an empty list rather than a null.
+func renderRewrite(samples []dispatcher.Sample, open []dispatcher.OpenRewrite) rewriteView {
 	samples = withModelIDs(samples)
 	return rewriteView{
 		Tiles:   renderTiles(dispatcher.Tiles(samples)),
 		Series:  renderSeries(dispatcher.RollingSeries(samples, dispatcher.TrailingPRs, dispatcher.SeriesPoints)),
 		PRs:     renderPRs(samples),
+		Open:    renderOpen(open, samples),
 		BySize:  renderSizes(dispatcher.BySize(samples)),
 		ByModel: renderModels(dispatcher.ByModel(samples)),
 		ByRepo:  renderRepos(dispatcher.ByRepo(samples)),
 		Bars:    bars{Guideline: dispatcher.RateGuideline},
 	}
+}
+
+// renderOpen renders the open runner PRs oldest opened first, leaving out any
+// among the measured merges: one that merged after the record was written is
+// served as merged alone.
+func renderOpen(open []dispatcher.OpenRewrite, merged []dispatcher.Sample) []openRewritePR {
+	sorted := make([]dispatcher.OpenRewrite, len(open))
+	copy(sorted, open)
+	sort.SliceStable(sorted, func(i, j int) bool { return openRewriteBefore(sorted[i], sorted[j]) })
+	inMerged := make(map[repoPR]bool, len(merged))
+	for _, s := range merged {
+		inMerged[repoPR{repo: strings.ToLower(s.Repo), pr: s.PR}] = true
+	}
+	out := make([]openRewritePR, 0, len(sorted))
+	for _, pr := range sorted {
+		if inMerged[repoPR{repo: strings.ToLower(pr.Repo), pr: pr.PR}] {
+			continue
+		}
+		rate, value := openPRRate(pr)
+		out = append(out, openRewritePR{
+			Repo:       pr.Repo,
+			PR:         pr.PR,
+			URL:        pr.URL,
+			Title:      pr.Title,
+			OpenedAt:   pr.OpenedAt,
+			AgentLines: pr.AgentLines,
+			OwnerLines: pr.OwnerLines,
+			Rate:       rate,
+			RateValue:  value,
+		})
+	}
+	return out
+}
+
+// openRewriteBefore reports whether a comes before b: oldest opened first, then
+// by repository and number when two opened at the same moment.
+func openRewriteBefore(a, b dispatcher.OpenRewrite) bool {
+	if !a.OpenedAt.Equal(b.OpenedAt) {
+		return a.OpenedAt.Before(b.OpenedAt)
+	}
+	if a.Repo != b.Repo {
+		return a.Repo < b.Repo
+	}
+	return a.PR < b.PR
+}
+
+// repoPR names a PR within a repository, compared without regard to case as a
+// repository's name is everywhere else.
+type repoPR struct {
+	repo string
+	pr   int
+}
+
+// openRewritesOfRepo returns the open PRs that live in repo, compared without
+// regard to case as dispatcher.ForRepo compares a merge's repository.
+func openRewritesOfRepo(open []dispatcher.OpenRewrite, repo string) []dispatcher.OpenRewrite {
+	out := make([]dispatcher.OpenRewrite, 0, len(open))
+	for _, pr := range open {
+		if strings.EqualFold(pr.Repo, repo) {
+			out = append(out, pr)
+		}
+	}
+	return out
 }
 
 // renderTiles renders each trailing window.

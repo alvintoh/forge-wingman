@@ -28,6 +28,21 @@ func rateText(rate float64) string {
 	return dispatcher.PercentText(rate) + "%"
 }
 
+// rateUnmeasuredCommit is what an open PR's rate reads while a commit of its
+// head has no line count, since the lines it holds would undercount the change.
+const rateUnmeasuredCommit = "unmeasured commit"
+
+// openPRRate is an open PR's rate as the view serves it: the merged helpers'
+// rate from the lines measured so far, or the unmeasured words with no value
+// while a commit of its head has none.
+func openPRRate(pr dispatcher.OpenRewrite) (string, *float64) {
+	if pr.UnmeasuredCommits > 0 {
+		return rateUnmeasuredCommit, nil
+	}
+	rate := dispatcher.Rewrite{AgentLines: pr.AgentLines, OwnerLines: pr.OwnerLines}.Rate()
+	return linesRateText(pr.AgentLines, rate), linesRateNumber(pr.AgentLines, rate)
+}
+
 // linesRateNumber is linesRateText as the fraction a chart plots, null for no agent lines.
 func linesRateNumber(agentLines int64, rate float64) *float64 {
 	if agentLines <= 0 {

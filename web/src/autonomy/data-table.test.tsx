@@ -40,6 +40,7 @@ const rewrite: RewriteView = {
   tiles: [],
   series: [],
   prs: [pr, earlier],
+  open: [],
   by_size: [],
   by_model: { plan: [], build: [], review: [] },
   by_repo: [],

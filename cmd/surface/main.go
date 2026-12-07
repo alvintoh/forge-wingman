@@ -54,6 +54,7 @@ func run(logger *slog.Logger) error {
 	// the SPA alone, answering those endpoints with 503.
 	var comparison ComparisonReader
 	var measured MeasuredReader
+	var openRewrites OpenRewriteReader
 	var peak PeakModeStore
 	var autoMerge AutoMergeStore
 	var projects ProjectStores
@@ -84,6 +85,7 @@ func run(logger *slog.Logger) error {
 		cancels, shapes = records, records
 		plans = store.NewPlans(fsc)
 		measured = store.NewRewrites(fsc)
+		openRewrites = store.NewOpenRewrites(fsc)
 		peak = store.NewPeakModes(fsc)
 		autoMerge = store.NewAutoMergeSwitches(fsc)
 		// A project's phase is requested, and a project added, in the owner database.
@@ -128,6 +130,7 @@ func run(logger *slog.Logger) error {
 		Logger:       logger,
 		Comparison:   comparison,
 		Measured:     measured,
+		OpenRewrites: openRewrites,
 		Peak:         peak,
 		AutoMerge:    autoMerge,
 		Projects:     projects,
@@ -192,15 +195,18 @@ type Deps struct {
 	Logger     *slog.Logger
 	Comparison ComparisonReader
 	Measured   MeasuredReader
-	Peak       PeakModeStore
-	AutoMerge  AutoMergeStore
-	Projects   ProjectStores
-	Inbox      InboxStore
-	Runs       MergeRuns
-	Cancels    CancelRuns
-	History    RunHistoryReader
-	RunSuccess RunSuccessReader
-	Running    RunningReader
+	// OpenRewrites reads the open runner PRs the rewrite trend draws them at;
+	// nil serves the figures with no open PR.
+	OpenRewrites OpenRewriteReader
+	Peak         PeakModeStore
+	AutoMerge    AutoMergeStore
+	Projects     ProjectStores
+	Inbox        InboxStore
+	Runs         MergeRuns
+	Cancels      CancelRuns
+	History      RunHistoryReader
+	RunSuccess   RunSuccessReader
+	Running      RunningReader
 	// Progress reads the runs in flight's progress; nil serves every run's as null.
 	Progress ProgressReader
 	Retries  RunRetries

@@ -43,6 +43,35 @@ func (s *stubMeasured) Recent(_ context.Context, limit int) ([]dispatcher.Sample
 	return s.merges, nil
 }
 
+// stubOpenRewrites is an OpenRewriteReader that answers with the PRs it holds,
+// or the error it was given.
+type stubOpenRewrites struct {
+	prs []dispatcher.OpenRewrite
+	err error
+}
+
+func (s *stubOpenRewrites) Read(context.Context) ([]dispatcher.OpenRewrite, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.prs, nil
+}
+
+// getAutonomyWithOpen serves target over the open record given and fails unless
+// it answers 200.
+func getAutonomyWithOpen(t *testing.T, reader MeasuredReader, open OpenRewriteReader, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	mux := newMux(Deps{
+		SPA: fstest.MapFS{}, Logger: discardLogger(), Measured: reader, OpenRewrites: open,
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s = %d, want %d: %s", target, rec.Code, http.StatusOK, rec.Body.String())
+	}
+	return rec
+}
+
 // serveAutonomy serves target through the mux and leaves the status to the caller.
 func serveAutonomy(reader MeasuredReader, switches AutoMergeStore, target string) *httptest.ResponseRecorder {
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Measured: reader, AutoMerge: switches})

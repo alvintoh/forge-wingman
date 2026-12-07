@@ -81,6 +81,21 @@ export type PR = {
   trailing_10_value: number | null;
 };
 
+// OpenPR is one runner PR still open, measured as far as its head goes. A PR
+// with an unmeasured commit has no rate to plot: its rate reads "unmeasured
+// commit" and rate_value is null.
+export type OpenPR = {
+  repo: string;
+  pr: number;
+  url: string;
+  title: string;
+  opened_at: string;
+  agent_lines: number;
+  owner_lines: number;
+  rate: string;
+  rate_value: number | null;
+};
+
 // Group is the figures of one group of PRs: a size, a model or a repository's
 // average. The rate is null for no PRs, the median and p90 below ten PRs.
 export type Group = {
@@ -120,6 +135,9 @@ export type RewriteView = {
   tiles: Tile[];
   series: Point[];
   prs: PR[];
+  // open is the runner PRs still open, oldest opened first, each measured as far
+  // as its head goes.
+  open: OpenPR[];
   by_size: SizeRow[];
   by_model: Record<Phase, ModelRow[]>;
   by_repo: RepoRow[];
