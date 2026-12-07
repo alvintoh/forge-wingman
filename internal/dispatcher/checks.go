@@ -12,13 +12,17 @@ import (
 
 // CheckUnresolved is the result of a run whose checks can never be read: its
 // pull request holds no commit by the runner's login, or its URL names no pull
-// request, or its checks stayed pending past checksStaleAfter.
+// request, or its checks stayed pending past checksStaleAfter, or its start
+// time sits more than checksStartedInFutureAfter ahead of the clock.
 const CheckUnresolved = "unresolved"
 
 const (
 	checksPerPoll    = 20
 	checksStaleAfter = 24 * time.Hour
-	checksTimeout    = 60 * time.Second
+	// checksStartedInFutureAfter is how far ahead of the dispatcher's clock a
+	// run's start time may sit. Past it the stored time is treated as bad.
+	checksStartedInFutureAfter = time.Hour
+	checksTimeout              = 60 * time.Second
 )
 
 // UnsettledRun is a run whose pull request's checks have no recorded result.
@@ -66,8 +70,9 @@ type requiredChecks struct {
 
 // settleChecks records the result of the required checks of the agent's last
 // commit on each run whose pull request has none yet, once they have all
-// finished, and marks CheckUnresolved a run that can never be read or whose
-// checks stayed pending past checksStaleAfter. A run it cannot settle yet, or
+// finished, and marks CheckUnresolved a run that can never be read, whose
+// checks stayed pending past checksStaleAfter, or whose start time is more than
+// checksStartedInFutureAfter ahead of the clock. A run it cannot settle yet, or
 // whose read failed, is left for the next poll; only a failure to list the runs
 // is returned.
 func settleChecks(ctx context.Context, d Deps) error {
@@ -131,7 +136,15 @@ func settleRunChecks(ctx context.Context, d Deps, run UnsettledRun, required map
 		return ""
 	}
 	if outcome == CheckPending {
-		if run.StartedAt.IsZero() || d.Now().Sub(run.StartedAt) <= checksStaleAfter {
+		if run.StartedAt.IsZero() {
+			return ""
+		}
+		now := d.Now()
+		if run.StartedAt.Sub(now) > checksStartedInFutureAfter {
+			return markUnresolved(ctx, d, run, sha, "checksStartedInFuture", slog.LevelWarn,
+				"repo", repo, "pr", number, "sha", sha, "started_at", run.StartedAt)
+		}
+		if now.Sub(run.StartedAt) <= checksStaleAfter {
 			return ""
 		}
 		return markUnresolved(ctx, d, run, sha, "checksPendingStale", slog.LevelWarn, "repo", repo, "pr", number, "sha", sha)
