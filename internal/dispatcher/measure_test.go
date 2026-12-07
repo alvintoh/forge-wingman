@@ -516,6 +516,52 @@ func TestRevertOfAPROutsideTheListingIsRead(t *testing.T) {
 	}
 }
 
+// A revert seen before the measure pass recorded the reverted PR's row reads the
+// merge time from GitHub's own record, and a bot's merge exactly at the window's
+// edge still latches.
+func TestRevertOfAnUnmeasuredRowRecordsTheEscapeAtTheWindowEdge(t *testing.T) {
+	prs := &fakePullRequests{
+		closed: map[string][]ClosedPR{scratch: {
+			{Number: 9, Title: "reverts by hand", Body: "Reverts octo/scratch#7", MergedAt: mergedAt.Add(EscapeWindow)},
+		}},
+		pulls: map[int]ClosedPR{7: {
+			Number: 7, Head: runBranch, MergedAt: mergedAt, MergedBy: "wingman[bot]"}},
+	}
+	rows := &fakeRewrites{rows: map[string]RunRow{runBranch: {RunID: runOnBranch}}}
+	deps, _ := rewriteDeps(prs, rows)
+	escapes := &fakeEscapes{}
+	deps.Escapes = escapes
+	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+		t.Fatal(err)
+	}
+	want := MergeEscape{Repo: scratch, PR: 7, By: 9, Reason: EscapeReverted, At: mergedAt}
+	if len(escapes.escapes) != 1 || escapes.escapes[0] != want {
+		t.Fatalf("escapes = %+v, want %+v", escapes.escapes, want)
+	}
+}
+
+// A revert merged past the window on an unmeasured row records nothing, the
+// merge time still read from GitHub's own record.
+func TestRevertOfAnUnmeasuredRowPastTheWindowRecordsNothing(t *testing.T) {
+	prs := &fakePullRequests{
+		closed: map[string][]ClosedPR{scratch: {
+			{Number: 9, Title: "reverts by hand", Body: "Reverts octo/scratch#7", MergedAt: mergedAt.Add(EscapeWindow + time.Minute)},
+		}},
+		pulls: map[int]ClosedPR{7: {
+			Number: 7, Head: runBranch, MergedAt: mergedAt, MergedBy: "wingman[bot]"}},
+	}
+	rows := &fakeRewrites{rows: map[string]RunRow{runBranch: {RunID: runOnBranch}}}
+	deps, _ := rewriteDeps(prs, rows)
+	escapes := &fakeEscapes{}
+	deps.Escapes = escapes
+	if err := measureRewrites(context.Background(), deps, oneRepo); err != nil {
+		t.Fatal(err)
+	}
+	if len(escapes.escapes) != 0 {
+		t.Fatalf("escapes = %+v, want a revert past the window to record nothing", escapes.escapes)
+	}
+}
+
 // A revert of a PR the run's own branch no longer names still records that run's escape.
 func TestRevertOfTheRunThePRItNamesBelongsTo(t *testing.T) {
 	prs := &fakePullRequests{
