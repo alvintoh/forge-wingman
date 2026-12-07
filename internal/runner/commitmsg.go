@@ -163,9 +163,13 @@ func topPackage(files []string) string {
 
 // lowerFirst lower-cases s's first rune so a title reads as a commit summary,
 // leaving it alone when the first two runes are both capitals: a summary
-// opening with an acronym such as "CI" or "URL" keeps that casing.
+// opening with an acronym such as "CI" or "URL" keeps that casing. An empty or
+// invalid-UTF-8 s is returned unchanged, never as a replacement character.
 func lowerFirst(s string) string {
 	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError && size <= 1 {
+		return s
+	}
 	if next, _ := utf8.DecodeRuneInString(s[size:]); unicode.IsUpper(r) && unicode.IsUpper(next) {
 		return s
 	}
