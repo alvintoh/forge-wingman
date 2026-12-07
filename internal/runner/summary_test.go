@@ -354,6 +354,10 @@ func TestParseSummaryRejects(t *testing.T) {
 		{"another run's branch", func(s *Summary) { s.Branch = "wingman/abc-12-9-1" }},
 		{"a duration for another phase", func(s *Summary) { s.DurationsMS = map[string]int64{"pr": 1} }},
 		{"a negative duration", func(s *Summary) { s.DurationsMS = map[string]int64{"build": -1} }},
+		{"a negative step duration", func(s *Summary) { s.Steps[0].DurationMS = -1 }},
+		{"a step duration past the bound", func(s *Summary) {
+			s.Steps[0].DurationMS = maxPhaseDuration.Milliseconds() + 1
+		}},
 		{"cache figures for something that is not a build phase", func(s *Summary) {
 			s.Cache = map[string]PhaseCache{"pr": {FirstFresh: 1}}
 		}},

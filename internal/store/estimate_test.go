@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,29 @@ func settledRecord(t *testing.T, client *firestore.Client, id, size string, cost
 	}
 }
 
+func TestMeanEstimateLeavesACorruptRecordOut(t *testing.T) {
+	good := runner.Record{DurationsMS: map[string]int64{"build": 120_000}, SettledProviderCostMicros: 2 * money.Dollar}
+	bad := runner.Record{DurationsMS: map[string]int64{"build": math.MaxInt64}, SettledProviderCostMicros: 100 * money.Dollar}
+
+	if got := meanEstimate([]runner.Record{good, bad}); got.ProviderCost != 2*money.Dollar || got.Minutes != 2 {
+		t.Fatalf("mean = %+v, want the good record's cost and 2 minutes alone", got)
+	}
+	if got := meanEstimate([]runner.Record{bad}); got != (dispatcher.Estimate{}) {
+		t.Fatalf("mean = %+v, want zero when every record is corrupt", got)
+	}
+}
+
+func TestPlanStepsLeavesACorruptStepOut(t *testing.T) {
+	good := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 5}, DurationMS: 60_000}
+	bad := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 6}, DurationMS: math.MaxInt64}
+	build := runner.Step{Phase: runner.PhaseBuild, Tokens: runner.Usage{Cost: 7}, DurationMS: 60_000}
+
+	cost, ms, n := planSteps([]runner.Record{{Steps: []runner.Step{good, bad, build}}})
+	if cost != 5 || ms != 60_000 || n != 1 {
+		t.Fatalf("plan steps = %v cost, %d ms, %d steps, want only the good plan step", cost, ms, n)
+	}
+}
+
 func TestEstimateIsTheMeanOfSettledRunsOfTheRequestedSize(t *testing.T) {
 	_, client := queue(t)
 	size := "S-" + fresh("mean")
@@ -42,6 +66,23 @@ func TestEstimateIsTheMeanOfSettledRunsOfTheRequestedSize(t *testing.T) {
 	}
 	if got.ProviderCost != 3*money.Dollar || got.Minutes != 2 {
 		t.Fatalf("estimate = %+v, want the mean of the two runs of this size (3 dollars, 2.5m rounded down to 2)", got)
+	}
+}
+
+func TestEstimateLeavesACorruptRecordOutOfTheMean(t *testing.T) {
+	_, client := queue(t)
+	size := "S-" + fresh("corrupt-mean")
+	good, bad := fresh("est-good"), fresh("est-corrupt")
+	forget(t, client, good, bad)
+	settledRecord(t, client, good, size, 2*money.Dollar, 120_000, queueAt)
+	settledRecord(t, client, bad, size, 100*money.Dollar, math.MaxInt64, queueAt.Add(time.Hour))
+
+	got, err := NewEstimates(client).Estimate(context.Background(), size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != 2*money.Dollar || got.Minutes != 2 {
+		t.Fatalf("estimate = %+v, want the good run's cost and 2 minutes alone", got)
 	}
 }
 

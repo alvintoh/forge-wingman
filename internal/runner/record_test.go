@@ -606,6 +606,64 @@ func TestBillableMinutesLeavesOutTheChecksThePhasesAlreadyHold(t *testing.T) {
 	}
 }
 
+func TestBillableMinutesBoundsAHugeOrNegativePhase(t *testing.T) {
+	tests := []struct {
+		name        string
+		durationsMS map[string]int64
+		want        int64
+	}{
+		{"one maximum phase", map[string]int64{"build": math.MaxInt64}, 100000000},
+		{"two maximum phases", map[string]int64{"build": math.MaxInt64, "pr": math.MaxInt64}, 100000000},
+		{"a negative phase counts as zero", map[string]int64{"build": -120_000, "pr": 60_000}, 1},
+		{"a minimum phase", map[string]int64{"build": math.MinInt64}, 0},
+		{"a huge checks entry", map[string]int64{"build": 60_000, "checks": math.MaxInt64}, 1},
+		{"one millisecond", map[string]int64{"build": 1}, 1},
+		{"one minute", map[string]int64{"build": 60_000}, 1},
+		{"one minute and a millisecond", map[string]int64{"build": 60_001}, 2},
+		{"no phases", map[string]int64{}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := BillableMinutes(tt.durationsMS); got != tt.want {
+				t.Fatalf("billable minutes = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDurationsInRangeRejectsACorruptPhase(t *testing.T) {
+	tests := []struct {
+		name        string
+		durationsMS map[string]int64
+		want        bool
+	}{
+		{"within the bound", map[string]int64{"build": maxPhaseDuration.Milliseconds()}, true},
+		{"a negative phase", map[string]int64{"build": -1}, false},
+		{"past the bound", map[string]int64{"build": maxPhaseDuration.Milliseconds() + 1}, false},
+		{"no phases", map[string]int64{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := DurationsInRange(tt.durationsMS); got != tt.want {
+				t.Fatalf("durations in range = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWithStopLineBoundsACorruptPhase(t *testing.T) {
+	rec := Record{Phase: PhaseBuild, DurationsMS: map[string]int64{"build": math.MaxInt64}}
+	want := "Stopped in build at 100000000 min, diff 0 lines."
+	if got := withStopLine("", rec); got != want {
+		t.Fatalf("stop line = %q, want %q", got, want)
+	}
+	rec.DurationsMS = map[string]int64{"build": -120_000, "projection": 60_000}
+	want = "Stopped in build at 1 min, diff 0 lines."
+	if got := withStopLine("", rec); got != want {
+		t.Fatalf("stop line with a negative phase = %q, want %q", got, want)
+	}
+}
+
 // timedStop is a build stop that ran 12.5 minutes besides its 10 minutes of
 // checks, with a 30-line diff.
 func timedStop(outcome Outcome, reason StopReason, detail string) Summary {
