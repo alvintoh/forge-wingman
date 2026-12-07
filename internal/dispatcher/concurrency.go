@@ -18,12 +18,31 @@ type Tuning struct {
 // DefaultTuning is the starting point, not a measured value.
 var DefaultTuning = Tuning{StableRuns: 5, RiseWithin: 1.25, HalveBeyond: 1.5}
 
-// OrDefault fills every zero field from DefaultTuning.
+// OrDefault fills every zero field from DefaultTuning, and falls back to
+// DefaultTuning whole when what is left is not a band an owner could have set:
+// a negative or non-finite number, or a fall band at or below the rise band.
 func (t Tuning) OrDefault() Tuning {
+	if filled := t.filled(); filled.sane() {
+		return filled
+	}
+	return DefaultTuning
+}
+
+// filled replaces every zero field with its default, leaving the rest as given.
+func (t Tuning) filled() Tuning {
 	t.StableRuns = cmp.Or(t.StableRuns, DefaultTuning.StableRuns)
 	t.RiseWithin = cmp.Or(t.RiseWithin, DefaultTuning.RiseWithin)
 	t.HalveBeyond = cmp.Or(t.HalveBeyond, DefaultTuning.HalveBeyond)
 	return t
+}
+
+// sane reports whether t could be an owner setting: a positive count of stable
+// runs, a fall band above the rise band, and both bands positive and finite.
+// filled has already replaced every zero, so a positive reciprocal is exactly a
+// positive finite band, where an infinity gives zero and NaN gives NaN.
+func (t Tuning) sane() bool {
+	return t.StableRuns > 0 && t.HalveBeyond > t.RiseWithin &&
+		1/t.RiseWithin > 0 && 1/t.HalveBeyond > 0
 }
 
 // The owner's runs-at-once setting N: how many runs may be in flight at once
@@ -36,8 +55,11 @@ const (
 )
 
 // RunsAtOnceMax is N's upper bound under platformCap: MaxRunsAtOnce, or the
-// platform cap where that is lower.
-func RunsAtOnceMax(platformCap int) int { return min(MaxRunsAtOnce, platformCap) }
+// platform cap where that is lower, but never below MinRunsAtOnce, which wins
+// even over a platform cap below it.
+func RunsAtOnceMax(platformCap int) int {
+	return max(min(MaxRunsAtOnce, platformCap), MinRunsAtOnce)
+}
 
 // Concurrency is a limit N and how many stable observations have accumulated
 // toward raising it.
@@ -58,15 +80,17 @@ type Observation struct {
 	RateLimited bool
 }
 
-// NextConcurrency applies the rule: N halves (never below 1) on a rate-limit
-// stop or a loaded median past HalveBeyond times the solo median, and rises by
-// one, up to RunsAtOnceMax(platformCap), after StableRuns consecutive loaded
-// medians within RiseWithin times it. Anything in between holds N and restarts
-// the count.
+// NextConcurrency applies the rule: N halves (never below MinRunsAtOnce) on a
+// rate-limit stop or a loaded median past HalveBeyond times the solo median, and
+// rises by one, up to RunsAtOnceMax(platformCap), after StableRuns consecutive
+// loaded medians within RiseWithin times it. Anything in between holds N and
+// restarts the count. A tuning that could not have been set is read as
+// DefaultTuning.
 func NextConcurrency(cur Concurrency, obs Observation, t Tuning, platformCap int) Concurrency {
+	t = t.OrDefault()
 	top := RunsAtOnceMax(platformCap)
-	next := Concurrency{N: min(max(cur.N, 1), top), Stable: cur.Stable}
-	halved := Concurrency{N: max(next.N/2, 1)}
+	next := Concurrency{N: min(max(cur.N, MinRunsAtOnce), top), Stable: cur.Stable}
+	halved := Concurrency{N: max(next.N/2, MinRunsAtOnce)}
 	if obs.RateLimited {
 		return halved
 	}
@@ -114,11 +138,16 @@ type Recommendation struct {
 // Recommend applies NextConcurrency at the owner's n to an observation and
 // returns what it would have set N to, without setting it. A rise holds its
 // count full, so it keeps recommending one more until evidence says otherwise;
-// an observation carrying no medians and no rate-limit stop changes nothing.
+// an observation carrying no medians and no rate-limit stop changes nothing. An
+// n below MinRunsAtOnce is read as MinRunsAtOnce, and a tuning that could not
+// have been set is read as DefaultTuning, so only a BasisNone recommendation is
+// below one.
 func Recommend(prev Recommendation, n int, obs Observation, t Tuning, platformCap int) Recommendation {
 	if !obs.RateLimited && (obs.Solo <= 0 || obs.Loaded <= 0) {
 		return prev
 	}
+	t = t.OrDefault()
+	n = max(n, MinRunsAtOnce)
 	next := NextConcurrency(Concurrency{N: n, Stable: prev.Stable}, obs, t, platformCap)
 	switch {
 	case next.N < n && obs.RateLimited:
