@@ -80,6 +80,7 @@ func TestFallbackCommitMessage(t *testing.T) {
 		{"a sentence-case summary is lowered", "[BE] Fix the parser", nil, "feat: ABC-1 fix the parser", "Fix the parser"},
 		{"a single upper-case rune is lowered", "[BE] A", nil, "feat: ABC-1 a", "A"},
 		{"one upper-case rune then a space is lowered", "[BE] A b", nil, "feat: ABC-1 a b", "A b"},
+		{"an empty title", "", nil, "feat: ABC-1 ", ""},
 		{"the package most files touch", "[BE] Add it",
 			[]string{"internal/runner/a.go", "internal/runner/b.go", "cmd/runner/main.go"}, "feat(runner): ABC-1 add it", "Add it"},
 		{"the majority across trees", "[BE] Add it",
@@ -94,6 +95,25 @@ func TestFallbackCommitMessage(t *testing.T) {
 			got := FallbackCommitMessage(tk, tt.files)
 			if got.Subject != tt.wantSubject || got.Summary != tt.wantSummary || got.Body != "The body." {
 				t.Fatalf("got %+v, want subject %q, summary %q, the ticket's body", got, tt.wantSubject, tt.wantSummary)
+			}
+		})
+	}
+}
+
+func TestLowerFirst(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"an empty summary", "", ""},
+		{"an invalid-UTF-8 first byte", "\xffabc", "\xffabc"},
+		{"an upper-case rune is lowered", "Ünder", "ünder"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := lowerFirst(tt.in); got != tt.want {
+				t.Fatalf("lowerFirst(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
