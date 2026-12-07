@@ -13,16 +13,19 @@ import {
   clippedPaths,
   dateGroups,
   mergeSlots,
+  openOnTrend,
   placeDates,
   buildAxis,
+  trendSlots,
   yOf,
 } from "./axis";
 import type { Axis } from "./axis";
 import { ChartCard, ChartHeader } from "./chart-card";
-import { referenceLabel, seriesLabel, whole } from "./format";
-import { Dot, RefLine, Triangle } from "./marks";
+import { referenceLabel, seriesLabel, textWidth, whole } from "./format";
+import { Dot, RefLine, Ring, Triangle } from "./marks";
 import { PrStrip, STRIP_PRS } from "./pr-strip";
-import type { PR, Point } from "./types";
+import { sameRepository } from "../project-search";
+import type { OpenPR, PR, Point } from "./types";
 
 const GUTTER = 168;
 // The gutter the strip keeps right of its plot for its size key, with no trend above it.
@@ -30,7 +33,7 @@ const KEY_GUTTER = 140;
 const STRIP_LABELS_W = 64;
 const MEASURED_HEAD = "How this is measured";
 const MEASURED =
-  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last ten merged PRs, so a larger PR weighs more. It measures human effort, not code quality.";
+  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last ten merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.";
 const NO_TREND = "The trend starts once ten PRs are measured.";
 
 // The plot heights: the side layout's is tall enough for the measured note to sit
@@ -46,6 +49,8 @@ type TrendPlotProps = {
   axis: Axis;
   width: number;
   series: Point[];
+  // The open PRs whose own rates are drawn as rings after the merged series.
+  open?: OpenPR[];
   bar: number;
   height: number;
   // Whether the x axis is labelled with dates, or only says it is merge order.
@@ -67,13 +72,22 @@ function boxOf(plot: number, clipped: boolean, dates: boolean): Box {
   };
 }
 
+// plotsOpenRate is whether an open PR's rate can be drawn: it has agent lines
+// and a measured rate at or under the cap. One without it keeps its slot but
+// draws no ring.
+function plotsOpenRate(pr: OpenPR): pr is OpenPR & { rate_value: number } {
+  return pr.rate_value !== null && pr.agent_lines > 0 && pr.rate_value <= CAP;
+}
+
 // TrendPlot draws a series on the shared merge axis: its line, cut where it
 // crosses the 60% cap with a triangle in a labelled band for each value above it,
-// the reference line at the bar and the dates the slots fall on. A point with no
-// rate is a gap.
+// the reference line at the bar, the dates the slots fall on and, after them, a
+// ring for each open PR whose own rate can be plotted. A point with no rate is a
+// gap, and no line reaches an open ring.
 export function TrendPlot(props: TrendPlotProps) {
-  const { axis, width, series, bar, height, dates, sample, label } = props;
+  const { axis, width, series, open = [], bar, height, dates, sample, label } = props;
   const byPR = new Map(series.map((point) => [prKey(point.repo, point.pr), point]));
+  const openByPR = new Map(open.map((pr) => [prKey(pr.repo, pr.pr), pr]));
   const values = axis.slots.map((slot) => byPR.get(prKey(slot.repo, slot.pr))?.rate_value ?? null);
   const clippedIndexes = values.flatMap((v, i) => (v !== null && v > CAP ? [i] : []));
   const box = boxOf(height, clippedIndexes.length > 0, dates);
@@ -89,7 +103,30 @@ export function TrendPlot(props: TrendPlotProps) {
     y,
     box.top,
   );
+  const openSlots = axis.slots.flatMap((slot, i) => (slot.open ? [{ slot, i }] : []));
+  const openFirst = openSlots[0]?.i;
+  const openLast = openSlots[openSlots.length - 1]?.i;
+  const openLabelWidth = Math.max(textWidth("open", 12), textWidth("so far", 11));
+  const openLabelX =
+    openFirst === undefined || openLast === undefined
+      ? null
+      : Math.min(
+          (axis.xOfIndex(openFirst) + axis.xOfIndex(openLast)) / 2,
+          width - openLabelWidth / 2 - 2,
+        );
   const labels = dates ? placeDates(dateGroups(axis.slots), axis) : [];
+  // The open slots claim the right of the date row first, so a date that would
+  // touch their label is left to the Data section.
+  const dateLabels =
+    openLabelX === null
+      ? labels
+      : labels.filter((date) => {
+          const labelWidth = Math.max(
+            textWidth(date.text, 12),
+            date.merges > 1 ? textWidth(`${date.merges} merges`, 11) : 0,
+          );
+          return Math.abs(date.x - openLabelX) >= (labelWidth + openLabelWidth) / 2 + 6;
+        });
   const groups = dates ? dateGroups(axis.slots) : [];
 
   return (
@@ -193,8 +230,48 @@ export function TrendPlot(props: TrendPlotProps) {
             className="stroke-ink2"
           />
         ))}
+        {openSlots.map(({ slot, i }) => {
+          const pr = openByPR.get(prKey(slot.repo, slot.pr));
+          if (pr === undefined || !plotsOpenRate(pr)) {
+            return null;
+          }
+          return (
+            <Ring
+              key={prKey(slot.repo, slot.pr)}
+              cx={axis.xOfIndex(i)}
+              cy={y(pr.rate_value)}
+              r={dotR}
+              data-mark="open-dot"
+              data-repo={pr.repo}
+              data-pr={pr.pr}
+              data-rate={pr.rate_value}
+            />
+          );
+        })}
         {dates ? (
           <>
+            {openLabelX !== null && (
+              <>
+                <text
+                  x={openLabelX}
+                  y={box.base + 4 + 22}
+                  textAnchor="middle"
+                  className="fill-ink2 text-cap font-semibold"
+                  data-mark="open-label"
+                >
+                  open
+                </text>
+                <text
+                  x={openLabelX}
+                  y={box.base + 4 + 36}
+                  textAnchor="middle"
+                  className="fill-ink2 text-micro font-semibold"
+                  data-mark="so-far"
+                >
+                  so far
+                </text>
+              </>
+            )}
             {groups.map((group) => (
               <line
                 key={group.first}
@@ -205,7 +282,7 @@ export function TrendPlot(props: TrendPlotProps) {
                 className="stroke-ink2"
               />
             ))}
-            {labels.map((date) => (
+            {dateLabels.map((date) => (
               <g key={date.x}>
                 <text
                   x={date.x}
@@ -242,6 +319,10 @@ export function TrendPlot(props: TrendPlotProps) {
 type TrendCardProps = {
   series: Point[];
   prs: PR[];
+  // The open PRs of the read, oldest opened first, drawn after the merged series.
+  open?: OpenPR[];
+  // The repository the read is scoped to, or null for every repository.
+  repo?: string | null;
   bar: number;
   // The card's caption at the right of its title, and whatever sits at its top.
   aside: string;
@@ -251,7 +332,15 @@ type TrendCardProps = {
 // TrendCard is the trailing-ten trend with the per-PR strip under it. The strip has
 // its own merge axis, so its ten PRs fill its width whatever the trend spans. Under
 // ten measured PRs there is no series, so the trend is one line saying so.
-export function TrendCard({ series, prs, bar, aside, lead }: TrendCardProps) {
+export function TrendCard({
+  series,
+  prs,
+  open = [],
+  repo = null,
+  bar,
+  aside,
+  lead,
+}: TrendCardProps) {
   return (
     <ChartCard>
       {(width) => {
@@ -259,7 +348,9 @@ export function TrendCard({ series, prs, bar, aside, lead }: TrendCardProps) {
         const compact = isCompact(width);
         const side = width >= SIDE_W;
         const hasTrend = series.length > 0;
-        const slots = mergeSlots(series, prs);
+        const scoped = repo === null ? open : open.filter((pr) => sameRepository(pr.repo, repo));
+        const presented = openOnTrend(series, prs, scoped);
+        const slots = hasTrend ? trendSlots(series, prs, presented) : mergeSlots(series, prs);
         const gutter = hasTrend ? (side ? GUTTER : 0) : KEY_GUTTER;
         const axis = buildAxis(slots, {
           width,
@@ -305,6 +396,7 @@ export function TrendCard({ series, prs, bar, aside, lead }: TrendCardProps) {
                 axis={axis}
                 width={width}
                 series={series}
+                open={presented}
                 bar={bar}
                 height={height}
                 side={side}
@@ -336,6 +428,7 @@ type TrendProps = {
   axis: Axis;
   width: number;
   series: Point[];
+  open: OpenPR[];
   bar: number;
   height: number;
   side: boolean;
@@ -348,10 +441,11 @@ type TrendProps = {
 // gutter where it ends NOTE_GAP above the reference label; where a higher guideline
 // lifts the label into it, the note moves under the plot and the gutter keeps a hidden
 // copy only to be measured.
-function Trend({ axis, width, series, bar, height, side, padx, refY }: TrendProps) {
+function Trend({ axis, width, series, open, bar, height, side, padx, refY }: TrendProps) {
   const noteRef = useRef<HTMLDivElement>(null);
   const labelRef = useRef<HTMLParagraphElement>(null);
   const [inGutter, setInGutter] = useState(true);
+  const drawnOpen = open.some(plotsOpenRate);
 
   useLayoutEffect(() => {
     const note = noteRef.current;
@@ -375,11 +469,12 @@ function Trend({ axis, width, series, bar, height, side, padx, refY }: TrendProp
           axis={axis}
           width={width}
           series={series}
+          open={open}
           bar={bar}
           height={height}
           dates
           sample={side}
-          label={seriesLabel(series)}
+          label={seriesLabel(series, open)}
         />
         {side && (
           <>
@@ -409,6 +504,21 @@ function Trend({ axis, width, series, bar, height, side, padx, refY }: TrendProp
         <p className="mt-2 text-cap text-ink2">
           Axis capped at {whole(CAP)}. Triangles mark values above it.
         </p>
+        {drawnOpen && (
+          <p className="mt-2 flex items-center gap-x-2.5 text-cap text-ink">
+            <svg width="12" height="12" aria-hidden="true" className="shrink-0">
+              <circle
+                cx="6"
+                cy="6"
+                r="4"
+                strokeWidth={2}
+                className="fill-card stroke-accent"
+                data-mark="open-key"
+              />
+            </svg>
+            open PR: its own rate so far, not in the trailing 10
+          </p>
+        )}
         {!side && <ReferenceLegend bar={bar} />}
         {!(side && inGutter) && (
           <div className="mt-3">

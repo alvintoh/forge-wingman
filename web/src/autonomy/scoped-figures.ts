@@ -46,9 +46,9 @@ export function scopeOf(
   }
   const name = displayName(repo, projects);
   if (!isRewrite(pooled)) {
-    return { name, measured: 0, total: 0 };
+    return { repository: repo, name, measured: 0, total: 0 };
   }
   const own = pooled.by_repo.find((row) => sameRepository(row.repo, repo));
   const total = pooled.by_repo.reduce((sum, row) => sum + row.average.prs, 0);
-  return { name, measured: own?.average.prs ?? 0, total };
+  return { repository: repo, name, measured: own?.average.prs ?? 0, total };
 }

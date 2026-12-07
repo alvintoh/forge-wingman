@@ -103,6 +103,16 @@ export function Dot({ cx, cy, r, ...data }: DotProps) {
   );
 }
 
+type RingProps = { cx: number; cy: number; r: number } & DataProps;
+
+// Ring is an open PR's mark: the card's fill inside a 2px accent stroke, so it
+// reads as a point still being measured rather than a merged one.
+export function Ring({ cx, cy, r, ...data }: RingProps) {
+  return (
+    <circle cx={cx} cy={cy} r={r} strokeWidth={2} className="fill-card stroke-accent" {...data} />
+  );
+}
+
 export function Diamond({ cx, cy, r = 6 }: { cx: number | string; cy: number; r?: number }) {
   return (
     <svg x={cx} y={cy} overflow="visible" aria-hidden="true">

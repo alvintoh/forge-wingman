@@ -1,5 +1,5 @@
 // MergeState is the auto-merge state the endpoint serves: the owner's switch, the
-// trailing rewrite rate over the PRs a human merged, the guideline it is shown
+// trailing rewrite rate over the merged PRs, the guideline it is shown
 // against, the escaped PR that holds auto-merge off and the reason the endpoint
 // gives for both. The rate is a guideline and holds nothing: the switch alone
 // decides.
@@ -9,7 +9,7 @@ export type MergeState = {
   // Guideline is the fixed figure the rate is shown against, 20%, which blocks
   // nothing.
   guideline: string;
-  // Window is how many trailing PRs a human merged the rate covers.
+  // Window is how many trailing merged PRs the rate covers.
   window: number;
   effective: boolean;
   // Reason is the endpoint's own stable token for what turns auto-merge off,
@@ -149,6 +149,8 @@ export type RewriteView = {
 // RewriteScope is the repository the rewrite section is narrowed to, with how many of the
 // total measured PRs are its own.
 export type RewriteScope = {
+  // The repository the figures are narrowed to, as the endpoint names it.
+  repository: string;
   // How the page names the repository.
   name: string;
   measured: number;
