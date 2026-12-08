@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +26,10 @@ const leaderboardEndpoint = "https://api.llm-stats.com/leaderboard/categories/co
 
 // maxReplyBytes caps what a JSON source's reply is read as.
 const maxReplyBytes = 1 << 20
+
+// maxBenchmarkCount is the largest benchmark count the leaderboard's margin
+// repeats, so a reply cannot spell one number out at unbounded length.
+const maxBenchmarkCount = 1000000
 
 // llmStatsSelfReported is the source llm-stats.com states for a score the model's
 // vendor published.
@@ -116,7 +121,7 @@ func decodeBoard(body []byte) (BoardReport, error) {
 			Value:      *m.Conservative,
 			Benchmark:  benchmark,
 			Provenance: boardProvenance(sources),
-			Margin:     boardMargin(m.Sigma, m.GamesPlayed, m.GamesAvailable),
+			Margin:     providers.CapText(boardMargin(m.Sigma, m.GamesPlayed, m.GamesAvailable), maxFieldBytes),
 		}
 	}
 	if len(report.Models) == 0 {
@@ -136,7 +141,8 @@ func benchmarkName(category, method, version string) string {
 }
 
 // boardMargin is the margin a model's rating states: its sigma, and how many of
-// the benchmarks available it was scored on when the reply gives both as numbers.
+// the benchmarks available it was scored on when the reply gives both as whole
+// counts no larger than maxBenchmarkCount.
 func boardMargin(sigma float64, played, available json.RawMessage) string {
 	margin := "sigma " + strconv.FormatFloat(sigma, 'f', -1, 64)
 	p, pOK := count(played)
@@ -148,11 +154,17 @@ func boardMargin(sigma float64, played, available json.RawMessage) string {
 }
 
 // count is a benchmark count as the reply states it, accepting 9 and 9.0, and
-// false for anything that is not a number.
+// false for anything that is not a whole number, is negative, or is above
+// maxBenchmarkCount: NaN fails the whole-number test, +Inf the upper bound and
+// -Inf the lower one.
 func count(raw json.RawMessage) (string, bool) {
 	n, err := strconv.ParseFloat(strings.Trim(string(raw), `"`), 64)
-	if err != nil {
+	if err != nil || n < 0 || n > maxBenchmarkCount || n != math.Trunc(n) {
 		return "", false
+	}
+	if n == 0 {
+		// A count stated as -0 is a count of zero.
+		return "0", true
 	}
 	return strconv.FormatFloat(n, 'f', -1, 64), true
 }
