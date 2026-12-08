@@ -39,13 +39,17 @@ const (
 	PhaseRebase Phase = "rebase"
 	PhaseCommit Phase = "commit"
 	PhasePR     Phase = "pr"
+	// PhaseHandoff is a finished build's last progress report, written when its
+	// reporter stops: it tells a reader the build ended rather than the reporter
+	// going silent.
+	PhaseHandoff Phase = "handoff"
 )
 
 // KnownPhase reports whether p is one of the phases above.
 func KnownPhase(p Phase) bool {
 	switch p {
 	case PhaseProjection, PhaseWorktree, PhaseAgentStart, PhasePlan, PhaseBuild, PhaseReview, PhaseFixReview, PhaseFix,
-		PhaseRebase, PhaseCommit, PhasePR:
+		PhaseRebase, PhaseCommit, PhasePR, PhaseHandoff:
 		return true
 	}
 	return false
