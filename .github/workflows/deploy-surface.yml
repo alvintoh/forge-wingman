@@ -109,11 +109,16 @@ jobs:
         working-directory: infra
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
+          OWNER: ${{ vars.WINGMAN_OWNER_EMAIL }}
         run: |
+          if [ -z "${OWNER}" ]; then
+            echo "the repository variable WINGMAN_OWNER_EMAIL is unset" >&2
+            exit 1
+          fi
           tofu init -input=false -lockfile=readonly
           tofu plan -input=false -target=google_cloud_run_v2_service.surface -out=plan \
-            -var="surface_image=${IMAGE}" \
-            -var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x -var=surface_owner_email=x
+            -var="surface_image=${IMAGE}" -var="surface_owner_email=${OWNER}" \
+            -var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x
 
       # The plan may change one resource, the surface service, in place, and only its
       # container image; an attribute unknown until apply is not a change. No change at

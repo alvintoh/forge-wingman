@@ -800,6 +800,8 @@ are never cancelled mid-apply; a run whose commit `main` has since moved past wi
 surface change skips the apply and leaves it to the newer run. The dispatcher and the webhook
 are never planned or applied. The by-hand recipe in [Surface](#surface) still works the same way.
 
+The plan passes the owner's address from the repository variable `WINGMAN_OWNER_EMAIL` as `surface_owner_email`, which the service carries as `WINGMAN_OWNER_EMAIL`; the step fails when the variable is unset.
+
 To deploy `main` as it stands, for example after a merge that changed none of those paths,
 run it by hand: `gh workflow run deploy-surface.yml --ref main`. A run from any other branch
 stops before signing in.
