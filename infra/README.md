@@ -801,6 +801,7 @@ surface change skips the apply and leaves it to the newer run. The dispatcher an
 are never planned or applied. The by-hand recipe in [Surface](#surface) still works the same way.
 
 The plan passes the owner's address from the repository variable `WINGMAN_OWNER_EMAIL` as `surface_owner_email`, which the service carries as `WINGMAN_OWNER_EMAIL`; the step fails when the variable is unset.
+The first deploy after the owner env was added is refused by the image-only check, because the live service lacks it: apply the surface plan by hand with `surface_owner_email` set (see [Surface](#surface)), then re-run the workflow.
 
 To deploy `main` as it stands, for example after a merge that changed none of those paths,
 run it by hand: `gh workflow run deploy-surface.yml --ref main`. A run from any other branch
