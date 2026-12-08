@@ -50,11 +50,11 @@ var (
 	timeoutRun = store.SettledRun{Outcome: runner.OutcomeStopped, StopReason: runner.StopAgentTimeout}
 )
 
-// sixtySettledRuns is two windows of settled runs, newest first. Recent passes
-// 24 of 30 and its commonest stop is the two agent timeouts; Previous passes 27
-// of 30, and its three no-change runs would outnumber those timeouts if a run
-// outside Recent were counted as a stop.
-func sixtySettledRuns() []store.SettledRun {
+// hundredSettledRuns is a baseline of settled runs, newest first. Recent passes
+// 24 of 30 and its commonest stop is the two agent timeouts; the 70 behind it
+// pass 64, and its six no-change runs would outnumber those timeouts if a run
+// outside Recent were counted as a stop. Baseline is 88 of 100.
+func hundredSettledRuns() []store.SettledRun {
 	recent := []store.SettledRun{
 		// The settled row carries no checks result, so a merge whose checks
 		// failed or never resolved reads as any other merge.
@@ -69,24 +69,24 @@ func sixtySettledRuns() []store.SettledRun {
 		timeoutRun,
 	}
 	recent = append(recent, settledRuns(21, mergedRun)...)
-	previous := append(settledRuns(27, mergedRun), settledRuns(2, store.SettledRun{Outcome: runner.OutcomeNoChanges})...)
+	older := append(settledRuns(64, mergedRun), settledRuns(5, store.SettledRun{Outcome: runner.OutcomeNoChanges})...)
 	// A requeued run in flight keeps its earlier settlement; the requeue cleared its outcome.
-	previous = append(previous, store.SettledRun{Run: "requeued, in flight"})
-	return append(recent, previous...)
+	older = append(older, store.SettledRun{Run: "requeued, in flight"})
+	return append(recent, older...)
 }
 
-// TestRunSuccessCountsTheMergedRunsOfTheLatestSettled asserts both windows are
-// the newest 30 settled runs and the 30 before them, a run passes when it merged
-// whatever its checks or a cancel, the top stop is the recent window's commonest
-// stop reason or kind, and the wire shape is the one the view reads.
+// TestRunSuccessCountsTheMergedRunsOfTheLatestSettled asserts Recent is the newest
+// 30 settled runs and Baseline the newest 100 including them, a run passes when it
+// merged whatever its checks or a cancel, the top stop is the recent window's
+// commonest stop reason or kind, and the wire shape is the one the view reads.
 func TestRunSuccessCountsTheMergedRunsOfTheLatestSettled(t *testing.T) {
-	reader := &stubHistory{runs: sixtySettledRuns()}
+	reader := &stubHistory{runs: hundredSettledRuns()}
 	body := getRunSuccess(t, reader)
 
-	if reader.limit != 60 {
-		t.Errorf("read %d settled runs, want 60: two windows of the strip's 30", reader.limit)
+	if reader.limit != 100 {
+		t.Errorf("read %d settled runs, want 100: the baseline", reader.limit)
 	}
-	if got, want := slices.Sorted(maps.Keys(body)), []string{"failure", "previous", "recent"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(body)), []string{"baseline", "failure", "recent"}; !slices.Equal(got, want) {
 		t.Fatalf("keys = %v, want %v", got, want)
 	}
 	recent, _ := body["recent"].(map[string]any)
@@ -96,13 +96,52 @@ func TestRunSuccessCountsTheMergedRunsOfTheLatestSettled(t *testing.T) {
 	if recent["passed"] != 24.0 || recent["runs"] != 30.0 || recent["rate"] != 0.8 {
 		t.Errorf("recent = %v, want 24 of 30 at 0.8", recent)
 	}
-	previous, _ := body["previous"].(map[string]any)
-	if previous["passed"] != 27.0 || previous["runs"] != 30.0 || previous["rate"] != 0.9 {
-		t.Errorf("previous = %v, want 27 of 30 at 0.9", previous)
+	baseline, _ := body["baseline"].(map[string]any)
+	if baseline["passed"] != 88.0 || baseline["runs"] != 100.0 || baseline["rate"] != 0.88 {
+		t.Errorf("baseline = %v, want 88 of 100 at 0.88", baseline)
 	}
 	failure, _ := body["failure"].(map[string]any)
 	if failure["class"] != "agent-timeout" || failure["count"] != 2.0 {
 		t.Errorf("failure = %v, want agent-timeout counted twice", failure)
+	}
+}
+
+// TestRunSuccessBaselineIncludesRecent asserts 100 runs whose newest 30 merged and
+// other 70 failed serve Recent 30 of 30 and Baseline 30 of 100.
+func TestRunSuccessBaselineIncludesRecent(t *testing.T) {
+	runs := append(settledRuns(30, mergedRun), settledRuns(70, timeoutRun)...)
+	body := getRunSuccess(t, &stubHistory{runs: runs})
+	recent, _ := body["recent"].(map[string]any)
+	baseline, _ := body["baseline"].(map[string]any)
+	if recent["passed"] != 30.0 || recent["runs"] != 30.0 {
+		t.Errorf("recent = %v, want 30 of 30", recent)
+	}
+	if baseline["passed"] != 30.0 || baseline["runs"] != 100.0 || baseline["rate"] != 0.3 {
+		t.Errorf("baseline = %v, want 30 of 100 at 0.3", baseline)
+	}
+	if _, present := body["failure"]; present {
+		t.Errorf("failure = %v, want none: the failed runs are outside Recent", body["failure"])
+	}
+}
+
+// TestRunSuccessBaselineCountsWhatExistsUnder100 asserts 45 settled runs, 40 of
+// them merged, serve Baseline as 40 of 45, and 7 or 0 serve no rate.
+func TestRunSuccessBaselineCountsWhatExistsUnder100(t *testing.T) {
+	for name, tc := range map[string]struct {
+		runs           []store.SettledRun
+		passed, counts float64
+		rate           any
+	}{
+		"45 settled": {append(settledRuns(40, mergedRun), settledRuns(5, timeoutRun)...), 40, 45, 40.0 / 45},
+		"7 settled":  {settledRuns(7, mergedRun), 7, 7, nil},
+		"none":       {nil, 0, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			baseline, _ := getRunSuccess(t, &stubHistory{runs: tc.runs})["baseline"].(map[string]any)
+			if baseline["passed"] != tc.passed || baseline["runs"] != tc.counts || baseline["rate"] != tc.rate {
+				t.Errorf("baseline = %v, want %v of %v at %v", baseline, tc.passed, tc.counts, tc.rate)
+			}
+		})
 	}
 }
 
@@ -116,14 +155,14 @@ func TestRunSuccessNamesAStoplessRunByItsStripKind(t *testing.T) {
 	}
 }
 
-// TestRunSuccessLeavesARunPastTheSixtiethOutOfBothWindows asserts a reader that
-// answers with more runs than asked for counts only the newest 60.
-func TestRunSuccessLeavesARunPastTheSixtiethOutOfBothWindows(t *testing.T) {
-	runs := append(settledRuns(60, mergedRun), timeoutRun)
+// TestRunSuccessLeavesARunPastTheHundredthOutOfBothWindows asserts a reader that
+// answers with more runs than asked for counts only the newest 100.
+func TestRunSuccessLeavesARunPastTheHundredthOutOfBothWindows(t *testing.T) {
+	runs := append(settledRuns(100, mergedRun), timeoutRun)
 	body := getRunSuccess(t, &stubHistory{runs: runs})
-	previous, _ := body["previous"].(map[string]any)
-	if previous["passed"] != 30.0 || previous["runs"] != 30.0 {
-		t.Errorf("previous = %v, want 30 of 30", previous)
+	baseline, _ := body["baseline"].(map[string]any)
+	if baseline["passed"] != 100.0 || baseline["runs"] != 100.0 {
+		t.Errorf("baseline = %v, want 100 of 100", baseline)
 	}
 }
 

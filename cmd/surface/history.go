@@ -15,6 +15,10 @@ import (
 // page strip's slot count, RUN_HISTORY_SLOTS in web/src/stats/run-history.tsx.
 const historyLimit = 30
 
+// baselineLimit is how many counted runs or PRs the longer window of each rate holds; it
+// includes the historyLimit newest.
+const baselineLimit = 100
+
 // RunHistoryReader lists the latest settled runs, newest first. It has no write
 // method: the history only reads what the runs already recorded.
 type RunHistoryReader interface {

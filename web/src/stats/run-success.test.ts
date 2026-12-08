@@ -7,7 +7,7 @@ import { RunSuccessCard } from "./run-success-card";
 // success is the endpoint's answer with both windows full; a case overrides what it varies.
 const success = (over: Partial<RunSuccess> = {}): RunSuccess => ({
   recent: { passed: 24, runs: 30, rate: 24 / 30 },
-  previous: { passed: 27, runs: 30, rate: 27 / 30 },
+  baseline: { passed: 88, runs: 100, rate: 0.88 },
   failure: { class: "agent-timeout", count: 4 },
   ...over,
 });
@@ -43,13 +43,13 @@ describe("describeRunSuccess", () => {
 
   it("words the rate line and the target beside a figure", () => {
     const view = describeRunSuccess(success());
-    expect(view.rate).toBe("Over the last 30 runs (24 of 30)");
+    expect(view.rate).toBe("Last 30 runs: 24 of 30 passed");
     expect(view.target).toBe("target 90%");
   });
 
   it("names the runs it counted when fewer than 30 exist", () => {
     expect(describeRunSuccess(success({ recent: recentOf(20, 25) })).rate).toBe(
-      "Over the last 25 runs (20 of 25)",
+      "Last 25 runs: 20 of 25 passed",
     );
   });
 
@@ -81,34 +81,36 @@ describe("describeRunSuccess", () => {
     });
   });
 
-  describe("the previous window", () => {
-    it("words a full window with its rate and counts", () => {
-      expect(describeRunSuccess(success()).details[0]).toBe("Previous 30 runs: 90% (27 of 30)");
+  describe("the baseline window", () => {
+    it("words a full window with its counts and rate", () => {
+      expect(describeRunSuccess(success()).details[0]).toBe(
+        "Last 100 runs: 88 of 100 passed (88%)",
+      );
     });
 
     it("prints its percentage rounded down", () => {
-      const view = describeRunSuccess(success({ previous: recentOf(26, 30) }));
-      expect(view.details[0]).toBe("Previous 30 runs: 86% (26 of 30)");
+      const view = describeRunSuccess(success({ baseline: recentOf(86, 99) }));
+      expect(view.details[0]).toBe("Last 99 runs: 86 of 99 passed (86%)");
     });
 
-    it("names the runs it holds when fewer than 30 came before", () => {
-      const view = describeRunSuccess(success({ previous: recentOf(19, 22) }));
-      expect(view.details[0]).toBe("Previous 22 runs: 86% (19 of 22)");
+    it("names the runs it holds when fewer than 100 exist", () => {
+      const view = describeRunSuccess(success({ baseline: recentOf(40, 45) }));
+      expect(view.details[0]).toBe("Last 45 runs: 40 of 45 passed (88%)");
     });
 
     it("says it holds too few runs when it has some but not enough", () => {
-      const view = describeRunSuccess(success({ previous: { passed: 9, runs: 11, rate: null } }));
-      expect(view.details[0]).toBe("Previous 11 runs: too few for a rate (9 of 11)");
+      const view = describeRunSuccess(success({ baseline: { passed: 9, runs: 11, rate: null } }));
+      expect(view.details[0]).toBe("Last 11 runs: too few for a rate (9 of 11)");
     });
 
     it("reads run in the singular for one run", () => {
-      const view = describeRunSuccess(success({ previous: { passed: 1, runs: 1, rate: null } }));
-      expect(view.details[0]).toBe("Previous 1 run: too few for a rate (1 of 1)");
+      const view = describeRunSuccess(success({ baseline: { passed: 1, runs: 1, rate: null } }));
+      expect(view.details[0]).toBe("Last 1 run: too few for a rate (1 of 1)");
     });
 
     it("says it holds no runs at zero", () => {
-      const view = describeRunSuccess(success({ previous: { passed: 0, runs: 0, rate: null } }));
-      expect(view.details[0]).toBe("Previous runs: none");
+      const view = describeRunSuccess(success({ baseline: { passed: 0, runs: 0, rate: null } }));
+      expect(view.details[0]).toBe("Last 100 runs: none");
     });
   });
 
@@ -136,7 +138,7 @@ describe("describeRunSuccess", () => {
 
     it("is absent when no run failed", () => {
       const view = describeRunSuccess(success({ recent: recentOf(30, 30), failure: undefined }));
-      expect(view.details).toEqual(["Previous 30 runs: 90% (27 of 30)"]);
+      expect(view.details).toEqual(["Last 100 runs: 88 of 100 passed (88%)"]);
     });
   });
 });
@@ -155,9 +157,14 @@ describe("isRunSuccess", () => {
     expect(isRunSuccess(success({ recent: { passed: 6, runs: 7, rate: null } }))).toBe(true);
   });
 
-  it("rejects a body without a previous window", () => {
-    const { previous: _previous, ...body } = success();
+  it("rejects a body without a baseline window", () => {
+    const { baseline: _baseline, ...body } = success();
     expect(isRunSuccess(body)).toBe(false);
+  });
+
+  it("rejects a body that carries only the old previous window", () => {
+    const { baseline, ...body } = success();
+    expect(isRunSuccess({ ...body, previous: baseline })).toBe(false);
   });
 
   it("rejects a window whose count is not a number", () => {

@@ -2,7 +2,7 @@ import { isNumber, isString, nullable, shape } from "../autonomy/guard";
 import {
   describeTarget,
   isCountedWindow,
-  previousLine,
+  baselineLine,
   type CountedWindow,
   type Noun,
   type TargetView,
@@ -23,7 +23,7 @@ type RunFailure = { class: string; count: number };
 // The run success endpoint's answer: the failure is omitted when no run failed.
 export type RunSuccess = {
   recent: RunWindow;
-  previous: RunWindow;
+  baseline: RunWindow;
   failure?: RunFailure;
 };
 
@@ -51,23 +51,28 @@ export function isRunSuccess(body: unknown): body is RunSuccess {
   if (!("recent" in body) || !isWindow(body.recent)) {
     return false;
   }
-  if (!("previous" in body) || !isWindow(body.previous)) {
+  if (!("baseline" in body) || !isWindow(body.baseline)) {
     return false;
   }
   return !("failure" in body) || isFailure(body.failure);
 }
 
 const RUN: Noun = { one: "run", many: "runs" };
+const PASSED = "passed";
 
 function failureLine(failure: RunFailure, failed: number): string {
   return `Top stop: ${failure.class.replaceAll("-", " ")}, ${failure.count} of ${failed} ${failed === 1 ? "failure" : "failures"}`;
 }
 
 /** describeRunSuccess words the endpoint's answer for the card, deciding on target from the raw rate. */
-export function describeRunSuccess({ recent, previous, failure }: RunSuccess): TargetView {
-  const details = [previousLine(counts(previous), RUN)];
+export function describeRunSuccess({ recent, baseline, failure }: RunSuccess): TargetView {
+  const details = [baselineLine(counts(baseline), RUN, PASSED)];
   if (failure !== undefined) {
     details.push(failureLine(failure, recent.runs - recent.passed));
   }
-  return describeTarget(counts(recent), { few: "Too few runs", noun: RUN }, details);
+  return describeTarget(
+    counts(recent),
+    { few: "Too few runs", noun: RUN, passed: PASSED },
+    details,
+  );
 }
