@@ -166,7 +166,7 @@ describe("RunHistoryView around the runs", () => {
 
 const BELOW: RunSuccess = {
   recent: { passed: 24, runs: 30, rate: 24 / 30 },
-  previous: { passed: 27, runs: 30, rate: 27 / 30 },
+  baseline: { passed: 88, runs: 100, rate: 0.88 },
   failure: { class: "agent-timeout", count: 4 },
 };
 
@@ -242,7 +242,7 @@ describe("the Run success card's runs section", () => {
       status: "ready",
       body: {
         recent: { passed: 6, runs: 7, rate: null },
-        previous: { passed: 0, runs: 0, rate: null },
+        baseline: { passed: 7, runs: 7, rate: null },
       },
       url: "/api/run-success",
     };
@@ -261,7 +261,7 @@ describe("the Run success card's runs section", () => {
     expect(markup).not.toContain("all projects");
     expect(markup).toContain("Below target");
     expect(markup).toContain("80%");
-    expect(markup).toContain("Over the last 30 runs (24 of 30)");
+    expect(markup).toContain("Last 30 runs: 24 of 30 passed");
     expect(markup).toContain("Last 2 runs, acme/gadgets");
     expect(strip(markup).match(/<li /g)).toHaveLength(2);
   });

@@ -2,7 +2,7 @@ import { isNumber, nullable, shape } from "../autonomy/guard";
 import {
   describeTarget,
   isCountedWindow,
-  previousLine,
+  baselineLine,
   type CountedWindow,
   type Noun,
   type TargetView,
@@ -21,7 +21,7 @@ type PRWindow = {
 // The no-touch endpoint's answer, pooled across projects (cmd/surface/no_touch.go).
 export type NoTouch = {
   recent: PRWindow;
-  previous: PRWindow;
+  baseline: PRWindow;
 };
 
 const hasWindowFields = shape<PRWindow>({
@@ -46,15 +46,15 @@ export function isNoTouch(body: unknown): body is NoTouch {
   if (!("recent" in body) || !isWindow(body.recent)) {
     return false;
   }
-  return "previous" in body && isWindow(body.previous);
+  return "baseline" in body && isWindow(body.baseline);
 }
 
 const BACK_END_PR: Noun = { one: "back-end PR", many: "back-end PRs" };
-const PR: Noun = { one: "PR", many: "PRs" };
+const MERGED = "merged";
 
 /** describeNoTouch words the endpoint's answer for the card, deciding on target from the raw counts. */
-export function describeNoTouch({ recent, previous }: NoTouch): TargetView {
-  return describeTarget(counts(recent), { few: "Too few PRs", noun: BACK_END_PR }, [
-    previousLine(counts(previous), PR),
+export function describeNoTouch({ recent, baseline }: NoTouch): TargetView {
+  return describeTarget(counts(recent), { few: "Too few PRs", noun: BACK_END_PR, passed: MERGED }, [
+    baselineLine(counts(baseline), BACK_END_PR, MERGED),
   ]);
 }

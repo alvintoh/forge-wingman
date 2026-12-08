@@ -1,4 +1,4 @@
 {
   "recent": { "passed": 26, "prs": 30, "rate": 0.8666666666666667 },
-  "previous": { "passed": 25, "prs": 30, "rate": 0.8333333333333334 }
+  "baseline": { "passed": 84, "prs": 100, "rate": 0.84 }
 }

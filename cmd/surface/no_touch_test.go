@@ -45,29 +45,47 @@ var (
 )
 
 // noTouchBody is the served body for two windows, a rate written as null or its value.
-func noTouchBody(recent, previous string) string {
-	return `{"recent":` + recent + `,"previous":` + previous + `}`
+func noTouchBody(recent, baseline string) string {
+	return `{"recent":` + recent + `,"baseline":` + baseline + `}`
 }
 
-// TestNoTouchCountsTheNewest30AndThe30BeforeThem asserts the first 30 counted
-// PRs are Recent, the next 30 Previous, and a PR past the sixtieth is in
-// neither, whatever repository it merged into.
-func TestNoTouchCountsTheNewest30AndThe30BeforeThem(t *testing.T) {
-	samples := append(merges(30, untouched), merges(30, ownerMerge)...)
-	other := untouched
-	other.Repo = "octo/web"
-	samples = append(samples, other)
+// TestNoTouchCountsTheNewest30AndTheNewest100 asserts Recent is the first 30
+// counted PRs, Baseline the first 100 and includes them, and a PR past the
+// hundredth is in neither.
+func TestNoTouchCountsTheNewest30AndTheNewest100(t *testing.T) {
+	samples := append(merges(30, untouched), merges(70, ownerMerge)...)
+	samples = append(samples, untouched)
 	reader := &stubMeasured{merges: samples}
-	rec := serveNoTouch(reader, "/api/no-touch?repo=octo/api")
+	rec := serveNoTouch(reader, "/api/no-touch")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":0,"prs":30,"rate":0}`)
+	want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":30,"prs":100,"rate":0.3}`)
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 	if reader.limit != 200 {
 		t.Errorf("read %d measured merges, want 200", reader.limit)
+	}
+}
+
+// TestNoTouchBaselineCountsWhatExistsUnder100 asserts 45 counted PRs, 40 of them
+// untouched, serve Baseline as 40 of 45 with Recent the newest 30.
+func TestNoTouchBaselineCountsWhatExistsUnder100(t *testing.T) {
+	got := getNoTouch(t, append(merges(40, untouched), merges(5, ownerMerge)...))
+	want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":40,"prs":45,"rate":0.8888888888888888}`)
+	if got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+// TestNoTouchBaselineStatesNoRateUnder20 asserts 7 counted PRs serve a null rate
+// on both windows.
+func TestNoTouchBaselineStatesNoRateUnder20(t *testing.T) {
+	got := getNoTouch(t, merges(7, untouched))
+	want := noTouchBody(`{"passed":7,"prs":7,"rate":null}`, `{"passed":7,"prs":7,"rate":null}`)
+	if got != want {
+		t.Errorf("body = %s, want %s", got, want)
 	}
 }
 
@@ -85,7 +103,7 @@ func TestNoTouchCountsOnlyTheFirst200Rows(t *testing.T) {
 
 // TestNoTouchSkipsARowWithoutTakingASlot asserts a front-end PR, one with no
 // merge account and one with unmeasured commits are left out of both windows,
-// so the 31 PRs behind the skipped one fill Recent and one of Previous.
+// so the 31 PRs behind the skipped one fill Recent and Baseline.
 func TestNoTouchSkipsARowWithoutTakingASlot(t *testing.T) {
 	frontEnd := untouched
 	frontEnd.FrontEnd = true
@@ -98,7 +116,7 @@ func TestNoTouchSkipsARowWithoutTakingASlot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := getNoTouch(t, append([]dispatcher.Sample{skipped}, merges(31, untouched)...))
-			want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":1,"prs":1,"rate":null}`)
+			want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":31,"prs":31,"rate":1}`)
 			if got != want {
 				t.Errorf("body = %s, want %s", got, want)
 			}
@@ -110,7 +128,7 @@ func TestNoTouchSkipsARowWithoutTakingASlot(t *testing.T) {
 // counted PR passes.
 func TestNoTouchPassesABotMergeWithNoOwnerLineAndNoRevert(t *testing.T) {
 	got := getNoTouch(t, []dispatcher.Sample{untouched})
-	if want := noTouchBody(`{"passed":1,"prs":1,"rate":null}`, `{"passed":0,"prs":0,"rate":null}`); got != want {
+	if want := noTouchBody(`{"passed":1,"prs":1,"rate":null}`, `{"passed":1,"prs":1,"rate":null}`); got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }
@@ -135,21 +153,21 @@ func TestNoTouchCountsARevertedBotMergeAsTouched(t *testing.T) {
 func assertTouched(t *testing.T, s dispatcher.Sample) {
 	t.Helper()
 	got := getNoTouch(t, []dispatcher.Sample{s})
-	if want := noTouchBody(`{"passed":0,"prs":1,"rate":null}`, `{"passed":0,"prs":0,"rate":null}`); got != want {
+	if want := noTouchBody(`{"passed":0,"prs":1,"rate":null}`, `{"passed":0,"prs":1,"rate":null}`); got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }
 
 func TestNoTouchStatesNoRateAt19PRs(t *testing.T) {
 	got := getNoTouch(t, merges(19, untouched))
-	if want := noTouchBody(`{"passed":19,"prs":19,"rate":null}`, `{"passed":0,"prs":0,"rate":null}`); got != want {
+	if want := noTouchBody(`{"passed":19,"prs":19,"rate":null}`, `{"passed":19,"prs":19,"rate":null}`); got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }
 
 func TestNoTouchStatesTheRateAt20PRs(t *testing.T) {
 	got := getNoTouch(t, append(merges(15, untouched), merges(5, ownerMerge)...))
-	if want := noTouchBody(`{"passed":15,"prs":20,"rate":0.75}`, `{"passed":0,"prs":0,"rate":null}`); got != want {
+	if want := noTouchBody(`{"passed":15,"prs":20,"rate":0.75}`, `{"passed":15,"prs":20,"rate":0.75}`); got != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }

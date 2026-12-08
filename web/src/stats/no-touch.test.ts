@@ -8,7 +8,7 @@ import type { Read } from "./use-read";
 // noTouch is the endpoint's answer with both windows full; a case overrides what it varies.
 const noTouch = (over: Partial<NoTouch> = {}): NoTouch => ({
   recent: { passed: 26, prs: 30, rate: 26 / 30 },
-  previous: { passed: 25, prs: 30, rate: 25 / 30 },
+  baseline: { passed: 84, prs: 100, rate: 0.84 },
   ...over,
 });
 
@@ -36,16 +36,16 @@ describe("describeNoTouch", () => {
     expect(describeNoTouch(noTouch({ recent: windowOf(55, 64) })).figure).toBe("85%");
   });
 
-  it("words the rate line, the target and the previous window beside a figure", () => {
+  it("words the rate line, the target and the baseline window beside a figure", () => {
     const view = describeNoTouch(noTouch());
     expect(view.figure).toBe("86%");
     expect(view.target).toBe("target 90%");
-    expect(view.rate).toBe("Over the last 30 back-end PRs (26 of 30)");
-    expect(view.details).toEqual(["Previous 30 PRs: 83% (25 of 30)"]);
+    expect(view.rate).toBe("Last 30 back-end PRs: 26 of 30 merged");
+    expect(view.details).toEqual(["Last 100 back-end PRs: 84 of 100 merged (84%)"]);
   });
 
   describe("under 20 back-end PRs", () => {
-    it("flags too few, says how many it has and needs, and hides the figure, target and previous line", () => {
+    it("flags too few, says how many it has and needs, and hides the figure, target and baseline line", () => {
       const view = describeNoTouch(noTouch({ recent: { passed: 6, prs: 7, rate: null } }));
       expect(view.state).toBe("few");
       expect(view.word).toBe("Too few PRs");
@@ -66,24 +66,28 @@ describe("describeNoTouch", () => {
     });
   });
 
-  describe("the previous window", () => {
-    const previousOf = (previous: NoTouch["previous"]) =>
-      describeNoTouch(noTouch({ previous })).details[0];
+  describe("the baseline window", () => {
+    const baselineOf = (baseline: NoTouch["baseline"]) =>
+      describeNoTouch(noTouch({ baseline })).details[0];
+
+    it("names the PRs it holds when fewer than 100 exist", () => {
+      expect(baselineOf(windowOf(40, 45))).toBe("Last 45 back-end PRs: 40 of 45 merged (88%)");
+    });
 
     it("says a short window holds too few for a rate", () => {
-      expect(previousOf({ passed: 10, prs: 12, rate: null })).toBe(
-        "Previous 12 PRs: too few for a rate (10 of 12)",
+      expect(baselineOf({ passed: 10, prs: 12, rate: null })).toBe(
+        "Last 12 back-end PRs: too few for a rate (10 of 12)",
       );
     });
 
     it("reads PR in the singular for one", () => {
-      expect(previousOf({ passed: 0, prs: 1, rate: null })).toBe(
-        "Previous 1 PR: too few for a rate (0 of 1)",
+      expect(baselineOf({ passed: 0, prs: 1, rate: null })).toBe(
+        "Last 1 back-end PR: too few for a rate (0 of 1)",
       );
     });
 
     it("says it holds none when empty", () => {
-      expect(previousOf({ passed: 0, prs: 0, rate: null })).toBe("Previous PRs: none");
+      expect(baselineOf({ passed: 0, prs: 0, rate: null })).toBe("Last 100 back-end PRs: none");
     });
   });
 });
@@ -94,9 +98,14 @@ describe("isNoTouch", () => {
     expect(isNoTouch(noTouch({ recent: { passed: 6, prs: 7, rate: null } }))).toBe(true);
   });
 
-  it("rejects a body without a previous window", () => {
-    const { previous: _previous, ...body } = noTouch();
+  it("rejects a body without a baseline window", () => {
+    const { baseline: _baseline, ...body } = noTouch();
     expect(isNoTouch(body)).toBe(false);
+  });
+
+  it("rejects a body that carries only the old previous window", () => {
+    const { baseline, ...body } = noTouch();
+    expect(isNoTouch({ ...body, previous: baseline })).toBe(false);
   });
 
   it("rejects a window counted in runs rather than PRs", () => {
@@ -104,7 +113,7 @@ describe("isNoTouch", () => {
   });
 
   it("rejects more passed than PRs counted", () => {
-    expect(isNoTouch({ ...noTouch(), previous: { passed: 31, prs: 30, rate: 0.9 } })).toBe(false);
+    expect(isNoTouch({ ...noTouch(), baseline: { passed: 31, prs: 30, rate: 0.9 } })).toBe(false);
   });
 
   it("rejects no rate over 20 PRs or more", () => {
@@ -117,7 +126,7 @@ describe("isNoTouch", () => {
   });
 
   it("rejects a rate over fewer than 20 PRs", () => {
-    expect(isNoTouch({ ...noTouch(), previous: { passed: 4, prs: 5, rate: 0.8 } })).toBe(false);
+    expect(isNoTouch({ ...noTouch(), baseline: { passed: 4, prs: 5, rate: 0.8 } })).toBe(false);
   });
 
   it("rejects what is not an object", () => {
@@ -142,19 +151,19 @@ describe("the No-touch merges card", () => {
       "Below target",
       "86%",
       "target 90%",
-      "Over the last 30 back-end PRs (26 of 30)",
-      "Previous 30 PRs: 83% (25 of 30)",
+      "Last 30 back-end PRs: 26 of 30 merged",
+      "Last 100 back-end PRs: 84 of 100 merged (84%)",
     ]) {
       expect(html).toContain(words);
     }
   });
 
-  it("draws no figure, target or previous line with too few PRs", () => {
+  it("draws no figure, target or baseline line with too few PRs", () => {
     const html = card(ready(noTouch({ recent: { passed: 6, prs: 7, rate: null } })));
     expect(html).toContain("Too few PRs");
     expect(html).toContain("Only 7 back-end PRs so far; 20 needed for a rate");
     expect(html).not.toContain("%");
-    expect(html).not.toContain("Previous");
+    expect(html).not.toContain("Last 100");
   });
 
   it("says it is reading over the ready card's body, held unseen and out of the reading order", () => {
@@ -163,7 +172,7 @@ describe("the No-touch merges card", () => {
     expect(html).toContain('role="status"');
     expect(html).toContain("Reading the no-touch merges…");
     expect(html).toContain('aria-hidden="true" class="invisible');
-    expect(html).toContain("Over the last 30 back-end PRs (26 of 30)");
+    expect(html).toContain("Last 30 back-end PRs: 26 of 30 merged");
   });
 
   it("says it could not be read when the read fails", () => {

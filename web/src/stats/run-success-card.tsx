@@ -11,13 +11,13 @@ import { useRead, type Read } from "./use-read";
 
 const HELD_VIEW = describeRunSuccess({
   recent: { passed: 24, runs: 30, rate: 24 / 30 },
-  previous: { passed: 27, runs: 30, rate: 27 / 30 },
+  baseline: { passed: 88, runs: 100, rate: 0.88 },
   failure: { class: "agent-timeout", count: 4 },
 });
 
 /**
  * RunSuccessCard is the Statistics card for run success: the last 30 counted runs as a shape, a word
- * and a figure against the target, the 30 runs before them and the most common stop, then the last
+ * and a figure against the target, the last 100 and the most common stop, then the last
  * settled runs as its closing section. The endpoint is pooled, so a project chosen on the page leaves
  * the figures as All draws them, while the runs section follows the project.
  */
