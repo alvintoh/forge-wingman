@@ -5,7 +5,7 @@
 
 ## Context
 
-The surface now adds projects (`design/inbox-*-v1.svg`, the Projects card), and the dispatcher admits only tickets whose repository is allowlisted, so the allowlist moves off the `linear_repositories` OpenTofu variable (`infra/variables.tf:56`), which only a deploy can change. Driving a phase adds a second owner control: each project's phase state, running, stopping or stopped, where stopping refuses new claims while the runs in flight finish.
+The surface now adds projects (`design/projects/mobile-v1.svg` and `desktop-v1.svg`, the Projects card), and the dispatcher admits only tickets whose repository is allowlisted, so the allowlist moves off the `linear_repositories` OpenTofu variable (`infra/variables.tf:56`), which only a deploy can change. Driving a phase adds a second owner control: each project's phase state, running, stopping or stopped, where stopping refuses new claims while the runs in flight finish.
 
 Both are controls over what the runner does, so the runner must not be able to change them. It cannot today be stopped from doing so in the `(default)` database: the runner's identity holds `roles/datastore.user` project-wide (`infra/identity.tf:113`), and Firestore IAM cannot be scoped below a database. ADR 0014's owner-only plan records hold by convention for the same reason.
 

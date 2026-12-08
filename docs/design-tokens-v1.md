@@ -155,5 +155,5 @@ rather than stylistic:
 | the values | `design/tokens.py` |
 | the reasoning, with a status | `adr/0001-the-design-language.md` |
 | the measured ratios | `design/tokens-v1.svg` |
-| the surfaces in use | `design/inbox-desktop-v1.svg`, `design/inbox-mobile-v1.svg` |
+| the surfaces in use | one folder a page, `design/<page>/mobile-v1.svg` and `desktop-v1.svg` (overview, statistics, autonomy, plans, configuration, projects) |
 | why a SPA and not Next.js | `adr/0006-vite-spa-not-nextjs.md` |
