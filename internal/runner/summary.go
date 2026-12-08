@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/money"
 )
 
 const (
@@ -21,10 +23,23 @@ const (
 	maxModelBytes    = 200
 	maxPhaseDuration = 24 * time.Hour
 	maxCount         = 1 << 40
-	maxCost          = 1e6
 	maxSummaryAge    = 7 * 24 * time.Hour
 	maxClockSkew     = 5 * time.Minute
 )
+
+// MaxCostMicros is the ceiling on one settled record's cost, in micro-dollars,
+// used as a corruption bound rather than a legitimate maximum: a record's
+// settled cost sums its attempts (PriorSettledProviderCostMicros plus the
+// current one), each bounded only by the $1,000,000 ValidCost accepts on a
+// summary, so a retried run can legitimately total more than one attempt's
+// ceiling. An estimate leaves a record outside the range out of its mean rather
+// than clamping it — dropping is intended, since the estimator only needs a
+// bound on how far one corrupt row can move it.
+const MaxCostMicros money.Micros = 1_000_000 * money.Dollar
+
+// maxCost is the per-summary cost ceiling in dollars, the same bound as
+// MaxCostMicros.
+const maxCost = float64(MaxCostMicros) / float64(money.Dollar)
 
 // maxReviewFindings and maxFindingBytes bound the findings a run carries of the
 // pre-open review — a review pass's findings plus a guard scan's, in a summary

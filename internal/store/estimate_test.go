@@ -39,6 +39,22 @@ func TestSoundRecordsLeavesACorruptRecordOut(t *testing.T) {
 	}
 }
 
+func TestSoundRecordsLeavesACostOutOfRangeOut(t *testing.T) {
+	withCost := func(cost money.Micros, ms int64) runner.Record {
+		return runner.Record{DurationsMS: map[string]int64{"build": ms}, SettledProviderCostMicros: cost}
+	}
+
+	got := soundRecords([]runner.Record{
+		withCost(0, 1_000),
+		withCost(runner.MaxCostMicros, 2_000),
+		withCost(-1, 3_000),
+		withCost(runner.MaxCostMicros+1, 4_000),
+	})
+	if len(got) != 2 || got[0].DurationsMS["build"] != 1_000 || got[1].DurationsMS["build"] != 2_000 {
+		t.Fatalf("sound records = %+v, want zero and the cap in and both bounds out", got)
+	}
+}
+
 func TestPlanStepsLeavesACorruptStepOut(t *testing.T) {
 	good := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 5}, DurationMS: 60_000}
 	bad := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 6}, DurationMS: math.MaxInt64}
@@ -82,6 +98,77 @@ func TestEstimateLeavesACorruptRecordOutOfTheMean(t *testing.T) {
 	}
 	if got.ProviderCost != 2*money.Dollar || got.Minutes != 2 {
 		t.Fatalf("estimate = %+v, want the good run's cost and 2 minutes alone", got)
+	}
+}
+
+func TestEstimateLeavesANegativeCostOutOfTheMean(t *testing.T) {
+	_, client := queue(t)
+	size := "S-" + fresh("negative-cost")
+	bad, good := fresh("est-neg-cost"), fresh("est-neg-good")
+	forget(t, client, bad, good)
+	settledRecord(t, client, bad, size, -5_000_000, 120_000, queueAt)
+	settledRecord(t, client, good, size, 1_000_000, 60_000, queueAt.Add(time.Hour))
+
+	got, err := NewEstimates(client).Estimate(context.Background(), size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != 1_000_000 {
+		t.Fatalf("estimate = %v, want the sound record's 1000000 alone", got.ProviderCost)
+	}
+}
+
+func TestEstimateLeavesAnOverCapCostOutOfTheMean(t *testing.T) {
+	_, client := queue(t)
+	size := "S-" + fresh("over-cap-cost")
+	over, good := fresh("est-over-cost"), fresh("est-over-good")
+	forget(t, client, over, good)
+	// 4611686018427387905 is above the ceiling and half int64's range plus
+	// one; with the in-range record beside it nothing overflows, so this pins
+	// the upper bound alone.
+	settledRecord(t, client, over, size, 4611686018427387905, 120_000, queueAt.Add(time.Hour))
+	settledRecord(t, client, good, size, 2*money.Dollar, 60_000, queueAt)
+
+	got, err := NewEstimates(client).Estimate(context.Background(), size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != 2*money.Dollar {
+		t.Fatalf("estimate = %v, want the in-range record's cost alone", got.ProviderCost)
+	}
+}
+
+func TestEstimateFallsBackToTheFirstSoundSettledRunWhenEveryCostIsOutOfRange(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+
+	// A project of its own, so the first-ever settled run is the one seeded here.
+	client, err := firestore.NewClient(ctx, "forge-wingman-test-out-of-range-cost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	settledRecord(t, client, "est-first-cost", "S-other", 3*money.Dollar, 120_000, queueAt)
+	settledRecord(t, client, "est-neg-size", "S-only-neg-cost", -5_000_000, 120_000, queueAt.Add(time.Hour))
+
+	got, err := NewEstimates(client).Estimate(ctx, "S-only-neg-cost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != 3*money.Dollar || got.Minutes != 2 {
+		t.Fatalf("estimate = %+v, want the first-ever settled run's figures", got)
+	}
+
+	// And the fallback is filtered too: a first-ever run out of range leaves zero.
+	empty, err := firestore.NewClient(ctx, "forge-wingman-test-out-of-range-first-cost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = empty.Close() })
+	settledRecord(t, empty, "est-first-neg", "S-any", -5_000_000, 120_000, queueAt)
+
+	if got, err := NewEstimates(empty).Estimate(ctx, "S-unseen"); err != nil || got != (dispatcher.Estimate{}) {
+		t.Fatalf("estimate = %+v, err %v, want zero rather than the out-of-range run's figures", got, err)
 	}
 }
 
