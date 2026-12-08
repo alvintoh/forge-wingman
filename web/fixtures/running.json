@@ -74,6 +74,54 @@
         "lines": 0,
         "age_seconds": 30
       }
+    },
+    {
+      "ticket": "DEMO-245",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-245",
+      "repo": "acme/widgets",
+      "stage": "building",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/130",
+      "claimed_at": "2026-03-01T12:00:00Z",
+      "title": "Handed-off run 1",
+      "limit_minutes": 120,
+      "progress": {
+        "phase": "handoff",
+        "steps": 20,
+        "lines": 150,
+        "age_seconds": 30
+      }
+    },
+    {
+      "ticket": "DEMO-246",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-246",
+      "repo": "acme/widgets",
+      "stage": "building",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/131",
+      "claimed_at": "2026-03-01T12:01:00Z",
+      "title": "Handed-off run 2",
+      "limit_minutes": 120,
+      "progress": {
+        "phase": "handoff",
+        "steps": 20,
+        "lines": 150,
+        "age_seconds": 240
+      }
+    },
+    {
+      "ticket": "DEMO-247",
+      "ticket_url": "https://linear.app/acme/issue/DEMO-247",
+      "repo": "acme/widgets",
+      "stage": "building",
+      "stage_run_url": "https://github.com/acme/widgets/actions/runs/132",
+      "claimed_at": "2026-03-01T12:02:00Z",
+      "title": "Handed-off run 3",
+      "limit_minutes": 120,
+      "progress": {
+        "phase": "handoff",
+        "steps": 20,
+        "lines": 150,
+        "age_seconds": 2460
+      }
     }
   ]
 }

@@ -168,6 +168,48 @@ describe("progressWords", () => {
     expect(progressWords({ ...REPORT, age_seconds: 3720 }, NOW).age).toBe("no update for 1h");
   });
 
+  it("reads a handed-off report as checks running, stale past 35 whole minutes", () => {
+    const h = { ...REPORT, phase: "handoff" };
+    expect(progressWords({ ...h, age_seconds: 30 }, NOW)).toEqual({
+      lead: "Build finished",
+      age: "checks running",
+      stale: false,
+      full: "Build finished · checks running",
+    });
+    expect(progressWords({ ...h, age_seconds: 240 }, NOW).age).toBe("checks running for 4m");
+    expect(progressWords({ ...h, age_seconds: 2100 }, NOW)).toMatchObject({
+      age: "checks running for 35m",
+      stale: false,
+    });
+    expect(progressWords({ ...h, age_seconds: 2160 }, NOW)).toMatchObject({
+      age: "checks still running after 36m",
+      stale: true,
+    });
+    expect(progressWords({ ...h, age_seconds: 2460 }, NOW).full).toBe(
+      "Build finished · checks still running after 41m",
+    );
+  });
+
+  it("keeps the handoff minute edges whole", () => {
+    const h = { ...REPORT, phase: "handoff" };
+    expect(progressWords({ ...h, age_seconds: 59 }, NOW).age).toBe("checks running");
+    expect(progressWords({ ...h, age_seconds: 60 }, NOW).age).toBe("checks running for 1m");
+    expect(progressWords({ ...h, age_seconds: 2159 }, NOW).stale).toBe(false);
+  });
+
+  it("reads any other phase as a build report", () => {
+    for (const phase of ["build", "review", "plan", "", "other"]) {
+      expect(progressWords({ ...REPORT, phase, age_seconds: 2400 }, NOW).age).toBe(
+        "no update for 40m",
+      );
+    }
+    expect(progressWords({ steps: 14, lines: 128, age_seconds: 120 }, NOW).age).toBe("2m ago");
+  });
+
+  it("reads no progress when a present phase is not a string", () => {
+    expect(progressWords({ ...REPORT, phase: 3 }, NOW).lead).toBe("No progress yet");
+  });
+
   it("reads no progress for a report that is absent, null or not an object", () => {
     const none = { lead: "No progress yet", age: "", stale: false, full: "No progress yet" };
     expect(progressWords(undefined, NOW)).toEqual(none);

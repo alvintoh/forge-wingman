@@ -28,10 +28,15 @@ export const DEFER_FROM_PERCENT = 80;
 // the two change together.
 const STALE_AFTER_SECONDS = 6 * 60;
 
+// The whole minutes past which a handed-off run (its build finished, its checks running) reads as
+// stuck. The repo's checks and review run far longer than a build step's gap, so it has its own bar.
+const HANDOFF_STALE_AFTER_MINUTES = 35;
+
 // The part of a run's newest progress report the row draws: its step count, the diff's added and
-// removed lines, and how long ago the report was written. The report the endpoint serves also
-// carries its phase, which the caption does not show.
+// removed lines, and how long ago the report was written. Its phase says whether the build is
+// still writing or has finished and handed off to the checks; only "handoff" changes the caption.
 type RunningProgress = {
+  phase?: string;
   steps: number;
   lines: number;
   age_seconds: number;
@@ -122,16 +127,23 @@ function isProgress(value: unknown): value is RunningProgress {
     return false;
   }
   const report = value as Record<string, unknown>;
+  if ("phase" in report && typeof report.phase !== "string") {
+    return false;
+  }
   return [report.steps, report.lines, report.age_seconds].every(
     (count) => typeof count === "number" && Number.isInteger(count) && count >= 0,
   );
 }
 
-/** A run's caption: the counts its newest report carries, then how long ago it was written. */
+/**
+ * A run's caption: the counts its newest report carries, then how long ago it was written; or, for
+ * a run whose build finished, "Build finished" and how long its checks have been running.
+ */
 export type ProgressWords = {
-  // "Step 14 · 128 lines", or "No progress yet".
+  // "Step 14 · 128 lines", "Build finished", or "No progress yet".
   lead: string;
-  // "2m ago", or "no update for 21m" once the report is stale; empty with no progress.
+  // "2m ago", or "no update for 21m" once the report is stale; for a finished build "checks
+  // running", "checks running for 4m" or "checks still running after 41m"; empty with no progress.
   age: string;
   // Whether the age is stale, and so reads in the defer colour.
   stale: boolean;
@@ -148,8 +160,19 @@ export function progressWords(progress: unknown, now: number): ProgressWords {
   if (!isProgress(progress)) {
     return { lead: "No progress yet", age: "", stale: false, full: "No progress yet" };
   }
-  const stale = progress.age_seconds > STALE_AFTER_SECONDS;
   const at = now - progress.age_seconds * 1000;
+  if (progress.phase === "handoff") {
+    const minutes = Math.floor(progress.age_seconds / 60);
+    const handoffStale = minutes > HANDOFF_STALE_AFTER_MINUTES;
+    const lead = "Build finished";
+    const age = handoffStale
+      ? `checks still running after ${ago(at, now, "")}`
+      : minutes < 1
+        ? "checks running"
+        : `checks running for ${ago(at, now, "")}`;
+    return { lead, age, stale: handoffStale, full: `${lead} · ${age}` };
+  }
+  const stale = progress.age_seconds > STALE_AFTER_SECONDS;
   const lead = `Step ${progress.steps} · ${plural(progress.lines, "line")}`;
   const age = stale ? `no update for ${ago(at, now, "")}` : ago(at, now);
   return { lead, age, stale, full: `${lead} · ${age}` };
