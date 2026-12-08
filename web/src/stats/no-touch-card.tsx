@@ -4,12 +4,12 @@ import { useRead, type Read } from "./use-read";
 
 const HELD_VIEW = describeNoTouch({
   recent: { passed: 26, prs: 30, rate: 26 / 30 },
-  previous: { passed: 25, prs: 30, rate: 25 / 30 },
+  baseline: { passed: 84, prs: 100, rate: 0.84 },
 });
 
 /**
  * NoTouchCard is the Statistics card for no-touch merges: the last 30 counted back-end PRs as a word
- * and a figure against the target, and the 30 before them. The endpoint is pooled, so a project
+ * and a figure against the target, and the last 100. The endpoint is pooled, so a project
  * chosen on the page leaves the figures as All draws them.
  */
 export function NoTouchCard() {

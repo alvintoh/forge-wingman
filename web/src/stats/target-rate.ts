@@ -5,6 +5,9 @@ const RATE_TARGET_PERCENT = 90;
 // (cmd/surface/run_success.go, cmd/surface/no_touch.go).
 const RATE_MIN_COUNT = 20;
 
+// The entries the longer window holds when it is full (baselineLimit in cmd/surface/history.go).
+const BASELINE_COUNT = 100;
+
 /** A window as a target card counts it: the entries that passed, the entries counted, the rate. */
 export type CountedWindow = {
   passed: number;
@@ -34,6 +37,8 @@ type TargetWords = {
   few: string;
   // What the recent window counts.
   noun: Noun;
+  // What an entry that passed did, as the lines say it: "passed", "merged".
+  passed: string;
 };
 
 /**
@@ -56,17 +61,17 @@ function counted(count: number, noun: Noun): string {
   return `${count} ${count === 1 ? noun.one : noun.many}`;
 }
 
-/** previousLine words the window before the recent one, which holds as many entries as it found. */
-export function previousLine(previous: CountedWindow, noun: Noun): string {
-  if (previous.count === 0) {
-    return `Previous ${noun.many}: none`;
+/** baselineLine words the longer window, which holds as many entries as it found. */
+export function baselineLine(baseline: CountedWindow, noun: Noun, passed: string): string {
+  if (baseline.count === 0) {
+    return `Last ${BASELINE_COUNT} ${noun.many}: none`;
   }
-  const label = `Previous ${counted(previous.count, noun)}`;
-  const counts = `(${previous.passed} of ${previous.count})`;
-  if (previous.rate === null) {
-    return `${label}: too few for a rate ${counts}`;
+  const label = `Last ${counted(baseline.count, noun)}`;
+  const counts = `${baseline.passed} of ${baseline.count}`;
+  if (baseline.rate === null) {
+    return `${label}: too few for a rate (${counts})`;
   }
-  return `${label}: ${floorPercent(previous.passed, previous.count)} ${counts}`;
+  return `${label}: ${counts} ${passed} (${floorPercent(baseline.passed, baseline.count)})`;
 }
 
 /**
@@ -94,7 +99,7 @@ export function describeTarget(
     word: onTarget ? "On target" : "Below target",
     figure: floorPercent(recent.passed, recent.count),
     target: `target ${RATE_TARGET_PERCENT}%`,
-    rate: `Over the last ${counted(recent.count, words.noun)} (${recent.passed} of ${recent.count})`,
+    rate: `Last ${counted(recent.count, words.noun)}: ${recent.passed} of ${recent.count} ${words.passed}`,
     details,
   };
 }

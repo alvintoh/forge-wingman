@@ -12,7 +12,7 @@ const noTouchRows = 200
 
 // noTouch serves GET /api/no-touch: the share of back-end PRs that merged with
 // no one touching them, over the latest historyLimit counted among the measured
-// merges and the same number before them. The figure is pooled across projects.
+// merges and over the latest baselineLimit. The figure is pooled across projects.
 func (d Deps) noTouch(w http.ResponseWriter, r *http.Request) {
 	if d.Measured == nil {
 		http.Error(w, "the no-touch rate needs a store", http.StatusServiceUnavailable)
@@ -24,14 +24,15 @@ func (d Deps) noTouch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reading the no-touch rate", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, countNoTouch(measured, historyLimit))
+	writeJSON(w, http.StatusOK, countNoTouch(measured, historyLimit, baselineLimit))
 }
 
 // noTouchResponse is the no-touch endpoint's wire shape.
 type noTouchResponse struct {
-	// Recent is the newest window of counted PRs, Previous the window before them.
+	// Recent is the newest window of counted PRs, Baseline the longer window that
+	// includes them.
 	Recent   noTouchWindow `json:"recent"`
-	Previous noTouchWindow `json:"previous"`
+	Baseline noTouchWindow `json:"baseline"`
 }
 
 // noTouchWindow is one window as a view draws it: the PRs that passed, the PRs
@@ -44,31 +45,35 @@ type noTouchWindow struct {
 }
 
 // countNoTouch counts the two windows over the first noTouchRows samples, newest
-// merge first: the first size counted PRs are Recent, the next size Previous. A
+// merge first: the first recentSize counted PRs are Recent, the first baselineSize
+// Baseline. A
 // front-end PR, one with no merge account and one with unmeasured commits are
 // skipped and take no slot.
-func countNoTouch(samples []dispatcher.Sample, size int) noTouchResponse {
+func countNoTouch(samples []dispatcher.Sample, recentSize, baselineSize int) noTouchResponse {
 	var out noTouchResponse
 	counted := 0
 	for _, s := range samples[:min(len(samples), noTouchRows)] {
-		if counted == 2*size {
+		if counted == baselineSize {
 			break
 		}
 		if s.FrontEnd || s.MergedBy == "" || s.UnmeasuredCommits > 0 {
 			continue
 		}
-		window := &out.Previous
-		if counted < size {
-			window = &out.Recent
+		passed := noTouchPassed(s)
+		out.Baseline.PRs++
+		if passed {
+			out.Baseline.Passed++
+		}
+		if counted < recentSize {
+			out.Recent.PRs++
+			if passed {
+				out.Recent.Passed++
+			}
 		}
 		counted++
-		window.PRs++
-		if noTouchPassed(s) {
-			window.Passed++
-		}
 	}
 	out.Recent.Rate = rateOf(out.Recent.Passed, out.Recent.PRs)
-	out.Previous.Rate = rateOf(out.Previous.Passed, out.Previous.PRs)
+	out.Baseline.Rate = rateOf(out.Baseline.Passed, out.Baseline.PRs)
 	return out
 }
 
