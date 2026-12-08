@@ -32,6 +32,11 @@ The model identity already holds `roles/storage.objectCreator` on the completion
   and sorts after every periodic name of the attempt, so a reader can tell a finished build from
   a reporter gone silent. A build that returns an error or stops short, and a plan stage, writes
   none.
+  **Rollout order:** a surface deployed before this change reads the newest object by its
+  creation time and decodes the body without parsing the name, so it reads a handoff report as a
+  report with an unknown phase, which `runner.KnownPhase` turns into none: the same steps and
+  lines, with the age counted from the handoff. Nothing fails, so the runner can ship first and
+  the surface read of the phase follows.
 - **A write that fails is logged as `progressWriteFailed` and never fails the build.**
 - **The surface gets read access to the completions bucket limited to objects under `progress/`**
   by an IAM condition, reads the newest object for an in-flight run, and treats every field as
