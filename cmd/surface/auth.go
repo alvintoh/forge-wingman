@@ -132,6 +132,11 @@ func hasES256Signature(token string) bool {
 // WINGMAN_LOCAL_DEV_EMAIL names none.
 const localDevEmail = "dev@localhost"
 
+// newValidator builds the production IAP assertion validator; tests replace it.
+var newValidator = func(ctx context.Context) (TokenValidator, error) {
+	return idtoken.NewValidator(ctx)
+}
+
 // gate puts IAP's assertion check in front of every route, unless
 // WINGMAN_LOCAL_DEV is 1, where no IAP fronts the process and every request
 // passes as WINGMAN_LOCAL_DEV_EMAIL, or localDevEmail. Outside local
@@ -154,7 +159,7 @@ func gate(ctx context.Context, logger *slog.Logger, mux http.Handler) (http.Hand
 	if owner == "" {
 		return nil, errors.New("WINGMAN_OWNER_EMAIL is unset and WINGMAN_LOCAL_DEV is not 1")
 	}
-	validator, err := idtoken.NewValidator(ctx)
+	validator, err := newValidator(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("IAP assertion validator: %w", err)
 	}

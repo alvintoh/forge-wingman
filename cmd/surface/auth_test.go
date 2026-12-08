@@ -319,3 +319,25 @@ func TestGateOutsideLocalDevelopmentRefusesARequestWithoutAnAssertion(t *testing
 		t.Fatalf("status = %d, want 401", rec.Code)
 	}
 }
+
+func TestGateAdmitsOnlyTheOwner(t *testing.T) {
+	key := newTestKey(t)
+	t.Setenv("WINGMAN_LOCAL_DEV", "")
+	t.Setenv("WINGMAN_IAP_AUDIENCE", testAudience)
+	t.Setenv("WINGMAN_OWNER_EMAIL", testOwner)
+	orig := newValidator
+	newValidator = func(context.Context) (TokenValidator, error) { return testValidator(t, key), nil }
+	t.Cleanup(func() { newValidator = orig })
+	h, err := gate(context.Background(), discardLogger(), newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := serve(h, "/api/me", sign(t, key, "ES256", iapClaims())); rec.Code != http.StatusOK {
+		t.Fatalf("owner: status = %d, want 200", rec.Code)
+	}
+	other := iapClaims()
+	other["email"] = "someone-else@example.com"
+	if rec := serve(h, "/api/me", sign(t, key, "ES256", other)); rec.Code != http.StatusForbidden {
+		t.Fatalf("other account: status = %d, want 403", rec.Code)
+	}
+}

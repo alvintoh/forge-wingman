@@ -407,7 +407,7 @@ L=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --pro
 S=$(gcloud run services describe forge-wingman-surface --region=us-central1 --project=forge-wingman \
   --format='value(spec.template.spec.containers[0].image)')
 V=(-var="dispatcher_image=${D}" -var="linear_delegate=${L}" -var="surface_image=${S}"
-   -var=webhook_image=x -var=surface_owner_email=x)
+   -var=webhook_image=x -var=surface_owner_email=<owner google account>)
 # expect: Plan: 0 to add, 1 to change, 0 to destroy, and only the env lines you edited differ.
 tofu plan -target=google_cloud_run_v2_job.dispatcher "${V[@]}"
 tofu apply -target=google_cloud_run_v2_job.dispatcher "${V[@]}"
@@ -899,7 +899,7 @@ None of the names may be a running digest, nor the dispatcher's rollback digest.
       -target=google_project_iam_custom_role.surface_deploy_secret_reader
       -target=google_secret_manager_secret_iam_member.surface_deploy_secret_reader)
    V=(-var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x
-      -var="surface_image=${IMG}" -var=surface_owner_email=x)
+      -var="surface_image=${IMG}" -var=surface_owner_email=<owner google account>)
    # expect: Plan: 1 to import, 10 to add, 1 to change, 0 to destroy.
    tofu plan "${T[@]}" "${V[@]}"
    tofu apply "${T[@]}" "${V[@]}"
