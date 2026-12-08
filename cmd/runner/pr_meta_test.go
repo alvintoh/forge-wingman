@@ -393,11 +393,11 @@ func TestRateWordsNamesTheRateAgainstTheGuideline(t *testing.T) {
 	}{
 		"within the guideline": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonOn, WithinGuideline: true, PRs: 30, Rate: 0.1},
-			"over the last 30 merged PRs, within the 20% guideline",
+			"the trailing rewrite rate is 10.0% over the last 30 merged PRs, within the 20% guideline",
 		},
 		"above the guideline": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 30, Rate: 0.234},
-			"over the last 30 merged PRs, above the 20% guideline",
+			"the trailing rewrite rate is 23.4% over the last 30 merged PRs, above the 20% guideline",
 		},
 		"too few measured": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonTooFewMeasured, PRs: 9},
@@ -436,8 +436,8 @@ func TestRateAttrsEncodeAsJSONAndOmitWhatWasNotMeasured(t *testing.T) {
 		measured bool
 		rate     string
 	}{
-		"a rate":         {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.12}, true, "12.0%"},
-		"no agent lines": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: 10, Rate: math.Inf(1)}, true, "no agent lines"},
+		"a rate":         {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: dispatcher.TrailingPRs, Rate: 0.12}, true, "12.0%"},
+		"no agent lines": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: dispatcher.TrailingPRs, Rate: math.Inf(1)}, true, "no agent lines"},
 		"the switch off": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonSwitchOff}, false, ""},
 		"unreadable":     {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonEvidenceUnread}, false, ""},
 	} {
@@ -462,7 +462,7 @@ func TestRateAttrsEncodeAsJSONAndOmitWhatWasNotMeasured(t *testing.T) {
 
 func TestAutoMergeVerdictLogsTheGuidelineTheSwitchAndTheHold(t *testing.T) {
 	v := autoMergeVerdict{Merge: true, SwitchOn: true,
-		Rate: dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.153}}
+		Rate: dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: dispatcher.TrailingPRs, Rate: 0.153}}
 	var buf strings.Builder
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("autoMergeDecided", v.attrs()...)
 	var line map[string]any
