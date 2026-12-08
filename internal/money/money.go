@@ -18,9 +18,19 @@ const Dollar Micros = 1_000_000
 // FromUSD converts a dollar amount — as runner.Usage.Cost records it — to
 // Micros, rounding to the nearest micro-dollar. This is the one place a
 // recorded float64 cost may touch this product's budget arithmetic; every sum
-// and comparison past it is int64.
+// and comparison past it is int64. A NaN or negative amount is zero micros,
+// and an amount whose micro-dollars reach the int64 ceiling saturates at
+// math.MaxInt64, so a stored or corrupt figure cannot wrap into a spurious
+// credit or a negative budget.
 func FromUSD(usd float64) Micros {
-	return Micros(math.Round(usd * float64(Dollar)))
+	if math.IsNaN(usd) || usd <= 0 {
+		return 0
+	}
+	micros := usd * float64(Dollar)
+	if micros >= float64(math.MaxInt64) {
+		return Micros(math.MaxInt64)
+	}
+	return Micros(math.Round(micros))
 }
 
 // USD renders m back to a float64 dollar amount, for logging and display

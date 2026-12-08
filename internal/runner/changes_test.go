@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,6 +123,42 @@ func TestParseNumstat(t *testing.T) {
 	}
 }
 
+func TestParseNumstatClampsCounts(t *testing.T) {
+	out := "9223372036854775807\t0\ta.go\x009223372036854775807\t0\tb.go\x00"
+	if got, want := parseNumstat([]byte(out)), (DiffLines{Added: math.MaxInt64}); got != want {
+		t.Fatalf("parseNumstat = %+v, want %+v: two counts at the int64 maximum saturate", got, want)
+	}
+	out = "0\t9223372036854775807\ta.go\x000\t9223372036854775807\tb.go\x00"
+	if got, want := parseNumstat([]byte(out)), (DiffLines{Removed: math.MaxInt64}); got != want {
+		t.Fatalf("parseNumstat = %+v, want %+v: removed counts saturate too", got, want)
+	}
+	out = "-3\t1\ta.go\x00-2\t-4\tb.go\x00"
+	if got, want := parseNumstat([]byte(out)), (DiffLines{Removed: 1}); got != want {
+		t.Fatalf("parseNumstat = %+v, want %+v: a negative count reads as zero", got, want)
+	}
+}
+
+func TestCountUntrackedSaturatesAndReadsANegativeTotalAsZero(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x\ny\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := countUntracked(context.Background(), dir, []string{"a.txt"}, math.MaxInt64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != math.MaxInt64 {
+		t.Fatalf("total = %d, want the int64 maximum", got)
+	}
+	got, err = countUntracked(context.Background(), dir, []string{"a.txt"}, -5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 2 {
+		t.Fatalf("total from a negative start = %d, want 2", got)
+	}
+}
+
 func TestCountUntrackedStopsWhenCancelled(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x\n"), 0o600); err != nil {
@@ -129,7 +166,7 @@ func TestCountUntrackedStopsWhenCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := countUntracked(ctx, dir, []string{"a.txt"}); !errors.Is(err, context.Canceled) {
+	if _, err := countUntracked(ctx, dir, []string{"a.txt"}, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the cancel", err)
 	}
 }

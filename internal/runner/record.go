@@ -528,7 +528,7 @@ func phaseMS(durationsMS map[string]int64) int64 {
 // long it had run and how large its diff was, with detail cut so the whole
 // stays within stopDetailLimit.
 func withStopLine(detail string, rec Record) string {
-	lines := rec.DiffLines.Added + rec.DiffLines.Removed
+	lines := AddTokens(rec.DiffLines.Added, rec.DiffLines.Removed)
 	noun := "lines"
 	if lines == 1 {
 		noun = "line"
@@ -902,11 +902,7 @@ func (s Summary) apply(rec *Record) {
 func sumSteps(steps []Step) Usage {
 	var u Usage
 	for _, st := range steps {
-		u.Input += st.Tokens.Input
-		u.Output += st.Tokens.Output
-		u.Reasoning += st.Tokens.Reasoning
-		u.CacheRead += st.Tokens.CacheRead
-		u.CacheWrite += st.Tokens.CacheWrite
+		u.addTokens(st.Tokens)
 		u.Cost += st.Tokens.Cost
 		u.Steps += st.Tokens.Steps
 	}

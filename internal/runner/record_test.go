@@ -379,6 +379,19 @@ func TestFinalizeSumsTokensAcrossSteps(t *testing.T) {
 	}
 }
 
+func TestSumStepsClampsTokens(t *testing.T) {
+	steps := []Step{
+		{Tokens: Usage{Input: math.MaxInt64, Output: 11, Reasoning: 13, CacheRead: 17, CacheWrite: 19,
+			Cost: 1.5, Steps: 2}},
+		{Tokens: Usage{Input: 10, Output: -1, Reasoning: 3, CacheRead: -4, CacheWrite: 5, Cost: 0.5, Steps: 1}},
+	}
+	want := Usage{Input: math.MaxInt64, Output: 11, Reasoning: 16, CacheRead: 17, CacheWrite: 24,
+		Cost: 2, Steps: 3}
+	if got := sumSteps(steps); got != want {
+		t.Fatalf("sumSteps = %+v, want %+v: a negative count reads as zero and a total saturates", got, want)
+	}
+}
+
 func TestFinalizeConvergesWhenTheFailedJobIsRerun(t *testing.T) {
 	store := seeded(t)
 	raw := encoded(t, Summary{Outcome: OutcomeBuilt})
@@ -662,6 +675,19 @@ func TestWithStopLineBoundsACorruptPhase(t *testing.T) {
 	want = "Stopped in build at 1 min, diff 0 lines."
 	if got := withStopLine("", rec); got != want {
 		t.Fatalf("stop line with a negative phase = %q, want %q", got, want)
+	}
+}
+
+func TestWithStopLineBoundsACorruptDiff(t *testing.T) {
+	rec := Record{Phase: PhaseBuild, DiffLines: DiffLines{Added: math.MaxInt64, Removed: 5}}
+	want := "Stopped in build at 0 min, diff 9223372036854775807 lines."
+	if got := withStopLine("", rec); got != want {
+		t.Fatalf("stop line = %q, want %q", got, want)
+	}
+	rec.DiffLines = DiffLines{Added: -3, Removed: 1}
+	want = "Stopped in build at 0 min, diff 1 line."
+	if got := withStopLine("", rec); got != want {
+		t.Fatalf("stop line with a negative side = %q, want %q", got, want)
 	}
 }
 

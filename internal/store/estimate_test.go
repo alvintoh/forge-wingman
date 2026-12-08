@@ -55,6 +55,24 @@ func TestSoundRecordsLeavesACostOutOfRangeOut(t *testing.T) {
 	}
 }
 
+func TestSoundRecordsLeavesACorruptUsageCostOut(t *testing.T) {
+	withUsage := func(cost float64) runner.Record {
+		// A settled total reads zero because FromUSD maps an unsound usage
+		// cost to zero, so only the recorded usage can tell it apart.
+		return runner.Record{DurationsMS: map[string]int64{"build": 120_000}, Tokens: runner.Usage{Cost: cost}}
+	}
+
+	got := soundRecords([]runner.Record{
+		withUsage(0),
+		withUsage(math.NaN()),
+		withUsage(-1),
+		withUsage(1_000_001),
+	})
+	if len(got) != 1 || got[0].Tokens.Cost != 0 {
+		t.Fatalf("sound records = %+v, want only the zero-cost record", got)
+	}
+}
+
 func TestPlanStepsLeavesACorruptStepOut(t *testing.T) {
 	good := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 5}, DurationMS: 60_000}
 	bad := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 6}, DurationMS: math.MaxInt64}
@@ -63,6 +81,23 @@ func TestPlanStepsLeavesACorruptStepOut(t *testing.T) {
 	cost, ms, n := planSteps([]runner.Record{{Steps: []runner.Step{good, bad, build}}})
 	if cost != 5 || ms != 60_000 || n != 1 {
 		t.Fatalf("plan steps = %v cost, %d ms, %d steps, want only the good plan step", cost, ms, n)
+	}
+}
+
+func TestPlanStepsLeavesAStepWithAnInvalidAmountOut(t *testing.T) {
+	good := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 5}, DurationMS: 60_000}
+	// A step at the per-record ceiling is sound; one above it is corrupt, and
+	// dropping the whole step is what keeps it out of the mean.
+	atCap := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 1_000_000}, DurationMS: 60_000}
+	over := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 1_000_001}, DurationMS: 60_000}
+	nan := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.NaN()}, DurationMS: 60_000}
+	posInf := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.Inf(1)}, DurationMS: 60_000}
+	negInf := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.Inf(-1)}, DurationMS: 60_000}
+	neg := runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: -1}, DurationMS: 60_000}
+
+	cost, ms, n := planSteps([]runner.Record{{Steps: []runner.Step{good, atCap, over, nan, posInf, negInf, neg}}})
+	if cost != 1_000_005 || ms != 120_000 || n != 2 {
+		t.Fatalf("plan steps = %v cost, %d ms, %d steps, want the good step and the one at the cap", cost, ms, n)
 	}
 }
 
@@ -327,6 +362,57 @@ func TestEstimatePlanFallsBackToTheColdStartDefaultWhenNoPlanPhaseHasSettled(t *
 	}
 	if got != dispatcher.DefaultPlanEstimate {
 		t.Fatalf("plan estimate = %+v, want the cold-start default %+v", got, dispatcher.DefaultPlanEstimate)
+	}
+}
+
+func TestEstimatePlanIsTheDefaultWhenEveryStepAmountIsInvalid(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	// A project of its own, so the fallback's first settled run is the one
+	// seeded here.
+	client, err := firestore.NewClient(ctx, "forge-wingman-test-plan-invalid-amount")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	settledRecordWithSteps(t, client, "plan-invalid-amount", "M", queueAt,
+		runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.NaN()}, DurationMS: 60_000},
+		runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.Inf(1)}, DurationMS: 60_000},
+		runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: -1}, DurationMS: 60_000})
+
+	got, err := NewEstimates(client).EstimatePlan(ctx, "M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != dispatcher.DefaultPlanEstimate {
+		t.Fatalf("plan estimate = %+v, want the cold-start default %+v", got, dispatcher.DefaultPlanEstimate)
+	}
+}
+
+// The any-size fallback still applies when the requested size's runs carry no
+// sound plan step: an invalid step amount is left out of that set, so the first
+// ever settled run's sound step is used rather than the default.
+func TestEstimatePlanFallsBackToAnotherSizesSoundPlanStep(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	// A project of its own, so the fallback's first settled run is the one
+	// seeded here.
+	client, err := firestore.NewClient(ctx, "forge-wingman-test-plan-invalid-fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	settledRecordWithSteps(t, client, "plan-fallback-good", "S-other", queueAt,
+		runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: 0.05}, DurationMS: 120_000})
+	settledRecordWithSteps(t, client, "plan-fallback-bad", "M", queueAt.Add(time.Hour),
+		runner.Step{Phase: runner.PhasePlan, Tokens: runner.Usage{Cost: math.NaN()}, DurationMS: 60_000})
+
+	got, err := NewEstimates(client).EstimatePlan(ctx, "M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProviderCost != money.FromUSD(0.05) || got.Minutes != 2 {
+		t.Fatalf("plan estimate = %+v, want the other size's sound step (5 cents, 2 minutes)", got)
 	}
 }
 

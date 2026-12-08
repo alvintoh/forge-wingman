@@ -25,9 +25,11 @@ const estimateScanLimit = 20
 // run — any size — when none exist for that size yet. A brand new system with
 // no settled runs at all estimates zero, so its own first runs are what seeds
 // every estimate after them, rather than blocking on data that cannot exist
-// yet. A settled run or step whose duration a stored summary could not carry,
-// or whose settled cost is outside the range one record may settle at, is left
-// out of the mean, so one corrupt row cannot drive it.
+// yet. A settled run whose duration a stored summary could not carry, whose
+// recorded usage cost is not a sound dollar figure, or whose settled cost is
+// outside the range one record may settle at, is left out of the mean, so one
+// corrupt row cannot drive it. A plan step whose amount is not a sound dollar
+// figure is left out the same way.
 type Estimates struct {
 	client *firestore.Client
 }
@@ -53,15 +55,19 @@ func (e *Estimates) Estimate(ctx context.Context, size string) (dispatcher.Estim
 }
 
 // soundRecords is recs without a record whose phase durations a stored summary
-// could not carry, or whose settled cost is outside the range a record may
-// settle at. A cost outside that range is left out rather than clamped: the
-// ceiling is a corruption bound on a record's total, which sums the run's
-// attempts, and dropping is intended. A size whose every run is unsound falls
-// back like a size with no runs.
+// could not carry, whose recorded usage cost is not a sound dollar figure, or
+// whose settled cost is outside the range a record may settle at. A cost
+// outside that range is left out rather than clamped: the ceiling is a
+// corruption bound on a record's total, which sums the run's attempts, and
+// dropping is intended. A size whose every run is unsound falls back like a
+// size with no runs.
 func soundRecords(recs []runner.Record) []runner.Record {
 	var out []runner.Record
 	for _, r := range recs {
 		if !runner.DurationsInRange(r.DurationsMS) {
+			continue
+		}
+		if !runner.ValidCost(r.Tokens.Cost) {
 			continue
 		}
 		if r.SettledProviderCostMicros < 0 || r.SettledProviderCostMicros > runner.MaxCostMicros {
@@ -125,8 +131,11 @@ func (e *Estimates) settledBySize(ctx context.Context, size string) ([]runner.Re
 // duration of the plan phase over past settled runs, gathered the way Estimate
 // gathers the run itself and falling back the same way — the size's own
 // settled runs, then the first run that ever settled a plan phase of any size,
-// then DefaultPlanEstimate. The samples are the plan phase single-stage runs
-// ran inside their build, since the plan job reports no summary.
+// then DefaultPlanEstimate. A plan step whose amount is not a sound dollar
+// figure is left out, so the fallback is used when the size's own runs carry no
+// sound step, and the default when the fallback carries none either. The
+// samples are the plan phase single-stage runs ran inside their build, since
+// the plan job reports no summary.
 func (e *Estimates) EstimatePlan(ctx context.Context, size string) (dispatcher.Estimate, error) {
 	recs, err := e.settledBySize(ctx, size)
 	if err != nil {
@@ -150,12 +159,16 @@ func (e *Estimates) EstimatePlan(ctx context.Context, size string) (dispatcher.E
 }
 
 // planSteps sums the cost and duration of every plan-phase step across recs,
-// leaving out a step whose duration a stored summary could not carry, so no
-// stored step can drive the mean.
+// leaving out a whole step — its amount, duration and count — whose duration a
+// stored summary could not carry or whose amount is not a sound dollar figure
+// (finite, not negative and within the per-record ceiling), so no stored step
+// can drive the mean. Leaving every step out leaves n zero, which EstimatePlan
+// treats like no plan phase at all.
 func planSteps(recs []runner.Record) (cost float64, ms int64, n int64) {
 	for _, r := range recs {
 		for _, s := range r.Steps {
-			if s.Phase != runner.PhasePlan || !runner.DurationInRange(s.DurationMS) {
+			if s.Phase != runner.PhasePlan || !runner.DurationInRange(s.DurationMS) ||
+				!runner.ValidCost(s.Tokens.Cost) {
 				continue
 			}
 			cost += s.Tokens.Cost
