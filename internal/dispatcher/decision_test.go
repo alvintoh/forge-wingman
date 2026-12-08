@@ -140,6 +140,70 @@ func TestPollStopsPastTheDeadlineOnce(t *testing.T) {
 	}
 }
 
+// TestPollStopsAWaitingRunWhoseStoredTimeIsFarAhead covers AC1: a run-row
+// timestamp more than checksStartedInFutureAfter ahead of the clock is bad
+// data, so the run stops instead of waiting out a deadline set from it.
+func TestPollStopsAWaitingRunWhoseStoredTimeIsFarAhead(t *testing.T) {
+	farAhead := pollAt.Add(checksStartedInFutureAfter + time.Minute)
+	for _, tc := range []struct {
+		name string
+		run  WaitingRun
+	}{
+		{"asked at", waitingRun(farAhead, pollAt.Add(-time.Hour), "", time.Time{})},
+		{"posted at", waitingRun(pollAt.Add(-time.Hour), farAhead, "", time.Time{})},
+		{"replied at", waitingRun(pollAt.Add(-time.Hour), pollAt.Add(-time.Hour), "reuse", farAhead)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := &fakeDecisions{waiting: []WaitingRun{tc.run}}
+			notices := &fakeNotices{}
+			if _, err := Poll(context.Background(), decisionDeps(dec, &fakeElicitor{}, notices), decisionConfig); err != nil {
+				t.Fatal(err)
+			}
+			if len(dec.stopped) != 1 || len(dec.answered) != 0 || len(dec.posted) != 0 {
+				t.Fatalf("stopped %+v, answered %+v, posted %+v; want one stop", dec.stopped, dec.answered, dec.posted)
+			}
+			if len(notices.raised) != 1 || notices.raised[0].ID != "waiting-FRG-71#1" {
+				t.Fatalf("raised = %+v", notices.raised)
+			}
+		})
+	}
+}
+
+// TestPollRetriesAFutureDatedStopWhoseNoticeCannotBeRaised: a bad timestamp
+// stops the run only once its notice is raised, so a failed raise leaves the
+// run waiting and the next poll raises the notice.
+func TestPollRetriesAFutureDatedStopWhoseNoticeCannotBeRaised(t *testing.T) {
+	dec := &fakeDecisions{waiting: []WaitingRun{waitingRun(pollAt.Add(checksStartedInFutureAfter+time.Minute), pollAt.Add(-time.Hour), "", time.Time{})}}
+	notices := &fakeNotices{raiseErr: errors.New("the notice store is down")}
+	d := decisionDeps(dec, &fakeElicitor{}, notices)
+	if _, err := Poll(context.Background(), d, decisionConfig); err == nil {
+		t.Fatal("a failed raise was swallowed")
+	}
+	if len(dec.stopped) != 0 || len(dec.waiting) != 1 {
+		t.Fatalf("stopped with no notice: stopped %+v, waiting %+v", dec.stopped, dec.waiting)
+	}
+	notices.raiseErr = nil
+	if _, err := Poll(context.Background(), d, decisionConfig); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices.raised) != 1 || len(dec.stopped) != 1 {
+		t.Fatalf("retry raised %+v, stopped %+v", notices.raised, dec.stopped)
+	}
+}
+
+// TestPollCountsFromATimeWithinTheClockTolerance covers AC2: a stored time no
+// more than checksStartedInFutureAfter ahead of the clock is kept, so the
+// window counts from it rather than from the earlier word that already expired.
+func TestPollCountsFromATimeWithinTheClockTolerance(t *testing.T) {
+	dec := &fakeDecisions{waiting: []WaitingRun{waitingRun(pollAt.Add(-25*time.Hour), pollAt.Add(checksStartedInFutureAfter), "", time.Time{})}}
+	if _, err := Poll(context.Background(), decisionDeps(dec, &fakeElicitor{}, &fakeNotices{}), decisionConfig); err != nil {
+		t.Fatal(err)
+	}
+	if len(dec.stopped) != 0 {
+		t.Fatalf("stopped a run posted at the clock tolerance ahead: %+v", dec.stopped)
+	}
+}
+
 // TestPollMeasuresTheDeadlineFromTheLastReply: an owner who replies late keeps
 // the run alive, since the window restarts at their reply.
 func TestPollMeasuresTheDeadlineFromTheLastReply(t *testing.T) {

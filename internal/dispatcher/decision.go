@@ -133,11 +133,18 @@ func postDecisions(ctx context.Context, d Deps, c Config) error {
 	return errors.Join(errs...)
 }
 
-// decide settles one waiting run, in this order: a reply newer than the post is
+// decide settles one waiting run, in this order: a stored time more than
+// checksStartedInFutureAfter ahead of the clock is bad data, so the run stops
+// rather than counting a deadline from it; a reply newer than the post is
 // matched (a match resumes, a miss re-asks the same options and never guesses);
 // no reply past the deadline stops the run; otherwise an unposted decision is
 // posted.
 func decide(ctx context.Context, d Deps, c Config, w WaitingRun, at time.Time) error {
+	if decisionTimeAhead(w, at) {
+		d.Logger.Warn("decisionTimeInFuture", "run", w.RunID,
+			"asked_at", w.AskedAt, "posted_at", w.PostedAt, "replied_at", w.RepliedAt)
+		return stopWaiting(ctx, d, w, at)
+	}
 	switch {
 	case w.RepliedAt.After(w.PostedAt):
 		opt, ok := w.Decision.Match(w.Reply)
@@ -156,6 +163,14 @@ func decide(ctx context.Context, d Deps, c Config, w WaitingRun, at time.Time) e
 		return postDecision(ctx, d, w, at)
 	}
 	return nil
+}
+
+// decisionTimeAhead reports whether any stored decision time sits more than
+// checksStartedInFutureAfter ahead of now.
+func decisionTimeAhead(w WaitingRun, now time.Time) bool {
+	return beyondClockTolerance(w.AskedAt, now) ||
+		beyondClockTolerance(w.PostedAt, now) ||
+		beyondClockTolerance(w.RepliedAt, now)
 }
 
 // deadline is when an unanswered run stops: the last thing said — the question
