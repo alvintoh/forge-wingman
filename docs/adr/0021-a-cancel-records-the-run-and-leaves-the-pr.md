@@ -5,7 +5,7 @@
 
 ## Context
 
-The drawn row sheet (`design/inbox-desktop-v1.svg`, panel 02) offers "Cancel run: stop and
+The drawn row sheet (`design/overview/desktop-v1.svg`, panel 31) offers "Cancel run: stop and
 record, no partial action", and the inbox has no way to drop a run whose pull request the owner
 will not take: every row waits for a merge. The surface's GitHub token is read-only on pull
 requests (`adr/0017` scopes it to Pull requests: read beside Contents: write), so closing,

@@ -1,7 +1,7 @@
 # 0022 — A run's CI result is recorded once, on its row, by the dispatcher's poll
 
 - **Date:** 2026-10-28
-- **Status:** proposed — the run success card on Statistics (`design/inbox-desktop-v1.svg` panels 43-48, `design/inbox-mobile-v1.svg` panels 60-65) waits on it
+- **Status:** proposed — the run success card on Statistics (`design/statistics/desktop-v1.svg` panels 08-13, `design/statistics/mobile-v1.svg` panels 08-13) waits on it
 - *Updated (2026-10-29, owner's choice at planning):* the dispatcher's poll finds the agent's last commit ITSELF, by author login, from the pull request's commit list, and writes `pr_head_sha` and `checks_result` together. ~~The runner writes `pr_head_sha` when its PR job finishes.~~ Writing it from the PR job needs a new job output in `.github/workflows/run.yml`, which is the owner's file, and a second path for the backfill; the poll needs neither, and the same code settles old rows and new. Probed unauthenticated on 2026-10-29: `GET /repos/alvintoh/forge-wingman/rules/branches/main` answers 200 with `required_status_checks` `go` and `web`, and `GET /pulls/259/commits` shows the agent's commit `3ac55c4` authored `github-actions[bot]`.
 - *Superseded in part (2026-12-02):* run success counts runs whose PR merged, not runs whose checks were green when the run ended (see the Decision bullets). The CI result is still recorded as below.
 
