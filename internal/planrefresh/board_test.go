@@ -114,6 +114,75 @@ func TestBoardReadsWhatOnlyDescribesLeniently(t *testing.T) {
 	}
 }
 
+// TestBoardStatesNoCountThatIsNotAPlainNumber asserts a benchmark count the margin
+// cannot state as a plain number — NaN, infinite, negative or fractional — costs
+// the margin its count text and not the read, and that a count stated as -0 reads
+// as zero.
+func TestBoardStatesNoCountThatIsNotAPlainNumber(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		counts string
+		margin string
+	}{
+		{"NaN", `,"games_played":"NaN","games_available":70`, "sigma 1.5"},
+		{"infinity", `,"games_played":"Inf","games_available":70`, "sigma 1.5"},
+		{"a negative available", `,"games_played":9,"games_available":-3`, "sigma 1.5"},
+		{"a fractional played", `,"games_played":9.5,"games_available":70`, "sigma 1.5"},
+		{"a negative zero available", `,"games_played":9,"games_available":-0`, "sigma 1.5 over 9 of 0 benchmarks"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"category_id":"code","method":"trueskill","models":[{"model_id":"a","conservative":4,"sigma":1.5` + tt.counts + `}]}`
+			got, err := decodeBoard([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if score := got.Models["a"]; score.Margin != tt.margin {
+				t.Fatalf("margin %q, want %q", score.Margin, tt.margin)
+			}
+		})
+	}
+}
+
+// TestBoardStatesNoCountAboveAMillion asserts a benchmark count above
+// maxBenchmarkCount costs the margin its count text, while a count at the limit is
+// kept.
+func TestBoardStatesNoCountAboveAMillion(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		counts string
+		margin string
+	}{
+		{"above the limit", `,"games_played":1000001,"games_available":70`, "sigma 1.5"},
+		{"at the limit", `,"games_played":1000000,"games_available":1000000`, "sigma 1.5 over 1000000 of 1000000 benchmarks"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"category_id":"code","method":"trueskill","models":[{"model_id":"a","conservative":4,"sigma":1.5` + tt.counts + `}]}`
+			got, err := decodeBoard([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if score := got.Models["a"]; score.Margin != tt.margin {
+				t.Fatalf("margin %q, want %q", score.Margin, tt.margin)
+			}
+		})
+	}
+}
+
+// TestBoardCapsAMarginAtWhatTheStoreHolds asserts a margin from a reply whose
+// sigma and counts are all 1e300 is capped at maxFieldBytes: the counts are
+// dropped by maxBenchmarkCount, so the sigma's 301 digits are what the cap bounds.
+func TestBoardCapsAMarginAtWhatTheStoreHolds(t *testing.T) {
+	body := `{"category_id":"code","method":"trueskill","models":[{"model_id":"a","conservative":4,"sigma":1e300,"games_played":1e300,"games_available":1e300}]}`
+	got, err := decodeBoard([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	margin := got.Models["a"].Margin
+	if len(margin) > maxFieldBytes || !strings.HasPrefix(margin, "sigma 1") {
+		t.Fatalf("margin %d bytes %.40s, want at most %d bytes keeping the sigma", len(margin), margin, maxFieldBytes)
+	}
+}
+
 // TestBoardReadsSomeRatedModelsOfAMixedReply asserts a reply where only some
 // models carry a rating is read, listing exactly those.
 func TestBoardReadsSomeRatedModelsOfAMixedReply(t *testing.T) {
