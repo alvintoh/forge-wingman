@@ -135,11 +135,15 @@ function isProgress(value: unknown): value is RunningProgress {
   );
 }
 
-/** A run's caption: the counts its newest report carries, then how long ago it was written. */
+/**
+ * A run's caption: the counts its newest report carries, then how long ago it was written; or, for
+ * a run whose build finished, "Build finished" and how long its checks have been running.
+ */
 export type ProgressWords = {
-  // "Step 14 · 128 lines", or "No progress yet".
+  // "Step 14 · 128 lines", "Build finished", or "No progress yet".
   lead: string;
-  // "2m ago", or "no update for 21m" once the report is stale; empty with no progress.
+  // "2m ago", or "no update for 21m" once the report is stale; for a finished build "checks
+  // running", "checks running for 4m" or "checks still running after 41m"; empty with no progress.
   age: string;
   // Whether the age is stale, and so reads in the defer colour.
   stale: boolean;
@@ -154,12 +158,7 @@ export type ProgressWords = {
  */
 export function progressWords(progress: unknown, now: number): ProgressWords {
   if (!isProgress(progress)) {
-    return {
-      lead: "No progress yet",
-      age: "",
-      stale: false,
-      full: "No progress yet",
-    };
+    return { lead: "No progress yet", age: "", stale: false, full: "No progress yet" };
   }
   const at = now - progress.age_seconds * 1000;
   if (progress.phase === "handoff") {

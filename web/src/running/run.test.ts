@@ -190,6 +190,13 @@ describe("progressWords", () => {
     );
   });
 
+  it("keeps the handoff minute edges whole", () => {
+    const h = { ...REPORT, phase: "handoff" };
+    expect(progressWords({ ...h, age_seconds: 59 }, NOW).age).toBe("checks running");
+    expect(progressWords({ ...h, age_seconds: 60 }, NOW).age).toBe("checks running for 1m");
+    expect(progressWords({ ...h, age_seconds: 2159 }, NOW).stale).toBe(false);
+  });
+
   it("reads any other phase as a build report", () => {
     for (const phase of ["build", "review", "plan", "", "other"]) {
       expect(progressWords({ ...REPORT, phase, age_seconds: 2400 }, NOW).age).toBe(
