@@ -20,10 +20,18 @@ const (
 	checksPerPoll    = 20
 	checksStaleAfter = 24 * time.Hour
 	// checksStartedInFutureAfter is how far ahead of the dispatcher's clock a
-	// run's start time may sit. Past it the stored time is treated as bad.
+	// stored time may sit: a run's start, or a decision's asked, posted or
+	// replied stamp. Past it the stored time is treated as bad.
 	checksStartedInFutureAfter = time.Hour
 	checksTimeout              = 60 * time.Second
 )
+
+// beyondClockTolerance reports whether the stored time t sits more than
+// checksStartedInFutureAfter ahead of now, so it is bad data and nothing may
+// count from it.
+func beyondClockTolerance(t, now time.Time) bool {
+	return t.Sub(now) > checksStartedInFutureAfter
+}
 
 // UnsettledRun is a run whose pull request's checks have no recorded result.
 type UnsettledRun struct {
@@ -140,7 +148,7 @@ func settleRunChecks(ctx context.Context, d Deps, run UnsettledRun, required map
 			return ""
 		}
 		now := d.Now()
-		if run.StartedAt.Sub(now) > checksStartedInFutureAfter {
+		if beyondClockTolerance(run.StartedAt, now) {
 			return markUnresolved(ctx, d, run, sha, "checksStartedInFuture", slog.LevelWarn,
 				"repo", repo, "pr", number, "sha", sha, "started_at", run.StartedAt)
 		}
