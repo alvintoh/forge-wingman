@@ -355,6 +355,8 @@ func TestParseSummaryRejects(t *testing.T) {
 		{"a duration for another phase", func(s *Summary) { s.DurationsMS = map[string]int64{"pr": 1} }},
 		{"a negative duration", func(s *Summary) { s.DurationsMS = map[string]int64{"build": -1} }},
 		{"a negative step duration", func(s *Summary) { s.Steps[0].DurationMS = -1 }},
+		{"a negative step cost", func(s *Summary) { s.Steps[0].Tokens.Cost = -1 }},
+		{"a step cost over the ceiling", func(s *Summary) { s.Steps[0].Tokens.Cost = maxCost + 1 }},
 		{"a step duration past the bound", func(s *Summary) {
 			s.Steps[0].DurationMS = maxPhaseDuration.Milliseconds() + 1
 		}},

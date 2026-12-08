@@ -12,8 +12,9 @@ func ValidCommitSHA(sha string) bool {
 	return shaPattern.MatchString(sha)
 }
 
-// ValidCost reports whether cost is a dollar figure the review artifacts accept:
-// finite, not negative and within the cap, so NaN and the infinities fail.
+// ValidCost reports whether cost is a dollar figure this product may store and
+// average: finite, not negative and within the cap, so NaN and the infinities
+// fail.
 func ValidCost(cost float64) bool {
 	return cost >= 0 && cost <= maxCost
 }

@@ -49,6 +49,8 @@ func TestNewDefinitionRefusesWhatItCannotStore(t *testing.T) {
 			"not zero or more"},
 		"infinite price": {func() (Definition, error) { return NewDefinition("p", "+Inf", nil, nil, "hard-stop", "free") },
 			"not a positive amount"},
+		"NaN price": {func() (Definition, error) { return NewDefinition("p", "NaN", nil, nil, "hard-stop", "free") },
+			"not zero or more"},
 		"not a number": {func() (Definition, error) { return NewDefinition("p", "cheap", nil, nil, "hard-stop", "free") },
 			"not a positive amount"},
 		"unknown billing": {func() (Definition, error) { return NewDefinition("p", "15", nil, nil, "hard-stop", "") }, "billing"},
