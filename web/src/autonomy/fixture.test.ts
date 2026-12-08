@@ -5,7 +5,7 @@ import { isRewrite } from "./guard";
 describe("the Autonomy fixture", () => {
   it("names each PR's run by a ticket key, as the endpoint serves it", () => {
     const runs = autonomy.rewrite.prs.map((pr) => pr.run);
-    expect(runs).toHaveLength(12);
+    expect(runs).toHaveLength(64);
     for (const run of runs) {
       expect(run).toMatch(/^[A-Z]+-\d+$/);
     }
@@ -13,7 +13,7 @@ describe("the Autonomy fixture", () => {
 
   it("reads the merge status window the endpoint serves", () => {
     // TrailingPRs in internal/dispatcher/rewrite.go; keep the two equal.
-    expect(autonomy.auto_merge.window).toBe(10);
+    expect(autonomy.auto_merge.window).toBe(30);
   });
 
   it("matches the rewrite shape the endpoint serves, open PRs included", () => {
@@ -27,7 +27,7 @@ describe("the Autonomy fixture", () => {
     expect([open[1]?.agent_lines, open[1]?.owner_lines]).toEqual([610, 0]);
   });
 
-  it("serves one trailing-10 rate for the tile, the newest PR, the series' last point and auto-merge", () => {
+  it("serves one trailing rate for the tile, the newest PR, the series' last point and auto-merge", () => {
     const tile = autonomy.rewrite.tiles[0];
     const window = autonomy.rewrite.prs.filter((pr) => tile?.prs.includes(pr.pr));
     expect(tile?.rate).toBe("12.2%");

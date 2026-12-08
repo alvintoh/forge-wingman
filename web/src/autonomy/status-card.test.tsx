@@ -13,7 +13,7 @@ const merge: MergeState = {
   switch_on: true,
   rate_value: "12.2%",
   guideline: "20.0%",
-  window: 10,
+  window: 30,
   effective: true,
   reason: "on",
   rate_reason: "on",
@@ -36,8 +36,14 @@ describe("MergeStatusCard", () => {
   it("states the pooled rate with no all-projects label", async () => {
     const markup = await card();
     expect(markup).toContain(
-      "the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
+      "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
     expect(markup).not.toContain("all projects");
+  });
+
+  it("says who merges what as drawn", async () => {
+    const markup = await card();
+    expect(markup).toContain("Merges itself: any size, including open review findings.");
+    expect(markup).toContain("You merge: front-end changes.");
   });
 });

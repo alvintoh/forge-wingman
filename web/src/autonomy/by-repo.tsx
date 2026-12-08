@@ -51,13 +51,13 @@ function restNote(rest: RowSpec[]): string {
 const AVERAGE_GUTTER = 120;
 const MULTIPLE_PH = 130;
 
-type RepoMultiplesProps = { repos: RepoRow[]; bar: number };
+type RepoMultiplesProps = { repos: RepoRow[]; bar: number; window: number };
 
 // RepoMultiples draws a small trend for each repository that has one, each on
 // its own merge order, with the repository's average beside it. It is drawn only
-// for two or more repositories with a trend: a repository under ten PRs has no
+// for two or more repositories with a trend: a repository under thirty PRs has no
 // series to draw, and one trended repository is the main trend itself.
-export function RepoMultiples({ repos, bar }: RepoMultiplesProps) {
+export function RepoMultiples({ repos, bar, window }: RepoMultiplesProps) {
   return (
     <ChartCard>
       {(width) => {
@@ -100,6 +100,7 @@ export function RepoMultiples({ repos, bar }: RepoMultiplesProps) {
                         series={repo.series}
                         bar={bar}
                         height={MULTIPLE_PH}
+                        window={window}
                         dates={false}
                         sample={false}
                         label={`${repo.repo}: ${seriesLabel(repo.series)}`}

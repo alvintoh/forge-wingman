@@ -260,8 +260,8 @@ func TestAutoMergeRate(t *testing.T) {
 	for i := range over {
 		over[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 30}, MergedBy: "alvintoh"}
 	}
-	// mixed is six human merges with 30 owner lines each and four PRs that
-	// merged themselves with none: 18.0% over the ten.
+	// mixed is eighteen human merges with 30 owner lines each and twelve PRs
+	// that merged themselves with none: 18.0% over the thirty.
 	mixed := make([]dispatcher.Sample, dispatcher.TrailingPRs)
 	for i := range mixed {
 		mixed[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 30}, MergedBy: "alvintoh"}
@@ -280,12 +280,12 @@ func TestAutoMergeRate(t *testing.T) {
 		wantWarn  bool
 		wantReads int
 	}{
-		"ten measured PRs under the guideline": {fakeRecentRewrites{samples: clean}, true, "on", false, 1},
-		"exactly at the guideline":             {fakeRecentRewrites{samples: atGuideline}, true, "on", false, 1},
-		"a rate above the guideline":           {fakeRecentRewrites{samples: over}, false, "above-guideline", false, 1},
-		"self-merged PRs count in the window":  {fakeRecentRewrites{samples: mixed}, true, "on", false, 1},
-		"too few measured PRs":                 {fakeRecentRewrites{samples: clean[:3]}, false, "too-few-measured", false, 1},
-		"an unreadable read":                   {fakeRecentRewrites{samples: clean, err: errors.New("firestore is unreachable")}, false, "evidence-unread", true, 1},
+		"thirty measured PRs under the guideline": {fakeRecentRewrites{samples: clean}, true, "on", false, 1},
+		"exactly at the guideline":                {fakeRecentRewrites{samples: atGuideline}, true, "on", false, 1},
+		"a rate above the guideline":              {fakeRecentRewrites{samples: over}, false, "above-guideline", false, 1},
+		"self-merged PRs count in the window":     {fakeRecentRewrites{samples: mixed}, true, "on", false, 1},
+		"too few measured PRs":                    {fakeRecentRewrites{samples: clean[:3]}, false, "too-few-measured", false, 1},
+		"an unreadable read":                      {fakeRecentRewrites{samples: clean, err: errors.New("firestore is unreachable")}, false, "evidence-unread", true, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs strings.Builder
@@ -332,16 +332,16 @@ func TestAutoMergeIsDecidedByTheSwitchAndTheLatch(t *testing.T) {
 		hold     runner.WaitReason
 		warn     bool
 	}{
-		"the switch on under the guideline":          {on, fakeRecentRewrites{samples: rated(100)}, true, true, "on", "", false},
-		"the switch on exactly at the guideline":     {on, fakeRecentRewrites{samples: rated(200)}, true, true, "on", "", false},
-		"the switch on above the guideline":          {on, fakeRecentRewrites{samples: rated(201)}, true, true, "above-guideline", "", false},
-		"the switch on with fewer than ten measured": {on, fakeRecentRewrites{samples: rated(0)[:9]}, true, true, "too-few-measured", "", false},
-		"the switch on with no agent lines":          {on, fakeRecentRewrites{samples: noAgentLines}, true, true, "no-agent-lines", "", false},
-		"the switch on with unreadable evidence":     {on, fakeRecentRewrites{err: unreadable}, true, true, "evidence-unread", "", false},
-		"the switch on with an escaped PR":           {escaped, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitEscapedPR, false},
-		"an escaped PR above the guideline":          {escaped, fakeRecentRewrites{samples: rated(250)}, false, true, "above-guideline", runner.WaitEscapedPR, false},
-		"the switch off above the guideline":         {off, fakeRecentRewrites{samples: rated(250)}, false, false, "above-guideline", "", false},
-		"a settings read that fails":                 {&fakeAutoMergeSwitchStore{readErr: unreadable}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", runner.WaitAutoMergeUnread, true},
+		"the switch on under the guideline":             {on, fakeRecentRewrites{samples: rated(100)}, true, true, "on", "", false},
+		"the switch on exactly at the guideline":        {on, fakeRecentRewrites{samples: rated(200)}, true, true, "on", "", false},
+		"the switch on above the guideline":             {on, fakeRecentRewrites{samples: rated(201)}, true, true, "above-guideline", "", false},
+		"the switch on with fewer than thirty measured": {on, fakeRecentRewrites{samples: rated(0)[:29]}, true, true, "too-few-measured", "", false},
+		"the switch on with no agent lines":             {on, fakeRecentRewrites{samples: noAgentLines}, true, true, "no-agent-lines", "", false},
+		"the switch on with unreadable evidence":        {on, fakeRecentRewrites{err: unreadable}, true, true, "evidence-unread", "", false},
+		"the switch on with an escaped PR":              {escaped, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitEscapedPR, false},
+		"an escaped PR above the guideline":             {escaped, fakeRecentRewrites{samples: rated(250)}, false, true, "above-guideline", runner.WaitEscapedPR, false},
+		"the switch off above the guideline":            {off, fakeRecentRewrites{samples: rated(250)}, false, false, "above-guideline", "", false},
+		"a settings read that fails":                    {&fakeAutoMergeSwitchStore{readErr: unreadable}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", runner.WaitAutoMergeUnread, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs strings.Builder
@@ -391,20 +391,20 @@ func TestRateWordsNamesTheRateAgainstTheGuideline(t *testing.T) {
 		decision dispatcher.AutoMergeDecision
 		detail   string
 	}{
-		"at or under the guideline": {
-			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonOn, WithinGuideline: true, PRs: 10, Rate: 0.1},
-			"over the last 10 merged PRs, at or under the 20% guideline",
+		"within the guideline": {
+			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonOn, WithinGuideline: true, PRs: 30, Rate: 0.1},
+			"the trailing rewrite rate is 10.0% over the last 30 merged PRs, within the 20% guideline",
 		},
 		"above the guideline": {
-			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.234},
-			"over the last 10 merged PRs, above the 20% guideline",
+			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 30, Rate: 0.234},
+			"the trailing rewrite rate is 23.4% over the last 30 merged PRs, above the 20% guideline",
 		},
 		"too few measured": {
 			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonTooFewMeasured, PRs: 9},
-			"9 of 10 merged PRs are measured, or one carries an unmeasured commit",
+			"9 of 30 merged PRs are measured, or one carries an unmeasured commit",
 		},
 		"no agent lines": {
-			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: 10},
+			dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: 30},
 			"no agent lines",
 		},
 		"evidence unread": {
@@ -412,7 +412,7 @@ func TestRateWordsNamesTheRateAgainstTheGuideline(t *testing.T) {
 			"could not be read",
 		},
 		"a reason this build does not know": {
-			dispatcher.AutoMergeDecision{Reason: "reason-from-a-later-build", PRs: 10, Rate: 0.1},
+			dispatcher.AutoMergeDecision{Reason: "reason-from-a-later-build", PRs: 30, Rate: 0.1},
 			"could not be read",
 		},
 	} {
@@ -436,8 +436,8 @@ func TestRateAttrsEncodeAsJSONAndOmitWhatWasNotMeasured(t *testing.T) {
 		measured bool
 		rate     string
 	}{
-		"a rate":         {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.12}, true, "12.0%"},
-		"no agent lines": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: 10, Rate: math.Inf(1)}, true, "no agent lines"},
+		"a rate":         {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: dispatcher.TrailingPRs, Rate: 0.12}, true, "12.0%"},
+		"no agent lines": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonNoAgentLines, PRs: dispatcher.TrailingPRs, Rate: math.Inf(1)}, true, "no agent lines"},
 		"the switch off": {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonSwitchOff}, false, ""},
 		"unreadable":     {dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonEvidenceUnread}, false, ""},
 	} {
@@ -462,7 +462,7 @@ func TestRateAttrsEncodeAsJSONAndOmitWhatWasNotMeasured(t *testing.T) {
 
 func TestAutoMergeVerdictLogsTheGuidelineTheSwitchAndTheHold(t *testing.T) {
 	v := autoMergeVerdict{Merge: true, SwitchOn: true,
-		Rate: dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: 10, Rate: 0.153}}
+		Rate: dispatcher.AutoMergeDecision{Reason: dispatcher.AutoMergeReasonAboveGuideline, PRs: dispatcher.TrailingPRs, Rate: 0.153}}
 	var buf strings.Builder
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("autoMergeDecided", v.attrs()...)
 	var line map[string]any

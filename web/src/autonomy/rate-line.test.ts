@@ -10,7 +10,7 @@ function state(overrides: Partial<MergeState>): MergeState {
     switch_on: true,
     rate_value: "12.2%",
     guideline: "20.0%",
-    window: 10,
+    window: 30,
     effective: true,
     reason: "on",
     rate_reason: "on",
@@ -24,17 +24,17 @@ function state(overrides: Partial<MergeState>): MergeState {
 }
 
 describe("rateLine", () => {
-  it("words a rate under the guideline as being at or under it, and says nothing of a hold", () => {
+  it("words a rate under the guideline as being within it, and says nothing of a hold", () => {
     const line = rateLine(state({}));
     expect(line).toBe(
-      "on: the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
+      "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
     expect(line).not.toContain("hold");
     expect(line).not.toContain("bar");
   });
 
-  it("calls a rate exactly at the guideline at or under it", () => {
-    expect(rateLine(state({ rate_value: "20.0%" }))).toContain("at or under the 20% guideline");
+  it("calls a rate exactly at the guideline within it", () => {
+    expect(rateLine(state({ rate_value: "20.0%" }))).toContain("within the 20% guideline");
   });
 
   it("shows a rate above the guideline and holds nothing", () => {
@@ -42,26 +42,26 @@ describe("rateLine", () => {
       state({ reason: "on", rate_reason: "above-guideline", rate_value: "25.0%" }),
     );
     expect(line).toBe(
-      "on: the trailing rewrite rate is 25.0% over the last 10 merged PRs, above the 20% guideline",
+      "On: 25.0% rewrite rate over the last 30 merged PRs, above the 20% guideline",
     );
     expect(line).not.toContain("off");
   });
 
   it("keeps the rate beside a switched-off line", () => {
     expect(rateLine(state({ switch_on: false, effective: false, reason: "switch-off" }))).toBe(
-      "off: switched off by you; the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
+      "Off: switched off by you; 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
   });
 
   it("keeps the rate beside an unreadable switch", () => {
     expect(rateLine(state({ switch_on: false, effective: false, reason: "switch-unread" }))).toBe(
-      "off: the auto-merge settings could not be read; the trailing rewrite rate is 12.2% over the last 10 merged PRs, at or under the 20% guideline",
+      "Off: the auto-merge settings could not be read; 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
   });
 
   it("says which rate could not be computed", () => {
     expect(rateLine(state({ rate_reason: "too-few-measured" }))).toContain(
-      "the rate cannot be computed: fewer than 10 merged PRs are measured",
+      "the rate cannot be computed: fewer than 30 merged PRs are measured",
     );
     expect(rateLine(state({ rate_reason: "too-few-measured", window: 12 }))).toContain(
       "fewer than 12 merged PRs are measured",
@@ -122,7 +122,7 @@ describe("rateLine", () => {
       ),
     ).toContain("within 14 days of merging");
     expect(reverted).toContain("until you switch it on again");
-    expect(reverted).toContain("at or under the 20% guideline");
+    expect(reverted).toContain("within the 20% guideline");
     const fixed = rateLine(
       state({
         effective: false,

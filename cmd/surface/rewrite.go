@@ -91,8 +91,8 @@ type rewritePR struct {
 	PlanModel   string `json:"plan_model"`
 	BuildModel  string `json:"build_model"`
 	ReviewModel string `json:"review_model"`
-	// Trailing10 is the rate pooled over this PR and the nine merged before it,
-	// null for a PR with fewer than a window's PRs behind it.
+	// Trailing10 is the rate pooled over this PR and the twenty-nine merged before
+	// it, null for a PR with fewer than a window's PRs behind it.
 	Trailing10      *string  `json:"trailing_10"`
 	Trailing10Value *float64 `json:"trailing_10_value"`
 }
@@ -225,21 +225,28 @@ func openRewritesOfRepo(open []dispatcher.OpenRewrite, repo string) []dispatcher
 	return out
 }
 
-// renderTiles renders each trailing window.
+// renderTiles renders each trailing window. The widest window, the one the rate
+// is read over, serves no rate until it holds the PRs it asks for; the shorter
+// windows keep their pooled rate.
 func renderTiles(windows []dispatcher.RateWindow) []rewriteTile {
 	out := make([]rewriteTile, 0, len(windows))
-	for _, w := range windows {
+	for i, w := range windows {
 		prs := w.PRs
 		if prs == nil {
 			prs = []int{}
+		}
+		rate := linesRateText(w.Lines.AgentLines, w.Rate)
+		value := linesRateNumber(w.Lines.AgentLines, w.Rate)
+		if i == 0 && len(prs) < w.Asked && w.Lines.AgentLines > 0 {
+			rate, value = rateNoRate, nil
 		}
 		tile := rewriteTile{
 			PRs:        prs,
 			Asked:      w.Asked,
 			AgentLines: w.Lines.AgentLines,
 			OwnerLines: w.Lines.OwnerLines,
-			Rate:       linesRateText(w.Lines.AgentLines, w.Rate),
-			RateValue:  linesRateNumber(w.Lines.AgentLines, w.Rate),
+			Rate:       rate,
+			RateValue:  value,
 			Trend:      string(w.Trend),
 		}
 		if w.HasPrevious {

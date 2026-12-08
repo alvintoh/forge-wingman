@@ -149,13 +149,13 @@ Auto-merge is off until both are set:
 
 The switch alone decides auto-merge: it is on exactly while the switch is on, and a settings
 read that fails holds it off. The trailing rewrite rate is a guideline beside it, shown
-against a fixed 20% and holding nothing. It is taken over the ten newest merged runner PRs a
-**human** merged; a PR that merged itself is left out of the window, as is a row measured
-before the merge account was kept: an unknown account is neither the owner's reading nor
-proof of a self-merge. The Autonomy page, the inbox's wait reasons and the PR body name the
-rate against the guideline, or which condition stopped it being computed. An auto-merged PR a
-later merge reverted, or named as fixed (`fixes #<n>`), within 7 days of its merge holds
-auto-merge off until the owner switches it on again (`adr/0018`).
+against a fixed 20% and holding nothing. It is taken over the thirty newest merged runner PRs,
+whoever merged them: a PR that merged itself counts with its owner lines, usually 0, and so
+does a row measured before the merge account was kept. The Autonomy page, the inbox's wait
+reasons and the PR body name the rate against the guideline, or which condition stopped it
+being computed. An auto-merged PR a later merge reverted, or named as fixed (`fixes #<n>`),
+within 7 days of its merge holds auto-merge off until the owner switches it on again
+(`adr/0018`).
 
 The rate is measured rather than trusted. Each poll reads the run PRs whose merges landed
 since the last one and writes onto each run row the lines the agent wrote, the lines the

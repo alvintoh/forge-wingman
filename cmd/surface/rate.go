@@ -9,6 +9,10 @@ import (
 // rateNoAgentLines is what a rate over none of the agent's lines prints as.
 const rateNoAgentLines = "no agent lines"
 
+// rateNoRate is what a window prints where it holds fewer PRs than it asks for:
+// the trailing rate is not shown until its window is full.
+const rateNoRate = "no rate"
+
 // linesRateText is rateText for a rate pooled over agentLines of the agent's:
 // with none there is nothing measured, whatever the rate reads.
 func linesRateText(agentLines int64, rate float64) string {

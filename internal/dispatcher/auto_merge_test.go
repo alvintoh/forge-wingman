@@ -6,31 +6,38 @@ import (
 )
 
 func TestAutoMergeOn(t *testing.T) {
-	// rated is ten PRs of 1000 agent lines each, ownerPerPR of them rewritten.
-	rated := func(ownerPerPR int64) []Sample { return samples(scratch, 10, 1000, ownerPerPR) }
-	// mixed is six human merges, 100 agent and 30 owner lines each, between
-	// which four merged by mergedBy add 100 agent lines and none of the owner's.
+	// rated is thirty PRs of 1000 agent lines each, ownerPerPR of them rewritten.
+	rated := func(ownerPerPR int64) []Sample { return samples(scratch, 30, 1000, ownerPerPR) }
+	// mixed is eighteen human merges, 100 agent and 30 owner lines each, between
+	// which twelve merged by mergedBy add 100 agent lines and none of the owner's.
 	mixed := func(mergedBy string) []Sample {
-		human := samples(scratch, 6, 100, 30)
+		human := samples(scratch, 18, 100, 30)
 		other := sample(scratch, 100, 0, mergedBy)
-		return []Sample{human[0], other, human[1], other, human[2], human[3], other, human[4], other, human[5]}
+		var out []Sample
+		for i, h := range human {
+			out = append(out, h)
+			if i < 12 {
+				out = append(out, other)
+			}
+		}
+		return out
 	}
 	for name, tt := range map[string]struct {
 		trailing []Sample
 		want     AutoMergeDecision
 	}{
-		"9.8% over ten is within the guideline": {rated(98), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10, Rate: 0.098}},
-		"exactly the guideline is within it":    {rated(200), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10, Rate: 0.2}},
-		"20.1% is above the guideline":          {rated(201), AutoMergeDecision{Reason: "above-guideline", PRs: 10, Rate: 0.201}},
-		"no merged PRs is unmeasured":           {nil, AutoMergeDecision{Reason: "too-few-measured", PRs: 0}},
-		"nine measured PRs is unmeasured":       {samples(scratch, 9, 1000, 0), AutoMergeDecision{Reason: "too-few-measured", PRs: 9}},
-		"eleven merges read the newest ten":     {joined(rated(0), samples(scratch, 1, 100, 100)), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10}},
-		"self-merged PRs count in the window":   {mixed("wingman[bot]"), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10, Rate: 0.18}},
-		"an unknown merge account counts too":   {mixed(""), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10, Rate: 0.18}},
-		"no agent lines has no rate":            {samples(scratch, 10, 0, 0), AutoMergeDecision{Reason: "no-agent-lines", PRs: 10}},
-		"an older PR is not consulted":          {joined(rated(0), samples(scratch, 5, 100, 100)), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10}},
-		"the order is newest first":             {joined(rated(0), []Sample{sample(scratch, 1000, 0, "alvintoh")}), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10}},
-		"the pooled rate weighs lines not PRs":  {joined(samples(scratch, 9, 100, 0), []Sample{sample(scratch, 10000, 1000, "alvintoh")}), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 10, Rate: 1000.0 / 10900}},
+		"9.8% over thirty is within the guideline": {rated(98), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30, Rate: 0.098}},
+		"exactly the guideline is within it":       {rated(200), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30, Rate: 0.2}},
+		"20.1% is above the guideline":             {rated(201), AutoMergeDecision{Reason: "above-guideline", PRs: 30, Rate: 0.201}},
+		"no merged PRs is unmeasured":              {nil, AutoMergeDecision{Reason: "too-few-measured", PRs: 0}},
+		"twenty-nine measured PRs is unmeasured":   {samples(scratch, 29, 1000, 0), AutoMergeDecision{Reason: "too-few-measured", PRs: 29}},
+		"thirty-one merges read the newest thirty": {joined(rated(0), samples(scratch, 1, 100, 100)), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30}},
+		"self-merged PRs count in the window":      {mixed("wingman[bot]"), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30, Rate: 0.18}},
+		"an unknown merge account counts too":      {mixed(""), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30, Rate: 0.18}},
+		"no agent lines has no rate":               {samples(scratch, 30, 0, 0), AutoMergeDecision{Reason: "no-agent-lines", PRs: 30}},
+		"an older PR is not consulted":             {joined(rated(0), samples(scratch, 5, 100, 100)), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30}},
+		"the order is newest first":                {joined(rated(0), []Sample{sample(scratch, 1000, 0, "alvintoh")}), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30}},
+		"the pooled rate weighs lines not PRs":     {joined(samples(scratch, 29, 100, 0), []Sample{sample(scratch, 10000, 1000, "alvintoh")}), AutoMergeDecision{WithinGuideline: true, Reason: "on", PRs: 30, Rate: 1000.0 / 12900}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := AutoMergeOn(Evidence{Trailing: tt.trailing})
@@ -42,11 +49,11 @@ func TestAutoMergeOn(t *testing.T) {
 	}
 }
 
-func TestAutoMergeOnTenMergesWithAnUnmeasuredCommitIsTooFewMeasured(t *testing.T) {
-	window := samples(scratch, 10, 1000, 0)
+func TestAutoMergeOnThirtyMergesWithAnUnmeasuredCommitIsTooFewMeasured(t *testing.T) {
+	window := samples(scratch, 30, 1000, 0)
 	window[3].UnmeasuredCommits = 1
-	if got := AutoMergeOn(Evidence{Trailing: window}); got.Reason != AutoMergeReasonTooFewMeasured || got.PRs != 10 || got.WithinGuideline {
-		t.Fatalf("AutoMergeOn = %+v, want too-few-measured over 10 PRs", got)
+	if got := AutoMergeOn(Evidence{Trailing: window}); got.Reason != AutoMergeReasonTooFewMeasured || got.PRs != 30 || got.WithinGuideline {
+		t.Fatalf("AutoMergeOn = %+v, want too-few-measured over 30 PRs", got)
 	}
 }
 

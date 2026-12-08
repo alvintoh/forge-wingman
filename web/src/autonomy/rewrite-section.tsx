@@ -57,7 +57,7 @@ type RewriteSectionProps = { rewrite: RewriteView; scope: RewriteScope | null; b
 // numbers behind them are the Data section below the page's columns. It draws
 // what the endpoint served and computes only geometry and the words around a
 // figure. With no measured PR, or none with agent lines, it is one card; under
-// ten PRs the trend is one line and the rest is drawn from what there is.
+// thirty PRs the trend is one line and the rest is drawn from what there is.
 export function RewriteSection({ rewrite, scope, busy }: RewriteSectionProps) {
   const first = rewrite.tiles[0];
   const bar = rewrite.bars.guideline;
@@ -111,13 +111,14 @@ export function RewriteSection({ rewrite, scope, busy }: RewriteSectionProps) {
       {rewrite.prs.length > 0 && first !== undefined && !nothingToDivide && (
         <div className="mt-4 space-y-6">
           {!partial && tiles}
-          {trended.length > 1 && <RepoMultiples repos={trended} bar={bar} />}
+          {trended.length > 1 && <RepoMultiples repos={trended} bar={bar} window={first.asked} />}
           <TrendCard
             series={rewrite.series}
             prs={rewrite.prs}
             open={rewrite.open}
             repo={scope?.repository ?? null}
             bar={bar}
+            window={first.asked}
             aside={trendAside}
             lead={partial ? tiles : undefined}
           />

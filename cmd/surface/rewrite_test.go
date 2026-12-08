@@ -73,12 +73,15 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(trailing)), []string{"agent_lines", "asked", "owner_lines", "previous_rate_value", "prs", "rate", "rate_value", "trend"}; !slices.Equal(got, want) {
 		t.Errorf("tile keys = %v, want %v", got, want)
 	}
-	// The three PRs' own rates are 50%, 100% and +Inf, which a mean of them
-	// would not read as the 64 owner lines over the 110 agent lines (AC6).
-	if got, want := trailing["rate"], "58.2%"; got != want {
+	// Three PRs are short of the window's thirty, so the trailing tile shows no
+	// rate while it still states the lines it holds.
+	if got, want := trailing["rate"], "no rate"; got != want {
 		t.Errorf("trailing rate = %v, want %v", got, want)
 	}
-	if got, want := trailing["asked"], 10.0; got != want {
+	if got := trailing["rate_value"]; got != nil {
+		t.Errorf("trailing rate_value = %v, want null beside the words no rate", got)
+	}
+	if got, want := trailing["asked"], 30.0; got != want {
 		t.Errorf("trailing asked = %v, want %v", got, want)
 	}
 	if got, want := trailing["agent_lines"], 110.0; got != want {
@@ -90,6 +93,11 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 	if prs, ok := trailing["prs"].([]any); !ok || len(prs) != 3 || prs[0] != 143.0 || prs[2] != 141.0 {
 		t.Errorf("trailing prs = %v, want the three PRs newest first", trailing["prs"])
 	}
+	// The five-PR window keeps its pooled rate: the three PRs pool 64 owner lines
+	// over 110 agent lines, which a mean of their own rates would not read (AC6).
+	if five, ok := tiles[1].(map[string]any); !ok || five["rate"] != "58.2%" {
+		t.Errorf("five-PR tile = %v, want the three PRs' pooled rate", tiles[1])
+	}
 	// The one-PR window holds the newest merge and says it asked for one.
 	last, ok := tiles[2].(map[string]any)
 	if !ok || last["asked"] != 1.0 || last["rate"] != "50.0%" {
@@ -100,7 +108,7 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 	}
 	// Three measured PRs fill no window, so the series has no point (AC2).
 	if series, ok := rewrite["series"].([]any); !ok || len(series) != 0 {
-		t.Errorf("series = %v, want no point under ten measured PRs", rewrite["series"])
+		t.Errorf("series = %v, want no point under thirty measured PRs", rewrite["series"])
 	}
 
 	prs, ok := rewrite["prs"].([]any)
@@ -168,11 +176,11 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 		}
 	}
 	// Each repository is split over its own merges: the scratch one holds one PR
-	// where the whole set holds three.
+	// where the whole set holds three, short of the window, so it serves no rate.
 	scratch, _ := repos[1].(map[string]any)
 	own, _ := scratch["tiles"].([]any)
 	one, _ := own[0].(map[string]any)
-	if one["asked"] != 10.0 || one["agent_lines"] != 100.0 || one["owner_lines"] != 50.0 || one["rate"] != "50.0%" {
+	if one["asked"] != 30.0 || one["agent_lines"] != 100.0 || one["owner_lines"] != 50.0 || one["rate"] != "no rate" {
 		t.Errorf("scratch trailing tile = %v, want its own PR alone", own[0])
 	}
 	if avg, _ := scratch["average"].(map[string]any); avg["prs"] != 1.0 || avg["rate"] != "50.0%" {
@@ -181,14 +189,14 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 }
 
 // TestAutonomyReportsTheRollingRateOverTheMerges asserts the series a page plots:
-// one point per merged PR with ten measured up to it, oldest first, each the rate
-// pooled over its own window (AC2).
+// one point per merged PR with thirty measured up to it, oldest first, each the
+// rate pooled over its own window (AC2).
 func TestAutonomyReportsTheRollingRateOverTheMerges(t *testing.T) {
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
-	// Newest first: PR 110 merged last, and its ten PRs carry one more owner line
-	// each, so the window they fill pools 55 lines over 1000.
-	measured := make([]dispatcher.Sample, 0, 10)
-	for i := range 10 {
+	// Newest first: PR 110 merged last, and its thirty PRs carry one more owner
+	// line each, so the window they fill pools 465 lines over 3000.
+	measured := make([]dispatcher.Sample, 0, 30)
+	for i := range 30 {
 		measured = append(measured, dispatcher.Sample{
 			Repo:     "octo/scratch",
 			PR:       110 - i,
@@ -198,7 +206,7 @@ func TestAutonomyReportsTheRollingRateOverTheMerges(t *testing.T) {
 	}
 	series := seriesOf(t, getAutonomy(t, &stubMeasured{merges: measured}))
 	if len(series) != 1 {
-		t.Fatalf("series = %v, want the one window ten measured PRs fill", series)
+		t.Fatalf("series = %v, want the one window thirty measured PRs fill", series)
 	}
 	point, ok := series[0].(map[string]any)
 	if !ok {
@@ -207,23 +215,23 @@ func TestAutonomyReportsTheRollingRateOverTheMerges(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(point)), []string{"merged_at", "pr", "rate", "rate_value", "repo"}; !slices.Equal(got, want) {
 		t.Errorf("point keys = %v, want %v", got, want)
 	}
-	if point["repo"] != "octo/scratch" || point["pr"] != 110.0 || point["rate"] != "5.5%" || point["merged_at"] != "2026-10-15T09:00:00Z" {
+	if point["repo"] != "octo/scratch" || point["pr"] != 110.0 || point["rate"] != "15.5%" || point["merged_at"] != "2026-10-15T09:00:00Z" {
 		t.Errorf("point = %v, want the newest merge at its own window's pooled rate", point)
 	}
 
 	// One merge more than the window fills adds the point before it, covering
-	// that merge and the nine after it, while the newest window reads the same:
-	// the series runs oldest first.
-	measured = append(measured, dispatcher.Sample{PR: 100, MergedAt: at.Add(-10 * time.Hour),
+	// that merge and the twenty-nine after it, while the newest window reads the
+	// same: the series runs oldest first.
+	measured = append(measured, dispatcher.Sample{PR: 100, MergedAt: at.Add(-30 * time.Hour),
 		Rewrite: dispatcher.Rewrite{AgentLines: 100, OwnerLines: 100}})
 	series = seriesOf(t, getAutonomy(t, &stubMeasured{merges: measured}))
 	if len(series) != 2 {
-		t.Fatalf("series = %v, want a point per merge with ten measured up to it", series)
+		t.Fatalf("series = %v, want a point per merge with thirty measured up to it", series)
 	}
 	for i, want := range []struct {
 		pr   float64
 		rate string
-	}{{109, "15.4%"}, {110, "5.5%"}} {
+	}{{109, "18.8%"}, {110, "15.5%"}} {
 		point, _ := series[i].(map[string]any)
 		if point["pr"] != want.pr || point["rate"] != want.rate {
 			t.Errorf("point %d = %v, want PR %v at %s", i, series[i], want.pr, want.rate)
@@ -231,9 +239,8 @@ func TestAutonomyReportsTheRollingRateOverTheMerges(t *testing.T) {
 	}
 }
 
-// TestAutonomyCapsThePRListAtTheTrailingWindow asserts the list of PRs stops at
-// the ten merges the tiles are read over, newest first, so a page lists the same
-// window the rate is pooled over (AC3).
+// TestAutonomyPrintsNoAgentLinesForAnEmptyWindowAndAPRWithNoLines asserts an
+// empty read and a PR with no agent lines both read as no rate, never as zero.
 func TestAutonomyPrintsNoAgentLinesForAnEmptyWindowAndAPRWithNoLines(t *testing.T) {
 	empty := getAutonomy(t, &stubMeasured{})
 	if strings.Contains(empty.Body.String(), `"rate":"0.0%"`) {
@@ -294,7 +301,7 @@ func TestAutonomyFoldsAPRsSizeIntoTheBucketBySizeUses(t *testing.T) {
 // TestAutonomyListsEveryMeasuredPRWithItsTrailingWindow asserts the list carries every
 // measured PR the read holds, newest first, each with the rate pooled over the window
 // its merge ends, so the page's one per-PR table loses nothing the old trailing window
-// cut. The nine oldest have fewer than a window behind them and carry none.
+// cut. The two oldest have fewer than a window behind them and carry none.
 func TestAutonomyListsEveryMeasuredPRWithItsTrailingWindow(t *testing.T) {
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
 	count := dispatcher.TrailingPRs + 2
@@ -324,7 +331,7 @@ func TestAutonomyListsEveryMeasuredPRWithItsTrailingWindow(t *testing.T) {
 		t.Errorf("prs run %v to %v, want the newest first", first, last)
 	}
 	// The list is newest first, so a PR has a trailing window while at least the
-	// window's merges follow it: with twelve merges, the nine oldest carry none.
+	// window's merges follow it: with thirty-two merges, the two oldest carry none.
 	for i, pr := range prs {
 		want := i+dispatcher.TrailingPRs <= count
 		if got := pr["trailing_10"]; (got != nil) != want {
@@ -491,7 +498,7 @@ func assertRateNumbers(t *testing.T, path string, v any) int {
 			text, isText := child.(string)
 			switch {
 			case !isText && child == nil && number == nil:
-			case isText && text == rateNoAgentLines && number == nil:
+			case isText && (text == rateNoAgentLines || text == rateNoRate) && number == nil:
 			case isText && strings.HasSuffix(text, "%"):
 				percent, err := strconv.ParseFloat(strings.TrimSuffix(text, "%"), 64)
 				value, isNumber := number.(float64)
@@ -511,7 +518,7 @@ func assertRateNumbers(t *testing.T, path string, v any) int {
 func TestAutonomyEveryRateTextHasItsNumber(t *testing.T) {
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
 	var merges []dispatcher.Sample
-	for i := range 12 {
+	for i := range 32 {
 		merges = append(merges, dispatcher.Sample{PR: 200 - i, Repo: "octo/scratch", Size: "M", MergedAt: at.Add(-time.Duration(i) * time.Hour),
 			Rewrite: dispatcher.Rewrite{AgentLines: 90 + int64(i), OwnerLines: 7 + int64(i)}})
 	}
@@ -544,8 +551,8 @@ func TestAutonomyServesTheGuidelineFromTheGoConstant(t *testing.T) {
 func TestAutonomyTilesCarryTheirTrend(t *testing.T) {
 	// Each PR carries 1000 agent lines and ten more owner lines than the one
 	// after it, so every window's rate falls as the history grows newer.
-	merges := make([]dispatcher.Sample, 0, 12)
-	for i := range 12 {
+	merges := make([]dispatcher.Sample, 0, 32)
+	for i := range 32 {
 		merges = append(merges, dispatcher.Sample{PR: 300 - i, Repo: "octo/scratch",
 			Rewrite: dispatcher.Rewrite{AgentLines: 1000, OwnerLines: int64(100 + 10*i)}})
 	}
@@ -553,7 +560,7 @@ func TestAutonomyTilesCarryTheirTrend(t *testing.T) {
 	repos, _ := rewrite["by_repo"].([]any)
 	repo, _ := repos[0].(map[string]any)
 	for name, tiles := range map[string]any{"all": rewrite["tiles"], "repository": repo["tiles"]} {
-		for i, want := range []struct{ rate, previous float64 }{{0.145, 0.155}, {0.12, 0.13}, {0.1, 0.11}} {
+		for i, want := range []struct{ rate, previous float64 }{{0.245, 0.255}, {0.12, 0.13}, {0.1, 0.11}} {
 			tile, _ := tiles.([]any)[i].(map[string]any)
 			rate, _ := tile["rate_value"].(float64)
 			previous, _ := tile["previous_rate_value"].(float64)
@@ -569,12 +576,12 @@ func TestAutonomyTilesCarryTheirTrend(t *testing.T) {
 		t.Errorf("one-PR tile = %v, want flat with no previous rate", tiles[2])
 	}
 
-	// Eleven merges have a window before the trailing one but none before that,
-	// so its trend is not computable and it serves no previous rate, which flat
-	// would otherwise read as a measured one.
-	tiles, _ = rewriteFigures(t, merges[:11])["tiles"].([]any)
+	// Thirty-one merges have a window before the trailing one but none before
+	// that, so its trend is not computable and it serves no previous rate, which
+	// flat would otherwise read as a measured one.
+	tiles, _ = rewriteFigures(t, merges[:31])["tiles"].([]any)
 	if trailing, _ := tiles[0].(map[string]any); trailing["trend"] != "flat" || trailing["previous_rate_value"] != nil {
-		t.Errorf("eleven-PR trailing tile = %v, want flat with no previous rate", tiles[0])
+		t.Errorf("thirty-one-PR trailing tile = %v, want flat with no previous rate", tiles[0])
 	}
 }
 
@@ -583,7 +590,7 @@ func TestAutonomyTilesCarryTheirTrend(t *testing.T) {
 func TestAutonomyNamesTheRepositoryOfEachSeriesPoint(t *testing.T) {
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
 	var merges []dispatcher.Sample
-	for i := range 11 {
+	for i := range 31 {
 		repo := "octo/one"
 		if i%2 == 1 {
 			repo = "octo/two"
@@ -593,7 +600,7 @@ func TestAutonomyNamesTheRepositoryOfEachSeriesPoint(t *testing.T) {
 	}
 	series := seriesOf(t, getAutonomy(t, &stubMeasured{merges: merges}))
 	if len(series) != 2 {
-		t.Fatalf("series = %v, want a point for each of the two merges with ten measured up to it", series)
+		t.Fatalf("series = %v, want a point for each of the two merges with thirty measured up to it", series)
 	}
 	first, _ := series[0].(map[string]any)
 	last, _ := series[1].(map[string]any)

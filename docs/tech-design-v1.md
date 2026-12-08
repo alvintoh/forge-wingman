@@ -352,12 +352,12 @@ all is ~~one metric-gated rule and~~ the owner's switch: the switch is stored at
 ~~auto-merge is on when the trailing rewrite rate is 10% or less over the ten newest measured
 merged PRs and none of them is an auto-merged PR a later merged revert names. pr-meta marks
 a PR eligible only when the rule is on and the switch is on.~~ **Updated (2026-10-31):**
-auto-merge is on when the switch is on; the trailing rewrite rate over the ten newest measured
-merged PRs, and any auto-merged PR a merged revert names, are shown against a 10% guide and
-gate nothing. pr-meta marks a PR eligible when the switch is on. It replaces the
+auto-merge is on when the switch is on; the trailing rewrite rate over the ~~ten newest~~ thirty
+newest measured merged PRs, and any auto-merged PR a merged revert names, are shown against a
+10% guide and gate nothing. pr-meta marks a PR eligible when the switch is on. It replaces the
 `WINGMAN_AUTO_MERGE` repository variable, which the dispatcher could not read.
 **Updated (2026-11-10):** the rate gates again, under the switch. pr-meta marks a PR
-eligible only while the switch is on and the trailing-10 rate over the merged PRs a
+eligible only while the switch is on and the ~~trailing-10~~ trailing-30 rate over the merged PRs a
 **human** merged (a PR that merged itself is left out, and so is a row measured before
 GitHub's `merged_by` login was kept) is at or under the bar; exactly at the bar allows it.
 The bar is stored beside the switch, defaults to 20%, and is set with `runner auto-merge -bar
@@ -368,7 +368,7 @@ within 7 days latches auto-merge off until the owner switches it on again. A siz
 eligible without a recorded plan; a size-M or L run without one still waits.
 **Updated (2026-11-13):** the rate is a guideline again and gates nothing. pr-meta marks a PR
 eligible while the switch is on and readable and no escaped PR holds it, whatever the rate —
-above the guideline, unread, or unmeasurable. The trailing-10 rate over the merged PRs,
+above the guideline, unread, or unmeasurable. The ~~trailing-10~~ trailing-30 rate over the merged PRs,
 every runner merge counted, is shown against a fixed 20% guideline on the Autonomy
 page, in the inbox's wait reasons and in the PR body; it is read for those words and holds
 nothing. The stored bar and `runner auto-merge -bar` are gone, and a bar value still in the
@@ -376,7 +376,7 @@ document is left unread. An auto-merged PR a later merge reverted or named as fi
 (`fixes #<n>`) within 7 days still latches auto-merge off until the owner switches it on
 again. A size-S run is eligible without a recorded plan; a size-M or L run without one still
 waits.
-**Updated (2026-12-01):** the trailing-10 rate reads every merged runner PR, whoever merged
+**Updated (2026-12-01):** the ~~trailing-10~~ trailing-30 rate reads every merged runner PR, whoever merged
 it: a PR that merged itself counts with its owner lines (usually 0), and so does a row
 measured before the `merged_by` login was kept. No merge decision reads the rate (`FRG-387`
 removed it from the exhausted review), so the window no longer needs to leave them out; the
@@ -392,6 +392,11 @@ already open is taken instead of another, and a merge is reverted once. A first 
 that is not a product auto-merge opens and latches nothing, and checks still pending on the
 way leave it for the next poll. The dispatcher's GitHub token needs Contents and Pull
 requests write for the revert.
+
+**Updated (2026-12-08):** the rate is pooled over the last 30 merged runner PRs, so a read
+short of 30 shows no rate on the trailing tile, the status line, the per-PR column or the
+chart, and every merged PR counts in the window. A point on the Autonomy trend opens its own
+card on hover, tap or the arrow keys.
 
 **Front-end hold — *Updated (2026-10-13)*, forge-wingman #115.** Eligibility for auto-merge
 (`FR-5`) excludes a PR that touches the front end, which stays ready, not a draft. *Updated

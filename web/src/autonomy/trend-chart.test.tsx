@@ -12,7 +12,7 @@ mock.module("./use-width", () => ({
   useWidth: () => ({ ref: { current: null }, width: mockWidth }),
 }));
 // Static import cannot work: the mock must be installed before trend-chart loads use-width.
-const { TrendCard, TrendPlot } = await import("./trend-chart");
+const { PointCard, TrendCard, TrendPlot } = await import("./trend-chart");
 const { RewriteSection } = await import("./rewrite-section");
 
 if (!isRewrite(autonomy.rewrite)) {
@@ -35,6 +35,7 @@ function chart(
       open={open}
       repo={repo}
       bar={0.2}
+      window={30}
       aside="all repositories"
     />,
   );
@@ -53,14 +54,25 @@ const openWords = `Open, not in the rate: #178, 18.0% so far; #179, 0.0% so far.
 
 describe("how this is measured", () => {
   const markup = renderToStaticMarkup(
-    <TrendCard series={rewrite.series} prs={rewrite.prs} bar={0.2} aside="all repositories" />,
+    <TrendCard
+      series={rewrite.series}
+      prs={rewrite.prs}
+      bar={0.2}
+      window={30}
+      aside="all repositories"
+    />,
   );
 
   it("says both counts are totalled over the window, so a larger PR weighs more", () => {
     expect(markup).toContain(
-      "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last ten merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.",
+      "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last 30 merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.",
     );
-    expect(markup).not.toContain("pooled over the last ten merged PRs");
+    expect(markup).not.toContain("pooled over the last 30 merged PRs");
+  });
+
+  it("titles the chart with its trailing window, shorter on a narrow chart", () => {
+    expect(chart([], null, 1280)).toContain("trailing 30 rewrite rate, after each merged PR");
+    expect(chart([], null, 440)).toContain("trailing 30, after each PR");
   });
 });
 
@@ -72,7 +84,7 @@ describe("the open PRs", () => {
       expect(only(markup, 'data-mark="open-label"')).toHaveLength(1);
       expect(only(markup, 'data-mark="so-far"')).toHaveLength(1);
       expect(only(markup, 'data-mark="open-key"')).toHaveLength(1);
-      expect(markup).toContain("open PR: its own rate so far, not in the trailing 10");
+      expect(markup).toContain("open PR: its own rate so far, not in the trailing 30");
       expect(markup).toContain(openWords);
     });
   }
@@ -89,7 +101,7 @@ describe("the open PRs", () => {
     expect(only(markup, 'data-mark="open-label"')).toHaveLength(0);
     expect(only(markup, 'data-mark="so-far"')).toHaveLength(0);
     expect(only(markup, 'data-mark="open-key"')).toHaveLength(0);
-    expect(markup).not.toContain("open PR: its own rate so far, not in the trailing 10");
+    expect(markup).not.toContain("open PR: its own rate so far, not in the trailing 30");
     expect(markup).toContain(
       `Rolling rewrite rate after each of the last ${rewrite.series.length} merged PRs, latest ${latest?.rate}. The Data section lists every figure.`,
     );
@@ -115,7 +127,7 @@ describe("the open PRs", () => {
 
   it("draws nothing open when there is no trend to draw", () => {
     const markup = chart(rewrite.open, null, 1280, []);
-    expect(markup).toContain("The trend starts once ten PRs are measured.");
+    expect(markup).toContain("The trend starts once thirty PRs are measured.");
     expect(only(markup, 'data-mark="open-dot"')).toHaveLength(0);
     expect(only(markup, 'data-mark="open-label"')).toHaveLength(0);
     expect(only(markup, 'data-mark="open-key"')).toHaveLength(0);
@@ -196,7 +208,7 @@ describe("the open PRs", () => {
     const markup = chart(unplottable);
     expect(only(markup, 'data-mark="open-dot"')).toHaveLength(0);
     expect(only(markup, 'data-mark="open-key"')).toHaveLength(0);
-    expect(markup).not.toContain("open PR: its own rate so far, not in the trailing 10");
+    expect(markup).not.toContain("open PR: its own rate so far, not in the trailing 30");
     expect(only(markup, 'data-mark="open-label"')).toHaveLength(1);
     expect(markup).toContain(
       "Open, not in the rate: #180, no agent lines so far; #181, 80.0% so far; #182, unmeasured commit so far; #183, 0.0% so far.",
@@ -250,6 +262,7 @@ describe("the open PRs", () => {
         open={[]}
         bar={0.2}
         height={300}
+        window={30}
         dates
         sample={false}
         label="trend"
@@ -269,5 +282,50 @@ describe("the open PRs", () => {
     expect(only(markup, 'data-mark="open-dot"')).toHaveLength(1);
     expect(markup).toContain('data-pr="178"');
     expect(markup).not.toContain("#179");
+  });
+});
+
+describe("a merge point's card", () => {
+  const point = {
+    repo: "acme/widgets",
+    pr: 482,
+    merged_at: "2026-12-07T15:00:00Z",
+    rate: "14.0%",
+    rate_value: 0.14,
+  };
+
+  function card(cx: number): string {
+    return renderToStaticMarkup(
+      <PointCard point={point} window={30} cx={cx} cy={150} x0={34} x1={400} top={8} base={308} />,
+    );
+  }
+
+  it("names the PR, the day it merged and its rate over the trailing window", () => {
+    const markup = card(200);
+    expect(markup).toContain("PR #482");
+    expect(markup).toContain("12-07");
+    expect(markup).toContain("Rewrite rate 14.0% over its last 30 merged PRs");
+  });
+
+  it("stays inside the plot at either edge", () => {
+    for (const cx of [0, 34, 200, 400, 420]) {
+      const markup = card(cx);
+      const x = Number(/<rect x="([\d.]+)"/.exec(markup)?.[1]);
+      const width = Number(/<rect[^>]*width="([\d.]+)"/.exec(markup)?.[1]);
+      expect(x).toBeGreaterThanOrEqual(34);
+      expect(x + width).toBeLessThanOrEqual(400.0005);
+    }
+  });
+
+  it("opens from one hit target per merged point, and none on an open PR", () => {
+    const markup = chart(rewrite.open);
+    expect(only(markup, 'data-mark="point-hit"')).toHaveLength(rewrite.series.length);
+    expect(markup).not.toContain('data-mark="point-card"');
+  });
+
+  it("gives the series one tab stop, on its first point, and the rest a key away", () => {
+    const markup = chart(rewrite.open);
+    expect(only(markup, 'tabindex="0"')).toHaveLength(1);
+    expect(only(markup, 'tabindex="-1"')).toHaveLength(rewrite.series.length - 1);
   });
 });

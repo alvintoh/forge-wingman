@@ -337,7 +337,7 @@ func TestByRepoSeparatesTheRepositoriesAndTheUnattributedRows(t *testing.T) {
 	}
 	// Two measured PRs fill no window, so the repository has no point either.
 	if len(scratch.Series) != 0 {
-		t.Fatalf("scratch series = %+v, want no point under ten measured PRs", scratch.Series)
+		t.Fatalf("scratch series = %+v, want no point under thirty measured PRs", scratch.Series)
 	}
 	if other := rows[0]; other.Tiles[0].Lines.OwnerLines != 20 || len(other.Tiles[0].PRs) != 1 {
 		t.Fatalf("other = %+v, want its own PR alone", other)
@@ -492,18 +492,18 @@ func TestByModelGroupsEachPhaseByItsOwnModel(t *testing.T) {
 }
 
 func TestByRepoCarriesTheRepositorysAverageOverAllItsPRs(t *testing.T) {
-	// Twelve PRs of one repository: its trailing window holds ten of them and
-	// its average all twelve.
+	// Thirty-two PRs of one repository: its trailing window holds thirty of them
+	// and its average all thirty-two.
 	rows := ByRepo(samples("octo/scratch", TrailingPRs+2, 100, 10))
 	if len(rows) != 1 {
 		t.Fatalf("ByRepo = %+v, want the one repository", rows)
 	}
 	row := rows[0]
-	if len(row.Tiles[0].PRs) != TrailingPRs || row.Tiles[0].Lines.AgentLines != 1000 {
-		t.Fatalf("trailing = %+v, want the newest ten PRs", row.Tiles[0])
+	if len(row.Tiles[0].PRs) != TrailingPRs || row.Tiles[0].Lines.AgentLines != 3000 {
+		t.Fatalf("trailing = %+v, want the newest %d PRs", row.Tiles[0], TrailingPRs)
 	}
-	if row.Average.PRs != TrailingPRs+2 || row.Average.Lines.AgentLines != 1200 || row.Average.Rate != 0.1 {
-		t.Fatalf("average = %+v, want all twelve PRs pooled", row.Average)
+	if row.Average.PRs != TrailingPRs+2 || row.Average.Lines.AgentLines != 3200 || row.Average.Rate != 0.1 {
+		t.Fatalf("average = %+v, want all %d PRs pooled", row.Average, TrailingPRs+2)
 	}
 }
 
@@ -549,7 +549,7 @@ func TestTilesTrendComparesTheWindowWithItsPredecessors(t *testing.T) {
 	}
 
 	// The trailing window serves a previous rate only when its trend is
-	// computable, which takes twelve PRs: ten for the window, one for the
+	// computable, which takes thirty-two PRs: thirty for the window, one for the
 	// window before it and one more for the window before that. The owners run
 	// newest first, each PR 1000 agent lines, 200 owner lines in the newest and
 	// 100 in every other.
@@ -560,26 +560,31 @@ func TestTilesTrendComparesTheWindowWithItsPredecessors(t *testing.T) {
 		}
 		return prs(out...)
 	}
-	if w := Tiles(owners(10))[0]; w.HasPrevious || w.Trend != TrendFlat || len(w.PRs) != 10 {
-		t.Errorf("ten PRs: trailing = %+v, want no predecessor, as a window of nine is not a full one", w)
+	if w := Tiles(owners(30))[0]; w.HasPrevious || w.Trend != TrendFlat || len(w.PRs) != 30 {
+		t.Errorf("thirty PRs: trailing = %+v, want no predecessor, as a window of twenty-nine is not a full one", w)
 	}
-	// Eleven PRs have a full window before the newest, but the one before that is
-	// a PR short: a previous rate would read as "flat" where there is no trend yet.
-	if w := Tiles(owners(11))[0]; w.HasPrevious || w.Trend != TrendFlat {
-		t.Errorf("eleven PRs: trailing = %+v, want no previous rate while the trend is not computable", w)
+	// Thirty-one PRs have a full window before the newest, but the one before that
+	// is a PR short: a previous rate would read as "flat" where there is no trend yet.
+	if w := Tiles(owners(31))[0]; w.HasPrevious || w.Trend != TrendFlat {
+		t.Errorf("thirty-one PRs: trailing = %+v, want no previous rate while the trend is not computable", w)
 	}
-	if w := Tiles(owners(12))[0]; !w.HasPrevious || w.Previous != 0.1 || w.Rate != 1100.0/10000.0 || w.Trend != TrendFlat {
-		t.Errorf("twelve PRs: trailing = %+v, want its rate against the full ten after the newest, flat as the earlier move is none", w)
+	if w := Tiles(owners(32))[0]; !w.HasPrevious || w.Previous != 0.1 || w.Rate != 3100.0/30000.0 || w.Trend != TrendFlat {
+		t.Errorf("thirty-two PRs: trailing = %+v, want its rate against the full window after the newest, flat as the earlier move is none", w)
 	}
-	// Twelve PRs have three full windows: owner lines 100 in the ten newest and
-	// 160 in the two oldest move the rate down by 0.6 points twice.
-	twelve := prs(100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 160, 160)
-	if w := Tiles(twelve)[0]; !w.HasPrevious || w.Trend != TrendDown {
-		t.Errorf("twelve PRs: trailing = %+v, want a fall across three full windows", w)
+	// Thirty-two PRs have three full windows: owner lines 100 in the thirty newest
+	// and 280 in the two oldest move the rate down by 0.6 points twice.
+	thirtyTwo := prs(
+		100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+		100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+		100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+		280, 280,
+	)
+	if w := Tiles(thirtyTwo)[0]; !w.HasPrevious || w.Trend != TrendDown {
+		t.Errorf("thirty-two PRs: trailing = %+v, want a fall across three full windows", w)
 	}
 }
 
-// Three merges are no trailing window, so neither the trailing-ten nor the
+// Three merges are no trailing window, so neither the trailing nor the
 // last-five tile has a previous rate or a trend, while the last-PR tile does:
 // its windows are single PRs, which are always full.
 func TestTilesTrendNeedsFullWindows(t *testing.T) {

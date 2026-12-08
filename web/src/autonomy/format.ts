@@ -126,7 +126,7 @@ export function phaseWord(phase: Phase, model: string): string {
 export function reasonText(reason: string): string {
   switch (reason) {
     case "on":
-      return "The rewrite rate is at or under the guideline.";
+      return "The rewrite rate is within the guideline.";
     case "switch-off":
       return "The owner's switch is off.";
     case "switch-unread":
@@ -173,8 +173,8 @@ function rateAgainstGuideline(merge: MergeState): string {
   const guideline = whole(guidelineOf(merge.guideline));
   const place = isRed(guidelineOf(merge.rate_value), guidelineOf(merge.guideline))
     ? "above"
-    : "at or under";
-  return `the trailing rewrite rate is ${merge.rate_value} over the last ${merge.window} merged PRs, ${place} the ${guideline} guideline`;
+    : "within";
+  return `${merge.rate_value} rewrite rate over the last ${merge.window} merged PRs, ${place} the ${guideline} guideline`;
 }
 
 /**
@@ -186,24 +186,24 @@ export function rateLine(merge: MergeState): string {
   const rate = rateAgainstGuideline(merge);
   switch (merge.reason) {
     case "switch-unread":
-      return `off: the auto-merge settings could not be read; ${rate}`;
+      return `Off: the auto-merge settings could not be read; ${rate}`;
     case "switch-off":
-      return `off: switched off by you; ${rate}`;
+      return `Off: switched off by you; ${rate}`;
     case "escaped": {
       // "red-main" matches the Go constant EscapeRedMain in internal/dispatcher/measure.go.
       if (merge.escaped_reason === "red-main") {
         // The first red commit on main's first-parent chain is read whenever main is red, so no window applies.
         const revert = merge.escaped_by > 0 ? `; revert #${merge.escaped_by} waits for you` : "";
-        return `off: ${merge.escaped_repo}#${merge.escaped_pr} left main failing its required checks${revert}; auto-merge is off until you switch it on again; ${rate}`;
+        return `Off: ${merge.escaped_repo}#${merge.escaped_pr} left main failing its required checks${revert}; auto-merge is off until you switch it on again; ${rate}`;
       }
       const how =
         merge.escaped_reason === "fixed"
           ? `was named as fixed by #${merge.escaped_by}`
           : "was reverted";
-      return `off: ${merge.escaped_repo}#${merge.escaped_pr} ${how} within ${merge.escape_days} days of merging; auto-merge is off until you switch it on again; ${rate}`;
+      return `Off: ${merge.escaped_repo}#${merge.escaped_pr} ${how} within ${merge.escape_days} days of merging; auto-merge is off until you switch it on again; ${rate}`;
     }
     case "on":
-      return `on: ${rate}`;
+      return `On: ${rate}`;
     default:
       return reasonText(merge.reason);
   }
@@ -222,7 +222,7 @@ export function windowAboveGuideline(tile: Tile, guideline: number): boolean {
 }
 
 // tileWords is the words under a tile's number: how far a short window got, and
-// for the trailing-ten tile its place against the guideline. A tile never says more
+// for the trailing window its place against the guideline. A tile never says more
 // than the endpoint served.
 export function tileWords(tile: Tile, index: number, guideline: number): string | null {
   if (tile.prs.length < tile.asked) {
