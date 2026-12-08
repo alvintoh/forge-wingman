@@ -25,8 +25,9 @@ const estimateScanLimit = 20
 // run — any size — when none exist for that size yet. A brand new system with
 // no settled runs at all estimates zero, so its own first runs are what seeds
 // every estimate after them, rather than blocking on data that cannot exist
-// yet. A settled run or step whose duration a stored summary could not carry
-// is left out of the mean, so one corrupt row cannot drive it.
+// yet. A settled run or step whose duration a stored summary could not carry,
+// or whose settled cost is outside the range one record may settle at, is left
+// out of the mean, so one corrupt row cannot drive it.
 type Estimates struct {
 	client *firestore.Client
 }
@@ -52,14 +53,21 @@ func (e *Estimates) Estimate(ctx context.Context, size string) (dispatcher.Estim
 }
 
 // soundRecords is recs without a record whose phase durations a stored summary
-// could not carry: such a record's cost is no sounder than its durations, and a
-// size whose every run is corrupt falls back like a size with no runs.
+// could not carry, or whose settled cost is outside the range a record may
+// settle at. A cost outside that range is left out rather than clamped: the
+// ceiling is a corruption bound on a record's total, which sums the run's
+// attempts, and dropping is intended. A size whose every run is unsound falls
+// back like a size with no runs.
 func soundRecords(recs []runner.Record) []runner.Record {
 	var out []runner.Record
 	for _, r := range recs {
-		if runner.DurationsInRange(r.DurationsMS) {
-			out = append(out, r)
+		if !runner.DurationsInRange(r.DurationsMS) {
+			continue
 		}
+		if r.SettledProviderCostMicros < 0 || r.SettledProviderCostMicros > runner.MaxCostMicros {
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }
