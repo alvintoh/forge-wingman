@@ -112,6 +112,12 @@ resource "google_cloud_run_v2_service" "surface" {
         value = "/projects/${data.google_project.this.number}/locations/${var.region}/services/${local.surface_name}"
       }
 
+      # The one account the surface serves; IAP admits the same address.
+      env {
+        name  = "WINGMAN_OWNER_EMAIL"
+        value = var.surface_owner_email
+      }
+
       # The configuration view shows the settings the dispatcher runs under.
       dynamic "env" {
         for_each = var.dispatcher_settings

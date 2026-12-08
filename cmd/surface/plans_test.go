@@ -376,6 +376,7 @@ func TestPlansAreServedOnlyToASignedInRequest(t *testing.T) {
 
 	t.Setenv("WINGMAN_LOCAL_DEV", "")
 	t.Setenv("WINGMAN_IAP_AUDIENCE", testAudience)
+	t.Setenv("WINGMAN_OWNER_EMAIL", testOwner)
 	gated, err := gate(context.Background(), discardLogger(), newMux(deps))
 	if err != nil {
 		t.Fatal(err)
@@ -389,7 +390,7 @@ func TestPlansAreServedOnlyToASignedInRequest(t *testing.T) {
 	}
 
 	key := newTestKey(t)
-	signedIn := requireIAP(testValidator(t, key), testAudience, discardLogger(), newMux(deps))
+	signedIn := requireIAP(testValidator(t, key), testAudience, testOwner, discardLogger(), newMux(deps))
 	if rec := serve(signedIn, "/api/plans", sign(t, key, "ES256", iapClaims())); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "opencode-go") {
 		t.Fatalf("signed in: status = %d, body = %q, want the plans", rec.Code, rec.Body.String())
 	}
