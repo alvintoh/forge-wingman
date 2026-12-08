@@ -68,6 +68,10 @@ describe("the per-PR table", () => {
     expect(markup).not.toContain("Plan, build, review");
   });
 
+  it("heads the trailing column with the thirty-PR window", () => {
+    expect(headings(headRows[0])).toContain("Trailing 30");
+  });
+
   it("lists the rows as given beside a title cell of five columns and a lane cell of three", () => {
     expect(markup.indexOf("#108")).toBeGreaterThan(-1);
     expect(markup.indexOf("#108")).toBeLessThan(markup.indexOf("#107"));
@@ -94,15 +98,22 @@ const twelve: PR[] = Array.from({ length: 12 }, (_, i) => ({
 }));
 const trailing: Tile = {
   prs: twelve.slice(0, 10).map((p) => p.pr),
-  asked: 10,
+  asked: 30,
   agent_lines: 5879,
   owner_lines: 719,
-  rate: "12.2%",
-  rate_value: 0.122,
+  rate: "no rate",
+  rate_value: null,
   previous_rate_value: 0.141,
   trend: "down",
 };
-const lastFive: Tile = { ...trailing, asked: 5, agent_lines: 6002, owner_lines: 2293 };
+const lastFive: Tile = {
+  ...trailing,
+  asked: 5,
+  agent_lines: 6002,
+  owner_lines: 2293,
+  rate: "12.3%",
+  rate_value: 0.1228,
+};
 const noLines: Tile = {
   ...trailing,
   asked: 1,
@@ -119,17 +130,17 @@ function pinnedBody(markup: string) {
   return /<table aria-labelledby=.*?(<\/thead><tbody[^>]*>.*?<\/tbody>)/s.exec(markup)?.[1] ?? "";
 }
 
-describe("the pinned Last 10 PRs row", () => {
+describe("the pinned trailing row", () => {
   forcedPage = 1;
   const pageTwo = render({ prs: twelve, tiles: [trailing, lastFive, noLines] });
   forcedPage = null;
   const pinned = pinnedBody(pageTwo);
 
-  it("leads the PRs on a later page with the trailing-ten tile's figures", () => {
+  it("leads the PRs on a later page with the trailing tile's figures", () => {
     expect(pinned).toContain(">Last 10 PRs</span></th>");
     expect(pinned).toContain(">5,879</span>");
     expect(pinned).toContain(">719</span>");
-    expect(pinned).toContain("12.2%");
+    expect(pinned).toContain("no rate");
     expect(pinned).not.toContain("#19");
     expect(pageTwo).toContain("#195");
     expect(pageTwo).not.toContain(">#200<");
@@ -139,23 +150,21 @@ describe("the pinned Last 10 PRs row", () => {
     expect(pinned).toMatch(/<th[^>]*class="[^"]*font-semibold[^"]*"[^>]*><span[^>]*>Last 10 PRs</);
     expect(pinned).toContain('<span class="font-mono font-semibold">5,879</span>');
     expect(pinned).toContain('<span class="font-mono font-semibold">719</span>');
-    expect(pinned).toMatch(
-      /<span class="[^"]*font-mono font-semibold[^"]*">(?:(?!<\/td>).)*12\.2%/,
-    );
+    expect(pinned).toContain('<span class="font-semibold">no rate</span>');
     expect(pageTwo).toContain('<span class="font-mono">520</span>');
     expect(pinned).toMatch(/^<\/thead><tbody class="[^"]*border-b-2 border-b-ink2/);
   });
 
-  it("counts the PRs of a window shorter than ten, in its label and its note", () => {
+  it("counts the PRs of a window shorter than its own, in its label and its note", () => {
     const short = render({ prs: twelve, tiles: [{ ...trailing, prs: [200, 199, 198] }] });
     expect(pinnedBody(short)).toContain(">Last 3 PRs</span></th>");
     expect(short).toContain(
-      "Last 3 PRs totals the three newest PRs on every page; its rate is the Trailing 10 on the tile.",
+      "Last 3 PRs totals the three newest PRs on every page; its rate is the Trailing 30 on the tile.",
     );
     expect(short).not.toContain("ten newest");
   });
 
-  it("is left out, with its note, while the trailing-ten window has no PRs", () => {
+  it("is left out, with its note, while the trailing window has no PRs", () => {
     const empty = render({ prs: twelve, tiles: [{ ...trailing, prs: [] }] });
     expect(empty).not.toContain("Last 0");
     expect(empty).not.toContain("totals the");
@@ -163,20 +172,26 @@ describe("the pinned Last 10 PRs row", () => {
   });
 
   it("is red above the guideline only once its window is full, as the tile is", () => {
-    const full = pinnedBody(render({ prs: twelve, tiles: [trailing] }));
+    const fullTile = {
+      ...trailing,
+      prs: Array.from({ length: 30 }, (_, i) => 200 - i),
+      rate: "12.2%",
+      rate_value: 0.122,
+    };
+    const full = pinnedBody(render({ prs: twelve, tiles: [fullTile] }));
     expect(full).toContain("text-stop");
     expect(full).toContain("(above 10%)");
     const short = pinnedBody(
       render({ prs: twelve, tiles: [{ ...trailing, prs: [200, 199, 198] }] }),
     );
-    expect(short).toContain("12.2%");
+    expect(short).toContain("no rate");
     expect(short).not.toContain("text-stop");
     expect(short).not.toContain("above");
   });
 
   it("is named in the table's notes, which leave it out with no tile to pin", () => {
     const note =
-      "Last 10 PRs totals the ten newest PRs on every page; its rate is the Trailing 10 on the tile.";
+      "Last 10 PRs totals the ten newest PRs on every page; its rate is the Trailing 30 on the tile.";
     expect(pageTwo).toContain(note);
     expect(markup).not.toContain(note);
     expect(markup).not.toContain("Last 10 PRs");

@@ -87,10 +87,16 @@ func TestAutonomyAsksForTheMeasuredCap(t *testing.T) {
 
 // twoRepositories is 24 measured merges, newest first, alternating between two
 // repositories: octo/scratch rewrites 5 of every 100 agent lines and octo/other
-// 100, so the newest ten pool to 52.5% and scratch alone reads 5.0%.
+// 100, so the merges pool to 52.5% and scratch alone reads 5.0%.
 func twoRepositories() []dispatcher.Sample {
-	merges := make([]dispatcher.Sample, 0, 24)
-	for i := range 24 {
+	return repositoriesMerges(24)
+}
+
+// repositoriesMerges is n measured merges as twoRepositories builds them, the
+// same alternating repositories and rewrite shares.
+func repositoriesMerges(n int) []dispatcher.Sample {
+	merges := make([]dispatcher.Sample, 0, n)
+	for i := range n {
 		merge := dispatcher.Sample{
 			Run: fmt.Sprintf("run-%d", i), Repo: "octo/scratch", Size: "M", PR: 200 - i,
 			MergedAt:   measuredAt().Add(-time.Duration(i) * time.Hour),
@@ -201,7 +207,7 @@ func figuresOf(t *testing.T, body string) scopedFigures {
 // and series the ones its by_repo row carries in the whole answer, from the same
 // read.
 func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
-	reader := &stubMeasured{merges: twoRepositories()}
+	reader := &stubMeasured{merges: repositoriesMerges(64)}
 	rec := getAutonomyAt(t, reader, &stubAutoMerge{enabled: true}, "/api/autonomy?repo=octo/scratch")
 	if reader.limit != measuredShown {
 		t.Errorf("limit asked = %d, want %d", reader.limit, measuredShown)
@@ -218,12 +224,12 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 	if err := json.Unmarshal(figures.Tiles, &tiles); err != nil {
 		t.Fatal(err)
 	}
-	if len(tiles) != 3 || tiles[0].Asked != 10 || tiles[0].AgentLines != 1000 || tiles[0].OwnerLines != 50 || tiles[0].Rate != "5.0%" ||
-		!slices.Equal(tiles[0].PRs, []int{200, 198, 196, 194, 192, 190, 188, 186, 184, 182}) {
-		t.Errorf("tiles = %+v, want the trailing window over scratch's ten newest merges alone", tiles)
+	if len(tiles) != 3 || tiles[0].Asked != 30 || tiles[0].AgentLines != 3000 || tiles[0].OwnerLines != 150 || tiles[0].Rate != "5.0%" ||
+		!slices.Equal(tiles[0].PRs, []int{200, 198, 196, 194, 192, 190, 188, 186, 184, 182, 180, 178, 176, 174, 172, 170, 168, 166, 164, 162, 160, 158, 156, 154, 152, 150, 148, 146, 144, 142}) {
+		t.Errorf("tiles = %+v, want the trailing window over scratch's thirty newest merges alone", tiles)
 	}
 
-	// Twelve scratch merges fill three windows of ten, oldest first.
+	// Thirty-two scratch merges fill three windows of thirty, oldest first.
 	var series []struct {
 		Repo string `json:"repo"`
 		PR   int    `json:"pr"`
@@ -233,7 +239,7 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(series) != 3 || series[0].PR != 196 || series[1].PR != 198 || series[2].PR != 200 {
-		t.Fatalf("series = %+v, want the three windows scratch's twelve merges fill", series)
+		t.Fatalf("series = %+v, want the three windows scratch's thirty-two merges fill", series)
 	}
 	for _, point := range series {
 		if point.Repo != "octo/scratch" || point.Rate != "5.0%" {
@@ -241,8 +247,8 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 		}
 	}
 
-	if len(figures.PRs) != 12 {
-		t.Fatalf("prs = %+v, want every one of scratch's twelve merges", figures.PRs)
+	if len(figures.PRs) != 32 {
+		t.Fatalf("prs = %+v, want every one of scratch's thirty-two merges", figures.PRs)
 	}
 	for i, pr := range figures.PRs {
 		if pr.Repo != "octo/scratch" || pr.PR != 200-2*i {
@@ -254,17 +260,17 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 	for _, row := range figures.BySize {
 		sizes[row.Size] = row.PRs
 	}
-	if want := map[string]int{"S": 0, "M": 12, "L": 0, "unsized": 0}; !maps.Equal(sizes, want) {
-		t.Errorf("by_size = %v, want scratch's twelve merges, all size M", sizes)
+	if want := map[string]int{"S": 0, "M": 32, "L": 0, "unsized": 0}; !maps.Equal(sizes, want) {
+		t.Errorf("by_size = %v, want scratch's thirty-two merges, all size M", sizes)
 	}
-	if build := figures.ByModel.Build; len(build) != 1 || build[0].Model != "a" || build[0].PRs != 12 {
+	if build := figures.ByModel.Build; len(build) != 1 || build[0].Model != "a" || build[0].PRs != 32 {
 		t.Errorf("by_model.build = %+v, want scratch's model alone", build)
 	}
 
 	if len(figures.ByRepo) != 1 || figures.ByRepo[0].Repo != "octo/scratch" {
 		t.Fatalf("by_repo = %+v, want the one repository", figures.ByRepo)
 	}
-	whole := figuresOf(t, autonomyBody(t, twoRepositories(), "/api/autonomy"))
+	whole := figuresOf(t, autonomyBody(t, repositoriesMerges(64), "/api/autonomy"))
 	at := slices.IndexFunc(whole.ByRepo, func(row repoFigures) bool { return row.Repo == "octo/scratch" })
 	if at < 0 {
 		t.Fatalf("by_repo = %+v, want a scratch row in the whole answer", whole.ByRepo)
@@ -273,13 +279,13 @@ func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 		t.Errorf("tiles = %s series = %s, want the scratch row of the whole answer: %s %s", figures.Tiles, figures.Series, row.Tiles, row.Series)
 	}
 
-	if upper := autonomyBody(t, twoRepositories(), "/api/autonomy?repo=OCTO/Scratch"); upper != rec.Body.String() {
+	if upper := autonomyBody(t, repositoriesMerges(64), "/api/autonomy?repo=OCTO/Scratch"); upper != rec.Body.String() {
 		t.Errorf("OCTO/Scratch = %s, want the answer octo/scratch gets %s", upper, rec.Body.String())
 	}
 }
 
 // TestAutonomyScopedTilesCountASelfMergedPR asserts a repository's scoped
-// Trailing 10 tile lists every merged PR of that repository, one that merged
+// trailing tile lists every merged PR of that repository, one that merged
 // itself included, and none of the other repository's.
 func TestAutonomyScopedTilesCountASelfMergedPR(t *testing.T) {
 	merges := twoRepositories()
@@ -290,8 +296,8 @@ func TestAutonomyScopedTilesCountASelfMergedPR(t *testing.T) {
 	if err := json.Unmarshal(figuresOf(t, autonomyBody(t, merges, "/api/autonomy?repo=octo/scratch")).Tiles, &tiles); err != nil {
 		t.Fatal(err)
 	}
-	if len(tiles) == 0 || !slices.Equal(tiles[0].PRs, []int{200, 198, 196, 194, 192, 190, 188, 186, 184, 182}) {
-		t.Fatalf("tiles = %+v, want scratch's ten newest merges, the self-merged 198 among them", tiles)
+	if len(tiles) == 0 || !slices.Equal(tiles[0].PRs, []int{200, 198, 196, 194, 192, 190, 188, 186, 184, 182, 180, 178}) {
+		t.Fatalf("tiles = %+v, want scratch's twelve merges, the self-merged 198 among them", tiles)
 	}
 }
 
@@ -310,7 +316,7 @@ func TestAutonomyAnUnknownRepositoryServesTheEmptyShape(t *testing.T) {
 // over every merge whatever repository the figures are scoped to: the rate a
 // scoped request reports is the rate the runner reports.
 func TestAutonomyScopedAnswerLeavesTheRatePooled(t *testing.T) {
-	pooled := blocksOf(t, autonomyBody(t, twoRepositories(), "/api/autonomy")).AutoMerge
+	pooled := blocksOf(t, autonomyBody(t, repositoriesMerges(64), "/api/autonomy")).AutoMerge
 	var rate struct {
 		RateValue  string `json:"rate_value"`
 		RateReason string `json:"rate_reason"`
@@ -320,11 +326,11 @@ func TestAutonomyScopedAnswerLeavesTheRatePooled(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rate.RateValue != "52.5%" || rate.RateReason != "above-guideline" || rate.Guideline != "20.0%" {
-		t.Fatalf("auto_merge = %+v, want the newest ten merges of both repositories pooled", rate)
+		t.Fatalf("auto_merge = %+v, want every merge of both repositories pooled", rate)
 	}
 
 	for _, repo := range []string{"octo/scratch", "octo/other", "octo/missing"} {
-		scoped := blocksOf(t, autonomyBody(t, twoRepositories(), "/api/autonomy?repo="+repo)).AutoMerge
+		scoped := blocksOf(t, autonomyBody(t, repositoriesMerges(64), "/api/autonomy?repo="+repo)).AutoMerge
 		if !bytes.Equal(scoped, pooled) {
 			t.Errorf("repo=%s auto_merge = %s, want the pooled verdict %s", repo, scoped, pooled)
 		}
@@ -367,7 +373,7 @@ func TestAutonomyRefusesAMalformedRepository(t *testing.T) {
 	}
 }
 
-// ratedMerges is the window the rate is read over: ten measured merges of
+// ratedMerges is the window the rate is read over: thirty measured merges of
 // one PR each, ownerPerPR of them rewritten.
 func ratedMerges(at time.Time, ownerPerPR int64) []dispatcher.Sample {
 	measured := make([]dispatcher.Sample, 0, dispatcher.TrailingPRs)
@@ -381,14 +387,14 @@ func ratedMerges(at time.Time, ownerPerPR int64) []dispatcher.Sample {
 }
 
 // TestAutonomyCountsThePRsThatMergedThemselvesInTheRate asserts the rate the
-// view reports reads the newest ten merges whoever merged them, and the figures
+// view reports reads the newest thirty merges whoever merged them, and the figures
 // drawn beside it list every measured merge.
 func TestAutonomyCountsThePRsThatMergedThemselvesInTheRate(t *testing.T) {
-	// The newest merged itself with a 300% rewrite; over it and the nine human
-	// merges after it the rate is 3,000 owner lines over 10,000 agent lines.
+	// The newest merged itself with a 900% rewrite; over it and the twenty-nine
+	// human merges after it the rate is 9,000 owner lines over 30,000 agent lines.
 	merges := append([]dispatcher.Sample{{
 		PR: 150, MergedAt: measuredAt().Add(time.Hour), MergedBy: "wingman[bot]",
-		Rewrite: dispatcher.Rewrite{AgentLines: 1_000, OwnerLines: 3_000},
+		Rewrite: dispatcher.Rewrite{AgentLines: 1_000, OwnerLines: 9_000},
 	}}, ratedMerges(measuredAt(), 0)...)
 	state := readAutoMerge(t, merges, &stubAutoMerge{enabled: true})
 	if state["rate_value"] != "30.0%" || state["rate_reason"] != "above-guideline" {
@@ -400,7 +406,7 @@ func TestAutonomyCountsThePRsThatMergedThemselvesInTheRate(t *testing.T) {
 	if err := json.Unmarshal(blocksOf(t, autonomyBody(t, merges, "/api/autonomy")).Rewrite, &rewrite); err != nil {
 		t.Fatal(err)
 	}
-	if len(rewrite.PRs) != 11 {
+	if len(rewrite.PRs) != 31 {
 		t.Fatalf("rewrite PRs = %d, want every measured merge listed", len(rewrite.PRs))
 	}
 }
@@ -435,7 +441,7 @@ func TestAutonomyReportsTheAutoMergeSettingsAndTheRatesVerdict(t *testing.T) {
 	if state["switch_on"] != true || state["effective"] != true || state["reason"] != "on" {
 		t.Errorf("auto_merge = %v, want the switch on and auto-merge effective", state)
 	}
-	if state["rate_value"] != "9.8%" || state["guideline"] != "20.0%" || state["window"] != 10.0 ||
+	if state["rate_value"] != "9.8%" || state["guideline"] != "20.0%" || state["window"] != 30.0 ||
 		state["rate_reason"] != "on" {
 		t.Errorf("auto_merge = %v, want the rate against the 20%% guideline", state)
 	}
@@ -460,12 +466,12 @@ func TestAutonomyEffectiveIsTheSwitchAndTheLatch(t *testing.T) {
 		rateState string
 		reason    string
 	}{
-		"under the guideline":      {ratedMerges(at, 98), &stubAutoMerge{enabled: true}, true, "9.8%", "on", "on"},
-		"exactly at the guideline": {ratedMerges(at, 200), &stubAutoMerge{enabled: true}, true, "20.0%", "on", "on"},
-		"above the guideline":      {ratedMerges(at, 250), &stubAutoMerge{enabled: true}, true, "25.0%", "above-guideline", "on"},
-		"fewer than ten measured":  {ratedMerges(at, 0)[:9], &stubAutoMerge{enabled: true}, true, "0.0%", "too-few-measured", "on"},
-		"no agent lines":           {noAgentLines, &stubAutoMerge{enabled: true}, true, "no agent lines", "no-agent-lines", "on"},
-		"an escaped PR":            {ratedMerges(at, 0), escaped, false, "0.0%", "on", "escaped"},
+		"under the guideline":        {ratedMerges(at, 98), &stubAutoMerge{enabled: true}, true, "9.8%", "on", "on"},
+		"exactly at the guideline":   {ratedMerges(at, 200), &stubAutoMerge{enabled: true}, true, "20.0%", "on", "on"},
+		"above the guideline":        {ratedMerges(at, 250), &stubAutoMerge{enabled: true}, true, "25.0%", "above-guideline", "on"},
+		"fewer than thirty measured": {ratedMerges(at, 0)[:29], &stubAutoMerge{enabled: true}, true, "0.0%", "too-few-measured", "on"},
+		"no agent lines":             {noAgentLines, &stubAutoMerge{enabled: true}, true, "no agent lines", "no-agent-lines", "on"},
+		"an escaped PR":              {ratedMerges(at, 0), escaped, false, "0.0%", "on", "escaped"},
 		"the switch off with an escaped PR": {
 			ratedMerges(at, 250),
 			&stubAutoMerge{escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}},
@@ -546,7 +552,7 @@ func TestAutonomyReportsASwitchItCannotReadAsOff(t *testing.T) {
 func TestRenderAutoMergeReportsUnreadSettingsOffWhateverTheyHold(t *testing.T) {
 	got := renderAutoMerge(ratedMerges(measuredAt(), 0),
 		store.AutoMergeSetting{Enabled: true}, errors.New("firestore unreachable"))
-	want := autoMergeState{RateValue: "0.0%", Guideline: "20.0%", Window: 10, Reason: "switch-unread", RateReason: "on", EscapeDays: 7}
+	want := autoMergeState{RateValue: "0.0%", Guideline: "20.0%", Window: 30, Reason: "switch-unread", RateReason: "on", EscapeDays: 7}
 	if got != want {
 		t.Fatalf("auto_merge = %+v, want %+v", got, want)
 	}

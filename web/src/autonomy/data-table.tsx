@@ -36,7 +36,7 @@ const DEFINITIONS =
   "Rate is the rewrite rate: owner lines as a share of agent lines. Pooled is that rate over all of a group's lines; median PR is the middle PR's own rate; p90 PR is the rate nine PRs in ten stay at or under.";
 const NO_PRS = "No PR is measured yet.";
 
-const TILE_ROWS = ["trailing 10", "last 5", "last PR"];
+const TILE_ROWS = ["trailing 30", "last 5", "last PR"];
 
 type Column<T> = {
   head: string;
@@ -296,7 +296,7 @@ function prFirstLine(bar: number): PRField[] {
       figure: true,
     },
     {
-      head: "Trailing 10",
+      head: "Trailing 30",
       render: (pr) =>
         pr.trailing_10 === null ? (
           "-"
@@ -360,7 +360,7 @@ type PerPRTableProps = {
   showRepo: boolean;
   // The id of the caption above the table, which names it.
   captionId: string;
-  // The trailing-ten tile, whose totals the pinned row above the PRs states on every page.
+  // The trailing-window tile, whose totals the pinned row above the PRs states on every page.
   pinned: Tile | undefined;
 };
 
@@ -434,7 +434,7 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned }: PerPRTableProps) 
   );
 }
 
-// PinnedRow is the per-PR table's first row, "Last 10 PRs": the trailing-ten tile's agent lines,
+// PinnedRow is the per-PR table's first row, "Last 30 PRs": the trailing-window tile's agent lines,
 // owner lines and rate, red as the tile's is, the same on every page.
 function PinnedRow({ tile, bar }: { tile: Tile; bar: number }) {
   return (
@@ -469,10 +469,10 @@ function PinnedRow({ tile, bar }: { tile: Tile; bar: number }) {
 }
 
 const PR_NOTES = [
-  "Trailing 10 is the rewrite rate over the ten merged PRs ending at that one, the trend chart's numbers; it starts at the tenth measured PR, so the oldest nine PRs show none.",
+  "Trailing 30 is the rewrite rate over the thirty merged PRs ending at that one, the trend chart's numbers; it starts at the thirtieth measured PR, so the oldest twenty-nine PRs show none.",
   "Plan, build and review are the strip's lanes in words.",
 ];
-// pinnedLabel names the pinned row by the PRs its window holds: "Last 10 PRs".
+// pinnedLabel names the pinned row by the PRs its window holds: "Last 30 PRs".
 function pinnedLabel(prs: number): string {
   return `Last ${prsWord(prs)}`;
 }
@@ -480,7 +480,7 @@ function pinnedLabel(prs: number): string {
 // pinnedNote says what the pinned row totals, counted as its label counts.
 function pinnedNote(prs: number): string {
   const newest = prs === 1 ? "the newest PR" : `the ${countWord(prs)} newest PRs`;
-  return `${pinnedLabel(prs)} totals ${newest} on every page; its rate is the Trailing 10 on the tile.`;
+  return `${pinnedLabel(prs)} totals ${newest} on every page; its rate is the Trailing 30 on the tile.`;
 }
 
 type PagedPRsProps = { prs: PR[]; bar: number; showRepo: boolean; pinned: Tile | undefined };
@@ -561,7 +561,7 @@ export function DataSection({ rewrite, className }: DataSectionProps) {
   // lists span more than one.
   const manyRepos = new Set(rewrite.prs.map((pr) => pr.repo)).size > 1;
   const measured = rewrite.prs.length > 0;
-  // A trailing-ten window with no PRs has nothing to pin.
+  // A trailing window with no PRs has nothing to pin.
   const trailing = rewrite.tiles[0];
   const pinned = trailing !== undefined && trailing.prs.length > 0 ? trailing : undefined;
   return (

@@ -418,13 +418,13 @@ type autoMergeHold struct {
 func (h autoMergeHold) present() bool { return h.Reason != "" }
 
 // rateWords words the rate's standing against the guideline for the PR body:
-// whether it is at or under it, above it, or why it could not be computed. The
+// whether it is within it, above it, or why it could not be computed. The
 // rate is a guideline, so the words never say it holds the merge.
 func rateWords(d dispatcher.AutoMergeDecision) string {
 	switch {
 	case d.WithinGuideline:
 		return fmt.Sprintf(
-			"the trailing rewrite rate is %s over the last %d merged PRs, at or under the %d%% guideline",
+			"the trailing rewrite rate is %s over the last %d merged PRs, within the %d%% guideline",
 			d.RateText(), dispatcher.TrailingPRs, dispatcher.RateGuidelinePercent)
 	case d.Reason == dispatcher.AutoMergeReasonAboveGuideline:
 		return fmt.Sprintf(

@@ -16,7 +16,7 @@ describe("RewriteRateView", () => {
       }),
     );
     expect(markup).toContain(
-      "Rewrite rate over the trailing 10 merged PRs is 12.2%; guideline 20%",
+      "Rewrite rate over the trailing 30 merged PRs is 12.2%; guideline 20%",
     );
     expect(markup).not.toContain("all projects");
   });

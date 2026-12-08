@@ -104,9 +104,16 @@ describe("the last-PR tile", () => {
 });
 
 // One tile per window, each with its own lines, so a caption read from the wrong
-// window shows; the trailing ten has three of its ten PRs.
+// window shows; the trailing window has three of its thirty PRs.
 const windows: Tile[] = [
-  { ...tile([175, 12, 9]), asked: 10, agent_lines: 7982, owner_lines: 3440 },
+  {
+    ...tile([175, 12, 9]),
+    asked: 30,
+    agent_lines: 7982,
+    owner_lines: 3440,
+    rate: "no rate",
+    rate_value: null,
+  },
   { ...tile([175]), agent_lines: 6002, owner_lines: 2293 },
   { ...tile([175]), agent_lines: 945, owner_lines: 577 },
 ];
@@ -166,5 +173,14 @@ describe("the lines caption", () => {
       expect(markups[2]).not.toContain(" of ");
       expect(markups[1]).toContain("2,293 of 6,002");
     }
+  });
+});
+
+describe("the tile labels", () => {
+  it("names the three windows, the trailing one at thirty merged PRs", () => {
+    const markups = tileMarkups(900, windows);
+    expect(markups[0]).toContain(">trailing 30</h3>");
+    expect(markups[1]).toContain(">last 5</h3>");
+    expect(markups[2]).toContain(">last PR</h3>");
   });
 });

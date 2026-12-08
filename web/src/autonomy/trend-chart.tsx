@@ -23,6 +23,14 @@ import type { Axis } from "./axis";
 import { ChartCard, ChartHeader } from "./chart-card";
 import { referenceLabel, seriesLabel, textWidth, whole } from "./format";
 import { Dot, RefLine, Ring, Triangle } from "./marks";
+import {
+  POINT_CARD_CLOSED,
+  applyPointKey,
+  clampedCardLeft,
+  pointCardLines,
+  pointCardOn,
+} from "./point-card";
+import type { PointCardEvent, PointCardState } from "./point-card";
 import { PrStrip, STRIP_PRS } from "./pr-strip";
 import { sameRepository } from "../project-search";
 import type { OpenPR, PR, Point } from "./types";
@@ -33,8 +41,8 @@ const KEY_GUTTER = 140;
 const STRIP_LABELS_W = 64;
 const MEASURED_HEAD = "How this is measured";
 const MEASURED =
-  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last ten merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.";
-const NO_TREND = "The trend starts once ten PRs are measured.";
+  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last thirty merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.";
+const NO_TREND = "The trend starts once thirty PRs are measured.";
 
 // The plot heights: the side layout's is tall enough for the measured note to sit
 // above the reference label at the served 20% guideline.
@@ -44,6 +52,10 @@ const NOTE_TOP = 4;
 const NOTE_GAP = 12;
 const PH_UNDER = 200;
 const PH_COMPACT = 170;
+// A point's card: three 16px lines inside 8px of padding, 10px above its point.
+const CARD_H = 58;
+const CARD_PAD = 8;
+const CARD_GAP = 10;
 
 type TrendPlotProps = {
   axis: Axis;
@@ -53,6 +65,8 @@ type TrendPlotProps = {
   open?: OpenPR[];
   bar: number;
   height: number;
+  // How many merged PRs the plotted rate is pooled over, as the endpoint serves it.
+  window: number;
   // Whether the x axis is labelled with dates, or only says it is merge order.
   dates: boolean;
   // Whether the reference line's sample sits in the gutter right of the plot.
@@ -86,6 +100,10 @@ function plotsOpenRate(pr: OpenPR): pr is OpenPR & { rate_value: number } {
 // gap, and no line reaches an open ring.
 export function TrendPlot(props: TrendPlotProps) {
   const { axis, width, series, open = [], bar, height, dates, sample, label } = props;
+  // The prop is the served window; a bare `window` would shadow the DOM's.
+  const prWindow = props.window;
+  const [card, setCard] = useState<PointCardState>(POINT_CARD_CLOSED);
+  const hitRefs = useRef<(SVGGElement | null)[]>([]);
   const byPR = new Map(series.map((point) => [prKey(point.repo, point.pr), point]));
   const openByPR = new Map(open.map((pr) => [prKey(pr.repo, pr.pr), pr]));
   const values = axis.slots.map((slot) => byPR.get(prKey(slot.repo, slot.pr))?.rate_value ?? null);
@@ -128,13 +146,25 @@ export function TrendPlot(props: TrendPlotProps) {
           return Math.abs(date.x - openLabelX) >= (labelWidth + openLabelWidth) / 2 + 6;
         });
   const groups = dates ? dateGroups(axis.slots) : [];
+  const plottable = values.map((value) => value !== null);
+  const firstPoint = plottable.findIndex(Boolean);
+  const tabStop = card.focused ?? firstPoint;
+  const onPoint = (event: PointCardEvent) => setCard((state) => pointCardOn(state, event));
+  const active = card.active;
+  const activeSlot = active === null ? undefined : axis.slots[active];
+  const activePoint =
+    activeSlot === undefined ? undefined : byPR.get(prKey(activeSlot.repo, activeSlot.pr));
+  const activeValue = active === null ? null : values[active];
+  const activeX = active === null ? 0 : axis.xOfIndex(active);
+  const activeY = activeValue === null ? 0 : activeValue > CAP ? BAND_H / 2 + 1 : y(activeValue);
 
   return (
+    // A labelled group, not an image: its point buttons must stay reachable and named.
     <svg
       width={width}
       height={box.height}
       viewBox={`0 0 ${width} ${box.height}`}
-      role="img"
+      role="group"
       aria-label={label}
       data-chart="trend"
     >
@@ -312,7 +342,101 @@ export function TrendPlot(props: TrendPlotProps) {
           </text>
         )}
       </g>
+      {/* The points a reader can open a card from: one 24px target on each merged
+          point, outside the drawing's hidden group so the keyboard reaches it. */}
+      <g>
+        {axis.slots.map((slot, i) => {
+          const point = byPR.get(prKey(slot.repo, slot.pr));
+          if (point === undefined || values[i] === null) {
+            return null;
+          }
+          const cx = axis.xOfIndex(i);
+          const cy = (values[i] ?? 0) > CAP ? BAND_H / 2 + 1 : y(values[i] ?? 0);
+          return (
+            <g
+              key={prKey(slot.repo, slot.pr)}
+              ref={(element) => {
+                hitRefs.current[i] = element;
+              }}
+              // One tab stop for the series: the point the keyboard is on, or the first one.
+              tabIndex={i === tabStop ? 0 : -1}
+              role="button"
+              aria-label={pointCardLines(point, prWindow).join(", ")}
+              data-mark="point-hit"
+              data-repo={slot.repo}
+              data-pr={slot.pr}
+              className="cursor-pointer focus-visible:outline-none"
+              onMouseEnter={() => onPoint({ type: "hover", index: i })}
+              onMouseLeave={() => onPoint({ type: "leave", index: i })}
+              onFocus={() => onPoint({ type: "focus", index: i })}
+              onBlur={() => onPoint({ type: "blur" })}
+              onClick={() => onPoint({ type: "press", index: i })}
+              onKeyDown={(event) =>
+                applyPointKey(i, event.key, plottable, {
+                  stop: () => event.preventDefault(),
+                  close: () => setCard((state) => pointCardOn(state, { type: "close" })),
+                  focus: (index) => hitRefs.current[index]?.focus(),
+                })
+              }
+            >
+              <circle cx={cx} cy={cy} r={12} fill="transparent" />
+              {card.focused === i && <Ring cx={cx} cy={cy} r={dotR + 4} data-mark="point-focus" />}
+            </g>
+          );
+        })}
+        {activePoint !== undefined && active !== null && (
+          <PointCard
+            point={activePoint}
+            window={prWindow}
+            cx={activeX}
+            cy={activeY}
+            x0={axis.x0}
+            x1={axis.x1}
+            top={box.top}
+            base={box.base}
+          />
+        )}
+      </g>
     </svg>
+  );
+}
+
+type PointCardProps = {
+  point: Point;
+  // How many merged PRs the plotted rate is pooled over, as the endpoint serves it.
+  window: number;
+  // The point the card belongs to, and the plot it is kept inside.
+  cx: number;
+  cy: number;
+  x0: number;
+  x1: number;
+  top: number;
+  base: number;
+};
+
+/**
+ * PointCard is a merge point's three lines: the PR, the day it merged and the rate pooled over its
+ * trailing window. It sits above its point, kept inside the plot at both edges.
+ */
+export function PointCard({ point, window, cx, cy, x0, x1, top, base }: PointCardProps) {
+  const lines = pointCardLines(point, window);
+  const width = Math.max(...lines.map((line) => textWidth(line, 12))) + 2 * CARD_PAD;
+  const left = clampedCardLeft(cx, width, x0, x1);
+  const y = Math.min(Math.max(cy - CARD_H - CARD_GAP, top), Math.max(top, base - CARD_H));
+  return (
+    <g data-mark="point-card" aria-hidden="true" className="pointer-events-none">
+      <rect x={left} y={y} width={width} height={CARD_H} rx={8} className="fill-card stroke-hair" />
+      {lines.map((line, i) => (
+        <text
+          key={line}
+          x={left + CARD_PAD}
+          y={y + 18 + i * 16}
+          className={i === 0 ? "fill-ink text-cap font-semibold" : "fill-ink2 text-cap"}
+        >
+          {line}
+        </text>
+      ))}
+    </g>
   );
 }
 
@@ -324,20 +448,23 @@ type TrendCardProps = {
   // The repository the read is scoped to, or null for every repository.
   repo?: string | null;
   bar: number;
+  // How many merged PRs the plotted rate is pooled over, as the endpoint serves it.
+  window: number;
   // The card's caption at the right of its title, and whatever sits at its top.
   aside: string;
   lead?: ReactNode;
 };
 
-// TrendCard is the trailing-ten trend with the per-PR strip under it. The strip has
+// TrendCard is the trailing-window trend with the per-PR strip under it. The strip has
 // its own merge axis, so its ten PRs fill its width whatever the trend spans. Under
-// ten measured PRs there is no series, so the trend is one line saying so.
+// thirty measured PRs there is no series, so the trend is one line saying so.
 export function TrendCard({
   series,
   prs,
   open = [],
   repo = null,
   bar,
+  window,
   aside,
   lead,
 }: TrendCardProps) {
@@ -384,8 +511,8 @@ export function TrendCard({
               <ChartHeader
                 title={
                   compact
-                    ? "trailing 10, after each PR"
-                    : "trailing 10 rewrite rate, after each merged PR"
+                    ? "trailing 30, after each PR"
+                    : "trailing 30 rewrite rate, after each merged PR"
                 }
                 aside={aside}
                 padx={padx}
@@ -399,6 +526,7 @@ export function TrendCard({
                 open={presented}
                 bar={bar}
                 height={height}
+                window={window}
                 side={side}
                 padx={padx}
                 refY={refY}
@@ -431,6 +559,7 @@ type TrendProps = {
   open: OpenPR[];
   bar: number;
   height: number;
+  window: number;
   side: boolean;
   padx: number;
   // The reference line's height in the plot, which its gutter label is centred on.
@@ -441,7 +570,7 @@ type TrendProps = {
 // gutter where it ends NOTE_GAP above the reference label; where a higher guideline
 // lifts the label into it, the note moves under the plot and the gutter keeps a hidden
 // copy only to be measured.
-function Trend({ axis, width, series, open, bar, height, side, padx, refY }: TrendProps) {
+function Trend({ axis, width, series, open, bar, height, window, side, padx, refY }: TrendProps) {
   const noteRef = useRef<HTMLDivElement>(null);
   const labelRef = useRef<HTMLParagraphElement>(null);
   const [inGutter, setInGutter] = useState(true);
@@ -472,6 +601,7 @@ function Trend({ axis, width, series, open, bar, height, side, padx, refY }: Tre
           open={open}
           bar={bar}
           height={height}
+          window={window}
           dates
           sample={side}
           label={seriesLabel(series, open)}
@@ -516,7 +646,7 @@ function Trend({ axis, width, series, open, bar, height, side, padx, refY }: Tre
                 data-mark="open-key"
               />
             </svg>
-            open PR: its own rate so far, not in the trailing 10
+            open PR: its own rate so far, not in the trailing 30
           </p>
         )}
         {!side && <ReferenceLegend bar={bar} />}

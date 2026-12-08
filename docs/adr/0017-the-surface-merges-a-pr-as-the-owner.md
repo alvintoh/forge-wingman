@@ -2,10 +2,11 @@
 
 - **Date:** 2026-10-17
 - **Status:** proposed — the surface's merge action is not built; it needs its own ticket
+- **Updated (2026-12-08):** the rewrite rate's window is the last 30 merged PRs, every merged PR counted (`adr/0018`).
 
 ## Context
 
-FR-20 lists "act on the resulting pull request" as a later phase and says the surface's GitHub credential is read-only until then. The inbox now needs **MERGE PR** as its main action for every PR that will not merge itself: a front-end change, ~~size L, a PR selected into the 20% sample,~~ any PR while auto-merge is off (it is on at a trailing-10 rewrite rate of 10% or less and no reverted auto-merged PR, and the owner has not switched it off: `adr/0018`). **Updated (2026-11-10):** the rate gates again, at a 20% bar unless the owner has set another, over the merged PRs it then counted (human merges only); an auto-merged PR a later merge reverted or named as fixed holds auto-merge off until the owner switches it on again (`adr/0018`). **Updated (2026-12-01):** size L and PRs in the 20% sample merge themselves now, so the button covers a front-end change, any PR while auto-merge is off or held, and one holding an unconfirmed decision, a changed ticket or a failing check (FRG-386).
+FR-20 lists "act on the resulting pull request" as a later phase and says the surface's GitHub credential is read-only until then. The inbox now needs **MERGE PR** as its main action for every PR that will not merge itself: a front-end change, ~~size L, a PR selected into the 20% sample,~~ any PR while auto-merge is off (it is on at a trailing-30 rewrite rate of 10% or less and no reverted auto-merged PR, and the owner has not switched it off: `adr/0018`). **Updated (2026-11-10):** the rate gates again, at a 20% bar unless the owner has set another, over the merged PRs it then counted (human merges only); an auto-merged PR a later merge reverted or named as fixed holds auto-merge off until the owner switches it on again (`adr/0018`). **Updated (2026-12-01):** size L and PRs in the 20% sample merge themselves now, so the button covers a front-end change, any PR while auto-merge is off or held, and one holding an unconfirmed decision, a changed ticket or a failing check (FRG-386).
 
 ## Decision
 

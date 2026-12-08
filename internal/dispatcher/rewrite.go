@@ -16,7 +16,7 @@ import (
 // auto-merge.
 const (
 	// TrailingPRs is the window the trailing rate covers.
-	TrailingPRs = 10
+	TrailingPRs = 30
 	// RateGuidelinePercent is the rate shown as a guideline, as the percentage a
 	// view words.
 	RateGuidelinePercent = 20

@@ -22,7 +22,7 @@ func repoTemplate(t *testing.T) string {
 // The body shows the trailing rate against the 20% guideline and says what
 // holds auto-merge apart from it, so a reader sees the guideline is not a gate.
 func TestPRBodyShowsTheRateAgainstTheGuidelineAndTheHoldBesideIt(t *testing.T) {
-	rate := "the trailing rewrite rate is 23.4% over the last 10 merged PRs, above the 20% guideline"
+	rate := "the trailing rewrite rate is 23.4% over the last 30 merged PRs, above the 20% guideline"
 	hold := "the latch holds it until you switch it on again"
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, rate, hold, nil)
 	if err != nil {

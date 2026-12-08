@@ -11,7 +11,7 @@ import { TrendArrow } from "./marks";
 import { useWidth } from "./use-width";
 import type { PR, Tile } from "./types";
 
-const LABELS = ["trailing 10", "last 5", "last PR"];
+const LABELS = ["trailing 30", "last 5", "last PR"];
 
 type TilesProps = {
   tiles: Tile[];
@@ -19,7 +19,7 @@ type TilesProps = {
   bar: number;
   // Whether the row reaches 10px past the page's text on a phone, as the cards do.
   bleed?: boolean;
-  // Words under the number at every width, as the drawing's under-ten-PRs card has them.
+  // Words under the number at every width, as the drawing's under-thirty-PRs card has them.
   stacked?: boolean;
 };
 
@@ -34,7 +34,7 @@ const TILE_PAD_PX = 12;
 
 // Tiles are the three windows the rate is read over: the number, the words that
 // place it, which way it is heading and the lines it is made of. Only the
-// trailing-ten number is coloured, and only once its window is full and above the
+// trailing-window number is coloured, and only once its window is full and above the
 // guideline, and it then carries the words "above <guideline>" beside it (the
 // guideline the page was served, 20%); the arrow has its own words, so colour is
 // never alone.
