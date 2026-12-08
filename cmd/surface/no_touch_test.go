@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +77,20 @@ func TestNoTouchBaselineCountsWhatExistsUnder100(t *testing.T) {
 	want := noTouchBody(`{"passed":30,"prs":30,"rate":1}`, `{"passed":40,"prs":45,"rate":0.8888888888888888}`)
 	if got != want {
 		t.Errorf("body = %s, want %s", got, want)
+	}
+}
+
+// TestNoTouchBaselineEdgeAround100 asserts 99 counted PRs serve a baseline of 99
+// and 100 or 101 serve a baseline of 100.
+func TestNoTouchBaselineEdgeAround100(t *testing.T) {
+	for _, n := range []int{99, 100, 101} {
+		want := min(n, 100)
+		got := getNoTouch(t, merges(n, untouched))
+		wantBody := noTouchBody(`{"passed":30,"prs":30,"rate":1}`,
+			fmt.Sprintf(`{"passed":%d,"prs":%d,"rate":1}`, want, want))
+		if got != wantBody {
+			t.Errorf("%d PRs: body = %s, want %s", n, got, wantBody)
+		}
 	}
 }
 
