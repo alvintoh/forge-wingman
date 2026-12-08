@@ -23,6 +23,8 @@ type recordingCreator struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	names   []string
+	// bounded holds the objects created under a context with a deadline.
+	bounded []string
 	err     error
 	created chan string
 }
@@ -31,10 +33,17 @@ func newRecordingCreator(err error) *recordingCreator {
 	return &recordingCreator{objects: map[string][]byte{}, err: err, created: make(chan string, 16)}
 }
 
-func (c *recordingCreator) CreateObject(_ context.Context, name string, r io.Reader) error {
+func (c *recordingCreator) CreateObject(ctx context.Context, name string, r io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, hasDeadline := ctx.Deadline()
 	b, rerr := io.ReadAll(r)
 	c.mu.Lock()
 	c.names = append(c.names, name)
+	if hasDeadline {
+		c.bounded = append(c.bounded, name)
+	}
 	c.objects[name] = b
 	c.mu.Unlock()
 	c.created <- name
@@ -208,7 +217,7 @@ func TestProgressReporterWritesCountsAtEachTickAndStopsOnReturn(t *testing.T) {
 		t.Fatalf("second object %q = %+v, want the review phase and 3 steps", second, p)
 	}
 
-	stop()
+	stop(false)
 	if !clock.tickerStopped() {
 		t.Fatal("the ticker still runs after stop returned")
 	}
@@ -225,14 +234,14 @@ func TestProgressReporterLogsAFailedWriteAndCarriesOn(t *testing.T) {
 	var logs syncBuffer
 	r := testReporter(t, creator, &logs, clock)
 	stop := r.Start(context.Background(), fakeDiff{err: errors.New("git diff: exit status 128")})
-	defer stop()
+	defer stop(false)
 
 	clock.ticks <- time.Time{}
 	waitCreated(t, creator)
 	clock.set(time.Unix(1762400180, 0))
 	clock.ticks <- time.Time{}
 	waitCreated(t, creator)
-	stop()
+	stop(false)
 
 	out := logs.String()
 	if strings.Count(out, "msg=progressWriteFailed") != 2 ||
@@ -249,7 +258,7 @@ func TestNilProgressReporterReportsNothing(t *testing.T) {
 	var r *ProgressReporter
 	r.setPhase(PhaseBuild)
 	r.countStep()
-	r.Start(context.Background(), nil)()
+	r.Start(context.Background(), nil)(true)
 }
 
 func TestBuildWritesProgressWhileTheAgentRunsAndIgnoresAFailedWrite(t *testing.T) {
@@ -354,5 +363,348 @@ func TestPlanStageWritesPlanProgressWithNoLines(t *testing.T) {
 	}
 	if !clock.tickerStopped() {
 		t.Fatal("the reporter still runs after PlanStage returned")
+	}
+}
+
+// handoffNames returns the objects creator holds whose name is a handoff.
+func handoffNames(c *recordingCreator) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for _, name := range c.names {
+		if strings.HasSuffix(name, "_handoff.json") {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func TestProgressReporterWritesOneHandoffWhenTheBuildSucceeded(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	r.setPhase(PhaseBuild)
+	r.countStep()
+	r.countStep()
+	stop := r.Start(context.Background(), fakeDiff{lines: DiffLines{Added: 12, Removed: 4}})
+
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	clock.set(time.Unix(1762400180, 0))
+	stop(true)
+
+	names := handoffNames(creator)
+	if len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want exactly one", names)
+	}
+	var p progressPayload
+	if err := json.Unmarshal(creator.object(names[0]), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Phase != PhaseHandoff || p.Steps != 2 || p.LinesAdded != 12 || p.LinesRemoved != 4 ||
+		p.WrittenAt != time.Unix(1762400180, 0).UTC() {
+		t.Fatalf("handoff = %+v, want the handoff phase and the last measured counts", p)
+	}
+}
+
+func TestProgressReporterHandoffSortsAfterAPeriodicReportOfTheSameSecond(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	stop := r.Start(context.Background(), fakeDiff{lines: DiffLines{Added: 1, Removed: 1}})
+
+	clock.ticks <- time.Time{}
+	periodic := waitCreated(t, creator)
+	stop(true)
+
+	creator.mu.Lock()
+	names := append([]string{}, creator.names...)
+	creator.mu.Unlock()
+	slices.Sort(names)
+	if len(names) != 2 || names[0] != periodic {
+		t.Fatalf("sorted names = %v, want the periodic report then the handoff", names)
+	}
+	if !strings.HasSuffix(names[1], "_handoff.json") || names[1] == periodic {
+		t.Fatalf("handoff = %q, want a name of its own after %q", names[1], periodic)
+	}
+}
+
+func TestProgressReporterHandoffReportsNoLinesForNoDiff(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	r.countStep()
+	stop := r.Start(context.Background(), nil)
+
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	stop(true)
+
+	names := handoffNames(creator)
+	if len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want exactly one", names)
+	}
+	var p progressPayload
+	if err := json.Unmarshal(creator.object(names[0]), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Phase != PhaseHandoff || p.Steps != 1 || p.LinesAdded != 0 || p.LinesRemoved != 0 {
+		t.Fatalf("handoff = %+v, want the handoff phase and no lines", p)
+	}
+}
+
+func TestProgressReporterWritesTheHandoffWithACancelledParent(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	r.countStep()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop := r.Start(ctx, fakeDiff{lines: DiffLines{Added: 3, Removed: 2}})
+
+	stop(true)
+
+	names := handoffNames(creator)
+	if len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want one written under its own context", names)
+	}
+	var p progressPayload
+	if err := json.Unmarshal(creator.object(names[0]), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Phase != PhaseHandoff || p.Steps != 1 || p.WrittenAt.IsZero() {
+		t.Fatalf("handoff = %+v, want a complete body", p)
+	}
+	if !slices.Contains(creator.bounded, names[0]) {
+		t.Fatalf("handoff %q was written without a timeout", names[0])
+	}
+}
+
+func TestProgressReporterWritesNoHandoffWhenStopIsNotDone(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	stop := r.Start(context.Background(), fakeDiff{})
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	stop(false)
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none when stop is not done", names)
+	}
+}
+
+func TestProgressReporterWritesNoHandoffBeforeStop(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	r.setPhase(PhaseBuild)
+	stop := r.Start(context.Background(), fakeDiff{})
+
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none before stop", names)
+	}
+	stop(false)
+}
+
+func TestPlanStageReporterWritesNoHandoff(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r, err := NewProgressReporter(ProgressRun{RunID: "run1", Attempt: 1, Stage: "plan"}, "42-1", creator,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.now, r.ticker = clock.now, clock.ticker
+	r.setPhase(PhasePlan)
+
+	stop := r.Start(context.Background(), nil)
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	stop(true)
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none for a plan stage", names)
+	}
+}
+
+func TestProgressReporterStopWritesOneHandoffHoweverOftenCalled(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	stop := r.Start(context.Background(), fakeDiff{})
+
+	clock.ticks <- time.Time{}
+	waitCreated(t, creator)
+	stop(true)
+	stop(true)
+	if names := handoffNames(creator); len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want exactly one after stop twice", names)
+	}
+}
+
+func TestProgressReporterLogsAFailedHandoffPayloadAndWritesNothing(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	var logs syncBuffer
+	r := testReporter(t, creator, &logs, clock)
+	r.marshal = func(any) ([]byte, error) { return nil, errors.New("marshal failed") }
+	stop := r.Start(context.Background(), nil)
+
+	stop(true)
+
+	if n := creator.count(); n != 0 {
+		t.Fatalf("%d objects written, want none for an unbuildable handoff body", n)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "msg=progressWriteFailed") || !strings.Contains(out, `err="marshal failed"`) {
+		t.Fatalf("logs = %s, want the payload failure logged", out)
+	}
+}
+
+func TestProgressReporterLogsAFailedHandoffWrite(t *testing.T) {
+	creator := newRecordingCreator(errors.New("precondition failed"))
+	clock := newManualClock(time.Unix(1762400000, 0))
+	var logs syncBuffer
+	r := testReporter(t, creator, &logs, clock)
+	stop := r.Start(context.Background(), nil)
+
+	stop(true)
+
+	name := handoffObject(ProgressRun{RunID: "run1", Attempt: 2, Stage: "build"}, time.Unix(1762400000, 0), "42-1")
+	out := logs.String()
+	if !strings.Contains(out, "msg=progressWriteFailed") || !strings.Contains(out, "object="+name) ||
+		!strings.Contains(out, `err="precondition failed"`) {
+		t.Fatalf("logs = %s, want the failed handoff write logged with %s", out, name)
+	}
+}
+
+func TestBuildWritesAHandoffWhenItSucceeds(t *testing.T) {
+	repo := initRepo(t)
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	agent := &fakeAgent{
+		edit: func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "version.go"), []byte("package x\n"), 0o600)
+		},
+		events: `{"type":"step_finish","part":{"tokens":{"input":1}}}` + "\n",
+	}
+	deps, _, _ := testDeps(validObjects(), agent)
+	deps.Progress = r
+
+	res, err := Build(context.Background(), deps, testConfig(t, repo))
+	if err != nil || !res.Changed {
+		t.Fatalf("Build = %+v, %v, want a completed build", res, err)
+	}
+	names := handoffNames(creator)
+	if len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want exactly one", names)
+	}
+	var p progressPayload
+	if err := json.Unmarshal(creator.object(names[0]), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Phase != PhaseHandoff {
+		t.Fatalf("handoff phase = %q, want %q", p.Phase, PhaseHandoff)
+	}
+}
+
+func TestBuildWritesNoHandoffWhenItFails(t *testing.T) {
+	repo := initRepo(t)
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	agent := &fakeAgent{err: errors.New("agent crashed")}
+	deps, _, _ := testDeps(validObjects(), agent)
+	deps.Progress = r
+
+	if _, err := Build(context.Background(), deps, testConfig(t, repo)); err == nil {
+		t.Fatal("Build succeeded with a failing agent")
+	}
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none for a failed build", names)
+	}
+}
+
+func TestBuildWritesNoHandoffWhenItPanics(t *testing.T) {
+	repo := initRepo(t)
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	agent := &fakeAgent{edit: func(string) error { panic("boom") }}
+	deps, _, _ := testDeps(validObjects(), agent)
+	deps.Progress = r
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("Build did not panic")
+			}
+		}()
+		_, _ = Build(context.Background(), deps, testConfig(t, repo))
+	}()
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none for a panicking build", names)
+	}
+}
+
+func TestBuildWritesNoHandoffForAKeptWorkStop(t *testing.T) {
+	repo := initRepo(t)
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	agent := &fakeAgent{edit: edit("version.go", "package x\n"), events: readsOnlyEvents(DEFAULT_NO_PROGRESS_STEPS)}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.Progress = r
+
+	res, err := Build(context.Background(), deps, testConfig(t, repo))
+	if err != nil || !res.Changed {
+		t.Fatalf("Build = %+v, %v, want the stopped build's draft bundled", res, err)
+	}
+	if sum := reported.last(t); !keepsWork(sum.StopReason) {
+		t.Fatalf("stop reason = %q, want a kept-work stop", sum.StopReason)
+	}
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none for a stopped build that returned no error", names)
+	}
+}
+
+func TestBuildWritesNoHandoffForAProviderSettingStop(t *testing.T) {
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
+	deps.Progress = r
+	deps.ReviewAgent = &fakeAgent{stderr: "400 This Go model trains on request data", err: errors.New("exit status 1")}
+
+	if _, err := Build(context.Background(), deps, goConfig(t)); err != nil {
+		t.Fatal(err)
+	}
+	if sum := reported.last(t); sum.StopReason != StopProviderSetting {
+		t.Fatalf("stop reason = %q, want the provider-setting stop", sum.StopReason)
+	}
+	if names := handoffNames(creator); len(names) != 0 {
+		t.Fatalf("handoff objects = %v, want none for a provider-setting stop", names)
+	}
+}
+
+func TestBuildWritesAHandoffWhenItFindsNothingToChange(t *testing.T) {
+	repo := initRepo(t)
+	creator := newRecordingCreator(nil)
+	clock := newManualClock(time.Unix(1762400000, 0))
+	r := testReporter(t, creator, io.Discard, clock)
+	deps, _, reported := testDeps(validObjects(), &fakeAgent{})
+	deps.Progress = r
+
+	res, err := Build(context.Background(), deps, testConfig(t, repo))
+	if err != nil || res.Changed {
+		t.Fatalf("Build = %+v, %v, want a completed build with no changes", res, err)
+	}
+	if sum := reported.last(t); sum.Outcome != OutcomeNoChanges || sum.StopReason != "" {
+		t.Fatalf("summary = %+v, want the no-changes outcome with no stop reason", sum)
+	}
+	if names := handoffNames(creator); len(names) != 1 {
+		t.Fatalf("handoff objects = %v, want exactly one for a no-changes build", names)
 	}
 }

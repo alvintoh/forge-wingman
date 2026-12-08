@@ -341,7 +341,9 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	}); err != nil {
 		return BuildResult{}, err
 	}
-	defer d.Progress.Start(ctx, wt)()
+	stopProgress := d.Progress.Start(ctx, wt)
+	handoff := false
+	defer func() { stopProgress(handoff) }()
 
 	if d.AgentProbe != nil {
 		if err := timed(PhaseAgentStart, nil, "", func() error {
@@ -474,6 +476,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		sum.Outcome, sum.StopReason = OutcomeStopped, StopProviderSetting
 		sum.StopDetail = truncate(detail(settingStop.Err), stopDetailLimit)
 	}
+	handoff = sum.StopReason == ""
 	return res, nil
 }
 
