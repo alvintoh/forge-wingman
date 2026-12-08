@@ -109,6 +109,7 @@ func TestLowerFirst(t *testing.T) {
 		{"an empty summary", "", ""},
 		{"an invalid-UTF-8 first byte", "\xffabc", "\xffabc"},
 		{"an upper-case rune is lowered", "Ünder", "ünder"},
+		{"a capital before a lower-case non-ASCII rune", "Éé", "éé"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
