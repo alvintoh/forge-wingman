@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +28,30 @@ func TestSumUsage(t *testing.T) {
 		}, "\n"), Usage{Input: 150, Output: 30, Reasoning: 3, CacheRead: 3000, CacheWrite: 4, Cost: 0.75, Steps: 2}},
 		{"malformed lines are skipped", "not json\n" + step("1", "2", "0", "0", "0", "0") + "\n{",
 			Usage{Input: 1, Output: 2, Steps: 1}},
+		{"a negative count reads as zero and each field keeps its own total", strings.Join([]string{
+			step("-7", "11", "-13", "17", "-19", "0"),
+			step("100", "-1", "3", "-4", "5", "0"),
+		}, "\n"), Usage{Input: 100, Output: 11, Reasoning: 3, CacheRead: 17, CacheWrite: 5, Steps: 2}},
+		{"input at the int64 maximum saturates", strings.Join([]string{
+			step("9223372036854775807", "0", "0", "0", "0", "0"),
+			step("10", "0", "0", "0", "0", "0"),
+		}, "\n"), Usage{Input: math.MaxInt64, Steps: 2}},
+		{"output at the int64 maximum saturates", strings.Join([]string{
+			step("0", "9223372036854775807", "0", "0", "0", "0"),
+			step("0", "10", "0", "0", "0", "0"),
+		}, "\n"), Usage{Output: math.MaxInt64, Steps: 2}},
+		{"reasoning at the int64 maximum saturates", strings.Join([]string{
+			step("0", "0", "9223372036854775807", "0", "0", "0"),
+			step("0", "0", "10", "0", "0", "0"),
+		}, "\n"), Usage{Reasoning: math.MaxInt64, Steps: 2}},
+		{"cache read at the int64 maximum saturates", strings.Join([]string{
+			step("0", "0", "0", "9223372036854775807", "0", "0"),
+			step("0", "0", "0", "10", "0", "0"),
+		}, "\n"), Usage{CacheRead: math.MaxInt64, Steps: 2}},
+		{"cache write at the int64 maximum saturates", strings.Join([]string{
+			step("0", "0", "0", "0", "9223372036854775807", "0"),
+			step("0", "0", "0", "0", "10", "0"),
+		}, "\n"), Usage{CacheWrite: math.MaxInt64, Steps: 2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
