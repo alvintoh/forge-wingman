@@ -41,7 +41,7 @@ const KEY_GUTTER = 140;
 const STRIP_LABELS_W = 64;
 const MEASURED_HEAD = "How this is measured";
 const MEASURED =
-  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last thirty merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.";
+  "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last 30 merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.";
 const NO_TREND = "The trend starts once thirty PRs are measured.";
 
 // The plot heights: the side layout's is tall enough for the measured note to sit

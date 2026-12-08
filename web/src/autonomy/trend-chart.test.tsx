@@ -65,9 +65,9 @@ describe("how this is measured", () => {
 
   it("says both counts are totalled over the window, so a larger PR weighs more", () => {
     expect(markup).toContain(
-      "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last thirty merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.",
+      "The rewrite rate is the lines changed by anyone other than the runner after it opened a PR, over the lines the runner wrote. Both are totalled over the last 30 merged PRs, so a larger PR weighs more. Every merged runner PR counts, including one that merged itself, which usually has 0 owner lines. It measures human effort, not code quality.",
     );
-    expect(markup).not.toContain("pooled over the last thirty merged PRs");
+    expect(markup).not.toContain("pooled over the last 30 merged PRs");
   });
 
   it("titles the chart with its trailing window, shorter on a narrow chart", () => {
