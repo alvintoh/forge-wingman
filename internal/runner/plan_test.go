@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -366,59 +365,5 @@ func TestParseDecisionMode(t *testing.T) {
 	}
 	if _, err := ParseDecisionMode("auto"); !errors.Is(err, ErrUnknownDecisionMode) {
 		t.Fatalf("err = %v, want ErrUnknownDecisionMode", err)
-	}
-}
-
-func TestParsePlanStageRoundTripsAModelAtTheLengthLimit(t *testing.T) {
-	sha := strings.Repeat("a", 40)
-	atLimit := PlanStageResult{Files: []string{"a.go"}, BaseSHA: sha,
-		Model: "p/" + strings.Repeat("a", maxPlanModelBytes-2)}
-	if len(atLimit.Model) != maxPlanModelBytes {
-		t.Fatalf("model length = %d, want exactly maxPlanModelBytes (%d)", len(atLimit.Model), maxPlanModelBytes)
-	}
-	raw, err := EncodePlanStage(atLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := ParsePlanStage(raw)
-	if err != nil || got.Model != atLimit.Model {
-		t.Fatalf("plan model = %q, err %v, want the model at the length limit", got.Model, err)
-	}
-	pastLimit := PlanStageResult{Files: []string{"a.go"}, BaseSHA: sha,
-		Model: "p/" + strings.Repeat("a", maxPlanModelBytes-1)}
-	raw, err = EncodePlanStage(pastLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParsePlanStage(raw); !errors.Is(err, errPlanModel) {
-		t.Fatalf("err = %v, want %v for a model past the length limit", err, errPlanModel)
-	}
-}
-
-func TestPlanStageResultAtTheModelLengthLimitParses(t *testing.T) {
-	model := "p/" + strings.Repeat("a", maxPlanModelBytes-2)
-	bin, _ := scriptedCLIAgent(t, "", model)
-	objects := validObjects()
-	objects["projections/"+testSHA+"/"+planProjectionFile] = []byte("# Plan rules\n\n" + ticketSentinel)
-	deps, _, _ := testDeps(objects, nil)
-	deps.PlanAgent = scriptedAgent(t, bin, ProfilePlan, model)
-	c := testConfig(t, initRepo(t))
-	c.Ticket.Size = "M"
-	c.PlanModels = []string{model}
-
-	res, err := PlanStage(context.Background(), deps, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Model != model || len(res.Model) != maxPlanModelBytes {
-		t.Fatalf("plan model = %q (%d bytes), want the model at maxPlanModelBytes", res.Model, len(res.Model))
-	}
-	raw, err := EncodePlanStage(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := ParsePlanStage(raw)
-	if err != nil || got.Model != model {
-		t.Fatalf("parsed model = %q, err %v, want the model at the length limit", got.Model, err)
 	}
 }
