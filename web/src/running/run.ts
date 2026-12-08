@@ -28,10 +28,15 @@ export const DEFER_FROM_PERCENT = 80;
 // the two change together.
 const STALE_AFTER_SECONDS = 6 * 60;
 
+// The whole minutes past which a handed-off run (its build finished, its checks running) reads as
+// stuck. The repo's checks and review run far longer than a build step's gap, so it has its own bar.
+const HANDOFF_STALE_AFTER_MINUTES = 35;
+
 // The part of a run's newest progress report the row draws: its step count, the diff's added and
-// removed lines, and how long ago the report was written. The report the endpoint serves also
-// carries its phase, which the caption does not show.
+// removed lines, and how long ago the report was written. Its phase says whether the build is
+// still writing or has finished and handed off to the checks; only "handoff" changes the caption.
 type RunningProgress = {
+  phase?: string;
   steps: number;
   lines: number;
   age_seconds: number;
@@ -76,7 +81,9 @@ export function isRunning(body: unknown): body is { runs: RunningRun[] } {
 // linkOn is the address when it is a string on the site the link names, and null otherwise, so a
 // row with a missing or foreign address draws that link as absent rather than failing the read.
 function linkOn(address: unknown, site: string): string | null {
-  return typeof address === "string" && address.startsWith(site) ? address : null;
+  return typeof address === "string" && address.startsWith(site)
+    ? address
+    : null;
 }
 
 /** ticketLink is the run's Linear issue address, or null where the row has no usable one. */
@@ -122,8 +129,12 @@ function isProgress(value: unknown): value is RunningProgress {
     return false;
   }
   const report = value as Record<string, unknown>;
+  if ("phase" in report && typeof report.phase !== "string") {
+    return false;
+  }
   return [report.steps, report.lines, report.age_seconds].every(
-    (count) => typeof count === "number" && Number.isInteger(count) && count >= 0,
+    (count) =>
+      typeof count === "number" && Number.isInteger(count) && count >= 0,
   );
 }
 
@@ -146,10 +157,26 @@ export type ProgressWords = {
  */
 export function progressWords(progress: unknown, now: number): ProgressWords {
   if (!isProgress(progress)) {
-    return { lead: "No progress yet", age: "", stale: false, full: "No progress yet" };
+    return {
+      lead: "No progress yet",
+      age: "",
+      stale: false,
+      full: "No progress yet",
+    };
+  }
+  const at = now - progress.age_seconds * 1000;
+  if (progress.phase === "handoff") {
+    const minutes = Math.floor(progress.age_seconds / 60);
+    const handoffStale = minutes > HANDOFF_STALE_AFTER_MINUTES;
+    const lead = "Build finished";
+    const age = handoffStale
+      ? `checks still running after ${ago(at, now, "")}`
+      : minutes < 1
+        ? "checks running"
+        : `checks running for ${ago(at, now, "")}`;
+    return { lead, age, stale: handoffStale, full: `${lead} · ${age}` };
   }
   const stale = progress.age_seconds > STALE_AFTER_SECONDS;
-  const at = now - progress.age_seconds * 1000;
   const lead = `Step ${progress.steps} · ${plural(progress.lines, "line")}`;
   const age = stale ? `no update for ${ago(at, now, "")}` : ago(at, now);
   return { lead, age, stale, full: `${lead} · ${age}` };
@@ -159,7 +186,10 @@ export function progressWords(progress: unknown, now: number): ProgressWords {
 export type ColumnChars = { figure: number; time: number };
 
 /** columnChars sizes the card's figure and time columns from every run in scope. */
-export function columnChars(runs: readonly RunningRun[], now: number): ColumnChars {
+export function columnChars(
+  runs: readonly RunningRun[],
+  now: number,
+): ColumnChars {
   let figure = 0;
   let time = 0;
   for (const { claimed_at: claimedAt, limit_minutes: limit } of runs) {
@@ -174,7 +204,11 @@ export function columnChars(runs: readonly RunningRun[], now: number): ColumnCha
 export type QueueCounts = { queued: number; held: number };
 
 /** barWords is a bar's accessible name: the minutes used and the share of the limit or the minutes past it. */
-export function barWords(ticket: string, minutes: number, limit: number): string {
+export function barWords(
+  ticket: string,
+  minutes: number,
+  limit: number,
+): string {
   const over = overdueBy(minutes, limit);
   const standing =
     over > 0
