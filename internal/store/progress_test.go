@@ -200,6 +200,8 @@ func TestDecodeProgressKeepsOnlyACompleteReport(t *testing.T) {
 	}{
 		{"every count at its bound", `{"phase":"review","steps":1000000,"lines_added":400000,"lines_removed":600000}`,
 			Progress{Phase: runner.PhaseReview, Steps: 1000000, Lines: 1000000, Created: progressAt}},
+		{"a handoff phase", `{"phase":"handoff","steps":12,"lines_added":3,"lines_removed":2}`,
+			Progress{Phase: runner.PhaseHandoff, Steps: 12, Lines: 5, Created: progressAt}},
 		{"an unknown phase", `{"phase":"hacking","steps":0,"lines_added":2,"lines_removed":1}`,
 			Progress{Steps: 0, Lines: 3, Created: progressAt}},
 		{"a phase of the wrong type", `{"phase":3,"steps":4,"lines_added":0,"lines_removed":0}`,
@@ -266,4 +268,23 @@ func TestProgressListsOnlyTheRecentWindow(t *testing.T) {
 			t.Fatalf("progress = %+v, want none", got)
 		}
 	})
+}
+
+func TestProgressReadsAStoredHandoffWithItsPhase(t *testing.T) {
+	// The handoff is newer by creation time even though the periodic name of the
+	// same second sorts it last.
+	at := progressAt.Add(-time.Minute)
+	fake := &fakeProgressBucket{objects: []fakeObject{
+		{name: fmt.Sprintf("progress/run-7-a1-build/%010d-42-1.json", at.Unix()), created: at,
+			body: `{"phase":"build","steps":4,"lines_added":1,"lines_removed":1}`},
+		{name: fmt.Sprintf("progress/run-7-a1-build/%010d-42-1_handoff.json", at.Unix()), created: at.Add(time.Second),
+			body: `{"phase":"handoff","steps":5,"lines_added":2,"lines_removed":1}`},
+	}}
+	got, err := progressStore(t, fake).Progress(context.Background(), progressRun(), progressAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Phase != runner.PhaseHandoff || got.Steps != 5 || got.Lines != 3 {
+		t.Fatalf("progress = %+v, want the stored handoff phase kept", got)
+	}
 }

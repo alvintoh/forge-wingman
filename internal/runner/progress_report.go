@@ -49,6 +49,7 @@ type ProgressReporter struct {
 	logger    *slog.Logger
 	now       func() time.Time
 	ticker    func(time.Duration) (<-chan time.Time, func())
+	marshal   func(v any) ([]byte, error)
 
 	steps atomic.Int64
 	mu    sync.Mutex
@@ -71,6 +72,7 @@ func NewProgressReporter(run ProgressRun, attemptID string, objects ObjectCreato
 		return nil, errors.New("attempt id is not an object name segment")
 	}
 	return &ProgressReporter{run: run, attemptID: attemptID, objects: objects, logger: logger, now: time.Now,
+		marshal: json.Marshal,
 		ticker: func(d time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(d)
 			return t.C, t.Stop
@@ -82,12 +84,23 @@ func progressObject(run ProgressRun, at time.Time, attemptID string) string {
 	return fmt.Sprintf("progress/%s-a%d-%s/%010d-%s.json", run.RunID, run.Attempt, run.Stage, at.Unix(), attemptID)
 }
 
-// Start writes progress at every interval until the returned stop is called;
-// stop cancels a write in flight and returns once the writer has exited. diff
-// is nil for a stage that edits nothing, which reports 0 lines.
-func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop func()) {
+// handoffObject is the name of the final object a stop at time at writes. Every
+// object is created only when absent, so it differs from a periodic report of
+// the same second, and its "_handoff" suffix sorts after the periodic ".json"
+// so the handoff is that attempt's newest by name too.
+func handoffObject(run ProgressRun, at time.Time, attemptID string) string {
+	return fmt.Sprintf("progress/%s-a%d-%s/%010d-%s_handoff.json", run.RunID, run.Attempt, run.Stage, at.Unix(), attemptID)
+}
+
+// Start writes progress at every interval until the returned stop is called.
+// stop cancels a write in flight, returns once the writer has exited, and then,
+// when finished is true, writes one handoff report so a reader can tell a finished
+// build from a reporter gone silent. stop writes at most one handoff however
+// often it is called. diff is nil for a stage that edits nothing, which reports
+// 0 lines.
+func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop func(finished bool)) {
 	if r == nil {
-		return func() {}
+		return func(bool) {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ticks, stopTicker := r.ticker(progressInterval)
@@ -104,9 +117,36 @@ func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop fun
 			}
 		}
 	}()
-	return func() {
-		cancel()
-		<-done
+	var once sync.Once
+	return func(finished bool) {
+		once.Do(func() {
+			cancel()
+			<-done
+			if finished {
+				r.writeHandoff(ctx)
+			}
+		})
+	}
+}
+
+// writeHandoff writes the finished build's last report from the counts it last
+// measured. Its context is the loop's, already cancelled at stop, so the write
+// gets its own uncancelled copy and timeout.
+func (r *ProgressReporter) writeHandoff(ctx context.Context) {
+	if r.run.Stage != string(PhaseBuild) {
+		return
+	}
+	at := r.now()
+	body, err := r.payload(PhaseHandoff, at)
+	if err != nil {
+		r.logger.Warn("progressWriteFailed", "err", truncate(err.Error(), logErrorLimit))
+		return
+	}
+	name := handoffObject(r.run, at, r.attemptID)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadTimeout)
+	defer cancel()
+	if err := r.objects.CreateObject(wctx, name, bytes.NewReader(body)); err != nil {
+		r.logger.Warn("progressWriteFailed", "object", name, "err", truncate(err.Error(), logErrorLimit))
 	}
 }
 
@@ -123,10 +163,9 @@ func (r *ProgressReporter) write(ctx context.Context, diff diffStater) {
 	}
 	at := r.now()
 	r.mu.Lock()
-	p := progressPayload{Phase: r.phase, Steps: r.steps.Load(), LinesAdded: r.lines.Added,
-		LinesRemoved: r.lines.Removed, WrittenAt: at.UTC()}
+	phase := r.phase
 	r.mu.Unlock()
-	body, err := json.Marshal(p)
+	body, err := r.payload(phase, at)
 	if err != nil {
 		r.logger.Warn("progressWriteFailed", "err", truncate(err.Error(), logErrorLimit))
 		return
@@ -137,6 +176,15 @@ func (r *ProgressReporter) write(ctx context.Context, diff diffStater) {
 	if err := r.objects.CreateObject(wctx, name, bytes.NewReader(body)); err != nil {
 		r.logger.Warn("progressWriteFailed", "object", name, "err", truncate(err.Error(), logErrorLimit))
 	}
+}
+
+// payload marshals the reporter's counts as a report of phase at time at.
+func (r *ProgressReporter) payload(phase Phase, at time.Time) ([]byte, error) {
+	r.mu.Lock()
+	p := progressPayload{Phase: phase, Steps: r.steps.Load(), LinesAdded: r.lines.Added,
+		LinesRemoved: r.lines.Removed, WrittenAt: at.UTC()}
+	r.mu.Unlock()
+	return r.marshal(p)
 }
 
 func (r *ProgressReporter) setPhase(p Phase) {

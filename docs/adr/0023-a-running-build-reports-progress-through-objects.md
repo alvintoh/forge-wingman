@@ -25,6 +25,18 @@ The model identity already holds `roles/storage.objectCreator` on the completion
   reservation), so those name the prefix, and the workflow passes them to the model job; a
   sequence number would collide on a GitHub re-run, since every write is create-only, while the
   zero-padded time sorts newest last.
+- **Added (2026-12-08):** a successful build's reporter, when it stops, writes one more object for
+  that attempt: `progress/<run row>-a<attempt>-<stage>/<unix seconds, 10 digits>-<GitHub run
+  attempt>_handoff.json`, with phase `handoff`, the stop-time step count and the last measured
+  diff lines. The `_handoff` suffix keeps it distinct from a periodic report of the same second
+  and sorts after every periodic name of the attempt, so a reader can tell a finished build from
+  a reporter gone silent. A build that returns an error or stops short, and a plan stage, writes
+  none.
+  **Rollout order:** a surface deployed before this change reads the newest object by its
+  creation time and decodes the body without parsing the name, so it reads a handoff report as a
+  report with an unknown phase, which `runner.KnownPhase` turns into none: the same steps and
+  lines, with the age counted from the handoff. Nothing fails, so the runner can ship first and
+  the surface read of the phase follows.
 - **A write that fails is logged as `progressWriteFailed` and never fails the build.**
 - **The surface gets read access to the completions bucket limited to objects under `progress/`**
   by an IAM condition, reads the newest object for an in-flight run, and treats every field as
