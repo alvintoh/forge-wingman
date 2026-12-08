@@ -238,9 +238,8 @@ func CachedShare(fresh, cached int64) float64 {
 	return 0
 }
 
-// AddTokens adds one token count n to a running total, reading a negative total
-// or n as zero and stopping at the int64 maximum so a total of counts cannot
-// wrap.
+// AddTokens adds one count n to a running total, reading a negative total or n
+// as zero and stopping at the int64 maximum so a total of counts cannot wrap.
 func AddTokens(total, n int64) int64 {
 	total, n = max(total, 0), max(n, 0)
 	if total > math.MaxInt64-n {

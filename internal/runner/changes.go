@@ -93,18 +93,18 @@ func (w Worktree) DiffStat(ctx context.Context) (DiffLines, error) {
 	if err != nil {
 		return DiffLines{}, err
 	}
-	added, err := countUntracked(ctx, w.Dir, splitNUL(untracked))
+	added, err := countUntracked(ctx, w.Dir, splitNUL(untracked), lines.Added)
 	if err != nil {
 		return DiffLines{}, err
 	}
-	lines.Added += added
+	lines.Added = added
 	return lines, nil
 }
 
-// countUntracked sums the lines of the first maxCountedFiles paths under dir,
-// stopping as soon as ctx is done.
-func countUntracked(ctx context.Context, dir string, paths []string) (int64, error) {
-	var total int64
+// countUntracked adds the lines of the first maxCountedFiles paths under dir to
+// total, stopping as soon as ctx is done. The sum saturates as AddTokens does,
+// reading a negative total as zero, so no count can wrap it.
+func countUntracked(ctx context.Context, dir string, paths []string, total int64) (int64, error) {
 	for _, p := range paths[:min(len(paths), maxCountedFiles)] {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -113,13 +113,14 @@ func countUntracked(ctx context.Context, dir string, paths []string) (int64, err
 		if err != nil {
 			return 0, fmt.Errorf("counting an untracked file: %w", err)
 		}
-		total += n
+		total = AddTokens(total, n)
 	}
 	return total, nil
 }
 
 // parseNumstat sums `git diff --numstat -z`, where a binary file's "-" counts
-// as no lines and a rename's two NUL-terminated paths follow its counts.
+// as no lines and a rename's two NUL-terminated paths follow its counts. A
+// negative count reads as zero and each total saturates as AddTokens does.
 func parseNumstat(out []byte) DiffLines {
 	var d DiffLines
 	for _, e := range bytes.Split(out, []byte{0}) {
@@ -129,8 +130,7 @@ func parseNumstat(out []byte) DiffLines {
 		}
 		added, _ := strconv.ParseInt(string(fields[0]), 10, 64)
 		removed, _ := strconv.ParseInt(string(fields[1]), 10, 64)
-		d.Added += added
-		d.Removed += removed
+		d.Added, d.Removed = AddTokens(d.Added, added), AddTokens(d.Removed, removed)
 	}
 	return d
 }

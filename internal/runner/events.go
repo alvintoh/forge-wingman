@@ -23,6 +23,15 @@ type Usage struct {
 	Steps      int     `firestore:"steps" json:"steps"`
 }
 
+// addTokens adds n's five token counts to u, each saturating as AddTokens does:
+// a negative count reads as zero and no total wraps. Cost and Steps are not
+// counted here.
+func (u *Usage) addTokens(n Usage) {
+	u.Input, u.Output, u.Reasoning, u.CacheRead, u.CacheWrite = AddTokens(u.Input, n.Input),
+		AddTokens(u.Output, n.Output), AddTokens(u.Reasoning, n.Reasoning),
+		AddTokens(u.CacheRead, n.CacheRead), AddTokens(u.CacheWrite, n.CacheWrite)
+}
+
 // ToolUse is one tool call a step made: the tool's name and, for the tools that
 // name one, the repository path it touched. A call a harness reports as failed
 // or unfinished is not one — it is not what the request did.
@@ -136,7 +145,9 @@ func SumUsage(r io.Reader) (Usage, error) { return sumUsage(r, nil) }
 
 // sumUsage is SumUsage, priced from rates when rates is non-nil: each step at
 // the rates in force at its time and for its own context size, replacing the
-// harness's figure, and an untimed step at peak.
+// harness's figure, and an untimed step at peak. A negative count reads as
+// zero and each token total saturates at the int64 maximum, so a corrupt
+// stream cannot wrap one below zero.
 func sumUsage(r io.Reader, rates *providers.Rates) (Usage, error) {
 	var u Usage
 	err := scanEvents(r, func(e event) {
@@ -151,11 +162,7 @@ func sumUsage(r io.Reader, rates *providers.Rates) (Usage, error) {
 			}
 			s.Cost = rates.ForContext(s.Input+s.CacheRead+s.CacheWrite).At(at).CostUSD(s.Input, s.Output, s.CacheRead, s.CacheWrite)
 		}
-		u.Input += s.Input
-		u.Output += s.Output
-		u.Reasoning += s.Reasoning
-		u.CacheRead += s.CacheRead
-		u.CacheWrite += s.CacheWrite
+		u.addTokens(s)
 		u.Cost += s.Cost
 		u.Steps++
 	})
