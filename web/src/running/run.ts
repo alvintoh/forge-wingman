@@ -81,9 +81,7 @@ export function isRunning(body: unknown): body is { runs: RunningRun[] } {
 // linkOn is the address when it is a string on the site the link names, and null otherwise, so a
 // row with a missing or foreign address draws that link as absent rather than failing the read.
 function linkOn(address: unknown, site: string): string | null {
-  return typeof address === "string" && address.startsWith(site)
-    ? address
-    : null;
+  return typeof address === "string" && address.startsWith(site) ? address : null;
 }
 
 /** ticketLink is the run's Linear issue address, or null where the row has no usable one. */
@@ -133,8 +131,7 @@ function isProgress(value: unknown): value is RunningProgress {
     return false;
   }
   return [report.steps, report.lines, report.age_seconds].every(
-    (count) =>
-      typeof count === "number" && Number.isInteger(count) && count >= 0,
+    (count) => typeof count === "number" && Number.isInteger(count) && count >= 0,
   );
 }
 
@@ -186,10 +183,7 @@ export function progressWords(progress: unknown, now: number): ProgressWords {
 export type ColumnChars = { figure: number; time: number };
 
 /** columnChars sizes the card's figure and time columns from every run in scope. */
-export function columnChars(
-  runs: readonly RunningRun[],
-  now: number,
-): ColumnChars {
+export function columnChars(runs: readonly RunningRun[], now: number): ColumnChars {
   let figure = 0;
   let time = 0;
   for (const { claimed_at: claimedAt, limit_minutes: limit } of runs) {
@@ -204,11 +198,7 @@ export function columnChars(
 export type QueueCounts = { queued: number; held: number };
 
 /** barWords is a bar's accessible name: the minutes used and the share of the limit or the minutes past it. */
-export function barWords(
-  ticket: string,
-  minutes: number,
-  limit: number,
-): string {
+export function barWords(ticket: string, minutes: number, limit: number): string {
   const over = overdueBy(minutes, limit);
   const standing =
     over > 0
