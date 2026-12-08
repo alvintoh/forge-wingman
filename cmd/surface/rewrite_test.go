@@ -78,6 +78,9 @@ func TestAutonomyReportsTheRewriteFiguresThePageDraws(t *testing.T) {
 	if got, want := trailing["rate"], "no rate"; got != want {
 		t.Errorf("trailing rate = %v, want %v", got, want)
 	}
+	if got := trailing["rate_value"]; got != nil {
+		t.Errorf("trailing rate_value = %v, want null beside the words no rate", got)
+	}
 	if got, want := trailing["asked"], 30.0; got != want {
 		t.Errorf("trailing asked = %v, want %v", got, want)
 	}

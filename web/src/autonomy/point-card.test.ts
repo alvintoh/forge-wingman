@@ -50,6 +50,10 @@ describe("clampedCardLeft", () => {
     expect(clampedCardLeft(50, 100, 34, 400)).toBe(34);
     expect(clampedCardLeft(380, 100, 34, 400)).toBe(300);
   });
+
+  it("pins a card wider than the plot to the plot's left edge", () => {
+    expect(clampedCardLeft(100, 500, 34, 400)).toBe(34);
+  });
 });
 
 describe("adjacentPoint", () => {
