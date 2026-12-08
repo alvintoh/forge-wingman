@@ -407,7 +407,7 @@ L=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --pro
 S=$(gcloud run services describe forge-wingman-surface --region=us-central1 --project=forge-wingman \
   --format='value(spec.template.spec.containers[0].image)')
 V=(-var="dispatcher_image=${D}" -var="linear_delegate=${L}" -var="surface_image=${S}"
-   -var=webhook_image=x -var=surface_owner_email=x)
+   -var=webhook_image=x -var=surface_owner_email=<owner google account>)
 # expect: Plan: 0 to add, 1 to change, 0 to destroy, and only the env lines you edited differ.
 tofu plan -target=google_cloud_run_v2_job.dispatcher "${V[@]}"
 tofu apply -target=google_cloud_run_v2_job.dispatcher "${V[@]}"
@@ -800,6 +800,9 @@ are never cancelled mid-apply; a run whose commit `main` has since moved past wi
 surface change skips the apply and leaves it to the newer run. The dispatcher and the webhook
 are never planned or applied. The by-hand recipe in [Surface](#surface) still works the same way.
 
+The plan passes the owner's address from the repository variable `WINGMAN_OWNER_EMAIL` as `surface_owner_email`, which the service carries as `WINGMAN_OWNER_EMAIL`; the step fails when the variable is unset.
+The first deploy after the owner env was added is refused by the image-only check, because the live service lacks it: apply the surface plan by hand with `surface_owner_email` set (see [Surface](#surface)), then re-run the workflow.
+
 To deploy `main` as it stands, for example after a merge that changed none of those paths,
 run it by hand: `gh workflow run deploy-surface.yml --ref main`. A run from any other branch
 stops before signing in.
@@ -899,7 +902,7 @@ None of the names may be a running digest, nor the dispatcher's rollback digest.
       -target=google_project_iam_custom_role.surface_deploy_secret_reader
       -target=google_secret_manager_secret_iam_member.surface_deploy_secret_reader)
    V=(-var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x
-      -var="surface_image=${IMG}" -var=surface_owner_email=x)
+      -var="surface_image=${IMG}" -var=surface_owner_email=<owner google account>)
    # expect: Plan: 1 to import, 10 to add, 1 to change, 0 to destroy.
    tofu plan "${T[@]}" "${V[@]}"
    tofu apply "${T[@]}" "${V[@]}"

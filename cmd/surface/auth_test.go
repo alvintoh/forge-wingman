@@ -139,6 +139,8 @@ func shortSignature(t *testing.T, key *ecdsa.PrivateKey) string {
 	return tok[:i+1] + base64.RawURLEncoding.EncodeToString(sig[:16])
 }
 
+const testOwner = "owner@example.com"
+
 func iapClaims() map[string]any {
 	return map[string]any{
 		"iss":   "https://cloud.google.com/iap",
@@ -152,7 +154,7 @@ func iapClaims() map[string]any {
 func gatedMux(t *testing.T, key *ecdsa.PrivateKey) http.Handler {
 	t.Helper()
 	spa := fstest.MapFS{"index.html": {Data: []byte("<html>shell</html>")}}
-	return requireIAP(testValidator(t, key), testAudience, discardLogger(), newMux(Deps{SPA: spa, Logger: discardLogger()}))
+	return requireIAP(testValidator(t, key), testAudience, testOwner, discardLogger(), newMux(Deps{SPA: spa, Logger: discardLogger()}))
 }
 
 func serve(h http.Handler, path, assertion string) *httptest.ResponseRecorder {
@@ -216,10 +218,37 @@ func TestIAPRefusesARequestWithoutAValidAssertion(t *testing.T) {
 	}
 }
 
+func TestIAPRefusesAnAccountThatIsNotTheOwner(t *testing.T) {
+	key := newTestKey(t)
+	claims := iapClaims()
+	claims["email"] = "someone-else@example.com"
+	h := gatedMux(t, key)
+	for _, path := range []string{"/api/me", "/api/plans", "/"} {
+		t.Run(path, func(t *testing.T) {
+			rec := serve(h, path, sign(t, key, "ES256", claims))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", rec.Code)
+			}
+			if body := rec.Body.String(); strings.Contains(body, "shell") || strings.Contains(body, "someone-else") {
+				t.Fatalf("a refused account was served %q", body)
+			}
+		})
+	}
+}
+
+func TestIAPComparesTheOwnerWithoutRegardToCase(t *testing.T) {
+	key := newTestKey(t)
+	claims := iapClaims()
+	claims["email"] = "Owner@Example.COM"
+	if rec := serve(gatedMux(t, key), "/api/me", sign(t, key, "ES256", claims)); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+}
+
 func TestIAPLogsAMissingAssertionAsMissing(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	h := requireIAP(testValidator(t, newTestKey(t)), testAudience, logger, http.NotFoundHandler())
+	h := requireIAP(testValidator(t, newTestKey(t)), testAudience, testOwner, logger, http.NotFoundHandler())
 	serve(h, "/api/me", "")
 	if !strings.Contains(logs.String(), "the request carries no IAP assertion") {
 		t.Fatalf("log = %q, want the missing assertion named", logs.String())
@@ -269,14 +298,46 @@ func TestGateOutsideLocalDevelopmentNeedsAnAudience(t *testing.T) {
 	}
 }
 
+func TestGateOutsideLocalDevelopmentNeedsAnOwner(t *testing.T) {
+	t.Setenv("WINGMAN_LOCAL_DEV", "")
+	t.Setenv("WINGMAN_IAP_AUDIENCE", testAudience)
+	t.Setenv("WINGMAN_OWNER_EMAIL", "")
+	if _, err := gate(context.Background(), discardLogger(), http.NotFoundHandler()); err == nil {
+		t.Fatal("gate started with no owner outside local development")
+	}
+}
+
 func TestGateOutsideLocalDevelopmentRefusesARequestWithoutAnAssertion(t *testing.T) {
 	t.Setenv("WINGMAN_LOCAL_DEV", "")
 	t.Setenv("WINGMAN_IAP_AUDIENCE", testAudience)
+	t.Setenv("WINGMAN_OWNER_EMAIL", testOwner)
 	h, err := gate(context.Background(), discardLogger(), newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger()}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rec := serve(h, "/api/me", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+}
+
+func TestGateAdmitsOnlyTheOwner(t *testing.T) {
+	key := newTestKey(t)
+	t.Setenv("WINGMAN_LOCAL_DEV", "")
+	t.Setenv("WINGMAN_IAP_AUDIENCE", testAudience)
+	t.Setenv("WINGMAN_OWNER_EMAIL", testOwner)
+	orig := newValidator
+	newValidator = func(context.Context) (TokenValidator, error) { return testValidator(t, key), nil }
+	t.Cleanup(func() { newValidator = orig })
+	h, err := gate(context.Background(), discardLogger(), newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := serve(h, "/api/me", sign(t, key, "ES256", iapClaims())); rec.Code != http.StatusOK {
+		t.Fatalf("owner: status = %d, want 200", rec.Code)
+	}
+	other := iapClaims()
+	other["email"] = "someone-else@example.com"
+	if rec := serve(h, "/api/me", sign(t, key, "ES256", other)); rec.Code != http.StatusForbidden {
+		t.Fatalf("other account: status = %d, want 403", rec.Code)
 	}
 }

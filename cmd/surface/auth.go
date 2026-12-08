@@ -53,10 +53,11 @@ func requestEmail(r *http.Request) *string {
 }
 
 // requireIAP refuses, with 401, every request without a valid IAP assertion for
-// audience, and passes the rest on with the assertion's email in their context.
-// The health check is exempt: the platform calls it directly, and it serves no
-// page or data.
-func requireIAP(v TokenValidator, audience string, logger *slog.Logger, next http.Handler) http.Handler {
+// audience, and with 403 one signed in as any account but owner (compared
+// without regard to case). It passes the rest on with the assertion's email in
+// their context. The health check is exempt: the platform calls it directly,
+// and it serves no page or data.
+func requireIAP(v TokenValidator, audience, owner string, logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
@@ -66,6 +67,11 @@ func requireIAP(v TokenValidator, audience string, logger *slog.Logger, next htt
 		if err != nil {
 			logger.Warn("iapAssertionRefused", "err", err.Error(), "path", r.URL.Path)
 			http.Error(w, "this service is reached through IAP", http.StatusUnauthorized)
+			return
+		}
+		if !strings.EqualFold(email, owner) {
+			logger.Warn("iapAccountRefused", "path", r.URL.Path)
+			http.Error(w, "this account may not use this service", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, withEmail(r, email))
@@ -126,11 +132,16 @@ func hasES256Signature(token string) bool {
 // WINGMAN_LOCAL_DEV_EMAIL names none.
 const localDevEmail = "dev@localhost"
 
+// newValidator builds the production IAP assertion validator; tests replace it.
+var newValidator = func(ctx context.Context) (TokenValidator, error) {
+	return idtoken.NewValidator(ctx)
+}
+
 // gate puts IAP's assertion check in front of every route, unless
 // WINGMAN_LOCAL_DEV is 1, where no IAP fronts the process and every request
 // passes as WINGMAN_LOCAL_DEV_EMAIL, or localDevEmail. Outside local
-// development the audience must be set, so a missing setting stops the process
-// rather than serving unchecked.
+// development the audience and WINGMAN_OWNER_EMAIL must be set, so a missing
+// setting stops the process rather than serving unchecked.
 func gate(ctx context.Context, logger *slog.Logger, mux http.Handler) (http.Handler, error) {
 	if os.Getenv("WINGMAN_LOCAL_DEV") == "1" {
 		email := os.Getenv("WINGMAN_LOCAL_DEV_EMAIL")
@@ -144,11 +155,15 @@ func gate(ctx context.Context, logger *slog.Logger, mux http.Handler) (http.Hand
 	if audience == "" {
 		return nil, errors.New("WINGMAN_IAP_AUDIENCE is unset and WINGMAN_LOCAL_DEV is not 1")
 	}
-	validator, err := idtoken.NewValidator(ctx)
+	owner := os.Getenv("WINGMAN_OWNER_EMAIL")
+	if owner == "" {
+		return nil, errors.New("WINGMAN_OWNER_EMAIL is unset and WINGMAN_LOCAL_DEV is not 1")
+	}
+	validator, err := newValidator(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("IAP assertion validator: %w", err)
 	}
-	return requireIAP(validator, audience, logger, mux), nil
+	return requireIAP(validator, audience, owner, logger, mux), nil
 }
 
 // me serves GET /api/me: the signed-in account's email.

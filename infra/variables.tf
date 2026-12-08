@@ -53,6 +53,11 @@ variable "surface_image" {
 # The one Google account IAP lets through to the surface.
 variable "surface_owner_email" {
   type = string
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+$", var.surface_owner_email))
+    error_message = "surface_owner_email must be a Google account address, such as owner@example.com."
+  }
 }
 
 # The Linear agent the job acts for, as Linear's own id for it. A poll refuses
