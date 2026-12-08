@@ -93,15 +93,14 @@ func handoffObject(run ProgressRun, at time.Time, attemptID string) string {
 }
 
 // Start writes progress at every interval until the returned stop is called.
-// stop cancels a write in flight, returns once the writer has exited, and then
-// writes one handoff report for a build that succeeded, so a reader can tell a
-// finished build from a reporter gone silent. It takes the build's outcome:
-// true or a nil error writes the handoff, false or an error omits it, and no
-// argument writes it. stop writes at most one handoff however often it is
-// called. diff is nil for a stage that edits nothing, which reports 0 lines.
-func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop func(outcome ...any)) {
+// stop cancels a write in flight, returns once the writer has exited, and then,
+// when finished is true, writes one handoff report so a reader can tell a finished
+// build from a reporter gone silent. stop writes at most one handoff however
+// often it is called. diff is nil for a stage that edits nothing, which reports
+// 0 lines.
+func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop func(finished bool)) {
 	if r == nil {
-		return func(...any) {}
+		return func(bool) {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	ticks, stopTicker := r.ticker(progressInterval)
@@ -119,32 +118,15 @@ func (r *ProgressReporter) Start(ctx context.Context, diff diffStater) (stop fun
 		}
 	}()
 	var once sync.Once
-	return func(outcome ...any) {
+	return func(finished bool) {
 		once.Do(func() {
 			cancel()
 			<-done
-			if handoffRequested(outcome) {
+			if finished {
 				r.writeHandoff(ctx)
 			}
 		})
 	}
-}
-
-// handoffRequested reports whether stop's argument asks for the handoff: no
-// argument, true, or a nil error.
-func handoffRequested(outcome []any) bool {
-	if len(outcome) == 0 {
-		return true
-	}
-	switch v := outcome[0].(type) {
-	case nil:
-		return true
-	case bool:
-		return v
-	case error:
-		return v == nil
-	}
-	return false
 }
 
 // writeHandoff writes the finished build's last report from the counts it last
