@@ -338,6 +338,19 @@ the OpenSSF Scorecard, which both want a human review of workflow changes.)*
   change. *(Verified 2026-12-03: pr-review, automerge-withdraw and evidence-cleanup failed at
   startup from 22:45 UTC until the policy allowed `pull_request_target`.)*
 
+## Hardening has a stopping rule
+
+A phase closes on its exit gate, never on an empty hardening list: a sweep always finds
+more. A hardening ticket is filed into the current phase only when a live path can
+trigger the defect today (a real caller, run, event stream or reply reproduces it) and the
+ticket says which. A defect with no live trigger, such as a bound a validated input
+already keeps or a function every caller passes a constant to, goes on the PRD's parked
+list with no ticket. Run one hardening sweep per phase.
+*(Judgment call, owner's question 2026-12-08: "otherwise we keep hardening it". The
+live-trigger test is the base rule that a guard is speculative until a caller can trigger
+the hazard; one sweep per phase is a choice, not a cited number. Verified 2026-12-08:
+of six sweep tickets, three had a live trigger and three guarded already-validated data.)*
+
 ## Reviews in this repo
 
 This repo has no `claude.yml`, so an `@claude` comment triggers nothing. Its reviewer is
