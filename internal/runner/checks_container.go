@@ -111,14 +111,17 @@ func (c ContainerChecks) Validate() error {
 	return nil
 }
 
-// ValidateRepair is Validate for RunRepairGates, which runs no linter and no web
-// step: the image pinned, and the module cache and git common directory every Go
-// gate mounts.
+// ValidateRepair is Validate for RunRepairGates: the image pinned, and the
+// module cache, the linter and the git common directory every Go gate mounts.
+// The repair runs no lint gate of its own, but its test gate runs the
+// repository's tests, which exec golangci-lint, so the linter is required.
 func (c ContainerChecks) ValidateRepair() error {
 	if err := checkPinnedImage("checks", c.Image); err != nil {
 		return err
 	}
-	for name, p := range map[string]string{"module cache": c.ModCache, "git common dir": c.GitCommonDir} {
+	for name, p := range map[string]string{
+		"module cache": c.ModCache, "linter": c.Linter, "git common dir": c.GitCommonDir,
+	} {
 		if err := checkMountPath("checks "+name, p); err != nil {
 			return err
 		}
@@ -424,7 +427,8 @@ func (c ContainerChecks) runContainer(ctx context.Context, gate string, build fu
 }
 
 // gateRun is the hardened container for one Go gate. The linter is mounted
-// when one is configured; the repair gates run none.
+// when one is configured, as both the checks' lint gate and the repair's test
+// gate need it.
 func (c ContainerChecks) gateRun(name, dir, cache string, argv []string) hardenedRun {
 	run := hardenedRun{
 		Name:    name,
