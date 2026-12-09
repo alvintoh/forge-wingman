@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -41,7 +42,7 @@ type Vendor struct {
 // page's own words. The selector is the region to read — an #id, a .class or a
 // tag name — and an empty selector reads the whole page.
 func (v Vendor) Page(ctx context.Context, loc providers.Locator) (string, error) {
-	page, err := readBody(ctx, v.HTTP, loc.URL, maxPageBytes)
+	page, err := readBody(ctx, v.HTTP, loc.URL, maxPageBytes, "")
 	if err != nil {
 		return "", err
 	}
@@ -52,6 +53,10 @@ func (v Vendor) Page(ctx context.Context, loc providers.Locator) (string, error)
 // the vendor states it but for a leading "models/", which a vendor's own
 // resource path may carry where its other answers state the bare id. Whether the
 // list is whole is the refresh's to judge.
+//
+// The request carries the value of the environment variable the plan's
+// key_secret names as a bearer credential, and none when that variable is unset
+// or empty.
 func (v Vendor) Models(ctx context.Context, provider string) ([]string, error) {
 	base := providers.BaseURL(provider)
 	if v.Base != nil {
@@ -60,7 +65,8 @@ func (v Vendor) Models(ctx context.Context, provider string) ([]string, error) {
 	if base == "" {
 		return nil, fmt.Errorf("provider %s %w", provider, ErrNoModelList)
 	}
-	body, err := readBody(ctx, v.HTTP, strings.TrimSuffix(base, "/")+"/models", maxModelsBytes)
+	key := os.Getenv(providers.KeySecret(provider))
+	body, err := readBody(ctx, v.HTTP, strings.TrimSuffix(base, "/")+"/models", maxModelsBytes, key)
 	if err != nil {
 		return nil, err
 	}

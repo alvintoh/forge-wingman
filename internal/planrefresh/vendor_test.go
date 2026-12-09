@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -96,22 +97,105 @@ func TestVendorPageRefusesASelectorItCannotMatch(t *testing.T) {
 }
 
 func TestVendorModelsReadsTheVendorsOwnList(t *testing.T) {
-	var path string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		_, _ = io.WriteString(w, `{"data":[{"id":"glm-5"},{"id":" deepseek/deepseek-v4.1-flash"},{"id":""}]}`)
-	}))
-	t.Cleanup(srv.Close)
-	vendor := Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL + "/v1" }}
-	got, err := vendor.Models(context.Background(), "command-code")
-	if err != nil {
+	for _, tt := range []struct {
+		name string
+		base string
+	}{
+		{"a base with no trailing slash", "/v1"},
+		{"a base ending in a slash", "/v1/"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				_, _ = io.WriteString(w, `{"data":[{"id":"glm-5"},{"id":" deepseek/deepseek-v4.1-flash"},{"id":""}]}`)
+			}))
+			t.Cleanup(srv.Close)
+			vendor := Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL + tt.base }}
+			got, err := vendor.Models(context.Background(), "command-code")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"glm-5", " deepseek/deepseek-v4.1-flash", ""}; !slices.Equal(got, want) {
+				t.Fatalf("Models = %v, want %v", got, want)
+			}
+			if path != "/v1/models" {
+				t.Fatalf("read %q, want the plan's own API base's /models", path)
+			}
+		})
+	}
+}
+
+// TestVendorModelsSendsThePlansKey asserts the model list's request carries the
+// plan's API key from the secret its key_secret names, and none when that secret
+// is absent, so an endpoint that requires a key is read and one that takes none is
+// not handed a stray credential.
+func TestVendorModelsSendsThePlansKey(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		secret string
+		set    bool
+		want   string
+	}{
+		{"the secret is set", "a-gemini-key", true, "Bearer a-gemini-key"},
+		{"the secret is absent", "", false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.set {
+				t.Setenv("GEMINI_API_KEY", tt.secret)
+			} else {
+				unsetEnv(t, "GEMINI_API_KEY")
+			}
+			var auth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				auth = r.Header.Get("Authorization")
+				_, _ = io.WriteString(w, `{"data":[{"id":"glm-5"}]}`)
+			}))
+			t.Cleanup(srv.Close)
+			vendor := Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL }}
+			if _, err := vendor.Models(context.Background(), "gemini"); err != nil {
+				t.Fatal(err)
+			}
+			if auth != tt.want {
+				t.Fatalf("Authorization = %q, want %q", auth, tt.want)
+			}
+		})
+	}
+}
+
+// unsetEnv removes name for the test and restores what it held before, through
+// the cleanup t.Setenv registers.
+func unsetEnv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"glm-5", " deepseek/deepseek-v4.1-flash", ""}; !slices.Equal(got, want) {
-		t.Fatalf("Models = %v, want %v", got, want)
+}
+
+// TestVendorModelsKeepsTheKeyOutOfTheURLAndTheError asserts a failed read keeps
+// the credential in the request's header alone: the address, and so the message
+// built from it, carries none of it.
+func TestVendorModelsKeepsTheKeyOutOfTheURLAndTheError(t *testing.T) {
+	const key = "a-gemini-key-that-must-not-be-quoted"
+	t.Setenv("GEMINI_API_KEY", key)
+	var path, rawQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, rawQuery = r.URL.Path, r.URL.RawQuery
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":"invalid key"}`)
+	}))
+	t.Cleanup(srv.Close)
+	vendor := Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL }}
+	_, err := vendor.Models(context.Background(), "gemini")
+	if err == nil {
+		t.Fatal("Models read a 401")
 	}
-	if path != "/v1/models" {
-		t.Fatalf("read %q, want the plan's own API base's /models", path)
+	if strings.Contains(path, key) || strings.Contains(rawQuery, key) {
+		t.Fatalf("the request carried the credential in its URL: %q?%q", path, rawQuery)
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Fatalf("err = %q, want no trace of the credential", err)
 	}
 }
 

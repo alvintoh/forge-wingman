@@ -104,13 +104,17 @@ func sameHostHTTPS(req *http.Request, via []*http.Request) error {
 
 // readBody reads url, refusing any status but 200 and any body over limit bytes,
 // so one source answering with an error page or a flood is recorded as unread
-// rather than parsed.
-func readBody(ctx context.Context, client *http.Client, url string, limit int) ([]byte, error) {
+// rather than parsed. A non-empty bearer is sent as the request's bearer
+// credential in its Authorization header.
+func readBody(ctx context.Context, client *http.Client, url string, limit int, bearer string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("building the request for %s: %w", url, err)
 	}
 	req.Header.Set("User-Agent", userAgent)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	if client == nil {
 		client = NewClient()
 	}
