@@ -47,10 +47,22 @@ func TestLoadConfigNamesWhatIsMissing(t *testing.T) {
 	if err == nil || err.Error() != "missing environment: [GOOGLE_CLOUD_PROJECT DISPATCHER_RUN_URI]" {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func TestLoadConfigDefaultsPortTo8080(t *testing.T) {
 	c, err := loadConfig(func(k string) string {
 		return map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "DISPATCHER_RUN_URI": "https://run"}[k]
 	})
 	if err != nil || c.port != "8080" {
+		t.Fatalf("config = %+v, %v", c, err)
+	}
+}
+
+func TestLoadConfigKeepsExplicitPort(t *testing.T) {
+	c, err := loadConfig(func(k string) string {
+		return map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "DISPATCHER_RUN_URI": "https://run", "PORT": "9090"}[k]
+	})
+	if err != nil || c.port != "9090" {
 		t.Fatalf("config = %+v, %v", c, err)
 	}
 }
