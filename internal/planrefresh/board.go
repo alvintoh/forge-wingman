@@ -57,7 +57,7 @@ func (b Board) Read(ctx context.Context) (BoardReport, error) {
 	if endpoint == "" {
 		endpoint = leaderboardEndpoint
 	}
-	body, err := readBody(ctx, b.HTTP, endpoint, maxReplyBytes)
+	body, err := readBody(ctx, b.HTTP, endpoint, maxReplyBytes, "")
 	if err != nil {
 		return BoardReport{}, err
 	}

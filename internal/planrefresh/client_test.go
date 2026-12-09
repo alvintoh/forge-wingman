@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/alvintoh/forge-wingman/internal/providers"
 )
 
 // TestClientRefusesAnInternalAddress asserts the production client will not
@@ -18,7 +20,7 @@ func TestClientRefusesAnInternalAddress(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	_, err := readBody(context.Background(), NewClient(), srv.URL, 1024)
+	_, err := readBody(context.Background(), NewClient(), srv.URL, 1024, "")
 	if err == nil || !strings.Contains(err.Error(), errInternalAddress.Error()) {
 		t.Fatalf("err = %v, want the internal address refused", err)
 	}
@@ -65,7 +67,7 @@ func TestClientRefusesARedirectToAnotherHost(t *testing.T) {
 	// test servers' certificate; the redirect rule is production's.
 	client := newClient(false)
 	client.Transport.(*http.Transport).TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig
-	_, err := readBody(context.Background(), client, origin.URL, 1024)
+	_, err := readBody(context.Background(), client, origin.URL, 1024, "")
 	if err == nil || !strings.Contains(err.Error(), "changes host") {
 		t.Fatalf("err = %v, want the redirect to another host refused", err)
 	}
@@ -117,10 +119,10 @@ func TestRedirectRules(t *testing.T) {
 // refused and one at the cap is read.
 func TestReadBodyRefusesABodyOverTheLimit(t *testing.T) {
 	srv := bodyServer(t, http.StatusOK, strings.Repeat("x", 11))
-	if _, err := readBody(context.Background(), srv.Client(), srv.URL, 10); err == nil || !strings.Contains(err.Error(), "over 10 bytes") {
+	if _, err := readBody(context.Background(), srv.Client(), srv.URL, 10, ""); err == nil || !strings.Contains(err.Error(), "over 10 bytes") {
 		t.Fatalf("err = %v, want a body over the limit refused", err)
 	}
-	if body, err := readBody(context.Background(), srv.Client(), srv.URL, 11); err != nil || len(body) != 11 {
+	if body, err := readBody(context.Background(), srv.Client(), srv.URL, 11, ""); err != nil || len(body) != 11 {
 		t.Fatalf("read %d bytes, err %v, want a body at the limit read", len(body), err)
 	}
 }
@@ -142,5 +144,27 @@ func TestReadsNameThemselvesToTheSource(t *testing.T) {
 	}
 	if len(agents) != 2 || agents[0] != "forge-wingman-plans-refresh" || agents[1] != "forge-wingman-plans-refresh" {
 		t.Fatalf("user agents %q, want the refresh's own on both reads", agents)
+	}
+}
+
+// TestPageAndBoardReadsCarryNoCredential asserts the reads that need no key send
+// none even with the plan's secret in the environment: only the model list
+// carries a credential.
+func TestPageAndBoardReadsCarryNoCredential(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "a-gemini-key")
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths = append(auths, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"models":[{"model_id":"a","conservative":1}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := (Vendor{HTTP: srv.Client()}).Page(context.Background(), providers.Locator{URL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Board{Endpoint: srv.URL, HTTP: srv.Client()}).Read(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(auths) != 2 || auths[0] != "" || auths[1] != "" {
+		t.Fatalf("Authorization %q, want none on either read", auths)
 	}
 }
