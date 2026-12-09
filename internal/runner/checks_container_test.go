@@ -71,14 +71,20 @@ func dockerCalls(t *testing.T, logFile string) [][]string {
 	return calls
 }
 
-// testContainerChecks is a valid configuration whose paths exist.
-func testContainerChecks(t *testing.T) ContainerChecks {
+// testLinter is a golangci-lint binary a test can mount.
+func testLinter(t *testing.T) string {
 	t.Helper()
 	linter := filepath.Join(t.TempDir(), "golangci-lint")
 	if err := os.WriteFile(linter, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: linter, GitCommonDir: t.TempDir(),
+	return linter
+}
+
+// testContainerChecks is a valid configuration whose paths exist.
+func testContainerChecks(t *testing.T) ContainerChecks {
+	t.Helper()
+	return ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(),
 		Bun: fakeBun(t, filepath.Join(t.TempDir(), "bun")), BunCache: t.TempDir()}
 }
 
@@ -543,6 +549,35 @@ func TestContainerChecksValidate(t *testing.T) {
 	}
 }
 
+// TestContainerChecksValidateRepair is the repair's configuration: the image
+// pinned, and the paths its Go gates mount — the linter its test gate execs
+// included — while the web-only paths are not required.
+func TestContainerChecksValidateRepair(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*ContainerChecks)
+		ok     bool
+	}{
+		{"a pinned image and absolute paths", func(*ContainerChecks) {}, true},
+		{"no bun or bun cache", func(c *ContainerChecks) { c.Bun, c.BunCache = "", "" }, true},
+		{"an image pinned by tag alone", func(c *ContainerChecks) { c.Image = "golang:1.27.1" }, false},
+		{"a relative module cache", func(c *ContainerChecks) { c.ModCache = "modcache" }, false},
+		{"no linter", func(c *ContainerChecks) { c.Linter = "" }, false},
+		{"a linter path a mount cannot carry", func(c *ContainerChecks) { c.Linter = "/bin/a,b" }, false},
+		{"no git common dir", func(c *ContainerChecks) { c.GitCommonDir = "" }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: "/modcache", Linter: "/bin/golangci-lint",
+				GitCommonDir: "/repo/.git"}
+			tt.mutate(&c)
+			if err := c.ValidateRepair(); (err == nil) != tt.ok {
+				t.Fatalf("ValidateRepair() = %v, want ok = %v", err, tt.ok)
+			}
+		})
+	}
+}
+
 // skipWithoutDocker skips a test that needs a running Docker daemon.
 func skipWithoutDocker(t *testing.T) {
 	t.Helper()
@@ -793,26 +828,25 @@ func TestContainerChecksKeepOnlyTheFirstBytesOfAContainersOutput(t *testing.T) {
 	}
 }
 
-// TestContainerChecksRunRepairGatesInContainersWithNoNetworkAndNoLinter is the
-// repair's boundary: each gate a fresh container of the checks image with no
-// network, in the repair's order, mounting no linter it does not run.
-func TestContainerChecksRunRepairGatesInContainersWithNoNetworkAndNoLinter(t *testing.T) {
+// TestContainerChecksRunRepairGatesInContainersWithNoNetwork is the repair's
+// boundary: each gate a fresh container of the checks image with no network,
+// mounting the host's linter, in the repair's order.
+func TestContainerChecksRunRepairGatesInContainersWithNoNetwork(t *testing.T) {
 	logFile := fakeDocker(t)
-	c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+	c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
 
 	gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
 	if err != nil || gate != "" {
 		t.Fatalf("RunRepairGates = %q, %q, %v, want a clean pass", gate, output, err)
 	}
+	wantMount := bindMount(c.Linter, containerLinter, true)
 	var commands []string
 	for _, args := range dockerCalls(t, logFile) {
 		if got := flagValues(args, "--network"); !slices.Equal(got, []string{"none"}) {
 			t.Errorf("--network %v, want none", got)
 		}
-		for _, m := range flagValues(args, "--mount") {
-			if strings.Contains(m, "golangci-lint") {
-				t.Errorf("a repair gate mounts the linter: %s", m)
-			}
+		if mounts := flagValues(args, "--mount"); !slices.Contains(mounts, wantMount) {
+			t.Errorf("--mount %v, want the linter mounted read-only as %s", mounts, wantMount)
 		}
 		at := slices.Index(args, c.Image)
 		if at < 0 {
@@ -842,7 +876,7 @@ func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}
-			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
 			gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
 			if err != nil || gate != tt.want || output == "" {
 				t.Fatalf("gate = %q, output = %q, err = %v, want %q with its output", gate, output, err, tt.want)
@@ -851,7 +885,7 @@ func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage
 	}
 	t.Run("an image not pinned", func(t *testing.T) {
 		logFile := fakeDocker(t)
-		c := ContainerChecks{Image: "golang:1", ModCache: t.TempDir(), GitCommonDir: t.TempDir()}
+		c := ContainerChecks{Image: "golang:1", ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
 		if _, _, err := c.RunRepairGates(context.Background(), initModule(t)); err == nil {
 			t.Fatal("RunRepairGates ran with an image not pinned by digest")
 		}

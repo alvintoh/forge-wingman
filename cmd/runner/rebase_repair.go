@@ -110,10 +110,16 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 
 // repairGateRunner is the repair gates in a container of image with no network:
 // the resolved branch's tests are code an agent wrote, and this job holds the
-// model identity's credentials file and the API keys. They run no linter and no
-// web step, so the container needs only the module cache and repo's git common
-// directory, resolved now, before any agent runs.
+// model identity's credentials file and the API keys. The gates run no lint gate
+// and no web step of their own, but their `go test ./...` runs the whole module's
+// tests, internal/runner's among them, and those exec golangci-lint, so the
+// host's linter is mounted into the container; it needs the module cache and the
+// repo's git common directory too, resolved now, before any agent runs.
 func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.RepairGateRunner, error) {
+	linter, err := hostLinter()
+	if err != nil {
+		return nil, err
+	}
 	gitDir, err := runner.GitCommonDir(ctx, repo)
 	if err != nil {
 		return nil, fmt.Errorf("checks git common dir: %w", err)
@@ -122,7 +128,7 @@ func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.
 	if err != nil {
 		return nil, fmt.Errorf("checks module cache: %w", err)
 	}
-	c := runner.ContainerChecks{Image: image, ModCache: modCache, GitCommonDir: gitDir}
+	c := runner.ContainerChecks{Image: image, ModCache: modCache, Linter: linter, GitCommonDir: gitDir}
 	if err := c.ValidateRepair(); err != nil {
 		return nil, err
 	}

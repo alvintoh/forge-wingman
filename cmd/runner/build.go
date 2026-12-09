@@ -185,12 +185,9 @@ func checkFormatter(ctx context.Context, image, tempDir, repo string) (runner.Fo
 // containerChecks is the validated container configuration the checks and the
 // formatter share.
 func containerChecks(ctx context.Context, image, tempDir, repo string) (runner.ContainerChecks, error) {
-	linter, err := exec.LookPath("golangci-lint")
+	linter, err := hostLinter()
 	if err != nil {
-		return runner.ContainerChecks{}, fmt.Errorf("checks linter: %w", err)
-	}
-	if linter, err = filepath.Abs(linter); err != nil {
-		return runner.ContainerChecks{}, fmt.Errorf("checks linter: %w", err)
+		return runner.ContainerChecks{}, err
 	}
 	// The checks image pins a Go toolchain alone, so the web gates run on the
 	// bun model.yml installs for its harnesses, mounted into their container.
@@ -211,6 +208,16 @@ func containerChecks(ctx context.Context, image, tempDir, repo string) (runner.C
 		return runner.ContainerChecks{}, err
 	}
 	return c, nil
+}
+
+// hostLinter is the golangci-lint on PATH: the checks run it as their lint
+// gate, and the repair's `go test ./...` execs it from internal/runner's tests.
+func hostLinter() (string, error) {
+	linter, err := exec.LookPath("golangci-lint")
+	if err != nil {
+		return "", fmt.Errorf("checks linter: %w", err)
+	}
+	return linter, nil
 }
 
 // setupFailed reports a build that could not start, so the record says why.

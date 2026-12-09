@@ -50,6 +50,19 @@ func rebaseRepairArgs(t *testing.T, extra ...string) []string {
 // testChecksImage is a checks image pinned by digest, which the step requires.
 var testChecksImage = "golang:1@sha256:" + strings.Repeat("b", 64)
 
+// linterOnPath puts a golangci-lint on PATH and returns its absolute path, the
+// binary the repair's gate container mounts.
+func linterOnPath(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	linter := filepath.Join(bin, "golangci-lint")
+	if err := os.WriteFile(linter, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return linter
+}
+
 func TestRunDispatchesRebaseRepairAndRefusesAGitHubTokenForEachVariable(t *testing.T) {
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
 		t.Run(name, func(t *testing.T) {
@@ -81,6 +94,7 @@ func TestRunRebaseRepairNeedsTheTierTwoEnvironment(t *testing.T) {
 // TestRebaseRepairRefusesAnIncompleteInvocation is each flag the step cannot run
 // without: the step fails and reports rebase-conflict, so the run keeps its reason.
 func TestRebaseRepairRefusesAnIncompleteInvocation(t *testing.T) {
+	linterOnPath(t)
 	full := func(t *testing.T) []string { return rebaseRepairArgs(t) }
 	without := func(t *testing.T, flag string) []string {
 		t.Helper()
@@ -158,6 +172,7 @@ func TestRebaseRepairRefusesToRunTheAgentOnTheHost(t *testing.T) {
 // which must still leave the run's reason on the step's outputs and never reach
 // the job.
 func TestRebaseRepairReportsAnAgentSetupItCannotMake(t *testing.T) {
+	linterOnPath(t)
 	orig := rebaseRepairJob
 	t.Cleanup(func() { rebaseRepairJob = orig })
 	rebaseRepairJob = func(context.Context, runner.BuildDeps, runner.BuildConfig, runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
@@ -184,6 +199,7 @@ func TestRebaseRepairReportsAnAgentSetupItCannotMake(t *testing.T) {
 // TestRebaseRepairReportsAStorageClientItCannotMake keeps a missing client from
 // bypassing the step's outputs.
 func TestRebaseRepairReportsAStorageClientItCannotMake(t *testing.T) {
+	linterOnPath(t)
 	orig := newStorageClient
 	t.Cleanup(func() { newStorageClient = orig })
 	newStorageClient = func(context.Context) (*storage.Client, error) {
@@ -269,6 +285,7 @@ func TestFinishRebaseRepairFailsOnOutputsItCannotWrite(t *testing.T) {
 // returns what the job was handed.
 func rebaseRepairInput(t *testing.T, extra ...string) runner.RebaseRepairInput {
 	t.Helper()
+	linterOnPath(t)
 	var got runner.RebaseRepairInput
 	orig := rebaseRepairJob
 	t.Cleanup(func() { rebaseRepairJob = orig })
@@ -304,9 +321,11 @@ func TestRebaseRepairDrawsTheBaseDefaults(t *testing.T) {
 
 // TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork is the boundary the
 // job's credentials need: the gates the command hands the job run each in a
-// container of -checks-image with no network, never on the host. A docker that
-// logs its calls stands in for the real one.
+// container of -checks-image with no network, never on the host, mounting the
+// linter the module's own `go test ./...` execs from internal/runner's tests. A
+// docker that logs its calls stands in for the real one.
 func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
+	linter := linterOnPath(t)
 	bin := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "docker.log")
 	script := "#!/bin/sh\nprintf '%s\\037' \"$@\" >> \"" + logFile + "\"\nprintf '\\n' >> \"" + logFile + "\"\nexit 0\n"
@@ -339,12 +358,16 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("docker never ran: %v", err)
 	}
+	wantMount := "type=bind,src=" + linter + ",dst=/usr/local/bin/golangci-lint,readonly"
 	var commands []string
 	for line := range strings.Lines(string(raw)) {
 		args := strings.Split(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\x1f"), "\x1f")
 		network := slices.Index(args, "--network")
 		if args[0] != "run" || network < 0 || args[network+1] != "none" {
 			t.Fatalf("docker %v, want docker run --network none", args)
+		}
+		if !slices.Contains(args, wantMount) {
+			t.Fatalf("docker run %v, want the linter mounted as %s", args, wantMount)
 		}
 		at := slices.Index(args, testChecksImage)
 		if at < 0 {
@@ -354,5 +377,27 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 	if want := []string{"gofmt -l .", "go vet ./...", "go build ./...", "go test ./..."}; !slices.Equal(commands, want) {
 		t.Fatalf("gates ran %q, want %q in the checks image", commands, want)
+	}
+}
+
+// TestRebaseRepairRefusesWhenTheLinterItsTestsExecIsMissing is the binary the
+// repair's test gate execs: the step fails naming golangci-lint before any gate
+// container or agent starts.
+func TestRebaseRepairRefusesWhenTheLinterItsTestsExecIsMissing(t *testing.T) {
+	orig := rebaseRepairJob
+	t.Cleanup(func() { rebaseRepairJob = orig })
+	rebaseRepairJob = func(context.Context, runner.BuildDeps, runner.BuildConfig, runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
+		t.Fatal("the job ran without the linter its test gate execs")
+		return runner.RebaseRepairResult{}, nil
+	}
+	t.Setenv("PATH", t.TempDir())
+	output := filepath.Join(t.TempDir(), "output")
+	err := run(context.Background(), quietLogger(), rebaseRepairArgs(t), rebaseRepairEnv(output, nil))
+	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+		t.Fatalf("err = %v, want a failed run", err)
+	}
+	raw, _ := os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "stop_reason=rebase-conflict\n") || !strings.Contains(got, "golangci-lint") {
+		t.Fatalf("outputs = %q, want stop_reason=rebase-conflict and a detail naming golangci-lint", got)
 	}
 }
