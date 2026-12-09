@@ -67,6 +67,9 @@ jobs:
         with:
           sha256: ${{ inputs.runner_sha256 }}
 
+      # The repair's test gate runs internal/runner's tests, which exec golangci-lint.
+      - uses: ./.github/actions/golangci-lint
+
       - name: Pull the agent and checks images
         env:
           AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
