@@ -71,6 +71,7 @@ jobs:
           WINGMAN_ACCOUNT: ${{ vars.WINGMAN_ACCOUNT }}
           LEADERBOARD_URL: ${{ vars.WINGMAN_LEADERBOARD_URL }}
           FEED_URL: ${{ vars.WINGMAN_FEED_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
           status=0
