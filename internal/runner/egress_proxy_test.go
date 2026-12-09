@@ -552,6 +552,148 @@ func TestEgressProxyLetsATunnelWaitLongerOnceBytesHaveMoved(t *testing.T) {
 	}
 }
 
+// recordingConn records each read deadline it is handed and can hold one before
+// it is applied, so a test can move a byte while a Read is between reading its
+// limit and setting the deadline.
+type recordingConn struct {
+	net.Conn
+	pause   chan struct{} // closed when the held read deadline is about to apply
+	release chan struct{} // closed by the test to let the held deadline apply
+
+	mu       sync.Mutex
+	held     bool
+	deadline time.Time
+}
+
+func (c *recordingConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	hold := c.pause != nil && !c.held
+	if hold {
+		c.held = true
+	}
+	c.mu.Unlock()
+	if hold {
+		close(c.pause)
+		<-c.release
+	}
+	if err := c.Conn.SetReadDeadline(t); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return nil
+}
+
+// lastDeadline returns the read deadline most recently applied.
+func (c *recordingConn) lastDeadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline
+}
+
+func TestEgressProxyKeepsTheIdleDeadlineForAReadThatSawTheFirstByteLimit(t *testing.T) {
+	// The upstream Read is paused while a byte moves client to upstream.
+	assertPausedReadKeepsTheIdleDeadline(t, pausedUpstream)
+}
+
+func TestEgressProxyKeepsTheIdleDeadlineForTheClientReadThatSawTheFirstByteLimit(t *testing.T) {
+	// The client Read is paused while a byte moves upstream to client.
+	assertPausedReadKeepsTheIdleDeadline(t, pausedClient)
+}
+
+// pausedSide selects which half of a tunnel a test pauses a read deadline on;
+// the byte that moves while it is paused travels the other way.
+type pausedSide int
+
+const (
+	pausedClient pausedSide = iota
+	pausedUpstream
+)
+
+// assertPausedReadKeepsTheIdleDeadline holds one side's read deadline between
+// reading the first-byte limit and writing it, moves a byte through the other
+// half while it is held, and fails unless that side settles on the idle limit.
+func assertPausedReadKeepsTheIdleDeadline(t *testing.T, side pausedSide) {
+	t.Helper()
+	const idle, firstByte = time.Hour, 30 * time.Second
+
+	clientProxy, clientPeer := net.Pipe()
+	upstreamProxy, upstreamPeer := net.Pipe()
+	pause, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	client := &recordingConn{Conn: clientProxy}
+	upstream := &recordingConn{Conn: upstreamProxy}
+	paused, peer := upstream, clientPeer
+	if side == pausedClient {
+		client.pause, client.release = pause, release
+		paused, peer = client, upstreamPeer
+	} else {
+		upstream.pause, upstream.release = pause, release
+	}
+	for _, c := range []net.Conn{clientPeer, upstreamPeer} {
+		go func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }(c)
+	}
+
+	p := NewEgressProxy([]string{"api.example.com"}, quietLogger)
+	p.idle, p.firstByte = idle, firstByte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.pipe(client, client, upstream, "api.example.com")
+	}()
+	t.Cleanup(func() {
+		releaseOnce()
+		_ = clientPeer.Close()
+		_ = upstreamPeer.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the tunnel did not close after both peers closed")
+		}
+	})
+
+	select {
+	case <-pause:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no Read reached its read deadline")
+	}
+	// Move a byte the other way while the Read is paused between reading the
+	// first-byte limit and writing the deadline; the half that reads that byte
+	// marks the tunnel on its own goroutine, never the paused one.
+	if _, err := peer.Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if !paused.lastDeadline().Before(time.Now().Add(idle - time.Minute)) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the moved byte never raised the read deadline")
+		}
+	}
+	before := paused.lastDeadline()
+
+	// Releasing lets the paused Read write its own first-byte deadline; the idle
+	// one must be the deadline left behind.
+	releaseOnce()
+	var last time.Time
+	for end := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
+		last = paused.lastDeadline()
+		if last.After(before) && !last.Before(time.Now().Add(idle-time.Minute)) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("paused read left its deadline %v away, want the %v idle limit", time.Until(last).Round(time.Millisecond), idle)
+		}
+	}
+	for _, c := range []*recordingConn{client, upstream} {
+		if d := c.lastDeadline(); d.Before(time.Now().Add(idle - time.Minute)) {
+			t.Errorf("a side keeps its read deadline %v away, want the %v idle limit", time.Until(d).Round(time.Millisecond), idle)
+		}
+	}
+}
+
 func TestEgressProxyLogsALongMultiByteHostCutOnACharacterBoundary(t *testing.T) {
 	p, logs := loggedProxy("api.example.com")
 	host := strings.Repeat("é", 400)

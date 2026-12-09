@@ -261,6 +261,19 @@ func (c *tunnelClock) timeout() time.Duration {
 	return c.first
 }
 
+// setReadDeadline renews conn's read deadline under the tunnel's current limit.
+// The limit can change between reading it and writing the deadline, because the
+// other half's onFirst raises both sides when the first byte moves, so the idle
+// deadline is written again: the first-byte one must not be left behind. When
+// the two limits are equal, that second write repeats the same value.
+func (c *tunnelClock) setReadDeadline(conn net.Conn) {
+	limit := c.timeout()
+	_ = conn.SetReadDeadline(time.Now().Add(limit))
+	if limit == c.first && c.moved.Load() {
+		_ = conn.SetReadDeadline(time.Now().Add(c.idle))
+	}
+}
+
 func (c *tunnelClock) mark() {
 	if c.moved.CompareAndSwap(false, true) {
 		c.onFirst()
@@ -309,7 +322,7 @@ type idleReader struct {
 }
 
 func (i idleReader) Read(b []byte) (int, error) {
-	_ = i.c.SetReadDeadline(time.Now().Add(i.clock.timeout()))
+	i.clock.setReadDeadline(i.c)
 	n, err := i.r.Read(b)
 	if n > 0 {
 		i.clock.mark()
