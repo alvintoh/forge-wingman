@@ -14,7 +14,7 @@ func TestSeedDocFirstLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first, _, _ := strings.Cut(string(doc), "\n"); first != "Seed: third-edit" {
-		t.Errorf("docs/live-leg-seed.md first line = %q, want %q", first, "Seed: third-edit")
+	if first, _, _ := strings.Cut(string(doc), "\n"); first != "Seed: fourth-edit" {
+		t.Errorf("docs/live-leg-seed.md first line = %q, want %q", first, "Seed: fourth-edit")
 	}
 }
