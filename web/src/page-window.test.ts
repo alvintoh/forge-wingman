@@ -25,4 +25,43 @@ describe("pageWindow", () => {
     expect(pageWindow(10, 0, 10).paged).toBe(false);
     expect(pageWindow(11, 0, 10).paged).toBe(true);
   });
+
+  it("reads a page size below one as one", () => {
+    const one = pageWindow(34, 0, 1);
+    expect(one).toEqual({
+      page: 0,
+      last: 33,
+      size: 1,
+      from: 1,
+      to: 1,
+      paged: true,
+      previous: false,
+      next: true,
+    });
+    expect(pageWindow(34, 0, 0)).toEqual(one);
+    expect(pageWindow(34, 0, -5)).toEqual(one);
+  });
+
+  it("puts the last page of 34 rows on rows 31 to 34", () => {
+    expect(pageWindow(34, 3, 10)).toMatchObject({
+      page: 3,
+      from: 31,
+      to: 34,
+      previous: true,
+      next: false,
+    });
+  });
+
+  it("draws no rows and no pager for an empty table", () => {
+    expect(pageWindow(0, 0, 10)).toEqual({
+      page: 0,
+      last: 0,
+      size: 10,
+      from: 0,
+      to: 0,
+      paged: false,
+      previous: false,
+      next: false,
+    });
+  });
 });

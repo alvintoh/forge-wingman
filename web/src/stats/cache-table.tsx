@@ -169,7 +169,7 @@ function PagedRuns({ runs }: { runs: RunCache[] }) {
   const pageSize = usePageSize();
   const [page, setPage] = useState(0);
   const range = pageWindow(runs.length, page, pageSize);
-  const shown = runs.slice(range.page * pageSize, range.page * pageSize + pageSize);
+  const shown = runs.slice(range.page * range.size, range.page * range.size + range.size);
   const chars = columnChars(runs);
   return (
     <div className="mt-5">

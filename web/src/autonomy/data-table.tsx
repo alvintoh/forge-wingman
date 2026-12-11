@@ -494,7 +494,7 @@ function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
   // Five a page below 768 leaves fewer pages than ten, so a page kept across a width change can
   // sit past the last one: the window clamps it.
   const range = pageWindow(prs.length, page, pageSize);
-  const rows = prs.slice(range.page * pageSize, range.page * pageSize + pageSize);
+  const rows = prs.slice(range.page * range.size, range.page * range.size + range.size);
   const notes = pinned === undefined ? PR_NOTES : [...PR_NOTES, pinnedNote(pinned.prs.length)];
   return (
     <div className={CARD}>
