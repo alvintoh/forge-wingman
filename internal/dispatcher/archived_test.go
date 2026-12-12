@@ -80,7 +80,7 @@ func TestPollProjectsSweepsAPausedProjectAndDelegatesNothing(t *testing.T) {
 func TestPollProjectsLogsAFailedArchivedReadAndCarriesOn(t *testing.T) {
 	a := &fakeArchived{readErr: errors.New("linear down")}
 	issues, snaps, logs := archivedPoll(t, []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}, a)
-	if !strings.Contains(logs, "msg=archivedTicketNotCancelled") || !strings.Contains(logs, "linear down") {
+	if !strings.Contains(logs, "msg=archivedTicketNotCancelled projects=Roadmap") || !strings.Contains(logs, "linear down") {
 		t.Fatalf("no archivedTicketNotCancelled line with the error in:\n%s", logs)
 	}
 	if issues.reads != 1 || len(snaps.got) != 1 || snaps.got[0].Unreadable {

@@ -259,9 +259,10 @@ func sweepArchived(ctx context.Context, d Deps, projects []PhaseProject) {
 	if archived == nil {
 		return
 	}
-	tickets, err := archived.OpenArchived(ctx, linearProjects(projects))
+	names := linearProjects(projects)
+	tickets, err := archived.OpenArchived(ctx, names)
 	if err != nil {
-		d.Logger.Warn("archivedTicketNotCancelled", "err", err.Error())
+		d.Logger.Warn("archivedTicketNotCancelled", "projects", strings.Join(names, ","), "err", err.Error())
 		return
 	}
 	for _, t := range tickets {

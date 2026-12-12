@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -840,18 +841,35 @@ func (l Linear) OpenArchived(ctx context.Context, projects []string) ([]Archived
 			if n.Project != nil {
 				t.Project = n.Project.Name
 			}
-			if i := slices.IndexFunc(n.Team.States.Nodes, func(s linearState) bool {
-				return s.Type == stateTypeCanceled
-			}); i >= 0 {
-				t.CanceledState = n.Team.States.Nodes[i].ID
-			}
+			t.CanceledState = canceledState(n.Team.States.Nodes)
 			out = append(out, t)
 		}
 		if !resp.Issues.PageInfo.HasNextPage {
 			return out, nil
 		}
+		if resp.Issues.PageInfo.EndCursor == "" {
+			return nil, errors.New("reading archived tickets: Linear reported another page without a cursor")
+		}
 		cursor = resp.Issues.PageInfo.EndCursor
 	}
+}
+
+// canceledState is the team's canceled-type state named Canceled, else its
+// first canceled-type state, else empty.
+func canceledState(states []linearState) string {
+	id := ""
+	for _, s := range states {
+		if s.Type != stateTypeCanceled {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(s.Name), "Canceled") {
+			return s.ID
+		}
+		if id == "" {
+			id = s.ID
+		}
+	}
+	return id
 }
 
 // CancelArchived sets t to its team's canceled-type state and takes it out of

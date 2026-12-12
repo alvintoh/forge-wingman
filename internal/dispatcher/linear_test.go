@@ -838,6 +838,7 @@ func TestLinearOpenArchivedReadsEveryPageAndKeepsOnlyOpenArchivedTickets(t *test
 		archivedReply("agent-1", false, "",
 			archivedNode("uuid-61", "FRG-61", "", "backlog", teamStates()...),
 			archivedNode("uuid-62", "FRG-62", "2026-11-04T03:16:22Z", "duplicate", teamStates()...),
+			archivedNode("uuid-63", "FRG-63", "2026-11-04T03:16:22Z", "canceled", teamStates()...),
 			archivedNode("uuid-79", "FRG-79", "2026-11-04T03:16:22Z", "started")))
 	got, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
 		Client: srv.Client()}.OpenArchived(context.Background(), []string{"Roadmap"})
@@ -924,5 +925,30 @@ func TestLinearCancelArchivedSendsNothingWithoutACanceledState(t *testing.T) {
 		Client: srv.Client()}.CancelArchived(context.Background(), ArchivedTicket{IssueID: "uuid-79", ID: "FRG-79"})
 	if err == nil || len(*seen) != 0 {
 		t.Fatalf("err = %v, requests = %d, want a refusal with nothing sent", err, len(*seen))
+	}
+}
+
+func TestLinearOpenArchivedPrefersTheStateNamedCanceled(t *testing.T) {
+	team := []map[string]any{
+		stateNode("state-wont", "Won't do", "canceled"),
+		stateNode("state-canceled", "Canceled", "canceled"),
+	}
+	srv, _ := queryServer(t, archivedReply("agent-1", false, "",
+		archivedNode("uuid-52", "FRG-52", "2026-11-04T03:16:22Z", "backlog", team...)))
+	got, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.OpenArchived(context.Background(), []string{"Roadmap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].CanceledState != "state-canceled" {
+		t.Fatalf("tickets = %+v, want the state named Canceled", got)
+	}
+}
+
+func TestLinearOpenArchivedRefusesAnotherPageWithoutACursor(t *testing.T) {
+	srv, seen := queryServer(t, archivedReply("agent-1", true, ""))
+	if _, err := (Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}).OpenArchived(context.Background(), []string{"Roadmap"}); err == nil || len(*seen) != 1 {
+		t.Fatalf("err = %v, requests = %d, want one read then a refusal", err, len(*seen))
 	}
 }
