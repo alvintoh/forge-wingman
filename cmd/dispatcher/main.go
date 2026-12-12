@@ -427,6 +427,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 					Runs:      queue,
 					Issues:    tickets,
 					Closures:  queue,
+					Archived:  tickets,
 				},
 				Estimator:  store.NewEstimates(fsc),
 				Visibility: gh,

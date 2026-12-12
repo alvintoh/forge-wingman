@@ -809,3 +809,120 @@ func TestLinearReportsAProjectNamePageItCouldNotRequest(t *testing.T) {
 		t.Fatalf("err = %v, want the page's own failure, not a delegate mismatch", err)
 	}
 }
+
+// archivedNode is one archived ticket as the open-archived query answers it.
+func archivedNode(uuid, id, archivedAt, stateType string, team ...map[string]any) map[string]any {
+	return map[string]any{
+		"id": uuid, "identifier": id, "archivedAt": archivedAt,
+		"state":   map[string]any{"type": stateType},
+		"project": map[string]any{"name": "Roadmap"},
+		"team":    map[string]any{"states": map[string]any{"nodes": team}},
+	}
+}
+
+func archivedReply(viewer string, hasNext bool, cursor string, nodes ...map[string]any) map[string]any {
+	return map[string]any{"data": map[string]any{
+		"viewer": map[string]any{"id": viewer},
+		"issues": map[string]any{
+			"nodes":    nodes,
+			"pageInfo": map[string]any{"hasNextPage": hasNext, "endCursor": cursor},
+		},
+	}}
+}
+
+func TestLinearOpenArchivedReadsEveryPageAndKeepsOnlyOpenArchivedTickets(t *testing.T) {
+	srv, seen := queryServer(t,
+		archivedReply("agent-1", true, "c1",
+			archivedNode("uuid-52", "FRG-52", "2026-11-04T03:16:22Z", "backlog", teamStates()...),
+			archivedNode("uuid-60", "FRG-60", "2026-11-04T03:16:22Z", "completed", teamStates()...)),
+		archivedReply("agent-1", false, "",
+			archivedNode("uuid-61", "FRG-61", "", "backlog", teamStates()...),
+			archivedNode("uuid-62", "FRG-62", "2026-11-04T03:16:22Z", "duplicate", teamStates()...),
+			archivedNode("uuid-79", "FRG-79", "2026-11-04T03:16:22Z", "started")))
+	got, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.OpenArchived(context.Background(), []string{"Roadmap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ArchivedTicket{
+		{IssueID: "uuid-52", ID: "FRG-52", Project: "Roadmap", CanceledState: "state-canceled"},
+		{IssueID: "uuid-79", ID: "FRG-79", Project: "Roadmap"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("tickets = %+v, want %+v", got, want)
+	}
+	if len(*seen) != 2 || (*seen)[1].variables["after"] != "c1" {
+		t.Fatalf("requests = %+v, want two pages, the second after c1", *seen)
+	}
+	q := (*seen)[0].query
+	for _, field := range []string{"includeArchived: true", "projectMilestone: { null: false }",
+		"archivedAt: { null: false }", `nin: ["completed", "canceled", "duplicate"]`, "project: { name: { in: $projects } }"} {
+		if !strings.Contains(q, field) {
+			t.Errorf("the query does not carry %s: %s", field, q)
+		}
+	}
+	if p, _ := (*seen)[0].variables["projects"].([]any); len(p) != 1 || p[0] != "Roadmap" {
+		t.Errorf("projects = %v, want [Roadmap]", (*seen)[0].variables["projects"])
+	}
+}
+
+func TestLinearOpenArchivedRefusesATokenReadingAsAnotherAgent(t *testing.T) {
+	srv, _ := queryServer(t, archivedReply("agent-2", false, ""))
+	if _, err := (Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}).OpenArchived(context.Background(), []string{"Roadmap"}); err == nil {
+		t.Fatal("want a token reading as another agent refused")
+	}
+}
+
+func cancelReply(success bool, stateID string, milestone any) map[string]any {
+	issue := map[string]any{"state": map[string]any{"id": stateID}, "projectMilestone": milestone}
+	return map[string]any{"data": map[string]any{"issueUpdate": map[string]any{"success": success, "issue": issue}}}
+}
+
+func TestLinearCancelArchivedCancelsAndTakesTheTicketOutOfItsMilestone(t *testing.T) {
+	srv, seen := queryServer(t, cancelReply(true, "state-canceled", nil))
+	err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.CancelArchived(context.Background(),
+		ArchivedTicket{IssueID: "uuid-52", ID: "FRG-52", CanceledState: "state-canceled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*seen) != 1 {
+		t.Fatalf("requests = %+v, want the one update", *seen)
+	}
+	if v := (*seen)[0].variables; v["id"] != "uuid-52" || v["state"] != "state-canceled" {
+		t.Fatalf("variables = %v, want the ticket's own id and its team's canceled state", v)
+	}
+	for _, field := range []string{"stateId: $state", "projectMilestoneId: null"} {
+		if !strings.Contains((*seen)[0].query, field) {
+			t.Errorf("the update does not carry %s: %s", field, (*seen)[0].query)
+		}
+	}
+}
+
+func TestLinearCancelArchivedReportsAnUpdateLinearDidNotTake(t *testing.T) {
+	for name, reply := range map[string]map[string]any{
+		"refused":            cancelReply(false, "state-canceled", nil),
+		"another state":      cancelReply(true, "state-todo", nil),
+		"still in milestone": cancelReply(true, "state-canceled", map[string]any{"id": "m-1"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := queryServer(t, reply)
+			err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+				Client: srv.Client()}.CancelArchived(context.Background(),
+				ArchivedTicket{IssueID: "uuid-52", ID: "FRG-52", CanceledState: "state-canceled"})
+			if err == nil {
+				t.Fatal("want the update Linear did not take reported")
+			}
+		})
+	}
+}
+
+func TestLinearCancelArchivedSendsNothingWithoutACanceledState(t *testing.T) {
+	srv, seen := queryServer(t, cancelReply(true, "", nil))
+	err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.CancelArchived(context.Background(), ArchivedTicket{IssueID: "uuid-79", ID: "FRG-79"})
+	if err == nil || len(*seen) != 0 {
+		t.Fatalf("err = %v, requests = %d, want a refusal with nothing sent", err, len(*seen))
+	}
+}
