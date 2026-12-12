@@ -132,6 +132,8 @@ type ProjectPhaseDeps struct {
 	// Closures is optional: left unset, no stopped run is marked as its ticket
 	// closed.
 	Closures TicketClosures
+	// Archived is optional: left unset, no archived ticket is cancelled.
+	Archived ArchivedTickets
 }
 
 func (p ProjectPhaseDeps) ready() bool {
@@ -170,6 +172,22 @@ type TicketClosures interface {
 	RecordTicketsClosed(ctx context.Context, tickets []string, at time.Time) (int, error)
 }
 
+// ArchivedTicket is an archived ticket still open in a milestone: Linear counts
+// it in the milestone's progress until it is closed.
+type ArchivedTicket struct {
+	IssueID       string
+	ID            string
+	Project       string
+	CanceledState string
+}
+
+// ArchivedTickets reads the listed projects' open archived tickets and cancels
+// one, taking it out of its milestone.
+type ArchivedTickets interface {
+	OpenArchived(ctx context.Context, projects []string) ([]ArchivedTicket, error)
+	CancelArchived(ctx context.Context, t ArchivedTicket) error
+}
+
 // phaseView is one project's snapshot with the tickets a start would delegate.
 type phaseView struct {
 	snapshot PhaseSnapshot
@@ -194,6 +212,7 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach) {
 	if len(projects) == 0 {
 		return
 	}
+	sweepArchived(ctx, d, projects)
 	at := d.Now()
 	issues, err := deps.Issues.ProjectIssues(ctx, linearProjects(projects))
 	if err != nil {
@@ -229,6 +248,29 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach) {
 			}
 			startPhase(ctx, d, p, views[i], read)
 		}
+	}
+}
+
+// sweepArchived cancels every listed project's archived tickets still open in a
+// milestone, paused projects included. A failed read or cancel is logged and
+// leaves the poll running.
+func sweepArchived(ctx context.Context, d Deps, projects []PhaseProject) {
+	archived := d.ProjectPhases.Archived
+	if archived == nil {
+		return
+	}
+	names := linearProjects(projects)
+	tickets, err := archived.OpenArchived(ctx, names)
+	if err != nil {
+		d.Logger.Warn("archivedTicketNotCancelled", "projects", strings.Join(names, ","), "err", err.Error())
+		return
+	}
+	for _, t := range tickets {
+		if err := archived.CancelArchived(ctx, t); err != nil {
+			d.Logger.Warn("archivedTicketNotCancelled", "ticket", t.ID, "project", t.Project, "err", err.Error())
+			continue
+		}
+		d.Logger.Info("archivedTicketCancelled", "ticket", t.ID, "project", t.Project)
 	}
 }
 
