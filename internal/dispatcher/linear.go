@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -719,4 +720,183 @@ func (l Linear) listIssues(ctx context.Context, query string, vars map[string]an
 		}
 		cursor = resp.Data.Issues.PageInfo.EndCursor
 	}
+}
+
+// stateTypeDuplicate is the state type a team's Duplicate state carries: a
+// closed ticket, like completed and canceled ones.
+const stateTypeDuplicate = "duplicate"
+
+// openArchivedQuery reads the archived tickets of the named projects that sit in
+// a milestone and are not closed, each with its team's workflow states, so the
+// canceled-type state is resolved per team.
+const openArchivedQuery = `query OpenArchived($projects: [String!], $first: Int, $after: String) {
+  viewer {
+    id
+  }
+  issues(
+    includeArchived: true
+    filter: {
+      project: { name: { in: $projects } }
+      projectMilestone: { null: false }
+      archivedAt: { null: false }
+      state: { type: { nin: [` + doneStateTypes + `, "` + stateTypeDuplicate + `"] } }
+    }
+    first: $first
+    after: $after
+  ) {
+    nodes {
+      id
+      identifier
+      archivedAt
+      state {
+        type
+      }
+      project {
+        name
+      }
+      team {
+        states {
+          nodes {
+            id
+            name
+            type
+          }
+        }
+      }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}`
+
+// cancelArchivedMutation cancels a ticket and takes it out of its milestone,
+// reading both back.
+const cancelArchivedMutation = `mutation CancelArchived($id: String!, $state: String!) {
+  issueUpdate(id: $id, input: { stateId: $state, projectMilestoneId: null }) {
+    success
+    issue {
+      state {
+        id
+      }
+      projectMilestone {
+        id
+      }
+    }
+  }
+}`
+
+// OpenArchived returns the archived tickets of the named projects that still
+// sit open in a milestone, failing unless every page was read and the token
+// reads as the configured agent. A ticket whose team has no canceled-type state
+// carries an empty CanceledState.
+func (l Linear) OpenArchived(ctx context.Context, projects []string) ([]ArchivedTicket, error) {
+	var (
+		out    []ArchivedTicket
+		cursor string
+	)
+	for {
+		variables := map[string]any{"projects": projects, "first": l.pageSize()}
+		if cursor != "" {
+			variables["after"] = cursor
+		}
+		var resp struct {
+			Viewer struct {
+				ID string `json:"id"`
+			} `json:"viewer"`
+			Issues struct {
+				Nodes []struct {
+					ID         string      `json:"id"`
+					Identifier string      `json:"identifier"`
+					ArchivedAt string      `json:"archivedAt"`
+					State      linearState `json:"state"`
+					Project    *struct {
+						Name string `json:"name"`
+					} `json:"project"`
+					Team struct {
+						States struct {
+							Nodes []linearState `json:"nodes"`
+						} `json:"states"`
+					} `json:"team"`
+				} `json:"nodes"`
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+			} `json:"issues"`
+		}
+		if err := l.request(ctx, openArchivedQuery, variables, &resp); err != nil {
+			return nil, err
+		}
+		if err := l.checkViewer(resp.Viewer.ID); err != nil {
+			return nil, err
+		}
+		for _, n := range resp.Issues.Nodes {
+			if n.ArchivedAt == "" || n.State.Type == stateTypeCompleted || n.State.Type == stateTypeCanceled ||
+				n.State.Type == stateTypeDuplicate {
+				continue
+			}
+			t := ArchivedTicket{IssueID: n.ID, ID: n.Identifier}
+			if n.Project != nil {
+				t.Project = n.Project.Name
+			}
+			t.CanceledState = canceledState(n.Team.States.Nodes)
+			out = append(out, t)
+		}
+		if !resp.Issues.PageInfo.HasNextPage {
+			return out, nil
+		}
+		if resp.Issues.PageInfo.EndCursor == "" {
+			return nil, errors.New("reading archived tickets: Linear reported another page without a cursor")
+		}
+		cursor = resp.Issues.PageInfo.EndCursor
+	}
+}
+
+// canceledState is the team's canceled-type state named Canceled, else its
+// first canceled-type state, else empty.
+func canceledState(states []linearState) string {
+	id := ""
+	for _, s := range states {
+		if s.Type != stateTypeCanceled {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(s.Name), "Canceled") {
+			return s.ID
+		}
+		if id == "" {
+			id = s.ID
+		}
+	}
+	return id
+}
+
+// CancelArchived sets t to its team's canceled-type state and takes it out of
+// its milestone, failing unless Linear reads it back in that state with no
+// milestone.
+func (l Linear) CancelArchived(ctx context.Context, t ArchivedTicket) error {
+	if t.CanceledState == "" {
+		return fmt.Errorf("cancelling %s: its team has no canceled state", t.ID)
+	}
+	var resp struct {
+		IssueUpdate struct {
+			Success bool `json:"success"`
+			Issue   struct {
+				State     linearState `json:"state"`
+				Milestone *struct {
+					ID string `json:"id"`
+				} `json:"projectMilestone"`
+			} `json:"issue"`
+		} `json:"issueUpdate"`
+	}
+	variables := map[string]string{"id": t.IssueID, "state": t.CanceledState}
+	if err := l.request(ctx, cancelArchivedMutation, variables, &resp); err != nil {
+		return fmt.Errorf("cancelling %s: %w", t.ID, err)
+	}
+	u := resp.IssueUpdate
+	if !u.Success || u.Issue.State.ID != t.CanceledState || u.Issue.Milestone != nil {
+		return fmt.Errorf("cancelling %s: Linear did not read it back canceled outside its milestone", t.ID)
+	}
+	return nil
 }
