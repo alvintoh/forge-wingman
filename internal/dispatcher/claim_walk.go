@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/alvintoh/forge-wingman/internal/providers"
 	"github.com/alvintoh/forge-wingman/internal/runner"
@@ -29,6 +30,12 @@ func claimStage(cand Candidate, twoStage bool) string {
 // admitClaims walks the queue in priority order, claiming every candidate
 // Admit lets start and recording each one it withholds as a deferral naming
 // the condition that bound it.
+//
+// A candidate whose repository no listed project names is held ahead of every
+// condition, unclaimed and unrecorded, until a later poll finds it listed again;
+// a planned build is exempt, as the owner's pause exempts it, so a run claimed
+// before its project was removed runs to its end. The walk runs only once the
+// list was read, so an unreadable list holds every candidate.
 //
 // A candidate whose ticket carries the owner's hold label is withheld ahead of
 // every other condition but the circuit breaker; a run whose ticket this poll
@@ -59,6 +66,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	}
 	tripped := breakerTripped(ctx, d)
 	paused := readPaused(ctx, d)
+	listed := listedSet(c.Repos)
 	limits := c.Limits.OrDefault()
 	var mode PeakMode
 	if len(candidates) > 0 {
@@ -135,6 +143,10 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	}
 	for _, cand := range candidates {
 		stage := claimStage(cand, c.TwoStage)
+		if !listed[strings.ToLower(cand.Repo)] && stage != StageBuild {
+			d.Logger.Info("runHeldUnlisted", "run", cand.RunID, "repo", cand.Repo)
+			continue
+		}
 		held, known := heldOnLabel[cand.RunID]
 		if !known {
 			// A run whose ticket is no longer delegated — completed, canceled, or
@@ -247,6 +259,16 @@ func breakerTripped(ctx context.Context, d Deps) bool {
 		return true
 	}
 	return tripped
+}
+
+// listedSet is the poll's listed repositories, keyed lower-case as a repo:
+// label is matched against them.
+func listedSet(repos []string) map[string]bool {
+	out := make(map[string]bool, len(repos))
+	for _, r := range repos {
+		out[strings.ToLower(r)] = true
+	}
+	return out
 }
 
 // readPaused reads the owner's paused projects the way the breaker is read: a

@@ -142,7 +142,7 @@ func TestPollRecordsAHoldOnTheEstimateItCouldNotRead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			holds := &fakeHolds{}
-			deps := pollDeps(fakeSource{}, &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Size: "M"}}}, &fakeWorkflow{})
+			deps := pollDeps(fakeSource{}, &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Size: "M"}}}, &fakeWorkflow{})
 			deps.Holds, deps.Estimator = holds, tt.estimator
 			cfg := buildConfig
 			cfg.TwoStage = tt.twoStage

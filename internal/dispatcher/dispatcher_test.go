@@ -878,6 +878,7 @@ func TestPollHoldsANewClaimOfAPausedProjectOnly(t *testing.T) {
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.Phases = fakePhases{paused: map[string]bool{"octo/scratch": true}}
 	cfg := buildConfig
+	cfg.Repos = []string{"octo/scratch", "octo/other"}
 	cfg.TwoStage = true
 	if _, err := Poll(context.Background(), d, cfg); err != nil {
 		t.Fatal(err)
@@ -1320,7 +1321,7 @@ func TestPollFailsWhenExistsCannotBeRead(t *testing.T) {
 // ticket's admission, or the dispatch that follows it — the ticket is simply
 // not enqueued yet, and Delegated returns it again next poll.
 func TestPollSkipsATicketWhoseVisibilityCannotBeRead(t *testing.T) {
-	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-9", Repo: "octo/ready"}}}
+	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-9", Repo: "octo/scratch"}}}
 	w := &fakeWorkflow{}
 	deps := pollDeps(fakeSource{issues: []Issue{admitted("size:M", "repo:octo/scratch")}}, q, w)
 	deps.Visibility = fakeVisibility{err: errFirestore}
@@ -1365,7 +1366,7 @@ func TestPollReturnsAClaimedRunWhoseDispatchFailed(t *testing.T) {
 
 func TestPollReportsAFailedReleaseBesideTheDispatchThatCausedIt(t *testing.T) {
 	dispatchErr, releaseErr := errors.New("github is unreachable"), errors.New("firestore is unreachable")
-	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-18"}}, releaseErr: releaseErr}
+	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch"}}, releaseErr: releaseErr}
 	_, err := Poll(context.Background(), pollDeps(fakeSource{}, q,
 		&fakeWorkflow{err: dispatchErr}), buildConfig)
 	if !errors.Is(err, dispatchErr) || !errors.Is(err, releaseErr) {
@@ -1396,7 +1397,7 @@ func TestPollDefersACandidateTheBudgetWouldBreachAndClaimsTheNext(t *testing.T) 
 
 func TestPollDispatchesNothingWhenEveryCandidateBreachesItsCeiling(t *testing.T) {
 	q := &fakeQueue{
-		candidates: []Candidate{{RunID: "FRG-18", Priority: 1}, {RunID: "FRG-19", Priority: 2}},
+		candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1}, {RunID: "FRG-19", Repo: "octo/scratch", Priority: 2}},
 		bindings:   map[string]string{"FRG-18": CeilingCash, "FRG-19": "5h"},
 	}
 	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), buildConfig)
@@ -1413,6 +1414,10 @@ func TestPollDispatchesNothingWhenEveryCandidateBreachesItsCeiling(t *testing.T)
 
 // goPollConfig is a poll whose default model is the OpenCode Go plan, so every
 // candidate's own tier is that plan and the live usage read applies to it.
+// lettersConfig lists the octo/a, octo/b and octo/c repositories the
+// concurrency fixtures queue runs for.
+var lettersConfig = Config{Repos: []string{"octo/a", "octo/b", "octo/c"}}
+
 var goPollConfig = Config{Repos: buildConfig.Repos, Model: "opencode-go/deepseek-v4.1-flash"}
 
 // fakeGoUsage is the plan's usage reader, counting its reads so a test can
@@ -1685,7 +1690,7 @@ func TestPollReadsTheSettledHistoryOnceHoweverManyCandidatesItWalks(t *testing.T
 
 func TestPollSkipsACandidateAnotherPollAlreadyClaimedWithoutDeferringIt(t *testing.T) {
 	q := &fakeQueue{
-		candidates:  []Candidate{{RunID: "FRG-18", Priority: 1}, {RunID: "FRG-19", Priority: 2}},
+		candidates:  []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1}, {RunID: "FRG-19", Repo: "octo/scratch", Priority: 2}},
 		unavailable: map[string]bool{"FRG-18": true},
 	}
 	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), buildConfig)
@@ -1702,8 +1707,8 @@ func TestPollSkipsACandidateAnotherPollAlreadyClaimedWithoutDeferringIt(t *testi
 
 func TestPollBuildsTheReservationFromTheEstimateAndVisibility(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{
-		{RunID: "FRG-18", Repo: "octo/private", Size: "L", Private: true},
-		{RunID: "FRG-19", Repo: "octo/public", Size: "S", Private: false},
+		{RunID: "FRG-18", Repo: "octo/scratch", Size: "L", Private: true},
+		{RunID: "FRG-19", Repo: "AlvinToh/Forge-Wingman", Size: "S", Private: false},
 	}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.Estimator = fakeEstimator{bySize: map[string]Estimate{
@@ -1723,7 +1728,7 @@ func TestPollBuildsTheReservationFromTheEstimateAndVisibility(t *testing.T) {
 }
 
 func TestPollZeroesRunnerMinutesForAPublicTarget(t *testing.T) {
-	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/public", Size: "S", Private: false}}}
+	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch", Size: "S", Private: false}}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.Estimator = fakeEstimator{bySize: map[string]Estimate{"S": {ProviderCost: money.Dollar, Minutes: 40}}}
 	if _, err := Poll(context.Background(), deps, buildConfig); err != nil {
@@ -1742,7 +1747,7 @@ func TestPollFailsOnTheStore(t *testing.T) {
 	}{
 		"the source cannot be read":     {queue: &fakeQueue{}, source: fakeSource{err: errFirestore}},
 		"the candidates cannot be read": {queue: &fakeQueue{candidatesErr: errFirestore}},
-		"a candidate cannot be claimed": {queue: &fakeQueue{candidates: []Candidate{{RunID: "FRG-18"}}, tryClaimErr: errFirestore}},
+		"a candidate cannot be claimed": {queue: &fakeQueue{candidates: []Candidate{{RunID: "FRG-18", Repo: "octo/scratch"}}, tryClaimErr: errFirestore}},
 		"a run cannot be queued": {queue: &fakeQueue{enqueueErr: errFirestore},
 			issues: []Issue{admitted("size:M", "repo:octo/scratch")}},
 		"a refusal cannot be recorded": {queue: &fakeQueue{rejectErr: errFirestore},
@@ -1849,8 +1854,8 @@ func TestPollLogsAnUnreadTicketChangeAndStillRuns(t *testing.T) {
 
 func TestPollSkipsACandidateWhoseEstimateFails(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{
-		{RunID: "FRG-18", Size: "L", Priority: 1},
-		{RunID: "FRG-9", Size: "S", Priority: 2},
+		{RunID: "FRG-18", Repo: "octo/scratch", Size: "L", Priority: 1},
+		{RunID: "FRG-9", Repo: "octo/scratch", Size: "S", Priority: 2},
 	}}
 	w := &fakeWorkflow{}
 	deps := pollDeps(fakeSource{}, q, w)
@@ -1914,7 +1919,7 @@ func TestPollAdmitsEveryCandidateTheQueueAllows(t *testing.T) {
 		{RunID: "run-c", Repo: "octo/c", Size: "S", Priority: 3},
 	}}
 	w := &fakeWorkflow{}
-	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), buildConfig)
+	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), lettersConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1932,7 +1937,7 @@ func TestPollNamesTheConditionThatWithheldEachWaitingCandidate(t *testing.T) {
 		},
 		bindings: map[string]string{"run-b": ConditionRepoOverlap, "run-c": ConditionConcurrency},
 	}
-	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), buildConfig)
+	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), lettersConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1955,7 +1960,7 @@ func TestPollLeavesAContendedRunQueuedWithNoOutcome(t *testing.T) {
 	var logs strings.Builder
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	res, err := Poll(context.Background(), deps, buildConfig)
+	res, err := Poll(context.Background(), deps, lettersConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2173,7 +2178,7 @@ func TestPollAdmitsWithAnUnknownOpenPRCountWhenTheReadFails(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/a", Priority: 1}}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.OpenPRs = fakeOpenPRs{err: errFirestore}
-	if _, err := Poll(context.Background(), deps, buildConfig); err != nil {
+	if _, err := Poll(context.Background(), deps, lettersConfig); err != nil {
 		t.Fatalf("err = %v, want the poll to continue past the failed count", err)
 	}
 	if got := q.tryClaims[0].facts; got.OpenPRsKnown || got.OpenPRs != 0 {
@@ -2196,7 +2201,7 @@ func TestPollPassesTheLimitsAdmissionHoldsToTheQueue(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			q.tryClaims = nil
-			cfg := buildConfig
+			cfg := lettersConfig
 			cfg.Limits = tt.cfg
 			if _, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), cfg); err != nil {
 				t.Fatal(err)
@@ -2222,7 +2227,7 @@ func TestPollPassesTheTuningTheQueueStores(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			q.tryClaims = nil
-			cfg := buildConfig
+			cfg := lettersConfig
 			cfg.Tuning = tt.cfg
 			if _, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), cfg); err != nil {
 				t.Fatal(err)
@@ -2242,7 +2247,7 @@ func TestPollStartsTheOtherClaimsWhenOneDispatchFails(t *testing.T) {
 	}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.Workflow = &failingWorkflow{failing: "run-a", err: dispatchErr}
-	res, err := Poll(context.Background(), deps, buildConfig)
+	res, err := Poll(context.Background(), deps, lettersConfig)
 	if !errors.Is(err, dispatchErr) {
 		t.Fatalf("err = %v, want the dispatch failure", err)
 	}
@@ -2258,7 +2263,7 @@ func TestPollRecordsTheActionsRunEachDispatchStarted(t *testing.T) {
 	}}
 	stageURL := "https://github.com/octo/a/actions/runs/42"
 	w := &fakeWorkflow{url: stageURL}
-	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), buildConfig)
+	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), lettersConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2293,7 +2298,7 @@ func TestPollStartsTheRunWhenTheDispatchNamesNoAddress(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.q.candidates = []Candidate{{RunID: "run-a", Repo: "octo/a", Priority: 1}}
-			res, err := Poll(context.Background(), pollDeps(fakeSource{}, tt.q, tt.w), buildConfig)
+			res, err := Poll(context.Background(), pollDeps(fakeSource{}, tt.q, tt.w), lettersConfig)
 			if err != nil {
 				t.Fatalf("err = %v, want the poll to carry on", err)
 			}
@@ -2330,7 +2335,7 @@ func TestPollStartsTheClaimsAlreadyBookedWhenALaterClaimFails(t *testing.T) {
 		tryClaimErrFor: map[string]error{"run-c": errFirestore},
 	}
 	w := &fakeWorkflow{}
-	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), buildConfig)
+	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, w), lettersConfig)
 	if !errors.Is(err, errFirestore) {
 		t.Fatalf("err = %v, want the claim failure", err)
 	}
@@ -2340,7 +2345,7 @@ func TestPollStartsTheClaimsAlreadyBookedWhenALaterClaimFails(t *testing.T) {
 }
 
 func TestPollAdmitsWithTheRelationsLinearReportsNow(t *testing.T) {
-	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/a", Priority: 1}}}
+	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/scratch", Priority: 1}}}
 	issue := admitted("size:M", "repo:octo/scratch")
 	issue.ID, issue.BlockedBy, issue.Blocks = "run-a", []string{"run-p"}, []string{"run-x"}
 	issue.BlockedByOpen = []string{"run-p"}
@@ -2356,7 +2361,7 @@ func TestPollAdmitsWithTheRelationsLinearReportsNow(t *testing.T) {
 
 func TestPollLeavesRelationsUnknownForATicketItDidNotRead(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/a", Priority: 1}}}
-	if _, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), buildConfig); err != nil {
+	if _, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), lettersConfig); err != nil {
 		t.Fatal(err)
 	}
 	if q.tryClaims[0].facts.Relations.Known {
@@ -2400,7 +2405,7 @@ func TestPollLogsWhenEveryCandidateIsDeferred(t *testing.T) {
 			var logs strings.Builder
 			deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 			deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			if _, err := Poll(context.Background(), deps, buildConfig); err != nil {
+			if _, err := Poll(context.Background(), deps, lettersConfig); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Contains(logs.String(), "everyCandidateDeferred"); got != tt.want {
@@ -2461,7 +2466,7 @@ func TestPollReadsTheCandidatesOwnPlansHalt(t *testing.T) {
 func TestPollLeavesACandidateACeilingOtherThanThePlansOwnWithholds(t *testing.T) {
 	for name, ceiling := range map[string]string{"cash": CeilingCash, "the breaker": ConditionCircuitBreaker, "the provider halt": CeilingProviderHalted} {
 		t.Run(name, func(t *testing.T) {
-			q := &fakeQueue{candidates: []Candidate{{RunID: "run-a"}}, bindings: map[string]string{"run-a": ceiling}}
+			q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/scratch"}}, bindings: map[string]string{"run-a": ceiling}}
 			res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), paidPlan)
 			if err != nil {
 				t.Fatal(err)
@@ -2547,7 +2552,7 @@ func TestPollClaimsAPlannedRunForItsBuildWithItsWriteSet(t *testing.T) {
 
 func TestPollDefersAPlannedRunRatherThanMixTiersWithinIt(t *testing.T) {
 	q := &fakeQueue{
-		candidates:   []Candidate{{RunID: "run-a", Stage: StageBuild, PlanFiles: []string{"a.go"}}},
+		candidates:   []Candidate{{RunID: "run-a", Repo: "octo/scratch", Stage: StageBuild, PlanFiles: []string{"a.go"}}},
 		bindings:     map[string]string{"run-a": "p-5h"},
 		freeBindings: map[string]string{"run-a": CeilingCash},
 	}
@@ -2567,7 +2572,7 @@ func TestPollDefersAPlannedRunRatherThanMixTiersWithinIt(t *testing.T) {
 }
 
 func TestPollDefersAPlanStageWhosePlanEstimateCannotBeRead(t *testing.T) {
-	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Size: "M"}}}
+	q := &fakeQueue{candidates: []Candidate{{RunID: "run-a", Repo: "octo/scratch", Size: "M"}}}
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	deps.Estimator = fakeEstimator{
 		bySize:  map[string]Estimate{"M": {ProviderCost: 2 * money.Dollar, Minutes: 30}},

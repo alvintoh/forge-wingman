@@ -19,7 +19,7 @@ import (
 
 var projectsAt = time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
-// stubProjects serves every project store from fixed data and records the start, pause and add it is asked for.
+// stubProjects serves every project store from fixed data and records the start, pause, add and remove it is asked for.
 type stubProjects struct {
 	listed    []dispatcher.PhaseProject
 	snapshots map[string]dispatcher.PhaseSnapshot
@@ -33,6 +33,8 @@ type stubProjects struct {
 	pauseErr  error
 	added     []string
 	addErr    error
+	removed   []string
+	removeErr error
 }
 
 func (s *stubProjects) Listed(context.Context) ([]dispatcher.PhaseProject, error) {
@@ -80,9 +82,23 @@ func (s *stubProjects) Add(_ context.Context, linearProject, repo string, _ time
 	return nil
 }
 
+// Remove unlists the project naming repo, as the store does, and reports false when none does.
+func (s *stubProjects) Remove(_ context.Context, repo string) (bool, error) {
+	if s.removeErr != nil {
+		return false, s.removeErr
+	}
+	i := slices.IndexFunc(s.listed, func(p dispatcher.PhaseProject) bool { return strings.EqualFold(p.Repository, repo) })
+	if i < 0 {
+		return false, nil
+	}
+	s.listed = slices.Delete(s.listed, i, i+1)
+	s.removed = append(s.removed, repo)
+	return true, nil
+}
+
 func newProjectsMux(s *stubProjects) *http.ServeMux {
 	return newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Projects: ProjectStores{
-		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Names: s,
+		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s, Names: s,
 	}})
 }
 
@@ -288,7 +304,7 @@ func TestStopWithoutStoresIsUnavailable(t *testing.T) {
 func TestPauseIsUnavailableWithoutThePauseStore(t *testing.T) {
 	s := startableProjects()
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Projects: ProjectStores{
-		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Adds: s, Names: s,
+		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Adds: s, Removes: s, Names: s,
 	}})
 	for _, action := range []string{"stop", "resume"} {
 		rec := postPause(mux, action, "application/json", `{"repository":"octo/widget"}`)
@@ -400,13 +416,13 @@ func TestAddProjectIsUnavailableWithoutAStore(t *testing.T) {
 		t.Errorf("without stores = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 	withoutAdds := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Projects: ProjectStores{
-		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Names: s,
+		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Removes: s, Names: s,
 	}})
 	if rec := postAdd(withoutAdds, "application/json", body); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("without the add store = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 	withoutNames := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Projects: ProjectStores{
-		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s,
+		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s,
 	}})
 	if rec := postAdd(withoutNames, "application/json", body); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("without the names store = %d, want %d", rec.Code, http.StatusServiceUnavailable)
@@ -458,5 +474,80 @@ func TestProjectOptionsRefusals(t *testing.T) {
 	newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/projects/options", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("without stores = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+}
+
+func postRemove(mux http.Handler, contentType, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/projects/remove", strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRemoveProjectUnlistsIt(t *testing.T) {
+	s := startableProjects()
+	mux := newProjectsMux(s)
+	rec := postRemove(mux, "application/json", `{"repository":"octo/widget"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusAccepted, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"repository":"octo/widget"}` {
+		t.Errorf("body = %s, want the removed repository", got)
+	}
+	if want := []string{"octo/widget"}; !slices.Equal(s.removed, want) {
+		t.Errorf("removed %v, want %v", s.removed, want)
+	}
+	list := httptest.NewRecorder()
+	mux.ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/api/projects", nil))
+	var got projectsResponse
+	if err := json.NewDecoder(list.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Total != 0 || len(got.Projects) != 0 {
+		t.Errorf("projects after the remove = %+v, want none", got)
+	}
+}
+
+func TestRemoveProjectRefusals(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+		err         error
+		want        int
+	}{
+		{"no listed project names the repository", "application/json", `{"repository":"octo/other"}`, nil, http.StatusNotFound},
+		{"not JSON", "application/json", `nope`, nil, http.StatusBadRequest},
+		{"no repository", "application/json", `{}`, nil, http.StatusBadRequest},
+		{"repository not owner/name", "application/json", `{"repository":"widget"}`, nil, http.StatusBadRequest},
+		{"not a JSON content type", "text/plain", `{"repository":"octo/widget"}`, nil, http.StatusUnsupportedMediaType},
+		{"the write fails", "application/json", `{"repository":"octo/widget"}`, errors.New("down"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := startableProjects()
+			s.removeErr = tt.err
+			rec := postRemove(newProjectsMux(s), tt.contentType, tt.body)
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.want, rec.Body.String())
+			}
+			if len(s.removed) != 0 || len(s.listed) != 1 {
+				t.Errorf("removed %v, listed %v for a refused request", s.removed, s.listed)
+			}
+		})
+	}
+}
+
+func TestRemoveProjectIsUnavailableWithoutTheRemoveStore(t *testing.T) {
+	s := startableProjects()
+	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Projects: ProjectStores{
+		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Names: s,
+	}})
+	if rec := postRemove(mux, "application/json", `{"repository":"octo/widget"}`); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("without the remove store = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+	if len(s.listed) != 1 {
+		t.Errorf("listed %v, want the project kept", s.listed)
 	}
 }
