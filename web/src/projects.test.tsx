@@ -91,13 +91,13 @@ function ReadInbox({ children }: { children: React.ReactNode }) {
 }
 
 // overview is the Overview's PROJECTS section as a server draws it.
-async function overview(): Promise<string> {
+async function overview(read: ProjectsRead = READ): Promise<string> {
   const root = createRootRoute();
   const route = createRoute({
     getParentRoute: () => root,
     path: "/",
     validateSearch: validateProjectSearch,
-    component: () => <ProjectsSection className="" read={READ} />,
+    component: () => <ProjectsSection className="" read={read} />,
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
@@ -132,5 +132,17 @@ describe("the Overview's projects", () => {
     expect(html).not.toContain("phases done");
     expect(html).not.toContain("-mt-[3.8px]");
     expect(html).not.toContain("REMOVE");
+  });
+
+  it("link to the Projects page at three projects or fewer", async () => {
+    const html = await overview();
+    expect(html).toContain('href="/projects"');
+    expect(html).toContain("See all <!-- -->3<!-- --> <!-- -->projects");
+  });
+
+  it("name a single project in the singular", async () => {
+    const one = PROJECTS.slice(0, 1);
+    const html = await overview({ ...READ, state: { ...READ.state, total: 1, projects: one } });
+    expect(html).toContain("See all <!-- -->1<!-- --> <!-- -->project<");
   });
 });

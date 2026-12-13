@@ -578,7 +578,7 @@ function ProjectsCard({
                 <span
                   className={`inline-flex items-center gap-[9.5px] rounded-tag ${labelFocusRing}`}
                 >
-                  See all {total} projects
+                  See all {total} {total === 1 ? "project" : "projects"}
                   <svg
                     aria-hidden="true"
                     width="5"
@@ -693,7 +693,7 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
             now={state.readAt}
             // The Overview's refresh notice says a failed re-read, so the card does not say it again here.
             stale={false}
-            seeAll={state.total > SECTION_PROJECTS}
+            seeAll
             refresh={refresh}
             filter={{ selected: known?.repository ?? null, onChoose: choose }}
           />
