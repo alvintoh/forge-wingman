@@ -95,6 +95,7 @@ func run(logger *slog.Logger) error {
 		}
 		defer func() { _ = owner.Close() }()
 		phases, queue, reaches := store.NewPhases(owner), store.NewQueue(fsc), store.NewReaches(fsc)
+		projectList := store.NewProjects(owner)
 		retries = queue
 		recommender = queue
 		running = queue
@@ -102,7 +103,7 @@ func run(logger *slog.Logger) error {
 		projects = ProjectStores{
 			Projects: phases, Snapshots: store.NewPhaseSnapshots(fsc), Reaches: reaches,
 			Loads: queue, Activity: queue, Starts: phases, Pauses: phases,
-			Adds: store.NewProjects(owner), Names: store.NewProjectNames(fsc),
+			Adds: projectList, Removes: projectList, Names: store.NewProjectNames(fsc),
 		}
 		runsCap = store.NewRunsPerRepo(owner)
 		reviewWIP = store.NewReviewWIP(owner)
@@ -264,6 +265,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/projects/stop", d.stopProject)
 	mux.HandleFunc("POST /api/projects/resume", d.resumeProject)
 	mux.HandleFunc("POST /api/projects/add", d.addProject)
+	mux.HandleFunc("POST /api/projects/remove", d.removeProject)
 	mux.HandleFunc("GET /api/projects/options", d.projectOptions)
 	var inboxFlight singleflight.Group
 	mux.HandleFunc("GET /api/inbox", d.inbox(&inboxFlight))

@@ -278,7 +278,7 @@ func TestPollRaisesNoNoticeWhenTheSpendCannotBeRead(t *testing.T) {
 func TestPollAsksOncePerCeilingWhetherItStillBinds(t *testing.T) {
 	q, notices, d, cfg := deferralPoll("5h", money.FromUSD(10))
 	q.holds["ABC-19"] = true
-	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/other", Size: "M", Priority: 2})
+	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/scratch", Size: "M", Priority: 2})
 	q.bindings["ABC-19"] = "5h"
 	d.Source = fakeSource{issues: []Issue{{ID: "ABC-18", URL: "https://linear.app/w/issue/ABC-18"}, {ID: "ABC-19", URL: "https://linear.app/w/issue/ABC-19"}}}
 	if _, err := Poll(context.Background(), d, cfg); err != nil {
@@ -292,7 +292,7 @@ func TestPollAsksOncePerCeilingWhetherItStillBinds(t *testing.T) {
 func TestPollAsksALaterCandidateWhenTheFirstClearsByTheNextPoll(t *testing.T) {
 	q, notices, d, cfg := deferralPoll("5h", money.FromUSD(9))
 	q.holds["ABC-19"] = true
-	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/other", Size: "L", Priority: 2})
+	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/scratch", Size: "L", Priority: 2})
 	q.bindings["ABC-19"] = "5h"
 	d.Source = fakeSource{issues: []Issue{{ID: "ABC-18", URL: "https://linear.app/w/issue/ABC-18"}, {ID: "ABC-19", URL: "https://linear.app/w/issue/ABC-19"}}}
 	d.Estimator = fakeEstimator{bySize: map[string]Estimate{"M": {ProviderCost: money.FromUSD(1)}, "L": {ProviderCost: money.FromUSD(2)}}}
@@ -308,7 +308,7 @@ func TestPollAsksAgainOnTheSameCeilingAfterARaiseFails(t *testing.T) {
 	q, notices, d, cfg := deferralPoll("5h", money.FromUSD(10))
 	notices.raiseErr = errFirestore
 	q.holds["ABC-19"] = true
-	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/other", Size: "M", Priority: 2})
+	q.candidates = append(q.candidates, Candidate{RunID: "ABC-19", Repo: "octo/scratch", Size: "M", Priority: 2})
 	q.bindings["ABC-19"] = "5h"
 	d.Source = fakeSource{issues: []Issue{{ID: "ABC-18", URL: "https://linear.app/w/issue/ABC-18"}, {ID: "ABC-19", URL: "https://linear.app/w/issue/ABC-19"}}}
 	if _, err := Poll(context.Background(), d, cfg); err != nil {

@@ -64,6 +64,12 @@ type ProjectAdder interface {
 	Add(ctx context.Context, linearProject, repository string, at time.Time) error
 }
 
+// ProjectRemover unlists the project under a repository, reporting false when
+// none lists it.
+type ProjectRemover interface {
+	Remove(ctx context.Context, repository string) (bool, error)
+}
+
 // LinearNameReader reads the Linear project names the dispatcher last recorded.
 type LinearNameReader interface {
 	Names(ctx context.Context) ([]string, error)
@@ -80,12 +86,13 @@ type ProjectStores struct {
 	Starts    StartRequester
 	Pauses    PauseSetter
 	Adds      ProjectAdder
+	Removes   ProjectRemover
 	Names     LinearNameReader
 }
 
 func (p ProjectStores) ready() bool {
 	return p.Projects != nil && p.Snapshots != nil && p.Reaches != nil && p.Loads != nil && p.Activity != nil &&
-		p.Starts != nil && p.Pauses != nil && p.Adds != nil && p.Names != nil
+		p.Starts != nil && p.Pauses != nil && p.Adds != nil && p.Removes != nil && p.Names != nil
 }
 
 type projectReach struct {
@@ -438,4 +445,42 @@ func (d Deps) addProject(w http.ResponseWriter, r *http.Request) {
 		LinearProject string `json:"linear_project"`
 		Repository    string `json:"repository"`
 	}{linearProject, body.Repository})
+}
+
+// removeProject serves POST /api/projects/remove. It unlists the project as
+// `runner project-remove` does, and its pause goes with it; the dispatcher then
+// holds the project's queued runs until it is listed again, and a run already
+// claimed runs to its end.
+func (d Deps) removeProject(w http.ResponseWriter, r *http.Request) {
+	if !d.Projects.ready() {
+		http.Error(w, "the projects view needs its stores", http.StatusServiceUnavailable)
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		http.Error(w, "a project is removed with a JSON body", http.StatusUnsupportedMediaType)
+		return
+	}
+	var body struct {
+		Repository string `json:"repository"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Repository) > maxRepository || !store.ValidRepository(body.Repository) {
+		http.Error(w, "the request body is not JSON naming a repository", http.StatusBadRequest)
+		return
+	}
+	removed, err := d.Projects.Removes.Remove(r.Context(), body.Repository)
+	switch {
+	case err != nil:
+		d.Logger.Error("projectRemoveNotMade", "repo", body.Repository, "err", err.Error())
+		http.Error(w, "removing the project", http.StatusInternalServerError)
+		return
+	case !removed:
+		http.Error(w, "no listed project names that repository", http.StatusNotFound)
+		return
+	}
+	d.Logger.Info("projectRemoved", "repo", body.Repository)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(struct {
+		Repository string `json:"repository"`
+	}{body.Repository})
 }
