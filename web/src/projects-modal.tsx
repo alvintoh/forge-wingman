@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CloseButton } from "./close-button";
-import { pressedScrim, whenShut } from "./dialog-close";
+import { closeOnScrim, LOCK_SCROLL, whenShut } from "./dialog-close";
 import { pageTitleClass } from "./page-title";
-import { scrolledUnder } from "./projects-modal-state";
+import { scrolledUnder, syncModal } from "./projects-modal-state";
 
 // A phone (under 768px) gets a sheet the viewport's width, 12px under its top so the dimmed
 // Overview shows above it, down to its foot. From 768px it is a dialog 720px wide, centred, at
@@ -35,21 +35,7 @@ export function ProjectsModal({ open, onClose, titleRef, removed, children }: Mo
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null) {
-      return;
-    }
-    if (!open) {
-      if (dialog.open) {
-        dialog.close();
-      }
-      return;
-    }
-    if (!dialog.open) {
-      dialog.showModal();
-    }
-    // The content is a long list, so focus starts on the static title at its head (APG dialog).
-    titleRef.current?.focus();
+    syncModal(dialogRef.current, open, () => titleRef.current?.focus());
   }, [open, titleRef]);
 
   function close() {
@@ -63,20 +49,15 @@ export function ProjectsModal({ open, onClose, titleRef, removed, children }: Mo
     });
   }
 
-  // A press on the dialog element itself lands on its border or, outside its box, on the scrim.
   function handleClick(event: React.MouseEvent<HTMLDialogElement>) {
-    if (event.target !== event.currentTarget) {
-      return;
-    }
-    if (pressedScrim(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY)) {
-      close();
-    }
+    closeOnScrim(event, close);
   }
 
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      {...LOCK_SCROLL}
       onClose={handleClose}
       onClick={handleClick}
       className={`${SHEET} ${SURFACE}`}
@@ -84,10 +65,11 @@ export function ProjectsModal({ open, onClose, titleRef, removed, children }: Mo
       {open && (
         <>
           {/* The title's capitals 44px under the top, the close control's 44px circle centred on
-              them and padx from the right edge. Once the list scrolls beneath it, the row's foot
-              draws a hairline (Apple's scroll edge); at the top there is none. */}
+              them (14.4 to 58.4) and padx from the right edge, and the row 66 tall with its 1px foot
+              (the drawing's 44 + 22), so the circle sits wholly inside it. Once the list scrolls
+              beneath, the foot draws a hairline (Apple's scroll edge); at the top there is none. */}
           <div
-            className={`relative shrink-0 border-b px-padx pt-5 ${scrolled ? "border-hair" : "border-transparent"}`}
+            className={`relative shrink-0 border-b px-padx pt-5 pb-[15px] ${scrolled ? "border-hair" : "border-transparent"}`}
           >
             <h2
               ref={titleRef}

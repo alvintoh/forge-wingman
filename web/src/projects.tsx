@@ -12,9 +12,12 @@ import {
   closeProjects,
   followAddress,
   type ModalPlace,
+  noteRemoval,
   PROJECTS_PATH,
+  returnFocus,
+  shutModal,
 } from "./projects-modal-state";
-import { type Removal, settleRemoval, shownProjects, shownTotal } from "./remove-state";
+import { listedAfterRemoval, type Removal, settleRemoval } from "./remove-state";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
 import { useInbox } from "./inbox-context";
 import { SmallPill, TryAgainPill } from "./pill-button";
@@ -520,6 +523,9 @@ type CardProps = {
   filter?: ProjectFilter;
   // Offers REMOVE on every project.
   onRemoved?: (repository: string, stillOpen: boolean) => void;
+  // Starts at its container's top, as the modal's list does under its title row, rather than 16px
+  // under a caption.
+  flush?: boolean;
 };
 
 // ProjectsCard is ONE elevated card: each project a section split from the next by a rule, then
@@ -536,20 +542,21 @@ function ProjectsCard({
   refresh,
   filter,
   onRemoved,
+  flush = false,
 }: CardProps) {
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   return (
     <>
       {stale && (
-        <p role="status" className="mt-4 text-cap text-defer">
+        <p role="status" className={`${flush ? "" : "mt-4 "}text-cap text-defer`}>
           The list could not be refreshed; showing the last read.
         </p>
       )}
       {/* The card is compact while its content is narrower than 28rem: on a phone and in the
           Overview's sidebar at every width. A wider card, in the desktop Projects modal or the
           stacked Overview of a tablet, keeps its full rows. */}
-      <div className="card-frame @container mt-4">
+      <div className={`card-frame @container ${flush && !stale ? "" : "mt-4"}`}>
         {projects.length > 0 && (
           <ul role={filter && "radiogroup"} aria-label={filter && "Project filter"}>
             {filter && (
@@ -664,25 +671,42 @@ export function ProjectsPanels({ state, retry, className = "mt-4", children }: P
   return children;
 }
 
+type HeadingProps = {
+  id: string;
+  className?: string;
+  // Makes the caption a focus target, which the Projects modal returns to when See all is gone.
+  headingRef?: React.Ref<HTMLHeadingElement>;
+};
+
 // ProjectsHeading is the PROJECTS caption over the Overview's card and the filter column.
-export function ProjectsHeading({ id, className = "" }: { id: string; className?: string }) {
+export function ProjectsHeading({ id, className = "", headingRef }: HeadingProps) {
   return (
     <div className={`flex min-h-6.5 items-start ${className}`}>
-      <h2 id={id} className="py-[3.25px] font-mono text-label font-semibold text-ink2">
+      <h2
+        ref={headingRef}
+        id={id}
+        tabIndex={headingRef === undefined ? undefined : -1}
+        className="py-[3.25px] font-mono text-label font-semibold text-ink2"
+      >
         PROJECTS
       </h2>
     </div>
   );
 }
 
-type ProjectsSectionProps = { className: string; read: ProjectsRead };
+type ProjectsSectionProps = {
+  className: string;
+  read: ProjectsRead;
+  // The Overview's title, where focus goes when the modal closes before the section is drawn.
+  pageTitleRef?: React.RefObject<HTMLHeadingElement | null>;
+};
 
 // ProjectsSection is the inbox's PROJECTS section: the newest three, then See all, as the radios that
 // narrow the Actions to one project. A project chosen by a link shows alone, whatever rank it holds.
 // See all opens the full list, each project with REMOVE, as a modal over the Overview; the /projects
 // address opens the Overview with it open. The section waits for the inbox's first read, settled or
 // failed, so the Actions list does not push it down when it arrives; the modal does not wait.
-export function ProjectsSection({ className, read }: ProjectsSectionProps) {
+export function ProjectsSection({ className, read, pageTitleRef }: ProjectsSectionProps) {
   const { state, refresh, retry } = read;
   const { state: inbox } = useInbox();
   const [released, setReleased] = useState(inbox.status !== "loading");
@@ -692,12 +716,13 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
 
   const atProjects = useLocation({ select: (location) => location.pathname === PROJECTS_PATH });
   const navigate = useNavigate();
-  const [place, setPlace] = useState<ModalPlace>({ open: atProjects, atProjects });
+  const [place, setPlace] = useState<ModalPlace>({ open: atProjects, atProjects, removed: "" });
   const followed = followAddress(place, atProjects);
   if (followed !== place) {
     setPlace(followed);
   }
   const seeAllRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   // The read on screen when a removal lands, which may be newer than the one its confirm opened on.
@@ -706,16 +731,14 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
     latest.current = state;
   });
   const [removal, setRemoval] = useState<Removal | null>(null);
-  const [removed, setRemoved] = useState("");
   // The Overview's card and the modal both leave a removed project out until a read does.
-  const shown = shownProjects(state.projects, removal, state.readAt);
-  const total = shownTotal(state.total, state.projects, shown);
-  const { known, choose } = useKnownProject(shown, state.status === "ready");
+  const listed = listedAfterRemoval(state, removal);
+  const { known, choose } = useKnownProject(listed.projects, state.status === "ready");
 
   function handleRemoved(repository: string, stillOpen: boolean) {
     const settled = settleRemoval(repository, latest.current, stillOpen);
     setRemoval(settled.removal);
-    setRemoved(settled.words);
+    setPlace((p) => noteRemoval(p, settled.words));
     if (settled.focusHeading) {
       titleRef.current?.focus();
     }
@@ -724,14 +747,12 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
 
   function handleClose() {
     closeProjects(atProjects, {
-      shut: () => {
-        setPlace((p) => ({ ...p, open: false }));
-        setRemoved("");
-      },
+      shut: () => setPlace(shutModal),
       leave: () => {
         void navigate({ to: "/", search: true, replace: true, resetScroll: false });
       },
-      refocus: () => seeAllRef.current?.focus(),
+      refocus: () =>
+        returnFocus([seeAllRef.current, headingRef.current, pageTitleRef?.current ?? null]),
     });
   }
 
@@ -741,29 +762,32 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
         open={followed.open}
         onClose={handleClose}
         titleRef={titleRef}
-        removed={removed}
+        removed={followed.removed}
       >
-        <ProjectsPanels state={state} retry={retry}>
+        <ProjectsPanels state={state} retry={retry} className="">
           <ProjectsCard
-            projects={shown}
-            all={shown}
-            total={total}
+            projects={listed.projects}
+            all={listed.projects}
+            total={listed.total}
             now={state.readAt}
             stale={state.stale}
             refresh={refresh}
             onRemoved={handleRemoved}
+            flush
           />
         </ProjectsPanels>
       </ProjectsModal>
       {released && (
         <section aria-labelledby="projects-heading" className={`min-w-0 ${className}`}>
-          <ProjectsHeading id="projects-heading" />
+          <ProjectsHeading id="projects-heading" headingRef={headingRef} />
           <div className="@[51.25rem]:row-span-2">
             <ProjectsPanels state={state} retry={retry}>
               <ProjectsCard
-                projects={known === undefined ? shown.slice(0, SECTION_PROJECTS) : [known]}
-                all={shown}
-                total={total}
+                projects={
+                  known === undefined ? listed.projects.slice(0, SECTION_PROJECTS) : [known]
+                }
+                all={listed.projects}
+                total={listed.total}
                 now={state.readAt}
                 // The Overview's refresh notice says a failed re-read, so the card does not say it again here.
                 stale={false}

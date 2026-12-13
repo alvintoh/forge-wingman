@@ -6,7 +6,7 @@ import {
   removeProject,
   settleRemoval,
   shownProjects,
-  shownTotal,
+  listedAfterRemoval,
 } from "./remove-state";
 
 function snapshot(over: Partial<PhaseSnapshot> = {}): PhaseSnapshot {
@@ -190,15 +190,18 @@ describe("shownProjects", () => {
   });
 });
 
-describe("shownTotal", () => {
+describe("listedAfterRemoval", () => {
   const list = [project({ repository: "alvintoh/a" }), project({ repository: "alvintoh/b" })];
+  const read = { projects: list, total: 2, readAt: 5 };
 
-  it("counts one fewer while a removed project is hidden", () => {
-    expect(shownTotal(2, list, list.slice(1))).toBe(1);
+  it("drops a removed project from the list and from the count", () => {
+    const listed = listedAfterRemoval(read, { repository: "alvintoh/a", readAt: 5 });
+    expect(listed.projects.map((p) => p.repository)).toEqual(["alvintoh/b"]);
+    expect(listed.total).toBe(1);
   });
 
-  it("counts the listed total while nothing is hidden", () => {
-    expect(shownTotal(2, list, list)).toBe(2);
+  it("lists the read as it is while nothing is hidden", () => {
+    expect(listedAfterRemoval(read, null)).toEqual({ projects: list, total: 2 });
   });
 });
 

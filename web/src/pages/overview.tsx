@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { InboxSection } from "../inbox";
 import { useInbox } from "../inbox-context";
 import { pageTitleClass } from "../page-title";
@@ -39,6 +39,7 @@ export function Inbox() {
   const read = useProjects();
   const { state: projects, refresh: refreshProjects, fetching: projectsFetching } = read;
   const running = useRunning();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const { state: inFlight, refresh: refreshRunning, fetching: runningFetching } = running;
   const refresh = useCallback(() => {
     refreshInbox();
@@ -69,7 +70,10 @@ export function Inbox() {
 
   return (
     <div className={PAGE}>
-      <h1 className={`px-padx ${pageTitleClass}`}>Overview</h1>
+      {/* A focus target for the Projects modal's close, when the section is not yet drawn. */}
+      <h1 ref={titleRef} tabIndex={-1} className={`px-padx ${pageTitleClass}`}>
+        Overview
+      </h1>
       <div className={COLUMNS}>
         <div className={LEFT}>
           <RunningSection
@@ -82,7 +86,7 @@ export function Inbox() {
             <InboxSection />
           </div>
         </div>
-        <ProjectsSection className={RIGHT} read={read} />
+        <ProjectsSection className={RIGHT} read={read} pageTitleRef={titleRef} />
       </div>
     </div>
   );

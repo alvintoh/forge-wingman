@@ -189,6 +189,29 @@ describe("the Projects modal", () => {
     }
   });
 
+  it("starts its card flush under the title row, which holds the close control's 44px", async () => {
+    const html = await overview(READ, "/projects");
+    const dialog = modal(html);
+    expect(dialog).toContain("pt-5 pb-[15px]");
+    // index.css holds the page behind still while a dialog bearing it is open.
+    expect(html).toMatch(/<dialog [^>]*data-lock-scroll=""/);
+    expect(dialog).toContain('<div class="card-frame @container ">');
+    // The Overview's card keeps its gap under the PROJECTS caption.
+    expect(html.slice(html.indexOf("</dialog>"))).toContain('class="card-frame @container mt-4"');
+  });
+
+  it("puts a stale read's line above its card, then the card's gap", async () => {
+    const stale = { ...READ, state: { ...READ.state, stale: true } };
+    const dialog = modal(await overview(stale, "/projects"));
+    expect(dialog).toContain('<p role="status" class="text-cap text-defer">');
+    expect(dialog).toContain('class="card-frame @container mt-4"');
+  });
+
+  it("makes the PROJECTS caption a focus target for a close with no See all", async () => {
+    const html = await overview();
+    expect(html).toContain('id="projects-heading" tabindex="-1"');
+  });
+
   it("keeps its title row out of the list that scrolls", async () => {
     const dialog = modal(await overview(READ, "/projects"));
     const head = dialog.indexOf("<h2");

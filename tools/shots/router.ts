@@ -70,7 +70,7 @@ export function routesFromRouter(source: string): Route[] {
   // layout that holds it.
   function componentOf(route: Declared): string | undefined {
     const seen = new Set<Declared>();
-    for (let at: Declared | undefined = route; at !== undefined; ) {
+    for (let at: Declared | undefined = route; at !== undefined;) {
       if (at.component !== undefined) {
         return at.component;
       }
@@ -157,14 +157,24 @@ export function routesForNames(names: readonly string[], known: readonly Route[]
 }
 
 /**
+ * Files that draw part of a screen its route does not import directly: a change to one counts as a
+ * change to that screen's page. The Projects modal is the Overview's.
+ */
+const SCREEN_PARTS: Readonly<Record<string, string>> = {
+  "web/src/projects.tsx": "web/src/pages/overview.tsx",
+  "web/src/projects-modal.tsx": "web/src/pages/overview.tsx",
+};
+
+/**
  * routesForChange is the default route set: the screens whose page file
- * changed, in router order, or every route when none did.
+ * changed (or a part of one, SCREEN_PARTS), in router order, or every route when none did.
  */
 export function routesForChange(
   routes: readonly Route[],
   changedPages: ReadonlySet<string>,
 ): { routes: Route[]; changed: boolean } {
-  const changed = routes.filter((route) => route.page !== null && changedPages.has(route.page));
+  const pages = new Set([...changedPages].map((file) => SCREEN_PARTS[file] ?? file));
+  const changed = routes.filter((route) => route.page !== null && pages.has(route.page));
   return changed.length > 0
     ? { routes: changed, changed: true }
     : { routes: [...routes], changed: false };

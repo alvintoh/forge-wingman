@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { CloseButton } from "../close-button";
-import { pressedScrim } from "../dialog-close";
+import { closeOnScrim, LOCK_SCROLL } from "../dialog-close";
 import { Chevron } from "./chevron";
 import { type Opened, listDialog } from "./keyboard";
 import { type InboxRun, parsePull, titleOf } from "./run";
@@ -104,12 +104,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
 
   // A press on the dialog itself lands on its padding or, outside its box, on the scrim.
   function handleClick(event: React.MouseEvent<HTMLDialogElement>) {
-    if (event.target !== event.currentTarget) {
-      return;
-    }
-    if (pressedScrim(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY)) {
-      close();
-    }
+    closeOnScrim(event, close);
   }
 
   const pull = run === null ? null : parsePull(run.pr_url);
@@ -122,6 +117,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
     <dialog
       ref={dialogRef}
       {...listDialog}
+      {...LOCK_SCROLL}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       onClose={handleClose}

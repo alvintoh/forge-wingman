@@ -106,16 +106,19 @@ export function shownProjects(
   return projects.filter((p) => p.repository !== removal.repository);
 }
 
+/** The projects a read lists, less one a removal hides, and the count See all names. */
+export type Listed = { projects: Project[]; total: number };
+
 /**
- * shownTotal is the count See all names: the listed total less the projects a removal hides from the
- * read on screen.
+ * listedAfterRemoval is what the Overview's card and the Projects modal list: the read less a project
+ * removed from it, and the listed total less that project.
  */
-export function shownTotal(
-  total: number,
-  projects: readonly Project[],
-  shown: readonly Project[],
-): number {
-  return total - (projects.length - shown.length);
+export function listedAfterRemoval(
+  read: { projects: Project[]; total: number; readAt: number },
+  removal: Removal | null,
+): Listed {
+  const projects = shownProjects(read.projects, removal, read.readAt);
+  return { projects, total: read.total - (read.projects.length - projects.length) };
 }
 
 /** What the Projects modal does once a project is removed. */

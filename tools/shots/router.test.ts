@@ -120,6 +120,14 @@ describe("routesForChange", () => {
     expect(selection.routes.map((route) => route.pattern)).toEqual(["/stats"]);
   });
 
+  test("shoots the Overview's routes for a change to the Projects modal alone", () => {
+    for (const file of ["web/src/projects.tsx", "web/src/projects-modal.tsx"]) {
+      const selection = routesForChange(routes, new Set([file]));
+      expect(selection.changed).toBe(true);
+      expect(selection.routes.map((route) => route.pattern)).toEqual(["/", "/projects"]);
+    }
+  });
+
   test("shoots every route when no page file changed", () => {
     const selection = routesForChange(routes, new Set(["web/src/inbox/row.tsx"]));
     expect(selection.changed).toBe(false);
