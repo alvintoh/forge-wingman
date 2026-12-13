@@ -65,3 +65,15 @@ func TestPollClaimsAHeldRunOnceItsProjectIsListedAgain(t *testing.T) {
 		t.Fatalf("tried claims = %v, want the run claimed once its project is listed again", triedClaims(q))
 	}
 }
+
+func TestPollMatchesAListedRepositoryWhateverItsCase(t *testing.T) {
+	q := &fakeQueue{candidates: []Candidate{{RunID: "listed", Repo: "octo/scratch", Size: "M", Priority: 1}}}
+	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+	cfg := Config{Repos: []string{"Octo/Scratch"}, TwoStage: true}
+	if _, err := Poll(context.Background(), d, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := triedClaims(q); !slices.Equal(got, []string{"listed"}) {
+		t.Fatalf("tried claims = %v, want the run of a project listed in other casing claimed", got)
+	}
+}

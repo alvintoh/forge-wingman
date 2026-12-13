@@ -145,8 +145,9 @@ project reads `checking` until the dispatcher's next poll has tried to read the 
 `POST /api/projects/remove` `{repository}` unlists the project as `runner project-remove` does,
 deleting its document and so its pause, and answers 404 when no listed project names the
 repository. Each poll holds a queued run whose repository is no longer listed (logged as
-`runHeldUnlisted`) until the project is added again; a run already claimed, and the build of a
-planned ticket, run to their end.
+`runHeldUnlisted`) until the project is added again. A run already claimed runs to its end, as
+does the build of a ticket planned as its own stage; a run sent back to the queue (a retry, or a
+claim released after its dispatch failed) is held like any other.
 
 ## Operate
 

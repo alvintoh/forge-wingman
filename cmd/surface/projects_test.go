@@ -521,6 +521,7 @@ func TestRemoveProjectRefusals(t *testing.T) {
 		{"not JSON", "application/json", `nope`, nil, http.StatusBadRequest},
 		{"no repository", "application/json", `{}`, nil, http.StatusBadRequest},
 		{"repository not owner/name", "application/json", `{"repository":"widget"}`, nil, http.StatusBadRequest},
+		{"repository over the bound", "application/json", `{"repository":"octo/` + strings.Repeat("r", maxRepository) + `"}`, nil, http.StatusBadRequest},
 		{"not a JSON content type", "text/plain", `{"repository":"octo/widget"}`, nil, http.StatusUnsupportedMediaType},
 		{"the write fails", "application/json", `{"repository":"octo/widget"}`, errors.New("down"), http.StatusInternalServerError},
 	}

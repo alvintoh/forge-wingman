@@ -1412,12 +1412,12 @@ func TestPollDispatchesNothingWhenEveryCandidateBreachesItsCeiling(t *testing.T)
 	}
 }
 
-// goPollConfig is a poll whose default model is the OpenCode Go plan, so every
-// candidate's own tier is that plan and the live usage read applies to it.
 // lettersConfig lists the octo/a, octo/b and octo/c repositories the
 // concurrency fixtures queue runs for.
 var lettersConfig = Config{Repos: []string{"octo/a", "octo/b", "octo/c"}}
 
+// goPollConfig is a poll whose default model is the OpenCode Go plan, so every
+// candidate's own tier is that plan and the live usage read applies to it.
 var goPollConfig = Config{Repos: buildConfig.Repos, Model: "opencode-go/deepseek-v4.1-flash"}
 
 // fakeGoUsage is the plan's usage reader, counting its reads so a test can

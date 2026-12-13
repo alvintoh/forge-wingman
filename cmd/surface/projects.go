@@ -463,7 +463,7 @@ func (d Deps) removeProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Repository string `json:"repository"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !store.ValidRepository(body.Repository) {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Repository) > maxRepository || !store.ValidRepository(body.Repository) {
 		http.Error(w, "the request body is not JSON naming a repository", http.StatusBadRequest)
 		return
 	}
