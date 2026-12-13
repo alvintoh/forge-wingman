@@ -49,7 +49,15 @@ export type ProjectView = {
   startDisabled: boolean;
 };
 
-export function describe(project: Project, now: number): ProjectView {
+// What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
+// "All N phases done; active …", which the Projects page shows and the Overview does not.
+type DescribeOptions = { doneLine?: boolean };
+
+export function describe(
+  project: Project,
+  now: number,
+  { doneLine = false }: DescribeOptions = {},
+): ProjectView {
   const { paused, queue, reach } = project;
   const snapshot = project.snapshot;
   const readable = snapshot !== null && !snapshot.unreadable ? snapshot : null;
@@ -70,7 +78,7 @@ export function describe(project: Project, now: number): ProjectView {
   const line = (text: string, keep = false) => lines.push({ text, keep });
   if (readable !== null && phases.length === 0) {
     line(`No phases yet; ${lowerActivity}`, true);
-  } else if (readable !== null && readable.current === "" && !working && !paused) {
+  } else if (doneLine && readable !== null && readable.current === "" && !working && !paused) {
     // Every phase is done and nothing runs or is held.
     const progress = `All ${phases.length} ${phases.length === 1 ? "phase" : "phases"} done`;
     lines.push({

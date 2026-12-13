@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
 import { hitAreaFocus, labelFocusRing, pillSetWidth } from "./button-style";
@@ -8,7 +8,7 @@ import { describe, projectState, type StatePill } from "./project-view";
 import { showModalOnBack } from "./show-modal-on-back";
 import { AddProjectDialog } from "./add-project";
 import { RemoveProjectDialog } from "./remove-project";
-import { removedWords } from "./remove-state";
+import { type Removal, settleRemoval, shownProjects } from "./remove-state";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
 import { useInbox } from "./inbox-context";
 import { SmallPill, TryAgainPill } from "./pill-button";
@@ -98,11 +98,11 @@ type EntryProps = {
   filter?: ProjectFilter;
   // Offers REMOVE, which the Projects page does and the Overview does not; called once the project
   // is removed.
-  onRemoved?: (repository: string) => void;
+  onRemoved?: (repository: string, stillOpen: boolean) => void;
 };
 
 function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryProps) {
-  const view = describe(project, now);
+  const view = describe(project, now, { doneLine: onRemoved !== undefined });
   const { readable, phase } = view;
   const detailId = useId();
   const nameId = useId();
@@ -211,6 +211,46 @@ function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryPr
       )
     );
 
+  const statusLines = (
+    <div className={`${onRemoved ? "" : "mt-1.5 "}text-cap leading-4 text-ink2`}>
+      {view.lines.map((l, i) => (
+        <p
+          key={i}
+          className={`${l.keep ? "" : "hidden @md:block"} ${i === view.lines.length - 1 ? "@md:text-muted" : ""}`}
+        >
+          {l.parts ? (
+            // Under the width where the line and REMOVE fit side by side, the line breaks at its
+            // semicolon: progress, then activity.
+            <>
+              {l.parts[0]}
+              <span className="hidden @min-[18.5rem]:inline">; </span>
+              <br className="@min-[18.5rem]:hidden" />
+              {l.parts[1]}
+            </>
+          ) : (
+            l.text
+          )}
+        </p>
+      ))}
+    </div>
+  );
+  // Details only while a phase runs, drains or is held: it opens the tickets in flight, and on a
+  // compact card the status lines it leaves out (owner, 2026-10-22).
+  const details = (view.pill === "RUNNING" ||
+    view.pill === "STOPPING" ||
+    view.pill === "STOPPED") && (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={detailId}
+      aria-label={`${open ? "Hide details" : "Details"}: what is running in ${project.repository}`}
+      className={`${hitAreaFocus} relative -mb-3.5 -ml-1 -mt-1.5 flex w-fit min-h-11 min-w-11 cursor-pointer items-center px-1 text-label leading-4 text-accent`}
+      onClick={() => setOpen((v) => !v)}
+    >
+      <span className={`rounded-tag ${labelFocusRing}`}>{open ? "Hide details" : "Details"}</span>
+    </button>
+  );
+
   return (
     // One project is one section of the Projects card. Its vertical rhythm is the drawing's,
     // measured from the section's top (the card's edge, or the rule above it): the pill at 22.8 and
@@ -278,53 +318,18 @@ function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryPr
               />
             </div>
           )}
-          {/* REMOVE sits at the right of the section's last line of text, 12px clear of every line,
-              its pill centred on that line (a 16px line box, the cell it sits in). With no phase row
-              the first line's baseline is 24 under the name's (42 to 66): its 16px box starts at 54,
-              3.8 above the 57.8 where the name's 44px row ends. */}
-          <div
-            className={`${phase === null ? "-mt-[3.8px]" : "mt-1.5"} ${onRemoved ? "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3" : ""}`}
-          >
-            <div className="min-w-0">
-              <div className="text-cap leading-4 text-ink2">
-                {view.lines.map((l, i) => (
-                  <p
-                    key={i}
-                    className={`${l.keep ? "" : "hidden @md:block"} ${i === view.lines.length - 1 ? "@md:text-muted" : ""}`}
-                  >
-                    {onRemoved && l.parts ? (
-                      // Under the width where the line and REMOVE fit side by side, the line breaks at its
-                      // semicolon: progress, then activity.
-                      <>
-                        {l.parts[0]}
-                        <span className="hidden @min-[18.5rem]:inline">; </span>
-                        <br className="@min-[18.5rem]:hidden" />
-                        {l.parts[1]}
-                      </>
-                    ) : (
-                      l.text
-                    )}
-                  </p>
-                ))}
+          {onRemoved ? (
+            // REMOVE sits at the right of the section's last line of text, 12px clear of every line,
+            // its pill centred on that line (a 16px line box, the cell it sits in). With no phase row
+            // the first line's baseline is 24 under the name's (42 to 66): its 16px box starts at 54,
+            // 3.8 above the 57.8 where the name's 44px row ends.
+            <div
+              className={`${phase === null ? "-mt-[3.8px]" : "mt-1.5"} grid grid-cols-[minmax(0,1fr)_auto] gap-x-3`}
+            >
+              <div className="min-w-0">
+                {statusLines}
+                {details}
               </div>
-              {/* Details only while a phase runs, drains or is held: it opens the tickets in flight, and
-              on a compact card the status lines it leaves out (owner, 2026-10-22). */}
-              {(view.pill === "RUNNING" || view.pill === "STOPPING" || view.pill === "STOPPED") && (
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  aria-controls={detailId}
-                  aria-label={`${open ? "Hide details" : "Details"}: what is running in ${project.repository}`}
-                  className={`${hitAreaFocus} relative -mb-3.5 -ml-1 -mt-1.5 flex w-fit min-h-11 min-w-11 cursor-pointer items-center px-1 text-label leading-4 text-accent`}
-                  onClick={() => setOpen((v) => !v)}
-                >
-                  <span className={`rounded-tag ${labelFocusRing}`}>
-                    {open ? "Hide details" : "Details"}
-                  </span>
-                </button>
-              )}
-            </div>
-            {onRemoved && (
               <span
                 style={PROJECT_PILL_WIDTH}
                 className="relative h-4 self-end font-mono text-micro"
@@ -340,8 +345,13 @@ function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryPr
                   />
                 </span>
               </span>
-            )}
-          </div>
+            </div>
+          ) : (
+            <>
+              {statusLines}
+              {details}
+            </>
+          )}
         </div>
       </div>
 
@@ -405,7 +415,7 @@ function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryPr
           open={removing}
           project={project}
           onClose={() => setRemoving(false)}
-          onRemoved={() => onRemoved(project.repository)}
+          onRemoved={(stillOpen) => onRemoved(project.repository, stillOpen)}
         />
       )}
       {/* Both dialogs sit in the body, so the card moving between columns never takes an open
@@ -502,7 +512,7 @@ type CardProps = {
   // Lists the projects as the radios of a filter, after one for all of them.
   filter?: ProjectFilter;
   // Offers REMOVE on every project.
-  onRemoved?: (repository: string) => void;
+  onRemoved?: (repository: string, stillOpen: boolean) => void;
 };
 
 // ProjectsCard is ONE elevated card: each project a section split from the next by a rule, then
@@ -693,26 +703,26 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
   );
 }
 
-// A project removed from the page, hidden until a read made after its removal lists the projects.
-type Removal = { repository: string; readAt: number };
-
 // Projects lists every project, each with REMOVE.
 export function Projects() {
   const { state, refresh, retry } = useProjects();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // The read on screen when a removal lands, which may be newer than the one its confirm opened on.
+  const latest = useRef(state);
+  useEffect(() => {
+    latest.current = state;
+  });
   const [removal, setRemoval] = useState<Removal | null>(null);
   const [removed, setRemoved] = useState("");
-  const shown =
-    removal !== null && removal.readAt === state.readAt
-      ? state.projects.filter((p) => p.repository !== removal.repository)
-      : state.projects;
+  const shown = shownProjects(state.projects, removal, state.readAt);
 
-  // The removed project's section is gone, so focus goes to the page's heading and the status line
-  // says what was removed.
-  function handleRemoved(repository: string) {
-    setRemoval({ repository, readAt: state.readAt });
-    setRemoved(removedWords(displayName(repository, state.projects)));
-    headingRef.current?.focus();
+  function handleRemoved(repository: string, stillOpen: boolean) {
+    const settled = settleRemoval(repository, latest.current, stillOpen);
+    setRemoval(settled.removal);
+    setRemoved(settled.words);
+    if (settled.focusHeading) {
+      headingRef.current?.focus();
+    }
     refresh();
   }
 

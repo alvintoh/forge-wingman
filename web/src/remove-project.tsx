@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
+import { whenShut } from "./dialog-close";
 import type { Project } from "./project-list";
 import { type RemovalStatus, NOT_REMOVED, removalWords, removeProject } from "./remove-state";
 
@@ -71,7 +72,8 @@ type DialogProps = {
   open: boolean;
   project: Project;
   onClose: () => void;
-  onRemoved: () => void;
+  // Called with whether the confirm was still open when the removal was made.
+  onRemoved: (stillOpen: boolean) => void;
 };
 
 /**
@@ -116,9 +118,11 @@ export function RemoveProjectDialog({ open, project, onClose, onRemoved }: Dialo
   }, [status]);
 
   function handleClose() {
-    attemptRef.current += 1;
-    setStatus("idle");
-    onClose();
+    whenShut(dialogRef.current, () => {
+      attemptRef.current += 1;
+      setStatus("idle");
+      onClose();
+    });
   }
 
   function confirm() {

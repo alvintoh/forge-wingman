@@ -1,5 +1,5 @@
 import { postJSON } from "./post-json";
-import type { Project } from "./project-list";
+import { displayName, type Project } from "./project-list";
 
 const LEAVES = "It leaves this list and the dispatcher stops taking its tickets.";
 const UNTOUCHED =
@@ -18,16 +18,14 @@ function queuedTickets(n: number): string {
 
 /**
  * removalWords is the confirm's paragraph for project: what removal does, what happens to the work
- * in flight and queued, with the project's own counts, and what it leaves alone. A stopped project's
- * queued tickets are the ones held; adding it back starts it unpaused, which the paragraph says.
+ * in flight and queued, with the project's own counts, and what it leaves alone. The queued tickets
+ * are the project's queued runs (`queue.held`), which the dispatcher holds once it is removed,
+ * whether it is running or stopped; adding a stopped one back starts it unpaused, which the
+ * paragraph says.
  */
-export function removalWords({ paused, queue, snapshot }: Project): string {
+export function removalWords({ paused, queue }: Project): string {
   const flight = queue.in_flight;
-  const queued = paused
-    ? queue.held
-    : snapshot !== null && !snapshot.unreadable
-      ? snapshot.queued
-      : 0;
+  const queued = queue.held;
   const runs =
     flight === 1 ? "The 1 run in flight finishes" : `The ${flight} runs in flight finish`;
   const wait = `its ${queuedTickets(queued)} ${queued === 1 ? "waits" : "wait"} until you add it again, and then ${queued === 1 ? "runs" : "run"}${paused ? ": adding it back does not keep it stopped" : ""}.`;
@@ -66,7 +64,9 @@ type RemovalSteps = {
   // Whether the confirm this removal was sent from is still the one open.
   current: () => boolean;
   close: () => void;
-  removed: () => void;
+  // Called once the removal is made, with whether the confirm was still open: closed by the owner
+  // first, focus is wherever they took it and stays there.
+  removed: (stillOpen: boolean) => void;
 };
 
 /**
@@ -78,11 +78,50 @@ export async function removeProject(repository: string, steps: RemovalSteps): Pr
   steps.setStatus("removing");
   const made = await requestRemoval(repository);
   if (made) {
+    const stillOpen = steps.current();
     steps.close();
-    steps.removed();
+    steps.removed(stillOpen);
     return;
   }
   if (steps.current()) {
     steps.setStatus("failed");
   }
+}
+
+/** A project removed from the page, and the read of the list it was removed from. */
+export type Removal = { repository: string; readAt: number };
+
+/**
+ * shownProjects is the list less a removed project, while the read on screen is the one it was
+ * removed from; a newer read already leaves it out, or lists it again because it was added back.
+ */
+export function shownProjects(
+  projects: Project[],
+  removal: Removal | null,
+  readAt: number,
+): Project[] {
+  if (removal === null || removal.readAt !== readAt) {
+    return projects;
+  }
+  return projects.filter((p) => p.repository !== removal.repository);
+}
+
+/** What the Projects page does once a project is removed. */
+export type Settled = { removal: Removal; words: string; focusHeading: boolean };
+
+/**
+ * settleRemoval hides repository from the latest read on screen and words the status line with its
+ * name there. Focus goes to the page's heading, since the removed section is gone, only while the
+ * confirm was still open.
+ */
+export function settleRemoval(
+  repository: string,
+  latest: { projects: readonly Project[]; readAt: number },
+  stillOpen: boolean,
+): Settled {
+  return {
+    removal: { repository, readAt: latest.readAt },
+    words: removedWords(displayName(repository, latest.projects)),
+    focusHeading: stillOpen,
+  };
 }

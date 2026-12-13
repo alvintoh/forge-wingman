@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { PhaseSnapshot, Project } from "./project-list";
-import { type RemovalStatus, removalWords, removeProject } from "./remove-state";
+import {
+  type RemovalStatus,
+  removalWords,
+  removeProject,
+  settleRemoval,
+  shownProjects,
+} from "./remove-state";
 
 function snapshot(over: Partial<PhaseSnapshot> = {}): PhaseSnapshot {
   return {
@@ -39,10 +45,7 @@ describe("removalWords", () => {
   });
 
   it("tells a running project its runs in flight finish and its queued tickets wait", () => {
-    const running = project({
-      queue: { in_flight: 2, held: 0 },
-      snapshot: snapshot({ queued: 4 }),
-    });
+    const running = project({ queue: { in_flight: 2, held: 4 } });
     expect(removalWords(running)).toBe(
       "It leaves this list and the dispatcher stops taking its tickets. The 2 runs in flight finish; its 4 queued tickets wait until you add it again, and then run. Nothing changes in Linear or on GitHub: its tickets, repository and pull requests stay as they are.",
     );
@@ -52,6 +55,22 @@ describe("removalWords", () => {
     const stopped = project({ paused: true, queue: { in_flight: 0, held: 3 } });
     expect(removalWords(stopped)).toBe(
       "It leaves this list and the dispatcher stops taking its tickets. Its 3 queued tickets wait until you add it again, and then run: adding it back does not keep it stopped. Nothing changes in Linear or on GitHub: its tickets, repository and pull requests stay as they are.",
+    );
+  });
+
+  it("counts a running project's queued runs even while its phases cannot be read", () => {
+    const running = project({
+      queue: { in_flight: 1, held: 2 },
+      snapshot: snapshot({ unreadable: true }),
+    });
+    expect(removalWords(running)).toBe(
+      "It leaves this list and the dispatcher stops taking its tickets. The 1 run in flight finishes; its 2 queued tickets wait until you add it again, and then run. Nothing changes in Linear or on GitHub: its tickets, repository and pull requests stay as they are.",
+    );
+  });
+
+  it("says one queued ticket in the singular", () => {
+    expect(removalWords(project({ queue: { in_flight: 0, held: 1 } }))).toBe(
+      "It leaves this list and the dispatcher stops taking its tickets. Its 1 queued ticket waits until you add it again, and then runs. Nothing changes in Linear or on GitHub: its tickets, repository and pull requests stay as they are.",
     );
   });
 
@@ -90,7 +109,7 @@ describe("removeProject", () => {
   function steps(current = true) {
     const statuses: RemovalStatus[] = [];
     const close = mock(() => {});
-    const removed = mock(() => {});
+    const removed = mock((_stillOpen: boolean) => {});
     return {
       statuses,
       close,
@@ -114,7 +133,14 @@ describe("removeProject", () => {
     expect(calls[0]?.init?.body).toBe('{"repository":"alvintoh/forge-octant"}');
     expect(s.statuses).toEqual(["removing"]);
     expect(s.close).toHaveBeenCalledTimes(1);
-    expect(s.removed).toHaveBeenCalledTimes(1);
+    expect(s.removed).toHaveBeenCalledWith(true);
+  });
+
+  it("reports a removal made after the confirm was closed as made with it shut", async () => {
+    answer(202);
+    const s = steps(false);
+    await removeProject("alvintoh/forge-octant", s.steps);
+    expect(s.removed).toHaveBeenCalledWith(false);
   });
 
   it("treats a project no longer listed as removed", async () => {
@@ -146,5 +172,41 @@ describe("removeProject", () => {
     const s = steps(false);
     await removeProject("alvintoh/forge-octant", s.steps);
     expect(s.statuses).toEqual(["removing"]);
+  });
+});
+
+describe("shownProjects", () => {
+  const list = [project({ repository: "alvintoh/a" }), project({ repository: "alvintoh/b" })];
+
+  it("leaves a removed project out of the read it was removed from", () => {
+    const shown = shownProjects(list, { repository: "alvintoh/a", readAt: 5 }, 5);
+    expect(shown.map((p) => p.repository)).toEqual(["alvintoh/b"]);
+  });
+
+  it("shows a newer read as it is, so a project added back is listed", () => {
+    expect(shownProjects(list, { repository: "alvintoh/a", readAt: 5 }, 6)).toBe(list);
+    expect(shownProjects(list, null, 5)).toBe(list);
+  });
+});
+
+describe("settleRemoval", () => {
+  const latest = {
+    projects: [
+      project({ repository: "alvintoh/forge-octant" }),
+      project({ repository: "alvintoh/x" }),
+    ],
+    readAt: 9,
+  };
+
+  it("hides the project from the latest read and says it was removed by its own name", () => {
+    expect(settleRemoval("alvintoh/forge-octant", latest, true)).toEqual({
+      removal: { repository: "alvintoh/forge-octant", readAt: 9 },
+      words: "forge-octant was removed.",
+      focusHeading: true,
+    });
+  });
+
+  it("leaves focus where it is when the confirm was closed first", () => {
+    expect(settleRemoval("alvintoh/forge-octant", latest, false).focusHeading).toBe(false);
   });
 });
