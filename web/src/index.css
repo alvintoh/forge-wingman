@@ -19,3 +19,10 @@
    row, and below it as stacked blocks. 31.5rem (504px) clears the table's natural width of 498.6px
    with an 8-character run id and a 12-character provider, 16px between columns, by 5px. */
 @custom-variant cache-wide (@container (min-width: 31.5rem));
+
+/* A modal dialog bearing data-lock-scroll (LOCK_SCROLL in dialog-close.ts) holds the page behind it
+   still: a wheel over the scrim, or a drag on the strip above a phone sheet, would otherwise scroll
+   the page under it. */
+:root:has(dialog[data-lock-scroll][open]) {
+  overflow: hidden;
+}

@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { PageHeader } from "./header";
 import { useInbox } from "./inbox-context";
 import { useProjectFilter } from "./project-filter";
+import { PROJECTS_PATH } from "./projects-modal-state";
 import { useMedia } from "./use-media";
 
 // The id of the menu, which the drawer's menu button and the column's collapse button control.
@@ -29,6 +30,8 @@ type Screen = {
   icon: string;
   // The link carries the project filter, so the screen opens on the project chosen.
   filtered?: true;
+  // Other addresses that show this screen, where it is current too.
+  alsoAt?: readonly string[];
 };
 
 // One list, every row 48px from the last: five items gain nothing from a break, and the rail could show only a gap.
@@ -38,6 +41,8 @@ const SCREENS: readonly Screen[] = [
     label: "Overview",
     icon: "M5 4H19A3 3 0 0 1 22 7V17A3 3 0 0 1 19 20H5A3 3 0 0 1 2 17V7A3 3 0 0 1 5 4ZM2 9h20",
     filtered: true,
+    // The Overview with the Projects modal open.
+    alsoAt: [PROJECTS_PATH],
   },
   {
     to: "/stats",
@@ -321,6 +326,7 @@ type MenuItemProps = {
 };
 
 function MenuItem({ screen, count, project, rail, onNavigate }: MenuItemProps) {
+  const pathname = useLocation({ select: (location) => location.pathname });
   const actions = count === 1 ? "action" : "actions";
   const name = count > 0 ? `${screen.label}, ${count} ${actions}` : screen.label;
   return (
@@ -332,6 +338,9 @@ function MenuItem({ screen, count, project, rail, onNavigate }: MenuItemProps) {
         onClick={onNavigate}
         aria-label={name}
         title={rail ? screen.label : undefined}
+        // The router marks only the screen's own path current; an address that shows it too is
+        // marked here, after the name.
+        {...(screen.alsoAt?.includes(pathname) && { "aria-current": "page" as const })}
         className={`group flex h-11 items-center rounded-full text-label text-ink transition-colors duration-150 hover:bg-track/60 aria-[current=page]:bg-track aria-[current=page]:font-semibold ${rail ? "w-11 justify-center" : "gap-3 px-3.5"}`}
       >
         <span className="relative shrink-0">

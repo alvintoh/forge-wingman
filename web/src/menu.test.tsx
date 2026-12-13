@@ -24,14 +24,15 @@ mock.module("./use-media", () => ({
 
 const LABELS = ["Overview", "Statistics", "Autonomy", "Plans", "Configuration"];
 
-async function menu(rail: boolean): Promise<string> {
+async function menu(rail: boolean, path = "/"): Promise<string> {
   const root = createRootRoute({
     component: () => <MenuScreens rail={rail} actions={5} project={null} />,
   });
   const home = createRoute({ getParentRoute: () => root, path: "/" });
+  const projects = createRoute({ getParentRoute: () => root, path: "/projects" });
   const router = createRouter({
-    routeTree: root.addChildren([home]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root.addChildren([home, projects]),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   return renderToString(<RouterProvider router={router} />);
@@ -315,6 +316,16 @@ describe("the menu", () => {
       );
       expect(html.match(/aria-current="page"/g)).toHaveLength(1);
     }
+  });
+
+  it("marks Overview current at /projects, the Overview with the Projects modal open", async () => {
+    const html = await menu(false, "/projects");
+    const overview = html.slice(
+      html.indexOf('aria-label="Overview'),
+      html.indexOf('aria-label="Statistics"'),
+    );
+    expect(overview).toContain('aria-current="page"');
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
   it("draws every icon at its keyline size, centred in the 22px box", async () => {

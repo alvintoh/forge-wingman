@@ -57,7 +57,6 @@ mock.module("../stats/use-read", () => ({
 }));
 
 const { ProjectFilterColumn } = await import("../project-filter-card");
-const { Projects } = await import("../projects");
 const { Autonomy } = await import("./autonomy");
 const { Configuration } = await import("./config");
 const { Inbox } = await import("./overview");
@@ -101,7 +100,8 @@ const SCREENS = [
   { path: "/autonomy", title: "Autonomy", page: <Autonomy />, classes: TITLE_CLASSES },
   { path: "/plans", title: "Plans", page: <Plans />, classes: TITLE_CLASSES },
   { path: "/config", title: "Configuration", page: <Configuration />, classes: TITLE_CLASSES },
-  { path: "/projects", title: "Projects", page: <Projects />, classes: TITLE_CLASSES },
+  // The /projects address is the Overview with the Projects modal open, whose title is its h2.
+  { path: "/projects", title: "Overview", page: <Inbox />, classes: ["px-padx", ...TITLE_CLASSES] },
 ];
 
 // The h1s a page draws, each with its text and classes. A server render marks where one text node

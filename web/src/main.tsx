@@ -15,16 +15,29 @@ import { Root } from "./pages/root";
 import { Run } from "./pages/run";
 import { Stats } from "./pages/stats";
 import { validateProjectSearch } from "./project-search";
-import { Projects } from "./projects";
 import "./index.css";
 
 const rootRoute = createRootRoute({ component: Root });
 
-const inboxRoute = createRoute({
+// The Overview holds `/` and `/projects`, which opens it with the Projects modal open: one layout
+// for both, so moving between them keeps the page mounted and the modal closes in place.
+const overviewRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/",
+  id: "overview",
   validateSearch: validateProjectSearch,
   component: Inbox,
+});
+
+const inboxRoute = createRoute({
+  getParentRoute: () => overviewRoute,
+  path: "/",
+});
+
+const projectsRoute = createRoute({
+  getParentRoute: () => overviewRoute,
+  // PROJECTS_PATH in projects-modal-state.ts, spelt out because tools/shots/router.ts reads the
+  // router's paths as literals.
+  path: "/projects",
 });
 
 const runRoute = createRoute({
@@ -76,15 +89,9 @@ const plansRoute = createRoute({
   component: Plans,
 });
 
-const projectsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/projects",
-  component: Projects,
-});
-
 const router = createRouter({
   routeTree: rootRoute.addChildren([
-    inboxRoute,
+    overviewRoute.addChildren([inboxRoute, projectsRoute]),
     runRoute,
     statsRoute,
     configRoute,
@@ -92,7 +99,6 @@ const router = createRouter({
     peakRoute,
     autonomyRoute,
     plansRoute,
-    projectsRoute,
   ]),
 });
 

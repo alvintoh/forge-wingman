@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { CloseButton } from "../close-button";
+import { closeOnScrim, LOCK_SCROLL } from "../dialog-close";
 import { Chevron } from "./chevron";
 import { type Opened, listDialog } from "./keyboard";
 import { type InboxRun, parsePull, titleOf } from "./run";
@@ -102,18 +104,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
 
   // A press on the dialog itself lands on its padding or, outside its box, on the scrim.
   function handleClick(event: React.MouseEvent<HTMLDialogElement>) {
-    if (event.target !== event.currentTarget) {
-      return;
-    }
-    const box = event.currentTarget.getBoundingClientRect();
-    const inside =
-      event.clientX >= box.left &&
-      event.clientX <= box.right &&
-      event.clientY >= box.top &&
-      event.clientY <= box.bottom;
-    if (!inside) {
-      close();
-    }
+    closeOnScrim(event, close);
   }
 
   const pull = run === null ? null : parsePull(run.pr_url);
@@ -126,6 +117,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
     <dialog
       ref={dialogRef}
       {...listDialog}
+      {...LOCK_SCROLL}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       onClose={handleClose}
@@ -202,29 +194,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
               </li>
             )}
           </ul>
-          <button
-            ref={closeRef}
-            type="button"
-            aria-label="Close"
-            onClick={close}
-            className="absolute top-3.75 right-6.25 flex size-11 cursor-pointer items-center justify-center rounded-full border border-hair bg-ground text-ink2 transition-colors duration-150 hover:bg-track"
-          >
-            <svg
-              aria-hidden="true"
-              width="11"
-              height="11"
-              viewBox="0 0 11 11"
-              className="overflow-visible"
-            >
-              <path
-                d="M0 0l11 11M11 0l-11 11"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          <CloseButton ref={closeRef} onClick={close} className="absolute top-3.75 right-6.25" />
         </>
       )}
     </dialog>,
