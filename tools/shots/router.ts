@@ -1,7 +1,7 @@
 // The app's screens, read from the router that defines them. `web/src/main.tsx`
 // is the single source: a screen is a createRoute call with a path and a
-// component, and the component's import names the page file whose change
-// chooses the route.
+// component, its own or a layout route's above it, and the component's import
+// names the page file whose change chooses the route.
 
 /** One screen the app declares: its router path, page file and shot file stem. */
 export type Route = {
@@ -25,14 +25,16 @@ const SAMPLE_PARAMS: Readonly<Record<string, string>> = {
 };
 
 const LOCAL_IMPORT = /^import\s*\{([^}]*)\}\s*from\s*"\.\/([^"]+)";$/gm;
-const ROUTE_BLOCK = /createRoute\(\{[\s\S]*?\n\}\)/g;
+const ROUTE_BLOCK = /const\s+(\w+)\s*=\s*createRoute\(\{[\s\S]*?\n\}\)/g;
+const ROUTE_PARENT = /\bgetParentRoute:\s*\(\)\s*=>\s*(\w+)/;
 const ROUTE_PATH = /\bpath:\s*"([^"]*)"/;
 const ROUTE_COMPONENT = /\bcomponent:\s*(\w+)/;
 
 /**
  * routesFromRouter parses a router module into its component routes, in the
- * order the file declares them. A route without a component (a redirect) is
- * not a screen and is skipped.
+ * order the file declares them. A route without a component of its own or a
+ * layout's (a redirect) is not a screen and is skipped, and so is a layout,
+ * which has no path.
  */
 export function routesFromRouter(source: string): Route[] {
   const pages = new Map<string, string>();
@@ -50,11 +52,40 @@ export function routesFromRouter(source: string): Route[] {
     }
   }
 
-  const routes: Route[] = [];
+  type Declared = { parent?: string; pattern?: string; component?: string };
+  const declared = new Map<string, Declared>();
   for (const match of source.matchAll(ROUTE_BLOCK)) {
-    const block = match[0];
-    const pattern = ROUTE_PATH.exec(block)?.[1];
-    const component = ROUTE_COMPONENT.exec(block)?.[1];
+    const [block, name] = match;
+    if (name === undefined) {
+      continue;
+    }
+    declared.set(name, {
+      parent: ROUTE_PARENT.exec(block)?.[1],
+      pattern: ROUTE_PATH.exec(block)?.[1],
+      component: ROUTE_COMPONENT.exec(block)?.[1],
+    });
+  }
+
+  // A route with no component of its own renders its nearest ancestor's: the
+  // layout that holds it.
+  function componentOf(route: Declared): string | undefined {
+    const seen = new Set<Declared>();
+    for (let at: Declared | undefined = route; at !== undefined; ) {
+      if (at.component !== undefined) {
+        return at.component;
+      }
+      seen.add(at);
+      const parent: Declared | undefined =
+        at.parent === undefined ? undefined : declared.get(at.parent);
+      at = parent !== undefined && seen.has(parent) ? undefined : parent;
+    }
+    return undefined;
+  }
+
+  const routes: Route[] = [];
+  for (const route of declared.values()) {
+    const pattern = route.pattern;
+    const component = componentOf(route);
     if (pattern === undefined || component === undefined) {
       continue;
     }

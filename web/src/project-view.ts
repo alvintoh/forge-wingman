@@ -50,7 +50,7 @@ export type ProjectView = {
 };
 
 // What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
-// "All N phases done; active …", which the Projects page shows and the Overview does not.
+// "All N phases done; active …", which the Projects modal shows and the Overview card does not.
 type DescribeOptions = { doneLine?: boolean };
 
 export function describe(

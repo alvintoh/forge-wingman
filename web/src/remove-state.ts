@@ -7,7 +7,7 @@ const UNTOUCHED =
 const AGAIN = "You can add it again later.";
 export const NOT_REMOVED = "The removal was not made. Nothing changed; try again.";
 
-/** removedWords is the status line a removal leaves on the Projects page. */
+/** removedWords is the status line a removal leaves under the Projects modal's title. */
 export function removedWords(name: string): string {
   return `${name} was removed.`;
 }
@@ -106,12 +106,24 @@ export function shownProjects(
   return projects.filter((p) => p.repository !== removal.repository);
 }
 
-/** What the Projects page does once a project is removed. */
+/**
+ * shownTotal is the count See all names: the listed total less the projects a removal hides from the
+ * read on screen.
+ */
+export function shownTotal(
+  total: number,
+  projects: readonly Project[],
+  shown: readonly Project[],
+): number {
+  return total - (projects.length - shown.length);
+}
+
+/** What the Projects modal does once a project is removed. */
 export type Settled = { removal: Removal; words: string; focusHeading: boolean };
 
 /**
  * settleRemoval hides repository from the latest read on screen and words the status line with its
- * name there. Focus goes to the page's heading, since the removed section is gone, only while the
+ * name there. Focus goes to the modal's title, since the removed section is gone, only while the
  * confirm was still open.
  */
 export function settleRemoval(

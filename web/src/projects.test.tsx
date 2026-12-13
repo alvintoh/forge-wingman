@@ -90,18 +90,19 @@ function ReadInbox({ children }: { children: React.ReactNode }) {
   );
 }
 
-// overview is the Overview's PROJECTS section as a server draws it.
-async function overview(read: ProjectsRead = READ): Promise<string> {
+// overview is the Overview's PROJECTS section as a server draws it, at `/` or at the /projects
+// address that opens the Projects modal.
+async function overview(read: ProjectsRead = READ, path = "/"): Promise<string> {
   const root = createRootRoute();
   const route = createRoute({
     getParentRoute: () => root,
-    path: "/",
+    path,
     validateSearch: validateProjectSearch,
     component: () => <ProjectsSection className="" read={read} />,
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   // The portals' target is read before createPortal is called, so a body is lent for the render.
@@ -117,7 +118,7 @@ async function overview(read: ProjectsRead = READ): Promise<string> {
   }
 }
 
-// The status lines of each project, as the Overview drew them before the Projects page could
+// The status lines of each project, as the Overview drew them before the Projects modal could
 // remove one: the same block, margin and words.
 const LINES =
   '<div class="mt-1.5 text-cap leading-4 text-ink2"><p class=" @md:text-muted">Active 2d ago</p></div>';
@@ -134,10 +135,12 @@ describe("the Overview's projects", () => {
     expect(html).not.toContain("REMOVE");
   });
 
-  it("link to the Projects page at three projects or fewer", async () => {
+  it("offer See all as a button that opens the Projects modal, at three projects or fewer", async () => {
     const html = await overview();
-    expect(html).toContain('href="/projects"');
-    expect(html).toContain("See all <!-- -->3<!-- --> <!-- -->projects");
+    expect(html).not.toContain("href=");
+    expect(html).toMatch(
+      /<button type="button" aria-haspopup="dialog"[^>]*>.*See all <!-- -->3<!-- --> <!-- -->projects/,
+    );
   });
 
   it("name a single project in the singular", async () => {
@@ -146,8 +149,52 @@ describe("the Overview's projects", () => {
     expect(html).toContain("See all <!-- -->1<!-- --> <!-- -->project<");
   });
 
-  it("offer no link to the Projects page when no project is listed", async () => {
+  it("offer no See all when no project is listed", async () => {
     const html = await overview({ ...READ, state: { ...READ.state, total: 0, projects: [] } });
-    expect(html).not.toContain('href="/projects"');
+    expect(html).not.toContain("See all");
+  });
+});
+
+// The modal's content, from its title to the dialog's end.
+function modal(html: string): string {
+  const start = html.indexOf("<dialog");
+  return start < 0 ? "" : html.slice(start, html.indexOf("</dialog>", start));
+}
+
+describe("the Projects modal", () => {
+  it("draws nothing inside its dialog at the Overview's own address", async () => {
+    const html = await overview();
+    expect(modal(html)).not.toContain("Projects");
+    expect(modal(html)).not.toContain("REMOVE");
+  });
+
+  it("opens at /projects over the Overview, titled Projects, every project with REMOVE", async () => {
+    const html = await overview(READ, "/projects");
+    const dialog = modal(html);
+    expect(dialog).toMatch(
+      /<dialog aria-labelledby="([^"]+)"[^>]*>.*<h2 id="\1" tabindex="-1"[^>]*>Projects<\/h2>/s,
+    );
+    expect(dialog).toContain('aria-label="Close"');
+    expect(dialog.split(">REMOVE<")).toHaveLength(PROJECTS.length + 1);
+    expect(dialog).toContain(">ADD<");
+    // The modal's card offers no See all of its own, and the Overview's card is still drawn.
+    expect(dialog).not.toContain("See all");
+    expect(html.slice(html.indexOf("</dialog>"))).toContain("See all <!-- -->3");
+  });
+
+  it("is a phone sheet 12px under the top and a 720px dialog from 768px", async () => {
+    const dialog = modal(await overview(READ, "/projects"));
+    for (const name of ["mt-3", "w-full", "h-[calc(100dvh-0.75rem)]", "md:w-180", "md:m-auto"]) {
+      expect(dialog).toContain(name);
+    }
+  });
+
+  it("keeps its title row out of the list that scrolls", async () => {
+    const dialog = modal(await overview(READ, "/projects"));
+    const head = dialog.indexOf("<h2");
+    const body = dialog.indexOf("overflow-y-auto");
+    expect(head).toBeGreaterThan(-1);
+    expect(body).toBeGreaterThan(head);
+    expect(dialog.slice(body)).not.toContain("<h2");
   });
 });

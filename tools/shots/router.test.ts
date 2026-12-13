@@ -11,21 +11,21 @@ describe("routesFromRouter", () => {
     const routes = routesFromRouter(ROUTER);
     expect(routes.map((route) => route.pattern)).toEqual([
       "/",
+      "/projects",
       "/runs/$runId",
       "/stats",
       "/config",
       "/autonomy",
       "/plans",
-      "/projects",
     ]);
     expect(routes.map((route) => route.page)).toEqual([
+      "web/src/pages/overview.tsx",
       "web/src/pages/overview.tsx",
       "web/src/pages/run.tsx",
       "web/src/pages/stats.tsx",
       "web/src/pages/config.tsx",
       "web/src/pages/autonomy.tsx",
       "web/src/pages/plans.tsx",
-      "web/src/projects.tsx",
     ]);
   });
 
@@ -44,6 +44,24 @@ const oldRoute = createRoute({
 });
 `;
     expect(routesFromRouter(source).map((route) => route.pattern)).toEqual(["/stats"]);
+  });
+
+  test("gives a route with no component its layout's, and skips the layout", () => {
+    const source = `
+import { Inbox } from "./pages/overview";
+const overviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "overview",
+  component: Inbox,
+});
+const inboxRoute = createRoute({
+  getParentRoute: () => overviewRoute,
+  path: "/",
+});
+`;
+    const routes = routesFromRouter(source);
+    expect(routes.map((route) => route.pattern)).toEqual(["/"]);
+    expect(routes.map((route) => route.page)).toEqual(["web/src/pages/overview.tsx"]);
   });
 });
 

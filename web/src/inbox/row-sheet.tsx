@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { CloseButton } from "../close-button";
+import { pressedScrim } from "../dialog-close";
 import { Chevron } from "./chevron";
 import { type Opened, listDialog } from "./keyboard";
 import { type InboxRun, parsePull, titleOf } from "./run";
@@ -105,13 +107,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
     if (event.target !== event.currentTarget) {
       return;
     }
-    const box = event.currentTarget.getBoundingClientRect();
-    const inside =
-      event.clientX >= box.left &&
-      event.clientX <= box.right &&
-      event.clientY >= box.top &&
-      event.clientY <= box.bottom;
-    if (!inside) {
+    if (pressedScrim(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY)) {
       close();
     }
   }
@@ -202,29 +198,7 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
               </li>
             )}
           </ul>
-          <button
-            ref={closeRef}
-            type="button"
-            aria-label="Close"
-            onClick={close}
-            className="absolute top-3.75 right-6.25 flex size-11 cursor-pointer items-center justify-center rounded-full border border-hair bg-ground text-ink2 transition-colors duration-150 hover:bg-track"
-          >
-            <svg
-              aria-hidden="true"
-              width="11"
-              height="11"
-              viewBox="0 0 11 11"
-              className="overflow-visible"
-            >
-              <path
-                d="M0 0l11 11M11 0l-11 11"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+          <CloseButton ref={closeRef} onClick={close} className="absolute top-3.75 right-6.25" />
         </>
       )}
     </dialog>,
