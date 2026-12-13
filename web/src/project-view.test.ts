@@ -86,3 +86,65 @@ suite("a project row whose phase has nothing to start", () => {
     );
   });
 });
+
+suite("a project whose phases are all done", () => {
+  const done = snapshot({
+    phases: [
+      { name: "Phase 1", done: 5, total: 5 },
+      { name: "Phase 2", done: 6, total: 6 },
+      { name: "Phase 3", done: 4, total: 4 },
+      { name: "Phase 4", done: 9, total: 9 },
+    ],
+    current: "",
+  });
+  const lastActivity = "2026-10-31T00:00:00Z";
+
+  it("reads its phase count and when it was last active, on one kept line", () => {
+    const view = describe(project({ snapshot: done, last_activity: lastActivity }), NOW, {
+      doneLine: true,
+    });
+    expect(view.lines).toEqual([
+      {
+        text: "All 4 phases done; active 2d ago",
+        keep: true,
+        parts: ["All 4 phases done", "active 2d ago"],
+      },
+    ]);
+  });
+
+  it("says one phase in the singular", () => {
+    const one = snapshot({ phases: [{ name: "Phase 1", done: 3, total: 3 }], current: "" });
+    const view = describe(project({ snapshot: one, last_activity: lastActivity }), NOW, {
+      doneLine: true,
+    });
+    expect(view.lines[0]?.text).toBe("All 1 phase done; active 2d ago");
+  });
+
+  it("keeps its moving and held lines while a run is in flight or it is stopped", () => {
+    const running = describe(project({ snapshot: done, queue: { in_flight: 1, held: 0 } }), NOW, {
+      doneLine: true,
+    });
+    expect(running.lines.map((l) => l.text)).toContain("1 in flight, 0 queued");
+    const stopped = describe(
+      project({ snapshot: done, paused: true, queue: { in_flight: 0, held: 2 } }),
+      NOW,
+      { doneLine: true },
+    );
+    expect(stopped.lines.map((l) => l.text)).toContain("2 queued, held until resumed");
+  });
+
+  it("reads as before where a screen does not ask for the line, as the Overview does not", () => {
+    const at = { last_activity: lastActivity };
+    expect(describe(project({ snapshot: done, ...at }), NOW).lines).toEqual([
+      { text: "Active 2d ago", keep: true },
+    ]);
+    const noPhase = snapshot({ phases: [], current: "" });
+    expect(describe(project({ snapshot: noPhase, ...at }), NOW).lines).toEqual([
+      { text: "No phases yet; active 2d ago", keep: true },
+    ]);
+    const unreadable = { ...done, unreadable: true };
+    expect(
+      describe(project({ snapshot: unreadable, ...at }), NOW, { doneLine: true }).lines,
+    ).toEqual([{ text: "Active 2d ago", keep: true }]);
+  });
+});

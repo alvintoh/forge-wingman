@@ -34,8 +34,9 @@ export function projectState({ paused, queue, reach, snapshot }: Project): State
 }
 
 // One status line of a card. The phone card keeps only the line marked `keep` (what is moving);
-// the others show from md up and sit behind Details on a phone.
-export type StatusLine = { text: string; keep: boolean };
+// the others show from md up and sit behind Details on a phone. `parts` is a line that may break at
+// its semicolon, dropping it, where it does not fit on one line beside REMOVE.
+export type StatusLine = { text: string; keep: boolean; parts?: readonly [string, string] };
 
 // The view of one project: derived here from the list's fields alone.
 export type ProjectView = {
@@ -48,7 +49,15 @@ export type ProjectView = {
   startDisabled: boolean;
 };
 
-export function describe(project: Project, now: number): ProjectView {
+// What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
+// "All N phases done; active …", which the Projects page shows and the Overview does not.
+type DescribeOptions = { doneLine?: boolean };
+
+export function describe(
+  project: Project,
+  now: number,
+  { doneLine = false }: DescribeOptions = {},
+): ProjectView {
   const { paused, queue, reach } = project;
   const snapshot = project.snapshot;
   const readable = snapshot !== null && !snapshot.unreadable ? snapshot : null;
@@ -64,10 +73,19 @@ export function describe(project: Project, now: number): ProjectView {
     ? `Active ${ago(project.last_activity, now)}`
     : `Added ${ago(project.added_at, now)}`;
 
+  const lowerActivity = `${activity.charAt(0).toLowerCase()}${activity.slice(1)}`;
   const lines: StatusLine[] = [];
   const line = (text: string, keep = false) => lines.push({ text, keep });
   if (readable !== null && phases.length === 0) {
-    line(`No phases yet; ${activity.charAt(0).toLowerCase()}${activity.slice(1)}`, true);
+    line(`No phases yet; ${lowerActivity}`, true);
+  } else if (doneLine && readable !== null && readable.current === "" && !working && !paused) {
+    // Every phase is done and nothing runs or is held.
+    const progress = `All ${phases.length} ${phases.length === 1 ? "phase" : "phases"} done`;
+    lines.push({
+      text: `${progress}; ${lowerActivity}`,
+      keep: true,
+      parts: [progress, lowerActivity],
+    });
   } else if (readable !== null) {
     const later = index >= 0 ? phases.length - 1 - index : 0;
     const locked =
