@@ -7,6 +7,8 @@ import { pageTitleClass } from "./page-title";
 import { describe, projectState, type StatePill } from "./project-view";
 import { showModalOnBack } from "./show-modal-on-back";
 import { AddProjectDialog } from "./add-project";
+import { RemoveProjectDialog } from "./remove-project";
+import { removedWords } from "./remove-state";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
 import { useInbox } from "./inbox-context";
 import { SmallPill, TryAgainPill } from "./pill-button";
@@ -27,7 +29,7 @@ export const NO_PROJECT_LISTED = "No project is listed.";
 const SECTION_PROJECTS = 3;
 
 // Every small pill on the Projects card takes RESUME's width, the set's longest label.
-const PROJECT_PILL_WIDTH = pillSetWidth(["STOP", "RESUME", "START", "ADD"]);
+const PROJECT_PILL_WIDTH = pillSetWidth(["STOP", "RESUME", "START", "ADD", "REMOVE"]);
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -94,9 +96,12 @@ type EntryProps = {
   refresh: () => void;
   // Makes the whole entry a radio of the filter.
   filter?: ProjectFilter;
+  // Offers REMOVE, which the Projects page does and the Overview does not; called once the project
+  // is removed.
+  onRemoved?: (repository: string) => void;
 };
 
-function ProjectEntry({ project, all, now, refresh, filter }: EntryProps) {
+function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryProps) {
   const view = describe(project, now);
   const { readable, phase } = view;
   const detailId = useId();
@@ -112,6 +117,7 @@ function ProjectEntry({ project, all, now, refresh, filter }: EntryProps) {
   const [moved, setMoved] = useState<string | null>(null);
   const [stopError, setStopError] = useState(false);
   const [resumeError, setResumeError] = useState(false);
+  const [removing, setRemoving] = useState(false);
 
   // start posts the phase this card showed; the server checks it is still the
   // current one, and a refusal leaves the list as it was.
@@ -272,32 +278,70 @@ function ProjectEntry({ project, all, now, refresh, filter }: EntryProps) {
               />
             </div>
           )}
-          <div className="mt-1.5 text-cap leading-4 text-ink2">
-            {view.lines.map((l, i) => (
-              <p
-                key={i}
-                className={`${l.keep ? "" : "hidden @md:block"} ${i === view.lines.length - 1 ? "@md:text-muted" : ""}`}
-              >
-                {l.text}
-              </p>
-            ))}
-          </div>
-          {/* Details only while a phase runs, drains or is held: it opens the tickets in flight, and
+          {/* REMOVE sits at the right of the section's last line of text, 12px clear of every line,
+              its pill centred on that line (a 16px line box, the cell it sits in). With no phase row
+              the first line's baseline is 24 under the name's (42 to 66): its 16px box starts at 54,
+              3.8 above the 57.8 where the name's 44px row ends. */}
+          <div
+            className={`${phase === null ? "-mt-[3.8px]" : "mt-1.5"} ${onRemoved ? "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3" : ""}`}
+          >
+            <div className="min-w-0">
+              <div className="text-cap leading-4 text-ink2">
+                {view.lines.map((l, i) => (
+                  <p
+                    key={i}
+                    className={`${l.keep ? "" : "hidden @md:block"} ${i === view.lines.length - 1 ? "@md:text-muted" : ""}`}
+                  >
+                    {onRemoved && l.parts ? (
+                      // Under the width where the line and REMOVE fit side by side, the line breaks at its
+                      // semicolon: progress, then activity.
+                      <>
+                        {l.parts[0]}
+                        <span className="hidden @min-[18.5rem]:inline">; </span>
+                        <br className="@min-[18.5rem]:hidden" />
+                        {l.parts[1]}
+                      </>
+                    ) : (
+                      l.text
+                    )}
+                  </p>
+                ))}
+              </div>
+              {/* Details only while a phase runs, drains or is held: it opens the tickets in flight, and
               on a compact card the status lines it leaves out (owner, 2026-10-22). */}
-          {(view.pill === "RUNNING" || view.pill === "STOPPING" || view.pill === "STOPPED") && (
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={detailId}
-              aria-label={`${open ? "Hide details" : "Details"}: what is running in ${project.repository}`}
-              className={`${hitAreaFocus} relative -mb-3.5 -ml-1 -mt-1.5 flex w-fit min-h-11 min-w-11 cursor-pointer items-center px-1 text-label leading-4 text-accent`}
-              onClick={() => setOpen((v) => !v)}
-            >
-              <span className={`rounded-tag ${labelFocusRing}`}>
-                {open ? "Hide details" : "Details"}
+              {(view.pill === "RUNNING" || view.pill === "STOPPING" || view.pill === "STOPPED") && (
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={detailId}
+                  aria-label={`${open ? "Hide details" : "Details"}: what is running in ${project.repository}`}
+                  className={`${hitAreaFocus} relative -mb-3.5 -ml-1 -mt-1.5 flex w-fit min-h-11 min-w-11 cursor-pointer items-center px-1 text-label leading-4 text-accent`}
+                  onClick={() => setOpen((v) => !v)}
+                >
+                  <span className={`rounded-tag ${labelFocusRing}`}>
+                    {open ? "Hide details" : "Details"}
+                  </span>
+                </button>
+              )}
+            </div>
+            {onRemoved && (
+              <span
+                style={PROJECT_PILL_WIDTH}
+                className="relative h-4 self-end font-mono text-micro"
+              >
+                <span className="absolute top-1/2 right-0 flex -translate-y-1/2">
+                  <SmallPill
+                    kind="secondary"
+                    width={PROJECT_PILL_WIDTH}
+                    label="REMOVE"
+                    aria-label={`Remove ${project.repository}`}
+                    aria-haspopup="dialog"
+                    onClick={() => setRemoving(true)}
+                  />
+                </span>
               </span>
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
@@ -356,6 +400,14 @@ function ProjectEntry({ project, all, now, refresh, filter }: EntryProps) {
         </div>
       )}
 
+      {onRemoved && (
+        <RemoveProjectDialog
+          open={removing}
+          project={project}
+          onClose={() => setRemoving(false)}
+          onRemoved={() => onRemoved(project.repository)}
+        />
+      )}
       {/* Both dialogs sit in the body, so the card moving between columns never takes an open
           modal with it. */}
       {createPortal(
@@ -449,12 +501,24 @@ type CardProps = {
   refresh: () => void;
   // Lists the projects as the radios of a filter, after one for all of them.
   filter?: ProjectFilter;
+  // Offers REMOVE on every project.
+  onRemoved?: (repository: string) => void;
 };
 
 // ProjectsCard is ONE elevated card: each project a section split from the next by a rule, then
 // the footer row with SEE ALL at the left and the ADD pill at the right. With no project listed
 // the card is the footer alone.
-function ProjectsCard({ projects, all, total, now, stale, seeAll, refresh, filter }: CardProps) {
+function ProjectsCard({
+  projects,
+  all,
+  total,
+  now,
+  stale,
+  seeAll,
+  refresh,
+  filter,
+  onRemoved,
+}: CardProps) {
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   return (
@@ -486,6 +550,7 @@ function ProjectsCard({ projects, all, total, now, stale, seeAll, refresh, filte
                 now={now}
                 refresh={refresh}
                 filter={filter}
+                onRemoved={onRemoved}
               />
             ))}
           </ul>
@@ -628,21 +693,48 @@ export function ProjectsSection({ className, read }: ProjectsSectionProps) {
   );
 }
 
-// Projects lists every project.
+// A project removed from the page, hidden until a read made after its removal lists the projects.
+type Removal = { repository: string; readAt: number };
+
+// Projects lists every project, each with REMOVE.
 export function Projects() {
   const { state, refresh, retry } = useProjects();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  const [removed, setRemoved] = useState("");
+  const shown =
+    removal !== null && removal.readAt === state.readAt
+      ? state.projects.filter((p) => p.repository !== removal.repository)
+      : state.projects;
+
+  // The removed project's section is gone, so focus goes to the page's heading and the status line
+  // says what was removed.
+  function handleRemoved(repository: string) {
+    setRemoval({ repository, readAt: state.readAt });
+    setRemoved(removedWords(displayName(repository, state.projects)));
+    headingRef.current?.focus();
+    refresh();
+  }
+
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
-      <h1 className={pageTitleClass}>Projects</h1>
+      <h1 ref={headingRef} tabIndex={-1} className={pageTitleClass}>
+        Projects
+      </h1>
+      {/* In the page from the start, so a removal's line is announced when it appears. */}
+      <div role="status">
+        {removed !== "" && <p className="mt-4 text-cap leading-4 text-ink2">{removed}</p>}
+      </div>
       <ProjectsPanels state={state} retry={retry}>
         <ProjectsCard
-          projects={state.projects}
-          all={state.projects}
+          projects={shown}
+          all={shown}
           total={state.total}
           now={state.readAt}
           stale={state.stale}
           seeAll={false}
           refresh={refresh}
+          onRemoved={handleRemoved}
         />
       </ProjectsPanels>
     </section>
