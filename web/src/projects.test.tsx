@@ -145,4 +145,9 @@ describe("the Overview's projects", () => {
     const html = await overview({ ...READ, state: { ...READ.state, total: 1, projects: one } });
     expect(html).toContain("See all <!-- -->1<!-- --> <!-- -->project<");
   });
+
+  it("offer no link to the Projects page when no project is listed", async () => {
+    const html = await overview({ ...READ, state: { ...READ.state, total: 0, projects: [] } });
+    expect(html).not.toContain('href="/projects"');
+  });
 });
