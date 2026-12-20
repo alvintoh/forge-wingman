@@ -525,6 +525,11 @@ endpoints: list runs with filters, read one run, and act on one run. Reads
 Firestore directly; writes to GitHub through the **owner's** credential, because
 FR-20 requires each write action be performed *as me, not as the runner*.
 
+*Updated (2026-12-20):* the surface may also **wake the dispatcher** (`roles/run.invoker` on the
+job, as the runner holds), so Refresh re-checks a repository the dispatcher cannot read without
+waiting for the next poll (`adr/0024`). It never checks reachability with its own token, which is
+a different credential.
+
 **Completions are never proxied through the service.** `engineering-defaults`:
 *"never proxy bytes through the app — issue a signed URL and let the client talk to
 the bucket directly."* The surface issues a short-lived signed URL for a

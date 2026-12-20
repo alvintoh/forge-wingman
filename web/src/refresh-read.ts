@@ -44,34 +44,64 @@ export function failedWords(readAt: number, now: number): string {
   return `The page could not be refreshed; showing the read from ${ago(readAt, now)}.`;
 }
 
+/** PageAsk is who asked for a read: the button's press, which may also recheck, or a return to the tab, which never does. */
+export type PageAsk = "press" | "return";
+
+/** pageAsk carries out one ask for a read of the page; nothing happens while a read is open. */
+export function pageAsk(
+  kind: PageAsk,
+  fetching: boolean,
+  stamp: () => void,
+  refresh: () => void,
+  recheck: () => void,
+): void {
+  // A press while a read is open does nothing: the button stays focusable, so the press gets here.
+  if (fetching) {
+    return;
+  }
+  stamp();
+  refresh();
+  if (kind === "press") {
+    recheck();
+  }
+}
+
 type ReturnReadArgs = {
   readAt: number;
   fetching: boolean;
   // Reads everything the page draws again, in place.
   refresh: () => void;
+  // What the button's press asks besides the read; a return to the tab never asks it.
+  recheck: () => void;
 };
 
 /**
- * useReturnRead returns the ask that reads the page, and reads it too when the tab is returned to
- * past the floor. Nothing reads on a timer.
+ * useReturnRead returns the button's ask, which reads the page and rechecks, and reads it too when the
+ * tab is returned to past the floor. Nothing reads on a timer.
  */
-export function useReturnRead({ readAt, fetching, refresh }: ReturnReadArgs): () => void {
+export function useReturnRead({ readAt, fetching, refresh, recheck }: ReturnReadArgs): () => void {
   // When the page last asked for a read, whether it then succeeded or failed.
   const askedAt = useRef(0);
 
-  // A press while a read is open does nothing: the button stays focusable, so the press gets here.
-  const ask = useCallback(() => {
-    if (fetching) {
-      return;
-    }
-    askedAt.current = Date.now();
-    refresh();
-  }, [fetching, refresh]);
+  const ask = useCallback(
+    (kind: PageAsk) =>
+      pageAsk(
+        kind,
+        fetching,
+        () => {
+          askedAt.current = Date.now();
+        },
+        refresh,
+        recheck,
+      ),
+    [fetching, refresh, recheck],
+  );
+  const press = useCallback(() => ask("press"), [ask]);
 
   useEffect(() => {
     function returned() {
       if (returnDue(readAt, askedAt.current, Date.now())) {
-        ask();
+        ask("return");
       }
     }
     function handleVisibility() {
@@ -87,5 +117,5 @@ export function useReturnRead({ readAt, fetching, refresh }: ReturnReadArgs): ()
     };
   }, [readAt, ask]);
 
-  return ask;
+  return press;
 }

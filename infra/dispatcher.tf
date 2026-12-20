@@ -136,6 +136,17 @@ resource "google_cloud_run_v2_job_iam_member" "dispatcher_runner_invoker" {
   member   = google_service_account.runner.member
 }
 
+# The surface's Refresh wakes the dispatcher while a listed repository is
+# unreachable, so the dispatcher reads it again with its own token (adr/0024).
+# It wakes a poll and nothing else, as the runner's grant above does.
+resource "google_cloud_run_v2_job_iam_member" "dispatcher_surface_invoker" {
+  project  = var.project_id
+  name     = google_cloud_run_v2_job.dispatcher.name
+  location = google_cloud_run_v2_job.dispatcher.location
+  role     = "roles/run.invoker"
+  member   = google_service_account.surface.member
+}
+
 # The Scheduler service agent mints the access token the call carries, so it
 # must be allowed to act as the schedule's own account.
 resource "google_service_account_iam_member" "dispatcher_schedule_act_as" {

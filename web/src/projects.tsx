@@ -121,7 +121,10 @@ type EntryProps = {
 };
 
 function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }: EntryProps) {
-  const view = describe(project, now, { doneLine: onRemoved !== undefined });
+  const view = describe(project, now, {
+    doneLine: onRemoved !== undefined,
+    name: displayName(project.repository, all),
+  });
   const { readable, phase } = view;
   const detailId = useId();
   const nameId = useId();

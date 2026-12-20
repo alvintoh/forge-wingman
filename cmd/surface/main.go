@@ -15,10 +15,12 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"cloud.google.com/go/storage"
+	"golang.org/x/oauth2/google"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/store"
+	"github.com/alvintoh/forge-wingman/internal/webhook"
 	"github.com/alvintoh/forge-wingman/web"
 )
 
@@ -74,6 +76,7 @@ func run(logger *slog.Logger) error {
 	var concurrency ConcurrencyReader
 	var plans PlanReader
 	var shapes RequestShapeReader
+	var recheck Recheck
 	if project := os.Getenv("GOOGLE_CLOUD_PROJECT"); project != "" {
 		fsc, err := firestore.NewClient(context.Background(), project)
 		if err != nil {
@@ -115,6 +118,16 @@ func run(logger *slog.Logger) error {
 		}
 		defer func() { _ = gcs.Close() }()
 		progress = newCachedProgress(store.NewProgresses(gcs, project+"-completions"), logger)
+		// The recheck wakes the dispatcher job; without its run endpoint the
+		// route answers 503.
+		if runURI := os.Getenv("DISPATCHER_RUN_URI"); runURI != "" {
+			gcp, err := google.DefaultClient(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+			if err != nil {
+				return fmt.Errorf("google credentials: %w", err)
+			}
+			polls := store.NewPollClock(fsc)
+			recheck = Recheck{Waker: webhook.Job{RunURI: runURI, Client: gcp, Requests: polls}, Polls: polls}
+		}
 	}
 
 	// Merging needs the surface's own GitHub token, which no run job holds.
@@ -153,6 +166,7 @@ func run(logger *slog.Logger) error {
 		Concurrency:  concurrency,
 		Plans:        plans,
 		Shapes:       shapes,
+		Recheck:      recheck,
 	}
 
 	handler, err := gate(context.Background(), logger, newMux(deps))
@@ -227,9 +241,10 @@ type Deps struct {
 	// endpoint needs RepoCap beside it.
 	Concurrency ConcurrencyReader
 	// Plans and Shapes feed the plans endpoint, which needs both.
-	Plans  PlanReader
-	Shapes RequestShapeReader
-	Getenv func(string) string
+	Plans   PlanReader
+	Shapes  RequestShapeReader
+	Recheck Recheck
+	Getenv  func(string) string
 }
 
 // newMux claims /api/ explicitly so an unknown endpoint 404s instead of
@@ -266,6 +281,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/projects/resume", d.resumeProject)
 	mux.HandleFunc("POST /api/projects/add", d.addProject)
 	mux.HandleFunc("POST /api/projects/remove", d.removeProject)
+	mux.HandleFunc("POST /api/projects/recheck", d.recheckProjects)
 	mux.HandleFunc("GET /api/projects/options", d.projectOptions)
 	var inboxFlight singleflight.Group
 	mux.HandleFunc("GET /api/inbox", d.inbox(&inboxFlight))
