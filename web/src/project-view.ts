@@ -51,7 +51,7 @@ export type ProjectView = {
 
 // What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
 // "All N phases done; active …", which the Projects modal shows and the Overview card does not;
-// `name` is the project's display name, which the token note names it by.
+// `name` is the project's display name shown in the cannot-read note.
 type DescribeOptions = { doneLine?: boolean; name?: string };
 
 export function describe(
@@ -163,10 +163,10 @@ export function describe(
 function unreachableWords(project: Project, name: string, now: number): string {
   const { repository, reach } = project;
   if (reach.reason === "not-found") {
-    return `${repository} was not found, or the dispatcher's token cannot see it. Check its name and access on GitHub to start a phase.`;
+    return `${repository} was not found, or Forge Wingman's GitHub App cannot see it. Check its name and access on GitHub to start a phase.`;
   }
   if (reach.reason === "forbidden" || reach.reason === "unauthorized") {
-    const words = `The dispatcher's token cannot read ${name}. Check its access on GitHub, then refresh to check again.`;
+    const words = `Forge Wingman's GitHub App cannot read ${name}. Check it is installed on the repository, then refresh to check again.`;
     return reach.checked_at ? `${words} Last checked ${ago(reach.checked_at, now)}.` : words;
   }
   return `The dispatcher could not reach ${repository}. It is checked again on the next poll.`;
