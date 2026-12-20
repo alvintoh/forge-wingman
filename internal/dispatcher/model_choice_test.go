@@ -26,7 +26,7 @@ import (
 const (
 	flash  = "opencode-go/deepseek-v4.1-flash"
 	haiku  = "opencode-go/claude-haiku-5-5"
-	muse   = "opencode-go/muse-spark-1.3-contributor"
+	muse   = "opencode-go/muse-ember-1.1"
 	gemini = "gemini/gemini-3.8-flash"
 )
 
@@ -74,43 +74,43 @@ func TestRankEligibleSplitsTheInputByTheModelsOwnCacheShare(t *testing.T) {
 // the model ranks as it would with that record's tokens missing. Each case
 // names the order that summing the counts as stored would produce instead.
 func TestRankEligibleCountsANegativeTokenCountAsZero(t *testing.T) {
-	// Clamped, Flash reads a 0.5 share at $0.08850, ahead of Muse's 0.1 share at
-	// $0.09420; summed as stored it would read 0.333 and $0.11300, behind Muse.
+	// Clamped, Flash reads a 0.5 share at $0.08850, ahead of Haiku's 0.1 share at
+	// $0.10100; summed as stored it would read 0.333 and $0.11300, behind Haiku.
 	t.Run("a negative cached count reads as zero", func(t *testing.T) {
 		records := []ModelRecord{
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100, CacheRead: 100},
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, CacheRead: -50},
-			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
+			{Model: haiku, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
 		}
-		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, muse}) {
+		if got := RankEligible(records, "M", []string{flash, haiku}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, haiku}) {
 			t.Fatalf("ranked %v, want Flash first: its -50 cached tokens count as zero", got)
 		}
 	})
 
-	// Clamped, Flash reads a 0.5 share at $0.08850, behind Muse's 0.2 share at
-	// $0.08440; summed as stored it would read 0.667 and $0.06400, ahead of Muse.
+	// Clamped, Flash reads a 0.5 share at $0.08850, behind Haiku's 0.4 share at
+	// $0.07400; summed as stored it would read 0.667 and $0.06400, ahead of Haiku.
 	t.Run("a negative fresh count reads as zero", func(t *testing.T) {
 		records := []ModelRecord{
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100, CacheRead: 100},
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: -50},
-			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 80, CacheRead: 20},
+			{Model: haiku, Size: "M", Settled: 5, Passed: 5, FreshInput: 60, CacheRead: 40},
 		}
-		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{muse, flash}) {
-			t.Fatalf("ranked %v, want Muse first: Flash's -50 fresh tokens count as zero", got)
+		if got := RankEligible(records, "M", []string{flash, haiku}, providers.RatesFor, pollAt); !slices.Equal(got, []string{haiku, flash}) {
+			t.Fatalf("ranked %v, want Haiku first: Flash's -50 fresh tokens count as zero", got)
 		}
 	})
 
 	// A model's fresh and cached counts stay in their own totals: 100 fresh and
-	// 1000 cached tokens price it at a 0.909 share, $0.02836, ahead of Muse's
-	// 0.1 share at $0.09420, where exchanging the two fields would read 0.091
+	// 1000 cached tokens price it at a 0.909 share, $0.02836, ahead of Haiku's
+	// 0.1 share at $0.10100, where exchanging the two fields would read 0.091
 	// and $0.14864 instead.
 	t.Run("fresh and cached counts stay in their own totals", func(t *testing.T) {
 		records := []ModelRecord{
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, CacheRead: 1000},
 			{Model: flash, Size: "M", Settled: 5, Passed: 5, FreshInput: 100},
-			{Model: muse, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
+			{Model: haiku, Size: "M", Settled: 5, Passed: 5, FreshInput: 90, CacheRead: 10},
 		}
-		if got := RankEligible(records, "M", []string{flash, muse}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, muse}) {
+		if got := RankEligible(records, "M", []string{flash, haiku}, providers.RatesFor, pollAt); !slices.Equal(got, []string{flash, haiku}) {
 			t.Fatalf("ranked %v, want Flash first: its fresh and cached totals are not exchanged", got)
 		}
 	})
@@ -616,7 +616,7 @@ func TestRefreshChangesNoModelAClaimChooses(t *testing.T) {
 	before, candidates, version := claim(), providers.BuildCandidates(), providers.RatesVersion()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-v4.1-flash"},{"id":"muse-spark-1.3-contributor"},{"id":"claude-haiku-5-5"}]}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-v4.1-flash"},{"id":"muse-ember-1.1"},{"id":"claude-haiku-5-5"}]}`)
 	}))
 	t.Cleanup(srv.Close)
 	refresher := planrefresh.Refresher{

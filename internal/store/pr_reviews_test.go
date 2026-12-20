@@ -15,7 +15,7 @@ import (
 const (
 	reviewSHA      = "0123456789abcdef0123456789abcdef01234567"
 	otherReviewSHA = "89abcdef0123456789abcdef0123456789abcdef"
-	reviewModel    = "opencode-go/muse-spark-1.3-contributor"
+	reviewModel    = "opencode-go/muse-ember-1.1"
 )
 
 func goodReview() ReviewRecord {

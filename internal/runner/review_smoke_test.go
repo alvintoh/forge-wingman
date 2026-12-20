@@ -11,7 +11,7 @@ import (
 
 const (
 	freeReviewModel   = "gemini/gemini-3.8-flash"
-	pricedReviewModel = "opencode-go/muse-spark-1.3-contributor"
+	pricedReviewModel = "opencode-go/muse-ember-1.1"
 	unpricedModel     = "opencode-go/unpriced/model"
 	usedTokens        = `{"type":"step_finish","part":{"tokens":{"input":1000,"output":100},"cost":0}}` + "\n"
 )

@@ -516,7 +516,7 @@ func TestPRReviewTicket(t *testing.T) {
 // than the last reviewSettingTail bytes of stderr, as an echoed diff could
 // print it, does not relabel the failure; the harness's report decides.
 func TestReviewPRReadsASettingOnlyInTheStderrTail(t *testing.T) {
-	const model = "opencode-go/muse-spark-1.3-contributor"
+	const model = "opencode-go/muse-ember-1.1"
 	var prompts []string
 	early := "This Go model is hosted outside Europe and the United States\n" + strings.Repeat("x", reviewSettingTail)
 	agent := harnessClassified{
@@ -537,7 +537,7 @@ func TestReviewPRReadsASettingOnlyInTheStderrTail(t *testing.T) {
 // the provider's own setting and a spent allowance is the setting's, so the
 // review reads it as a failure and not as an allowance spent.
 func TestReviewPRReadsAProviderSettingBeforeAnAllowance(t *testing.T) {
-	const model = "opencode-go/muse-spark-1.3-contributor"
+	const model = "opencode-go/muse-ember-1.1"
 	var prompts []string
 	both := "This Go model is hosted outside Europe and the United States\n" + reviewAllowanceReport
 	agent := harnessClassified{

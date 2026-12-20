@@ -734,7 +734,7 @@ func TestRunModelsListsEveryModelARunMayUseOnce(t *testing.T) {
 		"gemini/gemini-3.8-flash",
 		"gemini/gemini-3.5-flash-lite",
 		"opencode-go/deepseek-v4.1-flash",
-		"opencode-go/muse-spark-1.3-contributor",
+		"opencode-go/muse-ember-1.1",
 	}
 	if got := RunModels(); !slices.Equal(got, want) {
 		t.Fatalf("RunModels() = %v, want %v", got, want)
@@ -762,7 +762,7 @@ func TestRunModelsWalksAPlansPlanModels(t *testing.T) {
 // paid plan, with its endpoint, key, harness, windows, models and rate cards,
 // Flash's carrying the weekday peak.
 func TestEmbeddedGoCarriesItsPlanFacts(t *testing.T) {
-	const plan, flash, muse = "opencode-go", "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-spark-1.3-contributor"
+	const plan, flash, muse = "opencode-go", "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"
 	if got := PaidPlans(); !slices.Equal(got, []string{plan}) {
 		t.Fatalf("PaidPlans() = %v, want %s alone", got, plan)
 	}
@@ -783,7 +783,7 @@ func TestEmbeddedGoCarriesItsPlanFacts(t *testing.T) {
 		!slices.Equal(f.Peak.Hours, []HourRange{{From: 1, To: 4}, {From: 6, To: 10}}) {
 		t.Fatalf("RatesFor(%s) = %+v (ok %v)", flash, f, ok)
 	}
-	if m, ok := RatesFor(muse); !ok || m.Input != 0.1 || m.Output != 0.2 || m.CacheRead != 0.002 || m.Peak != nil {
+	if m, ok := RatesFor(muse); !ok || m.Input != 0.07 || m.Output != 0.35 || m.CacheRead != 0.002 || m.Peak != nil {
 		t.Fatalf("RatesFor(%s) = %+v (ok %v)", muse, m, ok)
 	}
 }

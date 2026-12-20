@@ -90,7 +90,7 @@ able to invoke the job.
 
 `WINGMAN_PR_REVIEW_MODELS` is optional: the models `pr-review.yml` reviews with, in order,
 comma-separated provider/model. Unset, it reviews with
-`opencode-go/muse-spark-1.3-contributor`.
+`opencode-go/muse-ember-1.1`.
 
 `WINGMAN_LEADERBOARD_URL` is optional: the Coding leaderboard `plans-refresh.yml` reads. Leave
 it unset to use the endpoint built into the runner (`internal/planrefresh`); a set value
