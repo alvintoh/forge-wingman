@@ -2,10 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,9 +107,18 @@ func TestListedRepositoriesReturnsTheOwnersList(t *testing.T) {
 }
 
 func TestListedRepositoriesFailsTheWholeListOnOneBadEntry(t *testing.T) {
-	got, err := listedRepositories(context.Background(), fakeLister{repos: []string{"octo/scratch", "octo"}})
-	if err == nil || !strings.Contains(err.Error(), `"octo"`) || got != nil {
-		t.Fatalf("got %v, %v, want no repositories and an error naming the entry", got, err)
+	for name, bad := range map[string]string{
+		"no name":    "octo",
+		"no slash":   "scratch",
+		"no owner":   "/x",
+		"extra path": "octo/a/b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := listedRepositories(context.Background(), fakeLister{repos: []string{"octo/scratch", bad}})
+			if err == nil || !strings.Contains(err.Error(), `"`+bad+`"`) || got != nil {
+				t.Fatalf("got %v, %v, want no repositories and an error naming %q", got, err, bad)
+			}
+		})
 	}
 }
 
@@ -694,4 +711,265 @@ func TestPollConfigOffersABuildModelBesideTheDefaultTheReviewerAndTheFreeTier(t 
 	if !slices.ContainsFunc(c.BuildCandidates, func(m string) bool { return !slices.Contains(unusable, m) }) {
 		t.Fatalf("candidates = %v, want one that is neither the default %s, a review model nor a free one", c.BuildCandidates, model)
 	}
+}
+
+// TestLoadConfigReadsTheGitHubAppId checks the App id comes from the
+// environment and that its absence is allowed so the poll can fall back before
+// the apply.
+func TestLoadConfigReadsTheGitHubAppId(t *testing.T) {
+	c, err := loadConfig(configEnv(map[string]string{"GITHUB_APP_ID": " 5097147 "}))
+	if err != nil || c.githubAppID != "5097147" {
+		t.Fatalf("githubAppID = %q, err = %v, want 5097147", c.githubAppID, err)
+	}
+	if c, err := loadConfig(configEnv(nil)); err != nil || c.githubAppID != "" {
+		t.Fatalf("missing GITHUB_APP_ID: id = %q, err = %v, want allowed and empty", c.githubAppID, err)
+	}
+}
+
+func TestRepositoryOwnerRefusesMixedOwners(t *testing.T) {
+	for name, tt := range map[string]struct {
+		repos   []string
+		want    string
+		wantErr string
+	}{
+		"one owner": {
+			repos: []string{"octo/a", "octo/b"}, want: "octo",
+		},
+		"case-insensitive owner": {
+			repos: []string{"Octo/a", "octo/b"}, want: "Octo",
+		},
+		"no repository": {
+			wantErr: "no listed repository names the GitHub account owner",
+		},
+		"mixed owners": {
+			repos: []string{"octo/a", "other/b"}, wantErr: "listed repositories octo/a and other/b have different owners",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := repositoryOwner(tt.repos)
+			if tt.wantErr != "" {
+				if got != "" || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("repositoryOwner(%v) = %q, %v, want an error containing %q", tt.repos, got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("repositoryOwner(%v) = %q, %v, want %q", tt.repos, got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestGitHubTokenForPoll(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDER, err := x509.MarshalPKCS8PrivateKey(ec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecDER}))
+
+	t.Run("mints the App installation token and assigns it to the poll client", func(t *testing.T) {
+		var gotRepoAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/users/octo/installation":
+				_, _ = io.WriteString(w, `{"id":42}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+				_, _ = io.WriteString(w, `{"token":"ghs_minted"}`)
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/octo/scratch":
+				gotRepoAuth = r.Header.Get("Authorization")
+				_, _ = io.WriteString(w, `{"private":false}`)
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+		var asked []string
+		token := func(_ context.Context, name string) (string, error) {
+			asked = append(asked, name)
+			switch name {
+			case githubAppKeySecret:
+				return string(pemKey), nil
+			case githubTokenSecret:
+				return "gh_personal", nil
+			default:
+				t.Fatalf("read unexpected secret %q", name)
+				return "", nil
+			}
+		}
+		var logs strings.Builder
+		base := dispatcher.GitHub{Endpoint: srv.URL, Workflow: runWorkflow, Branch: runBranch, Client: srv.Client()}
+		gh, err := githubClientForPoll(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), token,
+			"5097147", []string{"octo/scratch"}, nil, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gh.Token != "ghs_minted" {
+			t.Fatalf("gh.Token = %q, want the installation token", gh.Token)
+		}
+		private, err := gh.Private(context.Background(), "octo/scratch")
+		if err != nil || private {
+			t.Fatalf("Private = %v, %v, want false and no error", private, err)
+		}
+		if gotRepoAuth != "Bearer ghs_minted" {
+			t.Fatalf("repo read Authorization = %q, want the installation token", gotRepoAuth)
+		}
+		if !slices.Equal(asked, []string{githubAppKeySecret}) {
+			t.Fatalf("read secrets %v, want only %q", asked, githubAppKeySecret)
+		}
+		if strings.Contains(logs.String(), "githubAppTokenFallback") {
+			t.Fatalf("logged a fallback on the App path:\n%s", logs.String())
+		}
+	})
+
+	t.Run("falls back to the personal token", func(t *testing.T) {
+		for name, tt := range map[string]struct {
+			appID          string
+			repos          []string
+			reposErr       error
+			keyText        string
+			keyErr         error
+			exchangeStatus int
+			wantReason     string
+		}{
+			"the allowlist cannot be read": {
+				appID:      "5097147",
+				reposErr:   errors.New("firestore unreachable"),
+				wantReason: "firestore unreachable",
+			},
+			"no listed repository": {
+				appID:      "5097147",
+				wantReason: "no listed repository names the GitHub account owner",
+			},
+			"no app id": {
+				repos:      []string{"octo/scratch"},
+				wantReason: "GITHUB_APP_ID is not set",
+			},
+			"different owners": {
+				appID:      "5097147",
+				repos:      []string{"octo/a", "other/b"},
+				wantReason: "have different owners",
+			},
+			"the app key cannot be read": {
+				appID:      "5097147",
+				repos:      []string{"octo/scratch"},
+				keyErr:     errors.New("secret github-app-private-key denied"),
+				wantReason: "github-app-private-key",
+			},
+			"the app key is not PEM": {
+				appID:      "5097147",
+				repos:      []string{"octo/scratch"},
+				keyText:    "not a private key",
+				wantReason: "not a PEM block",
+			},
+			"the app key is not RSA": {
+				appID:      "5097147",
+				repos:      []string{"octo/scratch"},
+				keyText:    ecPEM,
+				wantReason: "not an RSA private key",
+			},
+			"the exchange fails": {
+				appID:          "5097147",
+				repos:          []string{"octo/scratch"},
+				exchangeStatus: http.StatusUnauthorized,
+				wantReason:     "401",
+			},
+			"the app is not installed on the owner": {
+				appID:          "5097147",
+				repos:          []string{"octo/scratch"},
+				exchangeStatus: http.StatusNotFound,
+				wantReason:     "404",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tt.exchangeStatus == 0 {
+						t.Errorf("unexpected exchange request %s %s", r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(tt.exchangeStatus)
+					_, _ = io.WriteString(w, `{"message":"refused"}`)
+				}))
+				defer srv.Close()
+				var asked []string
+				token := func(_ context.Context, name string) (string, error) {
+					asked = append(asked, name)
+					switch name {
+					case githubAppKeySecret:
+						if tt.keyErr != nil {
+							return "", tt.keyErr
+						}
+						if tt.keyText != "" {
+							return tt.keyText, nil
+						}
+						return string(pemKey), nil
+					case githubTokenSecret:
+						return "gh_personal", nil
+					default:
+						t.Fatalf("read unexpected secret %q", name)
+						return "", nil
+					}
+				}
+				var logs strings.Builder
+				gh := dispatcher.GitHub{Endpoint: srv.URL, Client: srv.Client()}
+				got, err := githubTokenForPoll(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), token,
+					tt.appID, tt.repos, tt.reposErr, gh)
+				if err != nil || got != "gh_personal" {
+					t.Fatalf("token = %q, err = %v, want the fallback personal token", got, err)
+				}
+				if !slices.Contains(asked, githubTokenSecret) {
+					t.Fatalf("secrets read %v, want %q", asked, githubTokenSecret)
+				}
+				if !strings.Contains(logs.String(), "githubAppTokenFallback") || !strings.Contains(logs.String(), tt.wantReason) {
+					t.Fatalf("logs = %q, want githubAppTokenFallback naming %q", logs.String(), tt.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("returns the github-token read failure", func(t *testing.T) {
+		token := func(_ context.Context, name string) (string, error) {
+			if name != githubTokenSecret {
+				t.Fatalf("read unexpected secret %q", name)
+			}
+			return "", errors.New("github-token unavailable")
+		}
+		var logs strings.Builder
+		gh, err := githubClientForPoll(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), token,
+			"", []string{"octo/scratch"}, nil, dispatcher.GitHub{})
+		if gh.Token != "" || err == nil || !strings.Contains(err.Error(), "github-token unavailable") {
+			t.Fatalf("githubClientForPoll = %+v, %v, want the github-token read failure", gh, err)
+		}
+		if !strings.Contains(logs.String(), "githubAppTokenFallback") {
+			t.Fatalf("no githubAppTokenFallback log in:\n%s", logs.String())
+		}
+	})
+
+	t.Run("fails when the github-token secret is empty", func(t *testing.T) {
+		token := func(_ context.Context, name string) (string, error) {
+			if name != githubTokenSecret {
+				t.Fatalf("read unexpected secret %q", name)
+			}
+			return "", nil
+		}
+		var logs strings.Builder
+		gh, err := githubClientForPoll(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), token,
+			"", []string{"octo/scratch"}, nil, dispatcher.GitHub{})
+		if gh.Token != "" || err == nil || !strings.Contains(err.Error(), "github-token secret is empty") {
+			t.Fatalf("githubClientForPoll = %+v, %v, want an empty github-token failure", gh, err)
+		}
+		if !strings.Contains(logs.String(), "githubAppTokenFallback") {
+			t.Fatalf("no githubAppTokenFallback log in:\n%s", logs.String())
+		}
+	})
 }

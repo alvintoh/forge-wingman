@@ -58,7 +58,9 @@ var greenConclusions = []string{"success", "neutral", "skipped"}
 // GitHub starts the run workflow in one repository.
 type GitHub struct {
 	Endpoint string
-	// Token needs actions: write on every repository the allowlist names.
+	// Token is the credential every call carries: the dispatcher's per-poll App
+	// installation token (or its personal fallback), or the surface's merge
+	// token.
 	Token string
 	// Workflow is the run workflow's file name, which the dispatch endpoint
 	// accepts in place of its numeric id.
@@ -1078,12 +1080,19 @@ func (g GitHub) commitLines(ctx context.Context, repo, sha string) (added, remov
 // names what the call was trying to do, for both the request-build error and
 // a refusal's message.
 func (g GitHub) do(ctx context.Context, method, endpoint string, reqBody io.Reader, action string) (*http.Response, error) {
+	return g.doWithToken(ctx, g.Token, method, endpoint, reqBody, action)
+}
+
+// doWithToken sends a GitHub API request authenticated with token and returns
+// its response on any 2xx — the caller closes its body. It is what do uses,
+// and what the App's JWT uses before an installation token exists.
+func (g GitHub) doWithToken(ctx context.Context, token, method, endpoint string, reqBody io.Reader, action string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("building the request to %s: %w", action, err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+g.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
