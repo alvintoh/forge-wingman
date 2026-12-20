@@ -433,11 +433,11 @@ const (
 	rankedPlan = "opencode-go"
 	rankFlash  = "opencode-go/deepseek-v4.1-flash"
 	rankHaiku  = "opencode-go/claude-haiku-5-5"
-	rankMuse   = "opencode-go/muse-spark-1.3-contributor"
+	rankMuse   = "opencode-go/muse-ember-1.1"
 )
 
 // rankedList is the vendor's own list holding every model on rankedPlan's rate card.
-var rankedList = modelList("deepseek-v4.1-flash", "claude-haiku-5-5", "muse-spark-1.3-contributor")
+var rankedList = modelList("deepseek-v4.1-flash", "claude-haiku-5-5", "muse-ember-1.1")
 
 // rankingRecord is a model's settled record of a size at a 95% cache share.
 func rankingRecord(model, size string, settled, passed int) dispatcher.ModelRecord {

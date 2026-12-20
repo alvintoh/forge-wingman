@@ -625,7 +625,7 @@ func goConfig(t *testing.T) BuildConfig {
 	t.Helper()
 	c := testConfig(t, initRepo(t))
 	c.Model, c.PlanModels = "opencode-go/deepseek-v4.1-flash", []string{"opencode-go/deepseek-v4.1-flash"}
-	c.ReviewModels = []string{"opencode-go/muse-spark-1.3-contributor"}
+	c.ReviewModels = []string{"opencode-go/muse-ember-1.1"}
 	return c
 }
 
@@ -4790,7 +4790,7 @@ func TestTruncateCapsOnRuneBoundaryAndClampsANonPositiveLimit(t *testing.T) {
 }
 
 func TestModelPatternAcceptsProviderIDs(t *testing.T) {
-	for _, model := range []string{"opencode-go/deepseek-v4.1-flash", "openrouter/deepseek/deepseek-v4:free", "opencode-go/muse-spark-1.3-contributor"} {
+	for _, model := range []string{"opencode-go/deepseek-v4.1-flash", "openrouter/deepseek/deepseek-v4:free", "opencode-go/muse-ember-1.1"} {
 		if !modelPattern.MatchString(model) {
 			t.Errorf("rejected %q", model)
 		}

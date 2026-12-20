@@ -10,7 +10,7 @@ on:
       review_models:
         description: the review models to try, comma-separated provider/model; none may be the build model or one of its fallbacks
         type: string
-        default: opencode-go/muse-spark-1.3-contributor
+        default: opencode-go/muse-ember-1.1
       build_model:
         description: the build model, as provider/model; empty uses the default in internal/runner/models.json
         type: string

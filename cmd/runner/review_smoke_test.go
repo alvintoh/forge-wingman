@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	museModel     = "opencode-go/muse-spark-1.3-contributor"
+	museModel     = "opencode-go/muse-ember-1.1"
 	pricedModel   = "opencode-go/deepseek-v4.1-flash"
 	unpricedModel = "opencode-go/unpriced/model"
 	tokensUsed    = `{"type":"step_finish","part":{"tokens":{"input":1000,"output":100}}}` + "\n"
@@ -86,7 +86,7 @@ func TestReviewSmokeWritesARowPerOutcome(t *testing.T) {
 	got := readSummary(t, path)
 	for _, want := range []string{
 		"| model | outcome | cost | defect | detail |\n|---|---|---|---|---|\n",
-		"| opencode-go/muse-spark-1.3-contributor | pass | $0.00012 | flagged | Percent panics on division by zero |\n",
+		"| opencode-go/muse-ember-1.1 | pass | $0.000105 | flagged | Percent panics on division by zero |\n",
 		"| opencode-go/deepseek-v4.1-flash | pass | $0.000",
 		"| opencode-go/unpriced/model | unpriced | — | missed | no rate card in providers.json |\n",
 		"| p/unreadable | findings unreadable | — | — | looks fine |\n",
@@ -112,7 +112,7 @@ func TestReviewSmokeTimesOutOneModelAndRunsTheNext(t *testing.T) {
 	}
 	got := readSummary(t, path)
 	for _, want := range []string{
-		"| opencode-go/muse-spark-1.3-contributor | timed out | — | — | exceeded 50ms |\n",
+		"| opencode-go/muse-ember-1.1 | timed out | — | — | exceeded 50ms |\n",
 		"| opencode-go/deepseek-v4.1-flash | pass | $0 | missed | no findings |\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -139,7 +139,7 @@ func TestReviewSmokeWritesEachRowBeforeTheNextModelRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := "| model | outcome | cost | defect | detail |\n|---|---|---|---|---|\n" +
-		"| opencode-go/muse-spark-1.3-contributor | pass | $0 | missed | no findings |\n"; seen != want {
+		"| opencode-go/muse-ember-1.1 | pass | $0 | missed | no findings |\n"; seen != want {
 		t.Fatalf("summary while the second model ran = %q, want %q", seen, want)
 	}
 }

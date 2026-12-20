@@ -83,7 +83,7 @@ func TestParseModelSetRejectsAnInvalidSet(t *testing.T) {
 			"not a p model"},
 		"a free model with no smoke run": {`{"default":"opencode-go/deepseek-v4.1-flash",` +
 			`"fallbacks":["opencode-go/ling-3.0-flash-sante:free"],` +
-			`"plan":"opencode-go/deepseek-v4.1-flash","review":["opencode-go/muse-spark-1.3-contributor"]}`,
+			`"plan":"opencode-go/deepseek-v4.1-flash","review":["opencode-go/muse-ember-1.1"]}`,
 			"no recorded plan-smoke run"},
 	} {
 		t.Run(name, func(t *testing.T) {
