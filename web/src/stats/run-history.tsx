@@ -1,6 +1,6 @@
 import { captionClass } from "../caption";
-import { sameRepository } from "../project-search";
 import { fillOf, RUN_COLOURS } from "./run-colours";
+import { readFor, scopedUrl } from "./scoped-url";
 import { useRead, type Read } from "./use-read";
 
 type HistoryRun = {
@@ -27,29 +27,28 @@ const STRIP_STYLE = {
   gridTemplateColumns: `repeat(${RUN_HISTORY_SLOTS}, minmax(0, 16px))`,
 } as const;
 
-// RunHistory reads the history and draws its section of the Run success card.
-export function RunHistory({ project }: { project: string | null }) {
-  const read = useRead("/api/run-history", isHistory, "runHistoryNotRead");
-  return <RunHistoryView read={read} project={project} />;
+// RunHistory reads the history, the chosen repository's alone where one is chosen, and draws its
+// section of the Run success card; name is how the page names the project.
+export function RunHistory({ project, name }: { project: string | null; name: string | null }) {
+  const url = scopedUrl("/api/run-history", project);
+  const read = useRead(url, isHistory, "runHistoryNotRead");
+  return <RunHistoryView read={readFor(read, url)} name={name} />;
 }
 
 // RunHistoryView draws the latest settled runs as one bar each, oldest to newest,
-// with the merged count and the legend that names each bar's colour, narrowed
-// to the project the page is on; each bar's words are read out, not drawn.
-// The legend does not depend on the read, so every state draws it, and a state
-// line keeps the height of the strip (20px): the ready state does not push the
-// card down.
+// with the merged count and the legend that names each bar's colour; the runs
+// served are the chosen project's own, which name names. Each bar's words are
+// read out, not drawn. The legend does not depend on the read, so every state
+// draws it, and a state line keeps the height of the strip (20px): the ready
+// state does not push the card down.
 export function RunHistoryView({
   read,
-  project,
+  name = null,
 }: {
   read: Read<HistoryResponse>;
-  project: string | null;
+  name?: string | null;
 }) {
-  const served = read.status === "ready" ? read.body.runs : [];
-  // A run that recorded no repository matches no project, so it shows under All alone.
-  const runs =
-    project === null ? served : served.filter((run) => sameRepository(run.repo, project));
+  const runs = read.status === "ready" ? read.body.runs : [];
   const merged = runs.filter((run) => run.kind === "merged").length;
   return (
     <section aria-labelledby="run-history-title" className="mt-3.25 border-t border-hair pt-3.5">
@@ -57,7 +56,7 @@ export function RunHistoryView({
         {/* One line whatever it counts and names, so choosing a project never moves the
             legend or the card below. */}
         <h2 id="run-history-title" className={`${captionClass} min-w-0 truncate text-ink2`}>
-          {title(runs.length, project)}
+          {title(runs.length, name)}
         </h2>
         {read.status === "ready" && runs.length > 0 && (
           <p className="shrink-0 font-mono text-micro font-semibold text-ok">{merged} merged</p>
@@ -73,13 +72,8 @@ export function RunHistoryView({
           The run history could not be read.
         </p>
       )}
-      {read.status === "ready" && served.length === 0 && (
-        <p className="mt-2 min-h-5 text-label text-ink2">No run has settled yet.</p>
-      )}
-      {read.status === "ready" && served.length > 0 && runs.length === 0 && project !== null && (
-        <p className="mt-2 min-h-5 truncate text-label text-ink2">
-          No run for {project} in the last {served.length} {served.length === 1 ? "run" : "runs"}.
-        </p>
+      {read.status === "ready" && runs.length === 0 && (
+        <p className="mt-2 min-h-5 truncate text-label text-ink2">{emptyLine(name)}</p>
       )}
       {read.status === "ready" && runs.length > 0 && (
         <ol
@@ -115,12 +109,17 @@ export function RunHistoryView({
 // title names the runs drawn, and only when there are some: while the history is
 // loading, unread or empty the caption says what the panel is, not a count. A
 // narrowed history names the project it counted.
-function title(count: number, project: string | null): string {
+function title(count: number, name: string | null): string {
   if (count === 0) {
     return "Run history";
   }
   const runs = count === 1 ? "Last run" : `Last ${count} runs`;
-  return project === null ? runs : `${runs}, ${project}`;
+  return name === null ? runs : `${runs}, ${name}`;
+}
+
+// emptyLine says no run has settled, for the chosen project where one is chosen.
+function emptyLine(name: string | null): string {
+  return name === null ? "No run has settled yet." : `No run for ${name} yet.`;
 }
 
 // isHistory narrows the endpoint's answer to what this view draws from: a list

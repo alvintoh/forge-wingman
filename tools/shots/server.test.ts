@@ -67,10 +67,10 @@ describe("startServer", () => {
     expect(server.fixtures.missing.size).toBe(0);
   });
 
-  test("404s and records a route no fixture answers", async () => {
+  test("404s and records a route no fixture answers, with the repository it was narrowed to", async () => {
     const answer = await fetch(`${server.url}/api/autonomy?repo=acme/widgets`);
     expect(answer.status).toBe(404);
-    expect([...server.fixtures.missing]).toEqual([["/api/autonomy", 1]]);
+    expect([...server.fixtures.missing]).toEqual([["/api/autonomy?repo=acme/widgets", 1]]);
   });
 
   test("does not accept a write to the fixture API, and records it", async () => {

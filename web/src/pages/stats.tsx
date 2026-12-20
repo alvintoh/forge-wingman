@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { LabelledSection } from "../labelled-section";
 import { pageTitleClass } from "../page-title";
 import { useKnownProject, useProjectFilter } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { ProjectFilterDisclosure } from "../project-filter-disclosure";
-import { useProjects } from "../project-list";
+import { displayName, useProjects } from "../project-list";
+import { AllProjectsCard } from "../stats/all-projects-card";
 import { CacheTable } from "../stats/cache-table";
 import { ConcurrencyCard } from "../stats/concurrency-card";
 import { isComparison, type RunsState } from "../stats/comparison";
@@ -14,8 +16,9 @@ import { RunSuccessCard } from "../stats/run-success-card";
 // Statistics shows the run success against its target with the recent runs as the card's last
 // section, the no-touch merges against the same target, the rewrite rate, the concurrency and the
 // share of each phase's input the provider served from cache, with the project filter that narrows
-// the runs; the run success, no-touch and rewrite-rate figures stay pooled, and the concurrency is
-// the dispatcher's own.
+// them. With a project chosen the page reads every project's first, a summary card and the
+// concurrency, the dispatcher's own, then the project's name over its own run success, runs,
+// no-touch and rewrite-rate cards.
 export function Stats() {
   const [state, setState] = useState<RunsState>({ status: "loading", runs: [] });
   const { state: list, retry } = useProjects();
@@ -24,6 +27,7 @@ export function Stats() {
   // The runs section follows the URL at once, so a project chosen before the list arrives still
   // narrows it; once the list has answered the caption names the project as the list serves it.
   const narrowed = known?.repository ?? project;
+  const name = narrowed === null ? null : displayName(narrowed, list.projects);
   // The cached-share block mounts with the project list's first answer and stays, so the filter
   // card's arrival never moves it and a retry of the list never takes the block away.
   const [settled, setSettled] = useState(list.status !== "loading");
@@ -76,10 +80,24 @@ export function Stats() {
           Overview's 51.25rem, each starting 16px under the title. */}
       <div className="mt-2 mb-8 grid grid-cols-1 @[51.25rem]:mt-4 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
         <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:gap-y-4">
-          <RunSuccessCard project={narrowed} />
-          <NoTouchCard />
-          <RewriteRate />
-          <ConcurrencyCard />
+          {narrowed === null ? (
+            <>
+              <RunSuccessCard project={null} name={null} />
+              <NoTouchCard project={null} name={null} />
+              <RewriteRate project={null} name={null} />
+              <ConcurrencyCard />
+            </>
+          ) : (
+            <>
+              <AllProjectsCard />
+              <ConcurrencyCard />
+              <LabelledSection id="stats-project" label={name ?? narrowed}>
+                <RunSuccessCard project={narrowed} name={name} />
+                <NoTouchCard project={narrowed} name={name} />
+                <RewriteRate project={narrowed} name={name} />
+              </LabelledSection>
+            </>
+          )}
         </div>
         {/* The filter card keeps its own height: stretched to the row, it would run down beside
             every Statistics card. */}

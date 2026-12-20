@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LabelledSection } from "../labelled-section";
 import { DataSection } from "../autonomy/data-table";
 import { isAutonomy, isRewrite } from "../autonomy/guard";
 import { RewriteFigures } from "../autonomy/rewrite-section";
@@ -35,7 +36,8 @@ export function Autonomy() {
   const { state: list, retry } = useProjects();
   const { known, choose } = useKnownProject(list.projects, list.status === "ready");
   const pooled = read.status === "ready" ? read.body : null;
-  const { shown, busy } = useScopedFigures(known?.repository ?? null, pooled);
+  const chosen = known?.repository ?? null;
+  const { shown, busy } = useScopedFigures(chosen, pooled);
 
   // The body mounts once, as one unit, when every read it draws has answered, so a card arriving
   // late never pushes another down; a later re-read of the list leaves it mounted.
@@ -76,7 +78,14 @@ export function Autonomy() {
             </p>
           )}
           {read.status === "error" && <p role="alert">The auto-merge state could not be read.</p>}
-          {mounted && <MergeStatusCard merge={pooled.auto_merge} />}
+          {mounted &&
+            (chosen === null ? (
+              <MergeStatusCard merge={pooled.auto_merge} />
+            ) : (
+              <LabelledSection id="autonomy-all-projects" label="all projects">
+                <MergeStatusCard merge={pooled.auto_merge} />
+              </LabelledSection>
+            ))}
         </div>
         {mounted && (
           <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">

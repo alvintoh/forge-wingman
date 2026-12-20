@@ -15,6 +15,7 @@ import { isPlansView } from "../../web/src/plans/view";
 import { isRunning } from "../../web/src/running/run";
 import { isConcurrency } from "../../web/src/stats/concurrency";
 import { isNoTouch } from "../../web/src/stats/no-touch";
+import { isStatsAutonomy } from "../../web/src/stats/rewrite-line";
 import { isRunSuccess } from "../../web/src/stats/run-success";
 import { FixtureApi, fixtureFile } from "./fixtures";
 
@@ -45,6 +46,12 @@ describe("fixtureFile", () => {
     expect(fixtureFile("/api/runs-per-repo/")).toBe("runs-per-repo.json");
   });
 
+  test("maps a read narrowed to a repository to that repository's file", () => {
+    expect(fixtureFile("/api/no-touch", "?repo=acme%2Fwidgets")).toBe("no-touch@acme-widgets.json");
+    expect(fixtureFile("/api/no-touch", "?repo=")).toBe("no-touch.json");
+    expect(fixtureFile("/api/no-touch", "?page=2")).toBe("no-touch.json");
+  });
+
   test("answers null outside the API", () => {
     expect(fixtureFile("/stats")).toBeNull();
     expect(fixtureFile("/api/")).toBeNull();
@@ -58,6 +65,12 @@ describe("FixtureApi", () => {
     expect(api.get("/api/autonomy")).toBeNull();
     expect(api.get("/api/autonomy")).toBeNull();
     expect([...api.missing]).toEqual([["/api/autonomy", 2]]);
+  });
+
+  test("records a narrowed read it lacks with its query", () => {
+    const api = new FixtureApi(tempFixtures({ "no-touch.json": "{}" }));
+    expect(api.get("/api/no-touch", "?repo=acme%2Fwidgets")).toBeNull();
+    expect([...api.missing]).toEqual([["/api/no-touch?repo=acme%2Fwidgets", 1]]);
   });
 
   test("fails at startup on a fixture that is not JSON", () => {
@@ -77,7 +90,8 @@ describe("the committed fixtures", () => {
     const unknown: string[] = [];
     for (const file of readdirSync(join(REPO_ROOT, "web/src"), { recursive: true })) {
       const path = join(REPO_ROOT, "web/src", String(file));
-      if (!/\.tsx?$/.test(path)) {
+      // A test names routes in its assertions, which are no call the app makes.
+      if (!/\.tsx?$/.test(path) || /\.test\.tsx?$/.test(path)) {
         continue;
       }
       const source = readFileSync(path, "utf8");
@@ -87,7 +101,7 @@ describe("the committed fixtures", () => {
         if (callee === undefined || route === undefined) {
           continue;
         }
-        if (callee === "fetch" || callee === "useRead") {
+        if (callee === "fetch" || callee === "useRead" || callee === "scopedUrl") {
           reads.add(route);
         } else if (callee === "postJSON" || callee === "post") {
           writes.add(route);
@@ -155,6 +169,17 @@ describe("the fixtures' shapes", () => {
 
   test("no-touch passes its guard", () => {
     expect(isNoTouch(fixture("no-touch"))).toBe(true);
+  });
+
+  // The project-scoped reads: acme/widgets carries a project's own figures, acme/gadgets none yet.
+  test.each(["acme-widgets", "acme-gadgets"])("the %s reads pass their guards", (repo) => {
+    expect(isRunSuccess(fixture(`run-success@${repo}`))).toBe(true);
+    expect(isNoTouch(fixture(`no-touch@${repo}`))).toBe(true);
+    const autonomy = fixture(`autonomy@${repo}`);
+    expect(isStatsAutonomy(autonomy)).toBe(true);
+    expect(autonomy.repo_rate).toBeDefined();
+    expect(isRewrite(autonomy.rewrite)).toBe(true);
+    expect(Array.isArray(fixture(`run-history@${repo}`).runs)).toBe(true);
   });
 
   test("concurrency passes its guard", () => {

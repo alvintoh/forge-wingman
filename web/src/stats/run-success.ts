@@ -64,15 +64,21 @@ function failureLine(failure: RunFailure, failed: number): string {
   return `Top stop: ${failure.class.replaceAll("-", " ")}, ${failure.count} of ${failed} ${failed === 1 ? "failure" : "failures"}`;
 }
 
-/** describeRunSuccess words the endpoint's answer for the card, deciding on target from the raw rate. */
-export function describeRunSuccess({ recent, baseline, failure }: RunSuccess): TargetView {
+/**
+ * describeRunSuccess words the endpoint's answer for the card, deciding on target from the raw rate;
+ * name is the chosen project as the page names it, or null for every project.
+ */
+export function describeRunSuccess(
+  { recent, baseline, failure }: RunSuccess,
+  name: string | null = null,
+): TargetView {
   const details = [baselineLine(counts(baseline), RUN, PASSED)];
   if (failure !== undefined) {
     details.push(failureLine(failure, recent.runs - recent.passed));
   }
   return describeTarget(
     counts(recent),
-    { few: "Too few runs", noun: RUN, passed: PASSED },
+    { few: "Too few runs", noun: RUN, passed: PASSED, name },
     details,
   );
 }

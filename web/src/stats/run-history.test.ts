@@ -25,12 +25,20 @@ function ready(body: ReturnType<typeof runs>): History {
   return { status: "ready", body: { runs: body }, url: "/api/run-history" };
 }
 
-function draw(body: ReturnType<typeof runs>, project: string | null = null): string {
-  return renderToStaticMarkup(createElement(RunHistoryView, { read: ready(body), project }));
+function draw(body: ReturnType<typeof runs>, name: string | null = null): string {
+  return renderToStaticMarkup(createElement(RunHistoryView, { read: ready(body), name }));
 }
 
-function drawRead(read: History, project: string | null = null): string {
-  return renderToStaticMarkup(createElement(RunHistoryView, { read, project }));
+function drawRead(read: History): string {
+  return renderToStaticMarkup(createElement(RunHistoryView, { read }));
+}
+
+// project30 is a chosen project's last 30 runs as the drawing counts them: 24 merged, 6 failed.
+function project30() {
+  return runs(30, "alvintoh/forge-wingman").map((run, i) => ({
+    ...run,
+    kind: i % 5 === 2 ? "failed" : "merged",
+  }));
 }
 
 function strip(markup: string): string {
@@ -93,7 +101,7 @@ describe("RunHistoryView around the runs", () => {
       drawRead({ status: "loading" }),
       drawRead({ status: "error", url: "/api/run-history" }),
       draw([]),
-      draw(runs(3), "acme/gadgets"),
+      draw([], "parallax"),
     ];
     for (const markup of lines) {
       expect(markup.match(/<p [^>]*class="[^"]*\bmin-h-5\b/g)).toHaveLength(1);
@@ -106,14 +114,11 @@ describe("RunHistoryView around the runs", () => {
     expect(markup).toContain(">2 merged<");
   });
 
-  it("narrows the strip and the caption to the project", () => {
-    const mixed = [...runs(3), ...runs(2, "acme/gadgets")].map((run, i) => ({
-      ...run,
-      run: `run-${i}`,
-    }));
-    const markup = draw(mixed, "acme/gadgets");
-    expect(markup).toContain("Last 2 runs, acme/gadgets");
-    expect(strip(markup).match(/<li /g)).toHaveLength(2);
+  it("captions a chosen project's runs with its name and counts its merged runs off the bars", () => {
+    const markup = draw(project30(), "forge-wingman");
+    expect(markup).toContain("Last 30 runs, forge-wingman</h2>");
+    expect(markup).toContain(">24 merged<");
+    expect(strip(markup).match(/<li /g)).toHaveLength(30);
   });
 
   it("says no run has settled when the history is empty, with no strip", () => {
@@ -152,15 +157,12 @@ describe("RunHistoryView around the runs", () => {
     expect(draw(runs(1))).toContain("Last run</h2>");
   });
 
-  it("says no run for a project that none of the served runs belong to", () => {
-    const markup = draw(runs(3), "acme/gadgets");
-    expect(markup).toContain("No run for acme/gadgets in the last 3 runs.");
+  it("says no run for a chosen project with none, with no strip", () => {
+    const markup = draw([], "parallax");
+    expect(markup).toContain("No run for parallax yet.");
+    expect(markup).not.toContain("No run has settled yet.");
     expect(markup).toContain("Run history</h2>");
     expect(strip(markup)).toBe("");
-  });
-
-  it("counts a single served run in the singular", () => {
-    expect(draw(runs(1), "acme/gadgets")).toContain("No run for acme/gadgets in the last 1 run.");
   });
 });
 
@@ -182,12 +184,12 @@ const CARD_WORDS = {
   error: "The run success could not be read.",
 } as const satisfies Record<keyof typeof CARD_READS, string>;
 
-function inCard(card: Read<RunSuccess>, history: History, project: string | null = null): string {
+function inCard(card: Read<RunSuccess>, history: History, name: string | null = null): string {
   return renderToStaticMarkup(
     createElement(
       RunSuccessCardView,
-      { read: card },
-      createElement(RunHistoryView, { read: history, project }),
+      { read: card, name },
+      createElement(RunHistoryView, { read: history, name }),
     ),
   );
 }
@@ -205,7 +207,9 @@ describe("the Run success card's runs section", () => {
   });
 
   it("is drawn by the card itself, with no block of its own beside it", () => {
-    const markup = renderToStaticMarkup(createElement(RunSuccessCard, { project: null }));
+    const markup = renderToStaticMarkup(
+      createElement(RunSuccessCard, { project: null, name: null }),
+    );
     expect(markup).toContain('aria-labelledby="run-history-title"');
     expect(markup.endsWith("</ul></section></section>")).toBe(true);
   });
@@ -252,17 +256,30 @@ describe("the Run success card's runs section", () => {
     expect(strip(markup).match(/<li /g)).toHaveLength(7);
   });
 
-  it("keeps the card's pooled figure with no scope line and narrows only its runs to a chosen project", () => {
-    const mixed = [...runs(3), ...runs(2, "acme/gadgets")].map((run, i) => ({
-      ...run,
-      run: `run-${i}`,
-    }));
-    const markup = inCard(CARD_READS.ready, ready(mixed), "acme/gadgets");
+  it("counts a chosen project's own runs in the figure and the strip, with no scope tag", () => {
+    const markup = inCard(CARD_READS.ready, ready(project30()), "forge-wingman");
     expect(markup).not.toContain("all projects");
-    expect(markup).toContain("Below target");
     expect(markup).toContain("80%");
     expect(markup).toContain("Last 30 runs: 24 of 30 passed");
-    expect(markup).toContain("Last 2 runs, acme/gadgets");
-    expect(strip(markup).match(/<li /g)).toHaveLength(2);
+    expect(markup).toContain("Last 30 runs, forge-wingman</h2>");
+    expect(markup).toContain(">24 merged<");
+  });
+
+  it("says a chosen project with no runs has too few, in the head and in the strip", () => {
+    const none: Read<RunSuccess> = {
+      status: "ready",
+      body: {
+        recent: { passed: 0, runs: 0, rate: null },
+        baseline: { passed: 0, runs: 0, rate: null },
+      },
+      url: "/api/run-success?repo=alvintoh%2Fparallax",
+    };
+    const markup = inCard(none, ready([]), "parallax");
+    expect(markup).toContain("Too few runs");
+    expect(markup).toContain("No run for parallax yet; 20 needed for a rate");
+    expect(markup).toContain("No run for parallax yet.");
+    // The loading head is kept, unseen, so the runs section and the cards under it stay put.
+    expect(markup).toContain('aria-hidden="true" class="invisible');
+    expect(inCard(none, ready([]))).not.toContain('aria-hidden="true" class="invisible');
   });
 });

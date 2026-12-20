@@ -108,7 +108,7 @@ function Body({ view }: { view: Concurrency | null }) {
  * ConcurrencyCard is the Statistics card for running several at once: the most runs in flight at once
  * over the trailing 30 days beside each limit admission holds, then the runs held over the same days
  * by reason. Every figure is the dispatcher's own across all projects, so a project chosen on the page
- * leaves it as it is.
+ * leaves it as it is and tags it as every project's.
  */
 export function ConcurrencyCard() {
   const read = useRead("/api/concurrency", isConcurrency, "concurrencyNotRead");

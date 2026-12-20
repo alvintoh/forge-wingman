@@ -1,0 +1,214 @@
+{
+  "runs": [
+    {
+      "run": "run-2026-02-01-w",
+      "ticket": "DEMO-300",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-02-w",
+      "ticket": "DEMO-301",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-03-w",
+      "ticket": "DEMO-302",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-02-04-w",
+      "ticket": "DEMO-303",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-05-w",
+      "ticket": "DEMO-304",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-06-w",
+      "ticket": "DEMO-305",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-07-w",
+      "ticket": "DEMO-306",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-02-08-w",
+      "ticket": "DEMO-307",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-09-w",
+      "ticket": "DEMO-308",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-10-w",
+      "ticket": "DEMO-309",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-11-w",
+      "ticket": "DEMO-310",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-02-12-w",
+      "ticket": "DEMO-311",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-13-w",
+      "ticket": "DEMO-312",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-14-w",
+      "ticket": "DEMO-313",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-15-w",
+      "ticket": "DEMO-314",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-16-w",
+      "ticket": "DEMO-315",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-02-17-w",
+      "ticket": "DEMO-316",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-18-w",
+      "ticket": "DEMO-317",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-19-w",
+      "ticket": "DEMO-318",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-20-w",
+      "ticket": "DEMO-319",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-21-w",
+      "ticket": "DEMO-320",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-22-w",
+      "ticket": "DEMO-321",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-02-23-w",
+      "ticket": "DEMO-322",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-24-w",
+      "ticket": "DEMO-323",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-25-w",
+      "ticket": "DEMO-324",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-26-w",
+      "ticket": "DEMO-325",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-27-w",
+      "ticket": "DEMO-326",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-02-28-w",
+      "ticket": "DEMO-327",
+      "repo": "acme/widgets",
+      "kind": "failed",
+      "words": "failed"
+    },
+    {
+      "run": "run-2026-03-01-w",
+      "ticket": "DEMO-328",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    },
+    {
+      "run": "run-2026-03-02-w",
+      "ticket": "DEMO-329",
+      "repo": "acme/widgets",
+      "kind": "merged",
+      "words": "merged"
+    }
+  ]
+}

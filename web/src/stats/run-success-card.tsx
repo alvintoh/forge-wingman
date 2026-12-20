@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import {
   describeRunSuccess,
   isRunSuccess,
@@ -6,6 +6,7 @@ import {
   type RunSuccess,
 } from "./run-success";
 import { RunHistory } from "./run-history";
+import { readFor, scopedUrl } from "./scoped-url";
 import { TargetCard } from "./target-card";
 import { useRead, type Read } from "./use-read";
 
@@ -15,17 +16,25 @@ const HELD_VIEW = describeRunSuccess({
   failure: { class: "agent-timeout", count: 4 },
 });
 
+type Scope = {
+  // The chosen repository, or null for every project.
+  project: string | null;
+  // The chosen project as the page names it, or null for every project.
+  name: string | null;
+};
+
 /**
  * RunSuccessCard is the Statistics card for run success: the last 30 counted runs as a shape, a word
  * and a figure against the target, the last 100 and the most common stop, then the last
- * settled runs as its closing section. The endpoint is pooled, so a project chosen on the page leaves
- * the figures as All draws them, while the runs section follows the project.
+ * settled runs as its closing section. A project chosen on the page narrows the figures and the runs
+ * to its own.
  */
-export function RunSuccessCard({ project }: { project: string | null }) {
-  const read = useRead("/api/run-success", isRunSuccess, "runSuccessNotRead");
+export function RunSuccessCard({ project, name }: Scope) {
+  const url = scopedUrl("/api/run-success", project);
+  const read = useRead(url, isRunSuccess, "runSuccessNotRead");
   return (
-    <RunSuccessCardView read={read}>
-      <RunHistory project={project} />
+    <RunSuccessCardView read={readFor(read, url)} name={name}>
+      <RunHistory project={project} name={name} />
     </RunSuccessCardView>
   );
 }
@@ -34,18 +43,22 @@ export function RunSuccessCard({ project }: { project: string | null }) {
 // they read for themselves, so the card's state never decides theirs.
 export function RunSuccessCardView({
   read,
+  name = null,
   children,
 }: {
   read: Read<RunSuccess>;
+  name?: string | null;
   children: ReactNode;
 }) {
+  const describe = useCallback((body: RunSuccess) => describeRunSuccess(body, name), [name]);
   return (
     <TargetCard
       id="run-success-title"
       caption="run success"
       definition={RUN_SUCCESS_DEFINITION}
       read={read}
-      describe={describeRunSuccess}
+      describe={describe}
+      holdHeight={name !== null}
       held={HELD_VIEW}
       reading="Reading the run success…"
       failed="The run success could not be read."

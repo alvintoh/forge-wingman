@@ -26,7 +26,9 @@ const merge: MergeState = {
 
 // The settings pill is a router Link, so the card renders inside a one-route memory router.
 async function card(): Promise<string> {
-  const root = createRootRoute({ component: () => <MergeStatusCard merge={merge} /> });
+  const root = createRootRoute({
+    component: () => <MergeStatusCard merge={merge} />,
+  });
   const router = createRouter({ routeTree: root, history: createMemoryHistory() });
   await router.load();
   return renderToString(<RouterProvider router={router} />);

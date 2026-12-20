@@ -18,7 +18,7 @@ type PRWindow = {
   rate: number | null;
 };
 
-// The no-touch endpoint's answer, pooled across projects (cmd/surface/no_touch.go).
+// The no-touch endpoint's answer, pooled across projects or one repository's (cmd/surface/no_touch.go).
 export type NoTouch = {
   recent: PRWindow;
   baseline: PRWindow;
@@ -52,9 +52,17 @@ export function isNoTouch(body: unknown): body is NoTouch {
 const BACK_END_PR: Noun = { one: "back-end PR", many: "back-end PRs" };
 const MERGED = "merged";
 
-/** describeNoTouch words the endpoint's answer for the card, deciding on target from the raw counts. */
-export function describeNoTouch({ recent, baseline }: NoTouch): TargetView {
-  return describeTarget(counts(recent), { few: "Too few PRs", noun: BACK_END_PR, passed: MERGED }, [
-    baselineLine(counts(baseline), BACK_END_PR, MERGED),
-  ]);
+/**
+ * describeNoTouch words the endpoint's answer for the card, deciding on target from the raw counts;
+ * name is the chosen project as the page names it, or null for every project.
+ */
+export function describeNoTouch(
+  { recent, baseline }: NoTouch,
+  name: string | null = null,
+): TargetView {
+  return describeTarget(
+    counts(recent),
+    { few: "Too few PRs", noun: BACK_END_PR, passed: MERGED, name },
+    [baselineLine(counts(baseline), BACK_END_PR, MERGED)],
+  );
 }

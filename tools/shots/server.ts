@@ -27,7 +27,7 @@ export function startServer(dist: string, fixturesDir: string): ShotServer {
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
-      const { pathname } = new URL(request.url);
+      const { pathname, search } = new URL(request.url);
       if (pathname.startsWith("/api/")) {
         if (request.method !== "GET" && request.method !== "HEAD") {
           const key = `${request.method} ${pathname}`;
@@ -37,7 +37,7 @@ export function startServer(dist: string, fixturesDir: string): ShotServer {
             headers: JSON_HEADERS,
           });
         }
-        const body = fixtures.get(pathname);
+        const body = fixtures.get(pathname, search);
         if (body === null) {
           return new Response(JSON.stringify({ error: "no fixture for this route" }), {
             status: 404,

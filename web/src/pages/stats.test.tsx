@@ -10,7 +10,7 @@ import { renderToString } from "react-dom/server";
 import { validateProjectSearch } from "../project-search";
 import { Stats } from "./stats";
 
-async function statsPage(): Promise<string> {
+async function statsPage(entry = "/stats"): Promise<string> {
   const root = createRootRoute();
   const stats = createRoute({
     getParentRoute: () => root,
@@ -20,7 +20,7 @@ async function statsPage(): Promise<string> {
   });
   const router = createRouter({
     routeTree: root.addChildren([stats]),
-    history: createMemoryHistory({ initialEntries: ["/stats"] }),
+    history: createMemoryHistory({ initialEntries: [entry] }),
   });
   await router.load();
   return renderToString(<RouterProvider router={router} />);
@@ -78,5 +78,26 @@ describe("the Statistics page", () => {
       const card = html.match(new RegExp(`<section aria-labelledby="${id}"[^>]*class="([^"]*)"`));
       expect(card?.[1].split(" ")).toContain("max-sm:-mx-2.5");
     }
+  });
+
+  it("reads every project first while a project is chosen: the summary and concurrency, then the project's cards", async () => {
+    const html = await statsPage("/stats?project=acme%2Fwidgets");
+    const order = [
+      "all-projects-title",
+      "concurrency-title",
+      "stats-project",
+      "run-success-title",
+      "no-touch-title",
+      "rewrite-rate-title",
+    ].map((id) => html.indexOf(`aria-labelledby="${id}"`));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).toMatch(/<h2 id="stats-project"[^>]*>widgets<\/h2>/);
+  });
+
+  it("draws no summary and no project label with every project chosen", async () => {
+    const html = await statsPage();
+    expect(html).not.toContain("all projects");
+    expect(html).not.toContain('id="stats-project"');
   });
 });

@@ -39,6 +39,8 @@ type TargetWords = {
   noun: Noun;
   // What an entry that passed did, as the lines say it: "passed", "merged".
   passed: string;
+  // The chosen project as the page names it, or null for every project.
+  name: string | null;
 };
 
 /**
@@ -74,6 +76,19 @@ export function baselineLine(baseline: CountedWindow, noun: Noun, passed: string
   return `${label}: ${counts} ${passed} (${floorPercent(baseline.passed, baseline.count)})`;
 }
 
+// fewLine says how many entries the window holds, for the project where one is chosen, and how many
+// a rate needs.
+function fewLine(count: number, noun: Noun, name: string | null): string {
+  const needed = `${RATE_MIN_COUNT} needed for a rate`;
+  if (name === null) {
+    return `Only ${counted(count, noun)} so far; ${needed}`;
+  }
+  if (count === 0) {
+    return `No ${noun.one} for ${name} yet; ${needed}`;
+  }
+  return `Only ${counted(count, noun)} for ${name} so far; ${needed}`;
+}
+
 /**
  * describeTarget words a recent window against the target, deciding on target from the raw counts;
  * the details follow only a window that states a rate.
@@ -89,7 +104,7 @@ export function describeTarget(
       word: words.few,
       figure: null,
       target: null,
-      rate: `Only ${counted(recent.count, words.noun)} so far; ${RATE_MIN_COUNT} needed for a rate`,
+      rate: fewLine(recent.count, words.noun, words.name),
       details: [],
     };
   }

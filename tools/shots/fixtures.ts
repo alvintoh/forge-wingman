@@ -6,11 +6,13 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * fixtureFile maps a request path to the file that answers it: "/api/inbox" is
- * "inbox.json", "/api/projects/options" is "projects-options.json". A query
- * string is the caller's to strip; a path outside /api is not a fixture.
+ * fixtureFile maps a request path and its query to the file that answers it:
+ * "/api/inbox" is "inbox.json", "/api/projects/options" is
+ * "projects-options.json", and a read narrowed to one repository by its repo
+ * parameter, "/api/no-touch?repo=acme%2Fwidgets", is "no-touch@acme-widgets.json".
+ * Any other parameter is ignored; a path outside /api is not a fixture.
  */
-export function fixtureFile(pathname: string): string | null {
+export function fixtureFile(pathname: string, search = ""): string | null {
   if (!pathname.startsWith("/api/")) {
     return null;
   }
@@ -18,7 +20,9 @@ export function fixtureFile(pathname: string): string | null {
   if (rest === "") {
     return null;
   }
-  return `${rest.split("/").join("-")}.json`;
+  const repo = new URLSearchParams(search).get("repo");
+  const scope = repo === null || repo === "" ? "" : `@${repo.split("/").join("-")}`;
+  return `${rest.split("/").join("-")}${scope}.json`;
 }
 
 /** The fixtures read from one directory, and the reads they could not answer. */
@@ -43,14 +47,15 @@ export class FixtureApi {
   }
 
   /**
-   * get answers a request path with the fixture's text, or records the miss and
-   * answers null.
+   * get answers a request path and its query with the fixture's text, or records
+   * the miss and answers null.
    */
-  get(pathname: string): string | null {
-    const name = fixtureFile(pathname);
+  get(pathname: string, search = ""): string | null {
+    const name = fixtureFile(pathname, search);
     const body = name === null ? undefined : this.#files.get(name);
     if (body === undefined) {
-      this.missing.set(pathname, (this.missing.get(pathname) ?? 0) + 1);
+      const route = `${pathname}${search}`;
+      this.missing.set(route, (this.missing.get(route) ?? 0) + 1);
       return null;
     }
     return body;

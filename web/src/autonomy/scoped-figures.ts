@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { displayName, type Project } from "../project-list";
 import { sameRepository } from "../project-search";
+import { scopedUrl } from "../stats/scoped-url";
 import { useRead } from "../stats/use-read";
 import { isAutonomy, isRewrite } from "./guard";
 import type { AutonomyView, RewriteScope } from "./types";
@@ -12,7 +13,7 @@ type Shown = { repo: string | null; figures: unknown };
 // null, and keeps the figures it shows until the next ones arrive. shown is null until there are
 // some; busy is whether another repository's are still being read.
 export function useScopedFigures(repo: string | null, pooled: AutonomyView | null) {
-  const url = repo === null ? null : `/api/autonomy?${new URLSearchParams({ repo }).toString()}`;
+  const url = repo === null ? null : scopedUrl("/api/autonomy", repo);
   const read = useRead(url, isAutonomy, "autonomyScopedNotRead");
   const [shown, setShown] = useState<Shown | null>(null);
 
