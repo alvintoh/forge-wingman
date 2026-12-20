@@ -408,8 +408,10 @@ resource "google_project_iam_member" "dispatcher_deploy_reader" {
   member  = google_service_account.dispatcher_deploy.member
 }
 
-# The Linear app credentials' metadata and policy, which the job's plan refreshes
-# through dispatcher_linear_app; never their value.
+# Every app secret's metadata and policy, never its value. A plan targeted at the
+# job refreshes the whole google_secret_manager_secret.app resource through
+# dispatcher_linear_app, so the grant covers all of its instances, not just the
+# two the job reads.
 resource "google_project_iam_custom_role" "dispatcher_deploy_secret_reader" {
   role_id = "dispatcherDeploySecretReader"
   title   = "Dispatcher deploy secret metadata reader"
@@ -420,7 +422,7 @@ resource "google_project_iam_custom_role" "dispatcher_deploy_secret_reader" {
 }
 
 resource "google_secret_manager_secret_iam_member" "dispatcher_deploy_secret_reader" {
-  for_each = local.linear_app_credentials
+  for_each = local.app_secrets
 
   secret_id = google_secret_manager_secret.app[each.value].id
   role      = google_project_iam_custom_role.dispatcher_deploy_secret_reader.id
