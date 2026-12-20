@@ -75,8 +75,11 @@ func TestGitHubAppJWTCarriesTheAppIdAndAnExpiryWithinTenMinutes(t *testing.T) {
 	if claims.Exp <= now.Unix() || claims.Exp > now.Add(10*time.Minute).Unix() {
 		t.Fatalf("exp = %d, want within ten minutes of %d", claims.Exp, now.Unix())
 	}
-	if claims.Iat > now.Unix() {
-		t.Fatalf("iat = %d is after now %d", claims.Iat, now.Unix())
+	if claims.Iat != now.Unix()-60 {
+		t.Fatalf("iat = %d, want 60s before now %d for clock drift", claims.Iat, now.Unix())
+	}
+	if claims.Exp-claims.Iat > 600 {
+		t.Fatalf("exp - iat = %ds, want at most GitHub's 600s", claims.Exp-claims.Iat)
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
