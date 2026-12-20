@@ -20,13 +20,14 @@ on:
 
 permissions: {}
 
-# One deploy at a time, and an apply is never killed mid-flight. GitHub
-# concurrency groups are repository-wide, so using deploy-surface.yml's group
-# serializes dispatcher and surface deploys, which share infra's state; rename
-# this if deploy-surface.yml renames its group. -lock-timeout below also waits
-# on the lock if any other actor holds it.
+# One dispatcher deploy at a time, and an apply is never killed mid-flight. The
+# group is this workflow's own: GitHub keeps one pending run per group, so
+# sharing deploy-surface.yml's group would let a later surface deploy replace a
+# queued dispatcher deploy and drop it without a run. Dispatcher and surface
+# deploys share infra's state; -lock-timeout below waits on the lock, and a wait
+# that runs out fails the run visibly.
 concurrency:
-  group: deploy-surface
+  group: deploy-dispatcher
   cancel-in-progress: false
 
 env:
@@ -172,11 +173,15 @@ jobs:
             and $changes[0].address == "google_cloud_run_v2_job.dispatcher"
             and $changes[0].change.actions == ["update"]
             and ($changes[0].change as $c
-              | [($c.before, $c.after) | paths(type != "object" and type != "array")] | unique
-              | map(select(
-                  (. as $p | ($c.before | try getpath($p) catch null)) != (. as $p | ($c.after | try getpath($p) catch null))
-                  and (unknown($c.after_unknown; .) | not)))
-              | . == [["template", 0, "template", 0, "containers", 0, "image"]])
+              # A value unknown until apply is ignored only outside `template`: the job's
+              # computed fields (generation, etag, conditions) sit at the top level, while an
+              # unknown under `template` may be an env var, secret reference or account.
+              | ([$c.after_unknown | paths(. == true) | select(.[0] == "template")] | length) == 0
+              and ([($c.before, $c.after) | paths(type != "object" and type != "array")] | unique
+                | map(select(
+                    (. as $p | ($c.before | try getpath($p) catch null)) != (. as $p | ($c.after | try getpath($p) catch null))
+                    and (unknown($c.after_unknown; .) | not)))
+                | . == [["template", 0, "template", 0, "containers", 0, "image"]]))
           ' plan.json || {
             echo "the plan changes more than the dispatcher's image:"
             jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address, actions: .change.actions}]' plan.json

@@ -914,7 +914,7 @@ Roll it out once, by the owner:
       -target=google_secret_manager_secret_iam_member.dispatcher_deploy_secret_reader)
    V=(-var="dispatcher_image=${D}" -var="linear_delegate=${L}" -var=webhook_image=x
       -var=surface_image=x -var=surface_owner_email=x@example.com)
-   # expect: Plan: 12 to add, 0 to change, 0 to destroy.
+   # expect: only additions of the dispatcher_deploy_* resources, 0 to change, 0 to destroy.
    tofu plan "${T[@]}" "${V[@]}"
    tofu apply "${T[@]}" "${V[@]}"
    ```
