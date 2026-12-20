@@ -883,8 +883,8 @@ It runs as `wingman-dispatcher-deploy`, bound to that workflow file on `main` al
 | `dispatcherDeploySecretReader` (custom) | `linear-client-id` and `linear-client-secret` | `secretmanager.secrets.get`, `secretmanager.secrets.getIamPolicy`: their metadata, never their value |
 
 The custom roles hold what a plan targeted at the job refreshes besides the job itself:
-`google_project_service.this`, the dispatcher service account, the two Linear app secrets and
-their `dispatcher_linear_app` binding, and the operation a job update returns. Nothing grants
+`google_project_service.this`, the dispatcher service account, the app secrets (all six, since a targeted plan refreshes the whole resource) and
+the `dispatcher_linear_app` binding, and the operation a job update returns. Nothing grants
 a secret's value, Firestore, the surface or the webhook. `run.operations.get` is exercised by
 the first deploy, since a plan makes no update.
 
