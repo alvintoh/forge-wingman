@@ -173,7 +173,7 @@ export function AppShell({ children }: AppShellProps) {
             </div>
           </div>
         )}
-        <main className="@container min-w-0 flex-1">{children}</main>
+        <main className="@container/page min-w-0 flex-1">{children}</main>
       </div>
       {!column && <MenuDrawer open={drawerOpen} onClose={closeDrawer} onNavigate={closeDrawer} />}
     </div>

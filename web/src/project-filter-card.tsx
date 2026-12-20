@@ -2,7 +2,9 @@ import { useId, useState } from "react";
 import { captionClass } from "./caption";
 import { DisclosureRow } from "./disclosure-row";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
+import { foldWithChosen } from "./project-fold";
 import { displayName, type Project, type ProjectsState } from "./project-list";
+import { sameRepository } from "./project-search";
 import { NO_PROJECT_LISTED, ProjectStateChip, ProjectsHeading, ProjectsPanels } from "./projects";
 
 type RowProps = {
@@ -16,10 +18,7 @@ type RowProps = {
 function ProjectRow({ project, name, checked, onChoose }: RowProps) {
   const nameId = useId();
   return (
-    <li
-      role="none"
-      className="relative flex min-h-13 items-center gap-2.5 border-t border-hair pl-8"
-    >
+    <li role="none" className="relative flex min-h-13 items-center gap-3 border-t border-hair pl-8">
       <RadioChoice
         labelledBy={nameId}
         checked={checked}
@@ -33,7 +32,8 @@ function ProjectRow({ project, name, checked, onChoose }: RowProps) {
           className="absolute inset-y-0 right-padx left-[calc(var(--spacing-padx)+2rem)]"
         />
       </RadioChoice>
-      <span id={nameId} className="min-w-0 truncate text-body font-semibold text-ink">
+      {/* The name takes the room, so every row's chip ends on the card's inner edge. */}
+      <span id={nameId} className="mr-auto min-w-0 truncate text-body font-semibold text-ink">
         {name}
       </span>
       <ProjectStateChip project={project} />
@@ -41,47 +41,30 @@ function ProjectRow({ project, name, checked, onChoose }: RowProps) {
   );
 }
 
-type ProjectFilterColumnProps = {
+type RowsProps = {
   state: ProjectsState;
-  retry: () => void;
   // The listed project the filter is on, or undefined for all of them.
   known: Project | undefined;
   onChoose: (repository: string | null) => void;
-  className?: string;
-  // Whether the PROJECTS caption sits above the card, hidden from the split width so the column
-  // starts with its card or sentence; otherwise the card opens with the caption inside it.
-  captionAbove?: boolean;
 };
 
 const FILTER_PROJECTS = 3;
-const WIDE_HIDDEN = "@[51.25rem]:hidden";
-const GAP_UNDER_CAPTION = "mt-4";
-const WIDE_NO_GAP = "@[51.25rem]:mt-0";
-const UNDER_CARD_CAPTION = "mt-2";
 
 /**
- * ProjectFilterColumn is a card holding a radio list that narrows a page to one project, under
- * its PROJECTS caption: All projects first, then the first three projects, with a link that opens
- * the rest in place. A chosen project is listed alone, under the unchosen All row, which is the
- * way back.
+ * ProjectFilterRows is the filter's radio list: All projects first, then the first three projects
+ * and the chosen one when it ranks lower, with a link that opens the rest in place whenever more
+ * projects exist than are listed, a project chosen or not. The chosen project holds the filled dot
+ * among the others, so switching is one tap.
  */
-export function ProjectFilterColumn({
-  state,
-  retry,
-  known,
-  onChoose,
-  className,
-  captionAbove = false,
-}: ProjectFilterColumnProps) {
-  const headingId = useId();
+export function ProjectFilterRows({ state, known, onChoose }: RowsProps) {
   const [open, setOpen] = useState(false);
-  const folds = known === undefined && state.projects.length > FILTER_PROJECTS;
+  const folds = state.projects.length > FILTER_PROJECTS;
   if (!folds && open) {
     setOpen(false);
   }
-  const all = known === undefined ? state.projects : [known];
-  const listed = folds && !open ? all.slice(0, FILTER_PROJECTS) : all;
-  const rows = (
+  const listed =
+    folds && !open ? foldWithChosen(state.projects, FILTER_PROJECTS, known) : state.projects;
+  return (
     <>
       {listed.length === 0 ? (
         <p className="flex min-h-13 items-center text-body">{NO_PROJECT_LISTED}</p>
@@ -95,7 +78,7 @@ export function ProjectFilterColumn({
               key={project.repository}
               project={project}
               name={displayName(project.repository, state.projects)}
-              checked={known !== undefined}
+              checked={known !== undefined && sameRepository(project.repository, known.repository)}
               onChoose={onChoose}
             />
           ))}
@@ -111,6 +94,35 @@ export function ProjectFilterColumn({
       )}
     </>
   );
+}
+
+type ProjectFilterColumnProps = RowsProps & {
+  retry: () => void;
+  className?: string;
+  // Whether the PROJECTS caption sits above the card, hidden from the split width so the column
+  // starts with its card or sentence; otherwise the card opens with the caption inside it.
+  captionAbove?: boolean;
+};
+
+const WIDE_HIDDEN = "@[51.25rem]:hidden";
+const GAP_UNDER_CAPTION = "mt-4";
+const WIDE_NO_GAP = "@[51.25rem]:mt-0";
+const UNDER_CARD_CAPTION = "mt-2";
+
+/**
+ * ProjectFilterColumn is a card holding the filter's radio list (ProjectFilterRows) that narrows a
+ * page to one project, under its PROJECTS caption.
+ */
+export function ProjectFilterColumn({
+  state,
+  retry,
+  known,
+  onChoose,
+  className,
+  captionAbove = false,
+}: ProjectFilterColumnProps) {
+  const headingId = useId();
+  const rows = <ProjectFilterRows state={state} known={known} onChoose={onChoose} />;
   if (captionAbove) {
     const gap = `${GAP_UNDER_CAPTION} ${WIDE_NO_GAP}`;
     return (

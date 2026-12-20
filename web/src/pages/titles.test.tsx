@@ -279,7 +279,7 @@ describe("the header", () => {
     expect(html.indexOf(">Overview</h1>")).toBeLessThan(html.indexOf("running now"));
   });
 
-  it("starts the Statistics cards level with the filter card, in one row under the title", async () => {
+  it("starts the Statistics cards level with the filter card, which only the desktop draws", async () => {
     const html = await screen("/stats", screenAt("/stats").page);
     // The classes of every block after the title, in the order the page draws them.
     const tags = [
@@ -293,11 +293,12 @@ describe("the header", () => {
     expect(columns).not.toContain("@[51.25rem]:grid-rows-[auto_auto]");
     expect(body).not.toContain("@[51.25rem]:row-start-2");
     expect(body).not.toContain("@[51.25rem]:mt-4");
-    // Narrower the filter card comes 16px under the last Statistics card; side by side its top is
-    // the first card's, at the card's own height.
+    // Narrower the disclosure is the filter and the card is not drawn; side by side its top is the
+    // first card's, at the card's own height.
     expect(filter).toEqual(
-      expect.arrayContaining(["mt-4", "@[51.25rem]:mt-0", "@[51.25rem]:self-start"]),
+      expect.arrayContaining(["hidden", "@[51.25rem]:block", "@[51.25rem]:self-start"]),
     );
+    expect(filter).not.toContain("mt-4");
     expect(filter).not.toContain("@[51.25rem]:row-span-2");
     expect(filter).not.toContain("@[51.25rem]:grid-rows-subgrid");
   });
@@ -392,5 +393,81 @@ describe("the filter card with no project listed", () => {
     const { card } = filterCard(html);
     expect(card).toContain("card-frame");
     expect(html).toContain("No project is listed.");
+  });
+});
+
+const FIVE: Project[] = ["alpha", "bravo", "charlie", "delta", "echo"].map((name) => ({
+  ...LISTED_PROJECT,
+  repository: `alvintoh/${name}`,
+}));
+const FIVE_STATE: ProjectsRead["state"] = { ...LISTED.state, total: 5, projects: FIVE };
+
+// rowOf is the filter card's row naming one project, from its list item to the next.
+function rowOf(html: string, name: string): string {
+  return html.split("<li").find((item) => item.includes(`>${name}</span>`)) ?? "";
+}
+
+describe("the filter card's rows", () => {
+  it("list the first three, then a chosen project that ranks lower, then Show all", () => {
+    const html = renderToString(
+      <ProjectFilterColumn
+        state={FIVE_STATE}
+        retry={() => {}}
+        known={FIVE[4]}
+        onChoose={() => {}}
+      />,
+    );
+    const names = [...html.matchAll(/font-semibold text-ink">([a-z ]+)<\/span>/gi)].map(
+      (m) => m[1],
+    );
+    expect(names).toEqual(["All projects", "alpha", "bravo", "charlie", "echo"]);
+    expect(html).toContain("Show all 5 projects");
+    expect(rowOf(html, "echo")).toContain('aria-checked="true"');
+    expect(rowOf(html, "alpha")).toContain('aria-checked="false"');
+  });
+
+  it("end every state chip on the card's inner edge, the name taking the room", () => {
+    const running: Project = { ...LISTED_PROJECT, queue: { in_flight: 1, held: 0 } };
+    const html = renderToString(
+      <ProjectFilterColumn
+        state={{ ...LISTED.state, projects: [running] }}
+        retry={() => {}}
+        known={undefined}
+        onChoose={() => {}}
+      />,
+    );
+    const row = rowOf(html, "forge-wingman");
+    expect(row).toContain(">RUNNING<");
+    expect(row).toMatch(/<span id="[^"]+" class="mr-auto min-w-0 truncate/);
+  });
+});
+
+describe("the phone's project filter", () => {
+  it("opens the Overview, closed, above the running now section, hidden from the split width", async () => {
+    const html = await listed("/", screenAt("/").page);
+    const toggle = html.match(
+      /<div class="([^"]*)"><div class="card-frame[^"]*"><button type="button" aria-expanded="false"/,
+    );
+    expect(toggle?.[1].split(" ")).toContain("@[51.25rem]:hidden");
+    expect(html.indexOf(">Project</span>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Project</span>")).toBeLessThan(html.indexOf("running now"));
+  });
+
+  it("opens Autonomy, closed, above the auto-merge state, and leaves the filter card to the desktop", async () => {
+    const html = await listed("/autonomy", screenAt("/autonomy").page);
+    const toggle = html.match(/<div class="([^"]*)"><button type="button" aria-expanded="false"/);
+    expect(toggle?.[1].split(" ")).toEqual(expect.arrayContaining(["mt-6", "@[51.25rem]:hidden"]));
+    expect(html.indexOf(">Project</span>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Project</span>")).toBeLessThan(
+      html.indexOf("Reading the auto-merge state"),
+    );
+    const column = html.match(/<div class="([^"]*@\[51\.25rem\]:col-start-2[^"]*)"/);
+    expect(column?.[1].split(" ")).toEqual(expect.arrayContaining(["hidden", "@[51.25rem]:block"]));
+  });
+
+  it("draws no disclosure on Autonomy when its read fails, nothing there to narrow", async () => {
+    const html = await failed("/autonomy", screenAt("/autonomy").page);
+    expect(html).toContain("The auto-merge state could not be read.");
+    expect(html).not.toContain(">Project</span>");
   });
 });

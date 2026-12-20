@@ -23,6 +23,7 @@ import { useInbox } from "./inbox-context";
 import { SmallPill, TryAgainPill } from "./pill-button";
 import { postJSON } from "./post-json";
 import { useKnownProject } from "./project-filter";
+import { foldWithChosen } from "./project-fold";
 import {
   displayName,
   type PhaseProgress,
@@ -30,6 +31,7 @@ import {
   type ProjectsRead,
   type ProjectsState,
 } from "./project-list";
+import { usePageWide } from "./use-page-wide";
 
 export const NO_PROJECT_LISTED = "No project is listed.";
 
@@ -38,6 +40,13 @@ const SECTION_PROJECTS = 3;
 
 // Every small pill on the Projects card takes RESUME's width, the set's longest label.
 const PROJECT_PILL_WIDTH = pillSetWidth(["STOP", "RESUME", "START", "ADD", "REMOVE"]);
+
+// The Overview's card drops its radios narrower than the page's split, where the page's disclosure
+// is the filter. They are hidden in CSS rather than left out, since only a container query knows
+// the page's width at first paint. The card is a container itself, so these query the page's
+// container by its name.
+const PHONE_HIDDEN = "@max-[51.25rem]/page:hidden";
+const RADIO_INDENT = "pl-8 @max-[51.25rem]/page:pl-0";
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -104,12 +113,14 @@ type EntryProps = {
   refresh: () => void;
   // Makes the whole entry a radio of the filter.
   filter?: ProjectFilter;
+  // Whether the list is a radio group: the filter's, on a page at least the split wide.
+  grouped: boolean;
   // Offers REMOVE, which the Projects modal does and the Overview card does not; called once the project
   // is removed.
   onRemoved?: (repository: string, stillOpen: boolean) => void;
 };
 
-function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryProps) {
+function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }: EntryProps) {
   const view = describe(project, now, { doneLine: onRemoved !== undefined });
   const { readable, phase } = view;
   const detailId = useId();
@@ -271,39 +282,48 @@ function ProjectEntry({ project, all, now, refresh, filter, onRemoved }: EntryPr
     // about 326px of card with its 26px padding and 1px border a side, leaves the name under 8
     // characters between the chip and the pill, so the pill takes a line of its own.
     <li
-      role={filter && "none"}
-      className={`border-t border-hair pt-[13.8px] pb-4 first:border-t-0 ${filter ? "relative pl-8" : ""}`}
+      role={grouped ? "none" : undefined}
+      className={`border-t border-hair pt-[13.8px] pb-4 first:border-t-0 ${filter ? `relative ${RADIO_INDENT} nth-2:border-t-0` : ""}`}
     >
       {filter && (
-        <RadioChoice
-          labelledBy={nameId}
-          checked={project.repository === filter.selected}
-          onChoose={() => filter.onChoose(project.repository)}
-          bulletClass="top-[25.8px]"
-        >
-          {/* The name's tooltip, in the radio over it: on the radio it would be read twice. */}
-          <span
-            aria-hidden="true"
-            title={project.repository}
-            className="absolute top-[13.8px] right-padx left-[calc(var(--spacing-padx)+2rem)] h-11"
-          />
-        </RadioChoice>
+        <span className={`contents ${PHONE_HIDDEN}`}>
+          <RadioChoice
+            labelledBy={nameId}
+            checked={project.repository === filter.selected}
+            onChoose={() => filter.onChoose(project.repository)}
+            bulletClass="top-[25.8px]"
+          >
+            {/* The name's tooltip, in the radio over it: on the radio it would be read twice. */}
+            <span
+              aria-hidden="true"
+              title={project.repository}
+              className="absolute top-[13.8px] right-padx left-[calc(var(--spacing-padx)+2rem)] h-11"
+            />
+          </RadioChoice>
+        </span>
       )}
       <div className="min-w-0">
         <div className="min-w-0">
           <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 @min-[17rem]:flex-nowrap">
-            <div className="flex min-h-11 min-w-0 items-center gap-2.5">
+            {/* The name takes the room and every row keeps the control's slot, so each chip ends
+                12px left of the slot, on one edge with the others. */}
+            <div className="flex min-h-11 min-w-0 grow items-center gap-2.5">
               <h3
                 id={nameId}
                 title={project.repository}
                 aria-label={project.repository}
-                className="min-w-0 truncate text-body leading-5 font-semibold text-ink"
+                className="mr-auto min-w-0 truncate text-body leading-5 font-semibold text-ink"
               >
                 {displayName(project.repository, all)}
               </h3>
               <ProjectStateChip project={project} />
             </div>
-            {control && <span className="relative ml-auto flex">{control}</span>}
+            <span
+              style={PROJECT_PILL_WIDTH}
+              className={`relative ml-auto shrink-0 justify-end font-mono text-micro ${control ? "flex" : "hidden @min-[17rem]:flex"}`}
+            >
+              {control}
+            </span>
           </div>
           {readable !== null && phase !== null && (
             <div className="mt-[3.2px] flex items-baseline justify-between gap-4 text-label leading-4 font-semibold text-ink">
@@ -546,6 +566,10 @@ function ProjectsCard({
 }: CardProps) {
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
+  // Narrower than the split the radios are hidden and the page's disclosure filters, so the list
+  // drops its radio group role with them.
+  const { ref: cardRef, wide } = usePageWide<HTMLDivElement>();
+  const grouped = filter !== undefined && wide;
   return (
     <>
       {stale && (
@@ -556,11 +580,17 @@ function ProjectsCard({
       {/* The card is compact while its content is narrower than 28rem: on a phone and in the
           Overview's sidebar at every width. A wider card, in the desktop Projects modal or the
           stacked Overview of a tablet, keeps its full rows. */}
-      <div className={`card-frame @container ${flush && !stale ? "" : "mt-4"}`}>
+      <div ref={cardRef} className={`card-frame @container ${flush && !stale ? "" : "mt-4"}`}>
         {projects.length > 0 && (
-          <ul role={filter && "radiogroup"} aria-label={filter && "Project filter"}>
+          <ul
+            role={grouped ? "radiogroup" : undefined}
+            aria-label={grouped ? "Project filter" : undefined}
+          >
             {filter && (
-              <li role="none">
+              <li
+                role={grouped ? "none" : undefined}
+                className={`border-b border-hair ${PHONE_HIDDEN}`}
+              >
                 <AllProjectsRow
                   checked={filter.selected === null}
                   onChoose={() => filter.onChoose(null)}
@@ -575,6 +605,7 @@ function ProjectsCard({
                 now={now}
                 refresh={refresh}
                 filter={filter}
+                grouped={grouped}
                 onRemoved={onRemoved}
               />
             ))}
@@ -702,7 +733,8 @@ type ProjectsSectionProps = {
 };
 
 // ProjectsSection is the inbox's PROJECTS section: the newest three, then See all, as the radios that
-// narrow the Actions to one project. A project chosen by a link shows alone, whatever rank it holds.
+// narrow the Actions to one project, with a chosen project past the three listed after them.
+// Narrower than the split the card has no radios: the page's disclosure is the filter there.
 // See all opens the full list, each project with REMOVE, as a modal over the Overview; the /projects
 // address opens the Overview with it open. The section waits for the inbox's first read, settled or
 // failed, so the Actions list does not push it down when it arrives; the modal does not wait.
@@ -783,9 +815,7 @@ export function ProjectsSection({ className, read, pageTitleRef }: ProjectsSecti
           <div className="@[51.25rem]:row-span-2">
             <ProjectsPanels state={state} retry={retry}>
               <ProjectsCard
-                projects={
-                  known === undefined ? listed.projects.slice(0, SECTION_PROJECTS) : [known]
-                }
+                projects={foldWithChosen(listed.projects, SECTION_PROJECTS, known)}
                 all={listed.projects}
                 total={listed.total}
                 now={state.readAt}

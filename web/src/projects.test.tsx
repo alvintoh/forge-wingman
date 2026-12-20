@@ -15,9 +15,16 @@ import { useMerges } from "./inbox/merge-state";
 import { useRetries } from "./inbox/retry-state";
 import type { PhaseSnapshot, Project, ProjectsRead } from "./project-list";
 import { validateProjectSearch } from "./project-search";
+import * as pageWidth from "./use-page-wide";
 
 // A server render has no document body for the card's dialogs to portal into, so they are left out.
 mock.module("react-dom", () => ({ ...reactDom, createPortal: () => null }));
+// No server render measures the page; a test sets the width the card is told it has.
+let pageWide = true;
+mock.module("./use-page-wide", () => ({
+  ...pageWidth,
+  usePageWide: () => ({ ref: { current: null }, wide: pageWide }),
+}));
 const { ProjectsSection } = await import("./projects");
 
 const READ_AT = Date.parse("2026-11-02T00:00:00Z");
@@ -92,7 +99,7 @@ function ReadInbox({ children }: { children: React.ReactNode }) {
 
 // overview is the Overview's PROJECTS section as a server draws it, at `/` or at the /projects
 // address that opens the Projects modal.
-async function overview(read: ProjectsRead = READ, path = "/"): Promise<string> {
+async function overview(read: ProjectsRead = READ, path = "/", url = path): Promise<string> {
   const root = createRootRoute();
   const route = createRoute({
     getParentRoute: () => root,
@@ -102,7 +109,7 @@ async function overview(read: ProjectsRead = READ, path = "/"): Promise<string> 
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
-    history: createMemoryHistory({ initialEntries: [path] }),
+    history: createMemoryHistory({ initialEntries: [url] }),
   });
   await router.load();
   // The portals' target is read before createPortal is called, so a body is lent for the render.
@@ -152,6 +159,104 @@ describe("the Overview's projects", () => {
   it("offer no See all when no project is listed", async () => {
     const html = await overview({ ...READ, state: { ...READ.state, total: 0, projects: [] } });
     expect(html).not.toContain("See all");
+  });
+});
+
+const FIVE = ["a", "b", "c", "d", "e"].map((name) => project(`alvintoh/${name}`, snapshot()));
+const FIVE_READ: ProjectsRead = {
+  ...READ,
+  state: { ...READ.state, total: FIVE.length, projects: FIVE },
+};
+
+// entry is the markup of the Overview card's list item for one repository.
+function entry(html: string, repository: string): string {
+  return html.split("<li").find((item) => item.includes(`aria-label="${repository}"`)) ?? "";
+}
+
+describe("the Overview's project filter", () => {
+  it("lists the first three, then a chosen project that ranks lower, its dot filled", async () => {
+    const html = await overview(FIVE_READ, "/", "/?project=alvintoh/e");
+    for (const name of ["a", "b", "c", "e"]) {
+      expect(html).toContain(`aria-label="alvintoh/${name}"`);
+    }
+    expect(html).not.toContain('aria-label="alvintoh/d"');
+    expect(entry(html, "alvintoh/e")).toContain('aria-checked="true"');
+    expect(entry(html, "alvintoh/a")).toContain('aria-checked="false"');
+    expect(html.indexOf('aria-label="alvintoh/c"')).toBeLessThan(
+      html.indexOf('aria-label="alvintoh/e"'),
+    );
+  });
+
+  it("keeps every other project listed beside a chosen one in the first three", async () => {
+    const html = await overview(FIVE_READ, "/", "/?project=alvintoh/b");
+    for (const name of ["a", "b", "c"]) {
+      expect(html).toContain(`aria-label="alvintoh/${name}"`);
+    }
+    expect(html).not.toContain('aria-label="alvintoh/e"');
+    expect(entry(html, "alvintoh/b")).toContain('aria-checked="true"');
+  });
+
+  it("hides its radios and their indent narrower than the page's split, where the page's disclosure filters", async () => {
+    const html = await overview();
+    expect(html).toContain(
+      '<li role="none" class="border-b border-hair @max-[51.25rem]/page:hidden">',
+    );
+    const first = entry(html, "alvintoh/finished");
+    expect(first).toContain("pl-8 @max-[51.25rem]/page:pl-0");
+    expect(first).toContain('<span class="contents @max-[51.25rem]/page:hidden"><button');
+  });
+});
+
+describe("the Overview's project filter list", () => {
+  // narrow is the section drawn as on a page narrower than the split.
+  async function narrow(): Promise<string> {
+    pageWide = false;
+    try {
+      return await overview();
+    } finally {
+      pageWide = true;
+    }
+  }
+
+  it("is a radio group, its items presentational, on a page at least the split wide", async () => {
+    const html = await overview();
+    expect(html).toContain('<ul role="radiogroup" aria-label="Project filter">');
+    expect(entry(html, "alvintoh/finished")).toMatch(/^ role="none"/);
+  });
+
+  it("is a plain list on a narrower page, where its radios are hidden", async () => {
+    const html = await narrow();
+    expect(html).not.toContain('role="radiogroup"');
+    expect(html).not.toContain('aria-label="Project filter"');
+    expect(html).not.toContain('role="none"');
+    expect(entry(html, "alvintoh/finished")).toContain("alvintoh/finished");
+  });
+});
+
+describe("a project row's state chip", () => {
+  const checking = { ...project("alvintoh/checking", snapshot()), reach: { status: "checking" } };
+  const stopped = { ...project("alvintoh/stopped", snapshot()), paused: true };
+  const read: ProjectsRead = {
+    ...READ,
+    state: { ...READ.state, total: 2, projects: [checking, stopped] },
+  };
+
+  it("ends 12px left of the control's slot, which a row with no control keeps empty", async () => {
+    const html = await overview(read);
+    const slot =
+      /<span style="width:[^"]*" class="relative ml-auto shrink-0 justify-end font-mono text-micro ([^"]*)">/;
+    const held = entry(html, "alvintoh/stopped");
+    expect(held.match(slot)?.[1]).toBe("flex");
+    expect(held).toContain(">RESUME<");
+    const idle = entry(html, "alvintoh/checking");
+    expect(idle.match(slot)?.[1]).toBe("hidden @min-[17rem]:flex");
+    expect(idle).toContain(">CHECKING<");
+    expect(idle).toContain("gap-x-3");
+    for (const row of [held, idle]) {
+      expect(row).toMatch(
+        /<div class="flex min-h-11 min-w-0 grow items-center gap-2.5"><h3[^>]*class="mr-auto /,
+      );
+    }
   });
 });
 

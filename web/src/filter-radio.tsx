@@ -20,9 +20,9 @@ type RadioChoiceProps = {
  * under the row's own controls, which are positioned after it. Its bullet is a 20px ring, with a
  * 10px dot while chosen.
  *
- * Every radio is a tab stop and Space or Enter chooses it, with no arrow keys: a choice hides the
- * other rows, so the arrows could not reach them. A group whose rows all stay shown passes `arrows`
- * for the radio group pattern instead.
+ * Every radio is a tab stop and Space or Enter chooses it, with no arrow keys: a fold hides rows the
+ * arrows could not reach, and the phone's filter closes on a choice, which an arrow makes. A group
+ * whose rows all stay shown passes `arrows` for the radio group pattern instead.
  */
 export function RadioChoice({
   labelledBy,
