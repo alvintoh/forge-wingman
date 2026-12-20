@@ -108,10 +108,12 @@ const WIDE_HIDDEN = "@[51.25rem]:hidden";
 const GAP_UNDER_CAPTION = "mt-4";
 const WIDE_NO_GAP = "@[51.25rem]:mt-0";
 const UNDER_CARD_CAPTION = "mt-2";
+const STICKY = "@[51.25rem]:sticky @[51.25rem]:top-0 @[51.25rem]:self-start";
 
 /**
  * ProjectFilterColumn is a card holding the filter's radio list (ProjectFilterRows) that narrows a
- * page to one project, under its PROJECTS caption.
+ * page to one project, under its PROJECTS caption. From the split width it sticks at the top of
+ * the viewport while the cards in its grid row scroll past.
  */
 export function ProjectFilterColumn({
   state,
@@ -123,10 +125,11 @@ export function ProjectFilterColumn({
 }: ProjectFilterColumnProps) {
   const headingId = useId();
   const rows = <ProjectFilterRows state={state} known={known} onChoose={onChoose} />;
+  const classes = [STICKY, className].filter(Boolean).join(" ");
   if (captionAbove) {
     const gap = `${GAP_UNDER_CAPTION} ${WIDE_NO_GAP}`;
     return (
-      <section aria-labelledby={headingId} className={className}>
+      <section aria-labelledby={headingId} className={classes}>
         <ProjectsHeading id={headingId} className={WIDE_HIDDEN} />
         <ProjectsPanels state={state} retry={retry} className={gap}>
           {/* The card ends 6px under its last row, less its 1px edge. */}
@@ -138,10 +141,7 @@ export function ProjectFilterColumn({
   // The card holds its caption in every state, so it ends 24px under a status line or the Try
   // again pill, as it starts 24px over the caption, and 6px under its last row, less its 1px edge.
   return (
-    <section
-      aria-labelledby={headingId}
-      className={["card-frame pt-6 max-sm:-mx-2.5", className].filter(Boolean).join(" ")}
-    >
+    <section aria-labelledby={headingId} className={`card-frame pt-6 max-sm:-mx-2.5 ${classes}`}>
       <h2 id={headingId} className={`${captionClass} text-ink2`}>
         projects
       </h2>

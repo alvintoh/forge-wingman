@@ -35,7 +35,7 @@ export function AutoMergeSection({ read, on, disabled, onToggle }: AutoMergeSect
         {merge !== null && on !== null && (
           <p>
             {on
-              ? "Size S and M PRs merge themselves while this is on."
+              ? "Any size merges itself while this is on, except front-end changes."
               : "Every PR waits for you to merge it."}
           </p>
         )}
