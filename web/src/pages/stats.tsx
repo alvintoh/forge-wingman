@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { pageTitleClass } from "../page-title";
 import { useKnownProject, useProjectFilter } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
+import { ProjectFilterDisclosure } from "../project-filter-disclosure";
 import { useProjects } from "../project-list";
 import { CacheTable } from "../stats/cache-table";
 import { ConcurrencyCard } from "../stats/concurrency-card";
@@ -23,9 +24,8 @@ export function Stats() {
   // The runs section follows the URL at once, so a project chosen before the list arrives still
   // narrows it; once the list has answered the caption names the project as the list serves it.
   const narrowed = known?.repository ?? project;
-  // The cached-share block mounts with the projects column's first answer and stays, so on a phone,
-  // where the block sits under the column, the card's arrival never moves it and a retry of the
-  // list never takes the block away.
+  // The cached-share block mounts with the project list's first answer and stays, so the filter
+  // card's arrival never moves it and a retry of the list never takes the block away.
   const [settled, setSettled] = useState(list.status !== "loading");
   if (!settled && list.status !== "loading") {
     setSettled(true);
@@ -63,10 +63,18 @@ export function Stats() {
   return (
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
       <h1 className={pageTitleClass}>Statistics</h1>
+      {/* Narrower than the split, the filter is a disclosure 16px under the title, above
+          everything it narrows, and the cards follow 8px under it. */}
+      <ProjectFilterDisclosure
+        state={list}
+        retry={retry}
+        known={known}
+        onChoose={choose}
+        className="mt-4 @[51.25rem]:hidden"
+      />
       {/* Two columns once the page's width holds the filter card beside a run history, at the
-          Overview's 51.25rem, each starting 16px under the title; narrower, the filter card comes
-          last, 16px under the Statistics cards. */}
-      <div className="mt-4 mb-8 grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
+          Overview's 51.25rem, each starting 16px under the title. */}
+      <div className="mt-2 mb-8 grid grid-cols-1 @[51.25rem]:mt-4 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
         <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:gap-y-4">
           <RunSuccessCard project={narrowed} />
           <NoTouchCard />
@@ -80,7 +88,7 @@ export function Stats() {
           retry={retry}
           known={known}
           onChoose={choose}
-          className="mt-4 min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:mt-0 @[51.25rem]:self-start"
+          className="hidden min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:block @[51.25rem]:self-start"
         />
       </div>
       {settled && <CacheTable state={state} project={project} />}

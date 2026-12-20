@@ -27,6 +27,16 @@ async function statsPage(): Promise<string> {
 }
 
 describe("the Statistics page", () => {
+  it("opens with the project filter as a disclosure above every card, hidden from the split width", async () => {
+    const html = await statsPage();
+    const toggle = html.match(/<div class="([^"]*)"><button type="button" aria-expanded="false"/);
+    expect(toggle?.[1].split(" ")).toEqual(expect.arrayContaining(["mt-4", "@[51.25rem]:hidden"]));
+    expect(html.indexOf(">Project</span>")).toBeGreaterThan(-1);
+    expect(html.indexOf(">Project</span>")).toBeLessThan(
+      html.indexOf('aria-labelledby="run-success-title"'),
+    );
+  });
+
   it("draws the run history once, as the last section of the Run success card above the No-touch merges card", async () => {
     const html = await statsPage();
     const at = (id: string) => html.indexOf(`aria-labelledby="${id}"`);
@@ -54,7 +64,7 @@ describe("the Statistics page", () => {
     const html = await statsPage();
     const at = (id: string) => html.indexOf(`aria-labelledby="${id}"`);
     expect(at("concurrency-title")).toBeGreaterThan(at("rewrite-rate-title"));
-    expect(at("concurrency-title")).toBeLessThan(html.indexOf("projects"));
+    expect(at("concurrency-title")).toBeLessThan(html.indexOf(">projects</h2>"));
   });
 
   it("gives the No-touch merges, Rewrite rate and Concurrency cards the Run success card's phone margin", async () => {

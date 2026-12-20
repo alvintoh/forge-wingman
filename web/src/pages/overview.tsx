@@ -2,6 +2,8 @@ import { useCallback, useRef } from "react";
 import { InboxSection } from "../inbox";
 import { useInbox } from "../inbox-context";
 import { pageTitleClass } from "../page-title";
+import { useKnownProject } from "../project-filter";
+import { ProjectFilterDisclosure } from "../project-filter-disclosure";
 import { useProjects } from "../project-list";
 import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
@@ -38,6 +40,7 @@ export function Inbox() {
   const { state: inbox, refresh: refreshInbox, fetching: inboxFetching } = useInbox();
   const read = useProjects();
   const { state: projects, refresh: refreshProjects, fetching: projectsFetching } = read;
+  const { known, choose } = useKnownProject(projects.projects, projects.status === "ready");
   const running = useRunning();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { state: inFlight, refresh: refreshRunning, fetching: runningFetching } = running;
@@ -74,6 +77,15 @@ export function Inbox() {
       <h1 ref={titleRef} tabIndex={-1} className={`px-padx ${pageTitleClass}`}>
         Overview
       </h1>
+      {/* Narrower than the split, the filter is a disclosure above the sections it narrows. */}
+      <div className="mt-4 px-padx lg:pl-4 @[51.25rem]:hidden">
+        <ProjectFilterDisclosure
+          state={projects}
+          retry={read.retry}
+          known={known}
+          onChoose={choose}
+        />
+      </div>
       <div className={COLUMNS}>
         <div className={LEFT}>
           <RunningSection
