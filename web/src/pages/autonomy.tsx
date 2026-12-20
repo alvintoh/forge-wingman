@@ -53,6 +53,7 @@ export function Autonomy() {
     <section className="mx-auto max-w-desk px-padx pt-4 pb-band">
       <h1 className={pageTitleClass}>Autonomy</h1>
       <p className="mt-2 text-body text-ink2">Whether an eligible PR merges itself.</p>
+      {/* A failed read leaves no figures to narrow, so the filter is not offered. */}
       {read.status !== "error" && (
         <ProjectFilterDisclosure
           state={list}

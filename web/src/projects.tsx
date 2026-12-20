@@ -42,7 +42,9 @@ const SECTION_PROJECTS = 3;
 const PROJECT_PILL_WIDTH = pillSetWidth(["STOP", "RESUME", "START", "ADD", "REMOVE"]);
 
 // The Overview's card drops its radios narrower than the page's split, where the page's disclosure
-// is the filter. The card is a container itself, so these query the page's container by its name.
+// is the filter. They are hidden in CSS rather than left out, since only a container query knows
+// the page's width at first paint. The card is a container itself, so these query the page's
+// container by its name.
 const PHONE_HIDDEN = "@max-[51.25rem]/page:hidden";
 const RADIO_INDENT = "pl-8 @max-[51.25rem]/page:pl-0";
 

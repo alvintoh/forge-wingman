@@ -52,8 +52,9 @@ const FILTER_PROJECTS = 3;
 
 /**
  * ProjectFilterRows is the filter's radio list: All projects first, then the first three projects
- * and the chosen one when it ranks lower, with a link that opens the rest in place. The chosen
- * project holds the filled dot among the others, so switching is one tap.
+ * and the chosen one when it ranks lower, with a link that opens the rest in place whenever more
+ * projects exist than are listed, a project chosen or not. The chosen project holds the filled dot
+ * among the others, so switching is one tap.
  */
 export function ProjectFilterRows({ state, known, onChoose }: RowsProps) {
   const [open, setOpen] = useState(false);
