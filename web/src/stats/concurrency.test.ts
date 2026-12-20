@@ -77,15 +77,8 @@ describe("peakReachedN", () => {
   });
 });
 
-describe("ConcurrencyCard's all-projects tag", () => {
-  it("is drawn in the caption row, after the caption, while a project is chosen", () => {
-    const html = renderToStaticMarkup(
-      createElement(ConcurrencyCardView, { read: { status: "loading" }, tagged: true }),
-    );
-    expect(html).toMatch(/concurrency<\/h2><p class="[^"]*\btext-muted\b[^"]*">all projects<\/p>/);
-  });
-
-  it("is absent for every project", () => {
+describe("ConcurrencyCard's caption", () => {
+  it("carries no all-projects tag: the page groups the pooled cards instead", () => {
     expect(ready(concurrency())).not.toContain("all projects");
   });
 });
@@ -126,7 +119,7 @@ describe("ConcurrencyCard with an answer", () => {
 });
 
 describe("ConcurrencyCard while it reads", () => {
-  const html = renderToStaticMarkup(createElement(ConcurrencyCard, { tagged: false }));
+  const html = renderToStaticMarkup(createElement(ConcurrencyCard));
 
   it("says it is reading, busy, in the peak's place", () => {
     expect(html).toContain('aria-busy="true"');

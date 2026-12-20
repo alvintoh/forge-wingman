@@ -80,9 +80,24 @@ describe("the Statistics page", () => {
     }
   });
 
-  it("tags the Concurrency card as every project's while a project is chosen, and only then", async () => {
-    const tag = /concurrency<\/h2><p [^>]*>all projects<\/p>/;
-    expect(await statsPage("/stats?project=acme%2Fwidgets")).toMatch(tag);
-    expect(await statsPage()).not.toContain("all projects");
+  it("reads every project first while a project is chosen: the summary and concurrency, then the project's cards", async () => {
+    const html = await statsPage("/stats?project=acme%2Fwidgets");
+    const order = [
+      "all-projects-title",
+      "concurrency-title",
+      "stats-project",
+      "run-success-title",
+      "no-touch-title",
+      "rewrite-rate-title",
+    ].map((id) => html.indexOf(`aria-labelledby="${id}"`));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).toMatch(/<h2 id="stats-project"[^>]*>widgets<\/h2>/);
+  });
+
+  it("draws no summary and no project label with every project chosen", async () => {
+    const html = await statsPage();
+    expect(html).not.toContain("all projects");
+    expect(html).not.toContain('id="stats-project"');
   });
 });

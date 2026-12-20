@@ -263,8 +263,8 @@ describe("the page titles", () => {
     expect(html).toContain("The projects could not be read.");
   });
 
-  describe("the Autonomy auto-merge card's all-projects tag", () => {
-    const tag = /auto-merge<\/h2><p [^>]*>all projects<\/p>/;
+  describe("the Autonomy auto-merge card's all-projects label", () => {
+    const label = /all projects<\/h2><section aria-labelledby="auto-merge-card"/;
     const reads = new Map<string, unknown>([
       ["/api/autonomy", autonomyFixture],
       ["/api/autonomy?repo=alvintoh%2Fforge-wingman", autonomyFixture],
@@ -273,12 +273,12 @@ describe("the page titles", () => {
     it("is absent with no project chosen", async () => {
       const html = await answered("/autonomy", "/autonomy", <Autonomy />, reads);
       expect(html).toContain("auto-merge</h2>");
-      expect(html).not.toMatch(tag);
+      expect(html).not.toContain("all projects");
     });
 
     it("is drawn while a listed project is chosen", async () => {
       const url = "/autonomy?project=alvintoh%2Fforge-wingman";
-      expect(await answered("/autonomy", url, <Autonomy />, reads)).toMatch(tag);
+      expect(await answered("/autonomy", url, <Autonomy />, reads)).toMatch(label);
     });
   });
 

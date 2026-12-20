@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { AllProjectsTag } from "../all-projects-tag";
 import { captionClass } from "../caption";
 import {
   CONCURRENCY_DEFINITION,
@@ -111,19 +110,13 @@ function Body({ view }: { view: Concurrency | null }) {
  * by reason. Every figure is the dispatcher's own across all projects, so a project chosen on the page
  * leaves it as it is and tags it as every project's.
  */
-export function ConcurrencyCard({ tagged }: { tagged: boolean }) {
+export function ConcurrencyCard() {
   const read = useRead("/api/concurrency", isConcurrency, "concurrencyNotRead");
-  return <ConcurrencyCardView read={read} tagged={tagged} />;
+  return <ConcurrencyCardView read={read} />;
 }
 
-// ConcurrencyCardView draws the card for the read it is given, tagged as every project's when tagged.
-export function ConcurrencyCardView({
-  read,
-  tagged = false,
-}: {
-  read: Read<Concurrency>;
-  tagged?: boolean;
-}) {
+// ConcurrencyCardView draws the card for the read it is given.
+export function ConcurrencyCardView({ read }: { read: Read<Concurrency> }) {
   const failed = read.status === "error";
   return (
     <section
@@ -131,12 +124,9 @@ export function ConcurrencyCardView({
       aria-busy={read.status === "loading"}
       className={`card-frame pt-6 max-sm:-mx-2.5 ${failed ? "pb-4" : "pb-3.5"}`}
     >
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 id="concurrency-title" className={`${captionClass} text-ink2`}>
-          concurrency
-        </h2>
-        {tagged && <AllProjectsTag />}
-      </div>
+      <h2 id="concurrency-title" className={`${captionClass} text-ink2`}>
+        concurrency
+      </h2>
       <p className="mt-2 text-cap leading-4 text-ink2">{CONCURRENCY_DEFINITION}</p>
       {failed && (
         <PeakRow view={null}>

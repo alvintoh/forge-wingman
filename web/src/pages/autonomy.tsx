@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LabelledSection } from "../labelled-section";
 import { DataSection } from "../autonomy/data-table";
 import { isAutonomy, isRewrite } from "../autonomy/guard";
 import { RewriteFigures } from "../autonomy/rewrite-section";
@@ -77,7 +78,14 @@ export function Autonomy() {
             </p>
           )}
           {read.status === "error" && <p role="alert">The auto-merge state could not be read.</p>}
-          {mounted && <MergeStatusCard merge={pooled.auto_merge} tagged={chosen !== null} />}
+          {mounted &&
+            (chosen === null ? (
+              <MergeStatusCard merge={pooled.auto_merge} />
+            ) : (
+              <LabelledSection id="autonomy-all-projects" label="all projects">
+                <MergeStatusCard merge={pooled.auto_merge} />
+              </LabelledSection>
+            ))}
         </div>
         {mounted && (
           <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">
