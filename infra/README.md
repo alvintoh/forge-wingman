@@ -853,16 +853,15 @@ tagged with that sha, reads the tag back from the registry to confirm it resolve
 pushed digest, and plans `google_cloud_run_v2_job.dispatcher` alone (`-target`) with that
 digest. It applies only when the plan changes one resource, the job, in place, and nothing
 but its container image; then it reads the job back and fails unless it runs that digest.
-Runs queue in one concurrency group and are never cancelled mid-apply; a run whose commit
+Runs of this workflow queue in one concurrency group and are never cancelled mid-apply; a run whose commit
 `main` has since moved past with another dispatcher change skips the apply and leaves it to
 the newer run. The surface and the webhook are never planned or applied.
 
-`deploy-dispatcher.yml` and `deploy-surface.yml` share `infra/`'s state and the
-`deploy-surface` concurrency group (GitHub concurrency groups are repository-wide), so a
-merge touching `internal/` queues the two deploys instead of letting them contend for the
-state lock. The dispatcher's plan and apply also pass `-lock-timeout=5m`, which waits for
-the lock if any other actor holds it. If `deploy-surface.yml` renames its group, rename the
-dispatcher's group to match.
+`deploy-dispatcher.yml` has its own `deploy-dispatcher` concurrency group, so a later surface
+deploy cannot replace a queued dispatcher deploy (GitHub keeps one pending run per group). It
+shares `infra/`'s state with `deploy-surface.yml`, so the two can overlap: the dispatcher's plan
+and apply pass `-lock-timeout=5m`, which waits for the state lock, and a wait that runs out
+fails the run visibly; re-run it with `gh workflow run deploy-dispatcher.yml --ref main`.
 
 The plan carries the live `LINEAR_DELEGATE` read from the job, so an image-only plan passes;
 `dispatcher_settings` comes from `settings.auto.tfvars`. The other image and owner variables

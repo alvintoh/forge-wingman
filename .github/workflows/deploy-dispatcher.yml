@@ -135,7 +135,7 @@ jobs:
             echo "the dispatcher job has no LINEAR_DELEGATE to keep" >&2
             exit 1
           fi
-          echo "value=${delegate}" >> "$GITHUB_OUTPUT"
+          printf 'value<<EOF_DELEGATE\n%s\nEOF_DELEGATE\n' "$delegate" >> "$GITHUB_OUTPUT"
 
       # The variables the dispatcher job does not use take placeholders, as in
       # infra/README.md; dispatcher_settings comes from settings.auto.tfvars.
