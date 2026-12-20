@@ -1,4 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -38,6 +40,12 @@ let failing = false;
 let listing: ProjectsRead | null = null;
 // served answers a read of a url it holds with that body, as the endpoint would have.
 let served: ReadonlyMap<string, unknown> = new Map();
+// reading, when set, is the settled read the screen's useRead answers for one URL.
+let reading: { url: string; body: unknown } | null = null;
+
+const AUTONOMY_FIXTURE: unknown = JSON.parse(
+  readFileSync(join(import.meta.dir, "../../fixtures/autonomy.json"), "utf8"),
+);
 
 const FAILED_PROJECTS: ProjectsRead = {
   state: { status: "error", total: 0, projects: [], readAt: 0, stale: false },
@@ -56,6 +64,9 @@ mock.module("../stats/use-read", () => ({
   useRead: <T,>(url: string | null, guard: (body: unknown) => body is T, token: string) => {
     if (failing) {
       return { status: "error" as const, url: String(url), reload: () => {} };
+    }
+    if (reading !== null && url === reading.url && guard(reading.body)) {
+      return { status: "ready" as const, body: reading.body, url, reload: () => {} };
     }
     const body = url === null ? undefined : served.get(url);
     if (url !== null && body !== undefined && guard(body)) {
@@ -335,17 +346,27 @@ describe("the header", () => {
     const columns = tags.find((c) => c.includes("grid-cols-[minmax(0,1fr)_23rem]"))?.split(" ");
     const body = tags.find((c) => c.includes("@[51.25rem]:col-start-1"))?.split(" ");
     const filter = tags.find((c) => c.includes("@[51.25rem]:col-start-2"))?.split(" ");
-    expect(columns).not.toContain("@[51.25rem]:grid-rows-[auto_auto]");
+    expect(columns).toContain("@[51.25rem]:grid-rows-[auto_auto]");
     expect(body).not.toContain("@[51.25rem]:row-start-2");
     expect(body).not.toContain("@[51.25rem]:mt-4");
     // Narrower the disclosure is the filter and the card is not drawn; side by side its top is the
-    // first card's, at the card's own height.
+    // first card's, and it spans the cache table's row to stay in view.
     expect(filter).toEqual(
       expect.arrayContaining(["hidden", "@[51.25rem]:block", "@[51.25rem]:self-start"]),
     );
     expect(filter).not.toContain("mt-4");
-    expect(filter).not.toContain("@[51.25rem]:row-span-2");
+    expect(filter).toContain("@[51.25rem]:row-span-2");
     expect(filter).not.toContain("@[51.25rem]:grid-rows-subgrid");
+  });
+
+  it("puts the Statistics cache table in the left column under the cards", async () => {
+    const html = await listed("/stats", screenAt("/stats").page);
+    const wrapper = html.match(
+      /<div class="([^"]*)"><section aria-labelledby="[^"]+" aria-busy="true" class="@container mt-2">/,
+    );
+    expect(wrapper?.[1].split(" ")).toEqual(
+      expect.arrayContaining(["@[51.25rem]:col-start-1", "@[51.25rem]:row-start-2"]),
+    );
   });
 
   it("sets the name at 17px under md and the 34px hero from md up", async () => {
@@ -409,6 +430,40 @@ describe("the Statistics filter card", () => {
 });
 
 describe("Autonomy's filter column", () => {
+  it("sticks across the three rows with the rewrite and Data left of it", async () => {
+    reading = { url: "/api/autonomy", body: AUTONOMY_FIXTURE };
+    let html: string;
+    try {
+      html = await listed("/autonomy", screenAt("/autonomy").page);
+    } finally {
+      reading = null;
+    }
+    const sticky = [...html.matchAll(/<section[^>]*class="([^"]*)"/g)]
+      .map((match) => (match[1] ?? "").split(" "))
+      .find((classes) => classes.includes("@[51.25rem]:sticky"));
+    expect(sticky).toEqual(
+      expect.arrayContaining([
+        "@[51.25rem]:col-start-2",
+        "@[51.25rem]:row-start-1",
+        "@[51.25rem]:self-start",
+        "@[51.25rem]:row-span-3",
+        "@[51.25rem]:top-0",
+      ]),
+    );
+
+    const rewrite = [...html.matchAll(/<div[^>]*class="([^"]*)"/g)]
+      .map((match) => (match[1] ?? "").split(" "))
+      .find((classes) => classes.includes("@[51.25rem]:row-start-2"));
+    expect(rewrite).toContain("@[51.25rem]:col-start-1");
+    expect(rewrite).not.toContain("@[51.25rem]:col-span-2");
+
+    const data = html
+      .match(/<section aria-labelledby="data-title" class="([^"]*)"/)?.[1]
+      ?.split(" ");
+    expect(data).toContain("@[51.25rem]:col-start-1");
+    expect(data).not.toContain("@[51.25rem]:col-span-2");
+  });
+
   it("keeps the projects caption above its card, hidden from the split width", () => {
     const html = renderToString(
       <ProjectFilterColumn

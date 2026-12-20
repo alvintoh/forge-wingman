@@ -20,7 +20,7 @@ import { useRead } from "../stats/use-read";
 // filter is a disclosure above the auto-merge card.
 const COLUMN = "hidden min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:block";
 const STATUS_CELL = "min-w-0 @[51.25rem]:col-start-1 @[51.25rem]:row-start-1";
-const DATA_CELL = "mt-10 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-3 @[51.25rem]:mt-8";
+const DATA_CELL = "mt-10 min-w-0 @[51.25rem]:col-start-1 @[51.25rem]:row-start-3 @[51.25rem]:mt-8";
 // The Data section's key for the pooled figures, so choosing a project remounts it and its pager
 // returns to the first page. A repository is named owner/name, so this can never be one.
 const POOLED = "all";
@@ -88,7 +88,7 @@ export function Autonomy() {
             ))}
         </div>
         {mounted && (
-          <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">
+          <div className="mt-2.5 min-w-0 @[51.25rem]:col-start-1 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">
             <RewriteFigures
               figures={shown.figures}
               scope={scopeOf(shown.repo, pooled.rewrite, list.projects)}
@@ -105,6 +105,7 @@ export function Autonomy() {
               onChoose={choose}
               className={COLUMN}
               captionAbove
+              rowSpan={3}
             />
           ) : (
             <div className={`mt-[26.5px] ${COLUMN}`}>
