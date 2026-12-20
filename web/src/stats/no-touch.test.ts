@@ -66,6 +66,29 @@ describe("describeNoTouch", () => {
     });
   });
 
+  describe("for a chosen project", () => {
+    it("words the project's own windows", () => {
+      const own = noTouch({ recent: windowOf(25, 30), baseline: windowOf(79, 100) });
+      const view = describeNoTouch(own, "forge-wingman");
+      expect(view.rate).toBe("Last 30 back-end PRs: 25 of 30 merged");
+      expect(view.details).toEqual(["Last 100 back-end PRs: 79 of 100 merged (79%)"]);
+    });
+
+    it("says the project has no back-end PR yet", () => {
+      const none = noTouch({ recent: { passed: 0, prs: 0, rate: null } });
+      expect(describeNoTouch(none, "parallax").rate).toBe(
+        "No back-end PR for parallax yet; 20 needed for a rate",
+      );
+    });
+
+    it("names the project beside the back-end PRs it has", () => {
+      const few = noTouch({ recent: { passed: 6, prs: 7, rate: null } });
+      expect(describeNoTouch(few, "parallax").rate).toBe(
+        "Only 7 back-end PRs for parallax so far; 20 needed for a rate",
+      );
+    });
+  });
+
   describe("the baseline window", () => {
     const baselineOf = (baseline: NoTouch["baseline"]) =>
       describeNoTouch(noTouch({ baseline })).details[0];
@@ -158,6 +181,25 @@ describe("the No-touch merges card", () => {
     }
   });
 
+  it("names a chosen project that has no back-end PR yet", () => {
+    const none = noTouch({ recent: { passed: 0, prs: 0, rate: null } });
+    const html = renderToStaticMarkup(
+      createElement(NoTouchCardView, { read: ready(none), name: "parallax" }),
+    );
+    expect(html).toContain("No back-end PR for parallax yet; 20 needed for a rate");
+  });
+
+  it("keeps the loading card's height, unseen, under a chosen project's answer, and only there", () => {
+    const few = ready(noTouch({ recent: { passed: 0, prs: 0, rate: null } }));
+    const held = 'aria-hidden="true" class="invisible';
+    const named = renderToStaticMarkup(
+      createElement(NoTouchCardView, { read: few, name: "parallax" }),
+    );
+    expect(named).toContain(held);
+    expect(named).toContain("Last 30 back-end PRs: 26 of 30 merged");
+    expect(card(few)).not.toContain(held);
+  });
+
   it("draws no figure, target or baseline line with too few PRs", () => {
     const html = card(ready(noTouch({ recent: { passed: 6, prs: 7, rate: null } })));
     expect(html).toContain("Too few PRs");
@@ -167,7 +209,7 @@ describe("the No-touch merges card", () => {
   });
 
   it("says it is reading over the ready card's body, held unseen and out of the reading order", () => {
-    const html = renderToStaticMarkup(createElement(NoTouchCard));
+    const html = renderToStaticMarkup(createElement(NoTouchCard, { project: null, name: null }));
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('role="status"');
     expect(html).toContain("Reading the no-touch merges…");

@@ -65,6 +65,9 @@ type TargetCardProps<T> = {
   failed: string;
   // The card's last section, which reads for itself.
   children?: ReactNode;
+  // The answer keeps the loading card's height where it is shorter, so a chosen project with too
+  // few entries moves nothing under the card when it arrives.
+  holdHeight?: boolean;
 };
 
 /**
@@ -81,6 +84,7 @@ export function TargetCard<T>({
   reading,
   failed,
   children,
+  holdHeight = false,
 }: TargetCardProps<T>) {
   return (
     <section
@@ -107,7 +111,17 @@ export function TargetCard<T>({
           {failed}
         </p>
       )}
-      {read.status === "ready" && <ReadyBody view={describe(read.body)} />}
+      {read.status === "ready" && !holdHeight && <ReadyBody view={describe(read.body)} />}
+      {read.status === "ready" && holdHeight && (
+        <div className="grid">
+          <div aria-hidden="true" className="invisible col-start-1 row-start-1">
+            <ReadyBody view={held} />
+          </div>
+          <div className="col-start-1 row-start-1 self-start">
+            <ReadyBody view={describe(read.body)} />
+          </div>
+        </div>
+      )}
       {children}
     </section>
   );

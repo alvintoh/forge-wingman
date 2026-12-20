@@ -10,7 +10,7 @@ import { renderToString } from "react-dom/server";
 import { validateProjectSearch } from "../project-search";
 import { Stats } from "./stats";
 
-async function statsPage(): Promise<string> {
+async function statsPage(entry = "/stats"): Promise<string> {
   const root = createRootRoute();
   const stats = createRoute({
     getParentRoute: () => root,
@@ -20,7 +20,7 @@ async function statsPage(): Promise<string> {
   });
   const router = createRouter({
     routeTree: root.addChildren([stats]),
-    history: createMemoryHistory({ initialEntries: ["/stats"] }),
+    history: createMemoryHistory({ initialEntries: [entry] }),
   });
   await router.load();
   return renderToString(<RouterProvider router={router} />);
@@ -78,5 +78,11 @@ describe("the Statistics page", () => {
       const card = html.match(new RegExp(`<section aria-labelledby="${id}"[^>]*class="([^"]*)"`));
       expect(card?.[1].split(" ")).toContain("max-sm:-mx-2.5");
     }
+  });
+
+  it("tags the Concurrency card as every project's while a project is chosen, and only then", async () => {
+    const tag = /concurrency<\/h2><p [^>]*>all projects<\/p>/;
+    expect(await statsPage("/stats?project=acme%2Fwidgets")).toMatch(tag);
+    expect(await statsPage()).not.toContain("all projects");
   });
 });

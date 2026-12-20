@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AllProjectsTag } from "../all-projects-tag";
 import { captionClass } from "../caption";
 import {
   CONCURRENCY_DEFINITION,
@@ -108,15 +109,21 @@ function Body({ view }: { view: Concurrency | null }) {
  * ConcurrencyCard is the Statistics card for running several at once: the most runs in flight at once
  * over the trailing 30 days beside each limit admission holds, then the runs held over the same days
  * by reason. Every figure is the dispatcher's own across all projects, so a project chosen on the page
- * leaves it as it is.
+ * leaves it as it is and tags it as every project's.
  */
-export function ConcurrencyCard() {
+export function ConcurrencyCard({ tagged }: { tagged: boolean }) {
   const read = useRead("/api/concurrency", isConcurrency, "concurrencyNotRead");
-  return <ConcurrencyCardView read={read} />;
+  return <ConcurrencyCardView read={read} tagged={tagged} />;
 }
 
-// ConcurrencyCardView draws the card for the read it is given.
-export function ConcurrencyCardView({ read }: { read: Read<Concurrency> }) {
+// ConcurrencyCardView draws the card for the read it is given, tagged as every project's when tagged.
+export function ConcurrencyCardView({
+  read,
+  tagged = false,
+}: {
+  read: Read<Concurrency>;
+  tagged?: boolean;
+}) {
   const failed = read.status === "error";
   return (
     <section
@@ -124,9 +131,12 @@ export function ConcurrencyCardView({ read }: { read: Read<Concurrency> }) {
       aria-busy={read.status === "loading"}
       className={`card-frame pt-6 max-sm:-mx-2.5 ${failed ? "pb-4" : "pb-3.5"}`}
     >
-      <h2 id="concurrency-title" className={`${captionClass} text-ink2`}>
-        concurrency
-      </h2>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="concurrency-title" className={`${captionClass} text-ink2`}>
+          concurrency
+        </h2>
+        {tagged && <AllProjectsTag />}
+      </div>
       <p className="mt-2 text-cap leading-4 text-ink2">{CONCURRENCY_DEFINITION}</p>
       {failed && (
         <PeakRow view={null}>

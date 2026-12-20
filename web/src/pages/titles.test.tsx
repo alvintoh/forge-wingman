@@ -17,6 +17,7 @@ import * as projectList from "../project-list";
 import type { Project, ProjectsRead } from "../project-list";
 import { validateProjectSearch } from "../project-search";
 import * as readHook from "../stats/use-read";
+import autonomyFixture from "../../fixtures/autonomy.json";
 import { Run } from "./run";
 
 // No server render runs a read's effects, and the Overview's dialogs portal into a document body it
@@ -35,6 +36,8 @@ const realUseRead = readHook.useRead;
 let failing = false;
 // listing, when set, is the project list a screen is handed in place of its own read.
 let listing: ProjectsRead | null = null;
+// served answers a read of a url it holds with that body, as the endpoint would have.
+let served: ReadonlyMap<string, unknown> = new Map();
 
 const FAILED_PROJECTS: ProjectsRead = {
   state: { status: "error", total: 0, projects: [], readAt: 0, stale: false },
@@ -50,10 +53,16 @@ mock.module("../project-list", () => ({
 
 mock.module("../stats/use-read", () => ({
   ...readHook,
-  useRead: <T,>(url: string | null, guard: (body: unknown) => body is T, token: string) =>
-    failing
-      ? { status: "error" as const, url: String(url), reload: () => {} }
-      : realUseRead(url, guard, token),
+  useRead: <T,>(url: string | null, guard: (body: unknown) => body is T, token: string) => {
+    if (failing) {
+      return { status: "error" as const, url: String(url), reload: () => {} };
+    }
+    const body = url === null ? undefined : served.get(url);
+    if (url !== null && body !== undefined && guard(body)) {
+      return { status: "ready" as const, body, url, reload: () => {} };
+    }
+    return realUseRead(url, guard, token);
+  },
 }));
 
 const { ProjectFilterColumn } = await import("../project-filter-card");
@@ -194,6 +203,23 @@ async function listed(path: string, page: React.ReactNode) {
   }
 }
 
+// answered is a screen drawn with its project list read and the reads in reads answered, opened at url.
+async function answered(
+  path: string,
+  url: string,
+  page: React.ReactNode,
+  reads: Map<string, unknown>,
+) {
+  listing = LISTED;
+  served = reads;
+  try {
+    return await screen(path, page, InboxProvider, url);
+  } finally {
+    listing = null;
+    served = new Map();
+  }
+}
+
 // failed is a screen drawn as it is when its reads fail.
 async function failed(path: string, page: React.ReactNode, Box: InboxHolder = InboxProvider) {
   failing = true;
@@ -235,6 +261,25 @@ describe("the page titles", () => {
     const html = await failed("/stats", <Stats />);
     expect(headings(html).map((head) => head.text)).toEqual(["Statistics"]);
     expect(html).toContain("The projects could not be read.");
+  });
+
+  describe("the Autonomy auto-merge card's all-projects tag", () => {
+    const tag = /auto-merge<\/h2><p [^>]*>all projects<\/p>/;
+    const reads = new Map<string, unknown>([
+      ["/api/autonomy", autonomyFixture],
+      ["/api/autonomy?repo=alvintoh%2Fforge-wingman", autonomyFixture],
+    ]);
+
+    it("is absent with no project chosen", async () => {
+      const html = await answered("/autonomy", "/autonomy", <Autonomy />, reads);
+      expect(html).toContain("auto-merge</h2>");
+      expect(html).not.toMatch(tag);
+    });
+
+    it("is drawn while a listed project is chosen", async () => {
+      const url = "/autonomy?project=alvintoh%2Fforge-wingman";
+      expect(await answered("/autonomy", url, <Autonomy />, reads)).toMatch(tag);
+    });
   });
 
   it("keeps the Autonomy title while its reads fail", async () => {

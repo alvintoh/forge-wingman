@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { AllProjectsTag } from "../all-projects-tag";
 import { captionClass } from "../caption";
 import { StatusMark } from "../status-mark";
 import { rateLine } from "./format";
@@ -55,6 +56,8 @@ function SettingsPill() {
 
 type MergeStatusCardProps = {
   merge: MergeState;
+  // A project is chosen on the page, so the card, which stays every project's, says so.
+  tagged?: boolean;
 };
 
 /**
@@ -63,12 +66,15 @@ type MergeStatusCardProps = {
  * what. The page draws it once the state has been read; the wait and the failure are page text, not
  * this card.
  */
-export function MergeStatusCard({ merge }: MergeStatusCardProps) {
+export function MergeStatusCard({ merge, tagged = false }: MergeStatusCardProps) {
   return (
     <section aria-labelledby="auto-merge-card" className="card-frame py-4 max-sm:-mx-2.5">
-      <h2 id="auto-merge-card" className={`${captionClass} text-ink2`}>
-        auto-merge
-      </h2>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 id="auto-merge-card" className={`${captionClass} text-ink2`}>
+          auto-merge
+        </h2>
+        {tagged && <AllProjectsTag />}
+      </div>
       <div className="mt-1 flex min-h-11 items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Status merge={merge} />

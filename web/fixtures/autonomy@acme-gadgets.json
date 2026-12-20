@@ -1,0 +1,68 @@
+{
+  "auto_merge": {
+    "switch_on": true,
+    "rate_value": "12.2%",
+    "guideline": "20.0%",
+    "window": 30,
+    "effective": true,
+    "reason": "on",
+    "rate_reason": "on",
+    "escaped_pr": 0,
+    "escaped_repo": "",
+    "escaped_by": 0,
+    "escaped_reason": "",
+    "escape_days": 7
+  },
+  "rewrite": {
+    "open": [],
+    "tiles": [
+      {
+        "prs": [],
+        "asked": 30,
+        "agent_lines": 0,
+        "owner_lines": 0,
+        "rate": "no agent lines",
+        "rate_value": null,
+        "previous_rate_value": null,
+        "trend": "flat"
+      },
+      {
+        "prs": [],
+        "asked": 5,
+        "agent_lines": 0,
+        "owner_lines": 0,
+        "rate": "no agent lines",
+        "rate_value": null,
+        "previous_rate_value": null,
+        "trend": "flat"
+      },
+      {
+        "prs": [],
+        "asked": 1,
+        "agent_lines": 0,
+        "owner_lines": 0,
+        "rate": "no agent lines",
+        "rate_value": null,
+        "previous_rate_value": null,
+        "trend": "flat"
+      }
+    ],
+    "series": [],
+    "prs": [],
+    "by_size": [],
+    "by_model": {
+      "plan": [],
+      "build": [],
+      "review": []
+    },
+    "by_repo": [],
+    "bars": {
+      "guideline": 0.2
+    }
+  },
+  "repo_rate": {
+    "rate_value": "0.0%",
+    "window": 30,
+    "rate_reason": "too-few-measured"
+  }
+}

@@ -81,6 +81,29 @@ describe("describeRunSuccess", () => {
     });
   });
 
+  describe("for a chosen project", () => {
+    it("says the project has no run yet", () => {
+      const none = success({ recent: { passed: 0, runs: 0, rate: null } });
+      const view = describeRunSuccess(none, "parallax");
+      expect(view.word).toBe("Too few runs");
+      expect(view.rate).toBe("No run for parallax yet; 20 needed for a rate");
+    });
+
+    it("names the project beside the runs it has", () => {
+      const view = describeRunSuccess(
+        success({ recent: { passed: 6, runs: 7, rate: null } }),
+        "parallax",
+      );
+      expect(view.rate).toBe("Only 7 runs for parallax so far; 20 needed for a rate");
+    });
+
+    it("words a full window as every project's is", () => {
+      expect(describeRunSuccess(success(), "forge-wingman").rate).toBe(
+        "Last 30 runs: 24 of 30 passed",
+      );
+    });
+  });
+
   describe("the baseline window", () => {
     it("words a full window with its counts and rate", () => {
       expect(describeRunSuccess(success()).details[0]).toBe(

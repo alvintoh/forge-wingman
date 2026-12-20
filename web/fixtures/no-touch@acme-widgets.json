@@ -1,0 +1,12 @@
+{
+  "recent": {
+    "passed": 25,
+    "prs": 30,
+    "rate": 0.8333333333333334
+  },
+  "baseline": {
+    "passed": 79,
+    "prs": 100,
+    "rate": 0.79
+  }
+}

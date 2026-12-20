@@ -1,0 +1,16 @@
+{
+  "recent": {
+    "passed": 24,
+    "runs": 30,
+    "rate": 0.8
+  },
+  "baseline": {
+    "passed": 83,
+    "runs": 100,
+    "rate": 0.83
+  },
+  "failure": {
+    "class": "agent-timeout",
+    "count": 2
+  }
+}

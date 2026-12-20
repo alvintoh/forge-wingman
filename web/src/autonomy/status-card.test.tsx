@@ -25,8 +25,10 @@ const merge: MergeState = {
 };
 
 // The settings pill is a router Link, so the card renders inside a one-route memory router.
-async function card(): Promise<string> {
-  const root = createRootRoute({ component: () => <MergeStatusCard merge={merge} /> });
+async function card(tagged = false): Promise<string> {
+  const root = createRootRoute({
+    component: () => <MergeStatusCard merge={merge} tagged={tagged} />,
+  });
   const router = createRouter({ routeTree: root, history: createMemoryHistory() });
   await router.load();
   return renderToString(<RouterProvider router={router} />);
@@ -39,6 +41,12 @@ describe("MergeStatusCard", () => {
       "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
     expect(markup).not.toContain("all projects");
+  });
+
+  it("tags the caption row as every project's while a project is chosen", async () => {
+    expect(await card(true)).toMatch(
+      /auto-merge<\/h2><p class="[^"]*\btext-muted\b[^"]*">all projects<\/p>/,
+    );
   });
 
   it("says who merges what as drawn", async () => {
