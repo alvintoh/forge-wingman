@@ -317,6 +317,84 @@ describe("the Projects modal", () => {
     expect(html).toContain('id="projects-heading" tabindex="-1"');
   });
 
+  it("pads REMOVE sections 22px under the last line box and keeps Overview sections at 16px", async () => {
+    const running = {
+      ...project(
+        "alvintoh/running",
+        snapshot({
+          current: "Phase 1",
+          in_flight: [{ id: "DEMO-1", title: "Run it", stage: "build" }],
+        }),
+      ),
+      queue: { in_flight: 1, held: 0 },
+    };
+    const stopped = {
+      ...project("alvintoh/stopped", snapshot({ current: "Phase 1" })),
+      paused: true,
+    };
+    const finished = project("alvintoh/finished", snapshot());
+    const projects = [running, stopped, finished];
+    const read: ProjectsRead = {
+      ...READ,
+      state: { ...READ.state, total: projects.length, projects },
+    };
+    const html = await overview(read, "/projects");
+    const dialog = modal(html);
+    for (const { repository } of projects) {
+      const row = entry(dialog, repository);
+      const tag = row.split(">")[0] ?? "";
+      expect(tag).toContain("pb-[22px]");
+      expect(tag).not.toContain("pb-4");
+      // REMOVE's own cell and 44px hit area, not the STOP/RESUME or Details controls.
+      const at = row.indexOf('class="relative h-4 self-end');
+      expect(at).toBeGreaterThan(-1);
+      const cell = row.slice(at);
+      expect(cell).toContain(`aria-label="Remove ${repository}"`);
+      expect(cell).toContain("min-h-11 min-w-11");
+      expect(cell).toContain("h-7");
+    }
+    const end = html.indexOf("</dialog>");
+    expect(end).toBeGreaterThan(-1);
+    const overviewCard = html.slice(end + "</dialog>".length);
+    for (const { repository } of projects) {
+      const tag = entry(overviewCard, repository).split(">")[0] ?? "";
+      expect(tag).toContain("pb-4");
+      expect(tag).not.toContain("pb-[22px]");
+    }
+  });
+
+  it("keeps below-grid content inside the REMOVE cell, with TRY AGAIN's hit area out of the row", async () => {
+    const unreadable = project("alvintoh/unreadable", snapshot({ unreadable: true }));
+    const noticed = {
+      ...project("alvintoh/noticed", snapshot()),
+      start_requested_at: "2026-11-01T00:00:00Z",
+    };
+    const finished = project("alvintoh/finished", snapshot());
+    const projects = [unreadable, noticed, finished];
+    const read: ProjectsRead = {
+      ...READ,
+      state: { ...READ.state, total: projects.length, projects },
+    };
+    const html = await overview(read, "/projects");
+    const dialog = modal(html);
+    for (const [repository, phrase] of [
+      ["alvintoh/unreadable", "The phases could not be read"],
+      ["alvintoh/noticed", "Start requested, delegates on the next poll."],
+    ] as const) {
+      const row = entry(dialog, repository);
+      const content = row.indexOf(phrase);
+      const pill = row.indexOf('class="relative h-4 self-end');
+      expect(content).toBeGreaterThan(-1);
+      expect(pill).toBeGreaterThan(content);
+    }
+    expect(entry(dialog, "alvintoh/unreadable")).toContain('class="relative flex -my-3.5"');
+    const end = html.indexOf("</dialog>");
+    expect(end).toBeGreaterThan(-1);
+    const overviewUnreadable = entry(html.slice(end + "</dialog>".length), "alvintoh/unreadable");
+    expect(overviewUnreadable).toContain('class="relative flex"');
+    expect(overviewUnreadable).not.toContain("-my-3.5");
+  });
+
   it("keeps its title row out of the list that scrolls", async () => {
     const dialog = modal(await overview(READ, "/projects"));
     const head = dialog.indexOf("<h2");
