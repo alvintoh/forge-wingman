@@ -159,3 +159,71 @@ func TestSettledMergedIsTrueOnlyForAMergeThatHappened(t *testing.T) {
 		})
 	}
 }
+
+// TestRecentSettledForListsOneRepositorysRunsAmongTheScanned asserts a scoped read
+// matches the repository without regard to case, stops at the limit, pages on
+// from the last run read, and never reaches a run past the scan bound. It runs
+// on a project of its own so the newest rows are these.
+func TestRecentSettledForListsOneRepositorysRunsAmongTheScanned(t *testing.T) {
+	queue(t) // skips without the emulator
+	ctx := context.Background()
+	client, err := firestore.NewClient(ctx, fresh("forge-wingman-history-scoped"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	for i, row := range []struct{ id, repo string }{
+		{"a", "Octo/Scratch"}, {"b", "octo/other"}, {"c", "octo/scratch"}, {"d", "octo/other"}, {"e", "octo/scratch"},
+	} {
+		seedRow(t, client, row.id, map[string]any{
+			"settled_at": historyBase.Add(-time.Duration(i) * time.Hour), "outcome": string(runner.OutcomePROpened), "repo": row.repo,
+		})
+	}
+	recs := NewRecords(client)
+
+	tests := []struct {
+		name              string
+		repo              string
+		limit, scan, page int
+		want              []string
+	}{
+		{"any case, within the scan", "OCTO/scratch", 10, 4, 100, []string{"a", "c"}},
+		{"stops at the limit", "octo/scratch", 1, 4, 100, []string{"a"}},
+		{"a wider scan reaches older runs", "octo/scratch", 10, 5, 100, []string{"a", "c", "e"}},
+		{"pages carry on from the last run read", "octo/scratch", 10, 5, 2, []string{"a", "c", "e"}},
+		{"the scan bound holds across pages", "octo/scratch", 10, 4, 3, []string{"a", "c"}},
+		{"a page past the last run ends the read", "octo/scratch", 10, 50, 2, []string{"a", "c", "e"}},
+		{"an unknown repository", "octo/missing", 10, 5, 2, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := recs.recentSettledFor(ctx, tt.repo, tt.limit, tt.scan, tt.page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil {
+				t.Fatal("history = nil, want a list")
+			}
+			if ids := runIDs(got); !slices.Equal(ids, tt.want) {
+				t.Errorf("history = %v, want %v", ids, tt.want)
+			}
+		})
+	}
+
+	got, err := recs.RecentSettledFor(ctx, "octo/scratch", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := runIDs(got); !slices.Equal(ids, []string{"a", "c"}) {
+		t.Errorf("RecentSettledFor = %v, want a and c: the scan is the bound, not the limit", ids)
+	}
+}
+
+// runIDs is the run ids of runs, in order.
+func runIDs(runs []SettledRun) []string {
+	ids := []string{}
+	for _, r := range runs {
+		ids = append(ids, r.Run)
+	}
+	return ids
+}

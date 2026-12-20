@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -206,5 +207,51 @@ func TestRunSuccessAnswers500WhenTheReadFails(t *testing.T) {
 	runSuccessMux(reader).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/run-success", nil))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+}
+
+// TestRunSuccessScopedToARepository asserts a repo parameter counts that
+// repository's own settled runs, as named, the store matching its case; that no
+// parameter counts every repository's; that a repository with no run serves the
+// few-runs shape with a count of 0; and that a malformed one is a 400 before the
+// store is read.
+func TestRunSuccessScopedToARepository(t *testing.T) {
+	const fewRuns = `{"recent":{"passed":0,"runs":0,"rate":null},"baseline":{"passed":0,"runs":0,"rate":null}}`
+	tests := []struct {
+		name   string
+		target string
+		runs   []store.SettledRun
+		status int
+		reads  []string
+		body   string
+	}{
+		{"no repo counts every repository", "/api/run-success", settledRuns(20, mergedRun), http.StatusOK, []string{"*"},
+			`{"recent":{"passed":20,"runs":20,"rate":1},"baseline":{"passed":20,"runs":20,"rate":1}}`},
+		{"a repository in another case", "/api/run-success?repo=OCTO/scratch", append(settledRuns(18, mergedRun), timeoutRun, timeoutRun), http.StatusOK, []string{"OCTO/scratch"},
+			`{"recent":{"passed":18,"runs":20,"rate":0.9},"baseline":{"passed":18,"runs":20,"rate":0.9},"failure":{"class":"agent-timeout","count":2}}`},
+		{"a repository under the minimum", "/api/run-success?repo=octo/scratch", settledRuns(3, mergedRun), http.StatusOK, []string{"octo/scratch"},
+			`{"recent":{"passed":3,"runs":3,"rate":null},"baseline":{"passed":3,"runs":3,"rate":null}}`},
+		{"a repository with no run", "/api/run-success?repo=octo/missing", nil, http.StatusOK, []string{"octo/missing"}, fewRuns},
+		{"a malformed repository", "/api/run-success?repo=octo/a%20b", settledRuns(20, mergedRun), http.StatusBadRequest, nil,
+			"repo is not one owner/name repository"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &stubHistory{runs: tt.runs}
+			rec := httptest.NewRecorder()
+			runSuccessMux(reader).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.target, nil))
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.status, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != tt.body {
+				t.Errorf("body = %s, want %s", got, tt.body)
+			}
+			if !slices.Equal(reader.reads, tt.reads) {
+				t.Errorf("reads = %q, want %q", reader.reads, tt.reads)
+			}
+			if tt.reads != nil && reader.limit != baselineLimit {
+				t.Errorf("read %d settled runs, want %d", reader.limit, baselineLimit)
+			}
+		})
 	}
 }

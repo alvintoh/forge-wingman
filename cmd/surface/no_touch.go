@@ -7,15 +7,23 @@ import (
 )
 
 // noTouchRows is how many measured merges, newest first, the no-touch windows
-// are counted from.
+// are counted from. A repository's scoped windows filter this same read, so they
+// cover only its merges among these.
 const noTouchRows = 200
 
 // noTouch serves GET /api/no-touch: the share of back-end PRs that merged with
 // no one touching them, over the latest historyLimit counted among the measured
-// merges and over the latest baselineLimit. The figure is pooled across projects.
+// merges and over the latest baselineLimit. The figure is pooled across projects
+// unless a repo parameter names one, whose merges among the same rows are counted
+// alone.
 func (d Deps) noTouch(w http.ResponseWriter, r *http.Request) {
 	if d.Measured == nil {
 		http.Error(w, "the no-touch rate needs a store", http.StatusServiceUnavailable)
+		return
+	}
+	repo, err := scopeRepo(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	measured, err := d.Measured.Recent(r.Context(), noTouchRows)
@@ -23,6 +31,9 @@ func (d Deps) noTouch(w http.ResponseWriter, r *http.Request) {
 		d.Logger.Error("noTouchNotRead", "err", err.Error())
 		http.Error(w, "reading the no-touch rate", http.StatusInternalServerError)
 		return
+	}
+	if repo != "" {
+		measured = dispatcher.ForRepo(measured, repo)
 	}
 	writeJSON(w, http.StatusOK, countNoTouch(measured, historyLimit, baselineLimit))
 }

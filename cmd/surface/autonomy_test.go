@@ -159,8 +159,66 @@ func TestAutonomyWithoutARepoIsTheWholeAnswer(t *testing.T) {
 	for i := range single {
 		single[i].Repo = "octo/scratch"
 	}
-	if scoped, whole := autonomyBody(t, single, "/api/autonomy?repo=octo/scratch"), autonomyBody(t, single, "/api/autonomy"); scoped != whole {
-		t.Errorf("scoped = %s, want the whole answer %s", scoped, whole)
+	scoped, whole := blocksOf(t, autonomyBody(t, single, "/api/autonomy?repo=octo/scratch")), blocksOf(t, autonomyBody(t, single, "/api/autonomy"))
+	if !bytes.Equal(scoped.AutoMerge, whole.AutoMerge) || !bytes.Equal(scoped.Rewrite, whole.Rewrite) {
+		t.Errorf("scoped = %s %s, want the whole answer %s %s", scoped.AutoMerge, scoped.Rewrite, whole.AutoMerge, whole.Rewrite)
+	}
+	scopedKeys, wholeKeys := keysOf(t, autonomyBody(t, single, "/api/autonomy?repo=octo/scratch")), keysOf(t, autonomyBody(t, single, "/api/autonomy"))
+	if want := append(slices.Clone(wholeKeys), "repo_rate"); !slices.Equal(scopedKeys, slices.Sorted(slices.Values(want))) {
+		t.Errorf("scoped keys = %v, want the whole answer's %v plus repo_rate", scopedKeys, wholeKeys)
+	}
+}
+
+// keysOf returns an answer's top-level keys, sorted.
+func keysOf(t *testing.T, body string) []string {
+	t.Helper()
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &top); err != nil {
+		t.Fatal(err)
+	}
+	return slices.Sorted(maps.Keys(top))
+}
+
+// TestAutonomyScopedAnswerServesTheRepositorysOwnRate asserts a repo parameter
+// adds that repository's rate over its own trailing thirty merges, read by the
+// pooled rate's rule and matched without regard to case, and that an answer
+// naming no repository carries no such rate.
+func TestAutonomyScopedAnswerServesTheRepositorysOwnRate(t *testing.T) {
+	tests := []struct {
+		name   string
+		merges []dispatcher.Sample
+		target string
+		want   string
+	}{
+		{"within the guideline", repositoriesMerges(64), "/api/autonomy?repo=octo/scratch",
+			`{"rate_value":"5.0%","window":30,"rate_reason":"on"}`},
+		{"above the guideline, in another case", repositoriesMerges(64), "/api/autonomy?repo=OCTO/Other",
+			`{"rate_value":"100.0%","window":30,"rate_reason":"above-guideline"}`},
+		{"fewer merges than the window", twoRepositories(), "/api/autonomy?repo=octo/scratch",
+			`{"rate_value":"5.0%","window":30,"rate_reason":"too-few-measured"}`},
+		{"a repository with no merge", repositoriesMerges(64), "/api/autonomy?repo=octo/missing",
+			`{"rate_value":"0.0%","window":30,"rate_reason":"too-few-measured"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body struct {
+				RepoRate json.RawMessage `json:"repo_rate"`
+			}
+			if err := json.Unmarshal([]byte(autonomyBody(t, tt.merges, tt.target)), &body); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(body.RepoRate); got != tt.want {
+				t.Errorf("repo_rate = %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	var whole map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(autonomyBody(t, repositoriesMerges(64), "/api/autonomy")), &whole); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(whole)), []string{"auto_merge", "rewrite"}; !slices.Equal(got, want) {
+		t.Errorf("keys = %v, want %v: no repository, no repository rate", got, want)
 	}
 }
 
