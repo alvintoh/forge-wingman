@@ -34,7 +34,7 @@ export type Project = {
   linear_project: string;
   added_at: string;
   paused: boolean;
-  reach: { status: string; reason?: string };
+  reach: { status: string; reason?: string; checked_at?: string };
   snapshot: PhaseSnapshot | null;
   queue: { in_flight: number; held: number };
   last_activity?: string;

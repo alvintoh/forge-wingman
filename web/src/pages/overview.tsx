@@ -5,6 +5,7 @@ import { pageTitleClass } from "../page-title";
 import { useKnownProject } from "../project-filter";
 import { ProjectFilterDisclosure } from "../project-filter-disclosure";
 import { useProjects } from "../project-list";
+import { checkingView, useRecheck } from "../project-recheck";
 import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
 import { useRunning } from "../running/read";
@@ -38,8 +39,12 @@ const RIGHT =
 
 export function Inbox() {
   const { state: inbox, refresh: refreshInbox, fetching: inboxFetching } = useInbox();
-  const read = useProjects();
-  const { state: projects, refresh: refreshProjects, fetching: projectsFetching } = read;
+  const listRead = useProjects();
+  const { refresh: refreshProjects, fetching: projectsFetching } = listRead;
+  // While the dispatcher re-checks, each project it covers reads CHECKING in every section.
+  const { recheck, start: startRecheck } = useRecheck(listRead.state, refreshProjects);
+  const projects = checkingView(listRead.state, recheck);
+  const read = { ...listRead, state: projects };
   const { known, choose } = useKnownProject(projects.projects, projects.status === "ready");
   const running = useRunning();
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -59,7 +64,7 @@ export function Inbox() {
     firstReads > 0 && inFlight.readAt > 0 ? Math.min(firstReads, inFlight.readAt) : firstReads;
 
   const fetching = inboxFetching || projectsFetching || runningFetching;
-  const ask = useReturnRead({ readAt, fetching, refresh });
+  const ask = useReturnRead({ readAt, fetching, refresh, recheck: startRecheck });
   const pageRefresh: PageRefresh = {
     readAt,
     stale: inbox.stale || projects.stale || inFlight.stale,

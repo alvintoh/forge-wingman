@@ -655,7 +655,7 @@ grant.
 
 | Service account | Grants |
 |---|---|
-| `surface` | Firestore read/write; `secretAccessor` on `surface-merge-token`; `objectViewer` on `gs://<project>-completions`, objects under `progress/` and a listing of that prefix, to show a running build's progress |
+| `surface` | Firestore read/write; `secretAccessor` on `surface-merge-token`; `objectViewer` on `gs://<project>-completions`, objects under `progress/` and a listing of that prefix, to show a running build's progress; `run.invoker` on the `forge-wingman-dispatcher` job, to wake a poll ([Refresh wakes the dispatcher](#refresh-wakes-the-dispatcher)) |
 
 ### The service
 
@@ -711,6 +711,59 @@ Read it back: `gcloud secrets get-iam-policy surface-merge-token --project=forge
 `surface` service account and nothing else, and `gcloud run services describe forge-wingman-surface`
 shows `WINGMAN_MERGE_TOKEN` sourced from the secret. A new revision reads the value again, so
 rotate by adding a version and applying the service once more.
+
+### Refresh wakes the dispatcher
+
+`POST /api/projects/recheck` wakes the dispatcher job while a listed project is not reachable
+and no wake is pending, so the dispatcher reads the repository again with its own token; the
+surface's merge token never reads reach (`adr/0024`). It records the wake on `dispatch/poll`
+and calls the job's run endpoint, which the service reads from `DISPATCHER_RUN_URI` (the
+`dispatcher_run_uri` local in `dispatcher.tf`). Without that variable the route answers 503
+and nothing else changes. The call needs `dispatcher_surface_invoker`, `roles/run.invoker` for
+the `surface` service account on the job, beside the runner's grant.
+
+Apply it by hand **before the pull request that adds it merges**: the merge's
+`deploy-surface.yml` refuses a plan that changes more than the image, so an unapplied
+`DISPATCHER_RUN_URI` would stop the deploy. The grant is not in the service's `depends_on`,
+since the deploy identity cannot read job IAM. The targets pull in the dispatcher job and the
+service, so pass each one's live image and values, as in [Changing a setting](#changing-a-setting):
+
+```sh
+cd infra
+D=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+  --format='value(spec.template.spec.template.spec.containers[0].image)')
+L=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+  --format=json | jq -r '.spec.template.spec.template.spec.containers[0].env[] | select(.name=="LINEAR_DELEGATE") | .value')
+S=$(gcloud run services describe forge-wingman-surface --region=us-central1 --project=forge-wingman \
+  --format='value(spec.template.spec.containers[0].image)')
+V=(-var="dispatcher_image=${D}" -var="linear_delegate=${L}" -var="surface_image=${S}"
+   -var=webhook_image=x -var=surface_owner_email=<owner google account>)
+T=(-target=google_cloud_run_v2_job_iam_member.dispatcher_surface_invoker -target=google_cloud_run_v2_service.surface)
+# expect: Plan: 1 to add, 1 to change, 0 to destroy.
+tofu plan "${T[@]}" "${V[@]}" -out="$TMPDIR/surface-recheck.tfplan"
+tofu show -json "$TMPDIR/surface-recheck.tfplan" |
+  jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address, actions: .change.actions}]'
+```
+
+The list must read exactly `dispatcher_surface_invoker` with `["create"]` and
+`google_cloud_run_v2_service.surface` with `["update"]`, and the plan's text must show the
+service's one added `env` block, `DISPATCHER_RUN_URI`, and no other attribute changed: no
+replace, no destroy, no change to the job. Anything else stops for the owner. Then apply the
+saved plan, never a fresh one:
+
+```sh
+tofu apply "$TMPDIR/surface-recheck.tfplan"
+```
+
+Read it back. The job's policy lists `serviceAccount:surface@forge-wingman.iam.gserviceaccount.com`
+under `roles/run.invoker` beside the runner and the schedule, and the service prints the job's
+run endpoint:
+
+```sh
+gcloud run jobs get-iam-policy forge-wingman-dispatcher --region=us-central1 --project=forge-wingman
+gcloud run services describe forge-wingman-surface --region=us-central1 --project=forge-wingman \
+  --format=json | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DISPATCHER_RUN_URI") | .value'
+```
 
 ### OAuth client and consent screen (once, by the owner)
 

@@ -1,7 +1,8 @@
 # The identity the surface runs under: the Cloud Run service serving the SPA and
 # the JSON views. It reads the store for those views and writes only what its
-# pages act on — `dispatch/auto-merge`, `dispatch/peak-mode` beside it, a run's
-# merge mark and, on a retry, the run row, its archived attempt and the ledger
+# pages act on — `dispatch/auto-merge`, `dispatch/peak-mode` beside it, the wake
+# request on `dispatch/poll` when Refresh wakes the dispatcher, a run's merge
+# mark and, on a retry, the run row, its archived attempt and the ledger
 # reservations; and in the owner database a project's pause and start request and
 # the project it adds.
 resource "google_service_account" "surface" {
@@ -116,6 +117,13 @@ resource "google_cloud_run_v2_service" "surface" {
       env {
         name  = "WINGMAN_OWNER_EMAIL"
         value = var.surface_owner_email
+      }
+
+      # Refresh wakes the dispatcher job here while a listed repository is
+      # unreachable; the grant is dispatcher_surface_invoker.
+      env {
+        name  = "DISPATCHER_RUN_URI"
+        value = local.dispatcher_run_uri
       }
 
       # The configuration view shows the settings the dispatcher runs under.

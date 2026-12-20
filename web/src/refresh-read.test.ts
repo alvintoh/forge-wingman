@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { buttonLabel, failedWords, returnDue, updatedWords } from "./refresh-read";
+import {
+  type PageAsk,
+  buttonLabel,
+  failedWords,
+  pageAsk,
+  returnDue,
+  updatedWords,
+} from "./refresh-read";
 
 const READ_AT = 1_000_000;
 const MINUTE = 60_000;
@@ -37,5 +44,32 @@ describe("the age words", () => {
     expect(failedWords(READ_AT, READ_AT + 6 * MINUTE)).toBe(
       "The page could not be refreshed; showing the read from 6m ago.",
     );
+  });
+});
+
+describe("pageAsk", () => {
+  function ask(kind: PageAsk, fetching = false): string[] {
+    const calls: string[] = [];
+    pageAsk(
+      kind,
+      fetching,
+      () => calls.push("stamp"),
+      () => calls.push("refresh"),
+      () => calls.push("recheck"),
+    );
+    return calls;
+  }
+
+  it("reads and rechecks on a press of the button", () => {
+    expect(ask("press")).toEqual(["stamp", "refresh", "recheck"]);
+  });
+
+  it("reads and never rechecks on a return to the tab", () => {
+    expect(ask("return")).toEqual(["stamp", "refresh"]);
+  });
+
+  it("asks nothing while a read is open", () => {
+    expect(ask("press", true)).toEqual([]);
+    expect(ask("return", true)).toEqual([]);
   });
 });

@@ -148,3 +148,26 @@ suite("a project whose phases are all done", () => {
     ).toEqual([{ text: "Active 2d ago", keep: true }]);
   });
 });
+
+suite("a project the dispatcher's token cannot read", () => {
+  const checkedAt = new Date(NOW - 6 * 60_000).toISOString();
+
+  it("names it, says a refresh checks again, and says when it was last checked", () => {
+    for (const reason of ["forbidden", "unauthorized"]) {
+      const p = project({
+        repository: "alvintoh/parallax",
+        reach: { status: "unreachable", reason, checked_at: checkedAt },
+      });
+      expect(describe(p, NOW, { name: "parallax" }).notice).toBe(
+        "The dispatcher's token cannot read parallax. Check its access on GitHub, then refresh to check again. Last checked 6m ago.",
+      );
+    }
+  });
+
+  it("leaves out the last check when none is recorded", () => {
+    const p = project({ reach: { status: "unreachable", reason: "forbidden" } });
+    expect(describe(p, NOW, { name: "forge-wingman" }).notice).toBe(
+      "The dispatcher's token cannot read forge-wingman. Check its access on GitHub, then refresh to check again.",
+    );
+  });
+});

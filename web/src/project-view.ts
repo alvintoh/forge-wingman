@@ -4,8 +4,8 @@ import type { PhaseProgress, PhaseSnapshot, Project } from "./project-list";
 export const NOTHING_TO_START =
   "Cannot start as no ticket in this phase is ready to delegate. Please resolve them to start.";
 
-const REACH_REACHABLE = "reachable";
-const REACH_CHECKING = "checking";
+export const REACH_REACHABLE = "reachable";
+export const REACH_CHECKING = "checking";
 
 // The refusals the dispatcher records for a start it did not carry out.
 const refusalWords: Record<string, string> = {
@@ -50,13 +50,14 @@ export type ProjectView = {
 };
 
 // What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
-// "All N phases done; active …", which the Projects modal shows and the Overview card does not.
-type DescribeOptions = { doneLine?: boolean };
+// "All N phases done; active …", which the Projects modal shows and the Overview card does not;
+// `name` is the project's display name, which the token note names it by.
+type DescribeOptions = { doneLine?: boolean; name?: string };
 
 export function describe(
   project: Project,
   now: number,
-  { doneLine = false }: DescribeOptions = {},
+  { doneLine = false, name = project.repository }: DescribeOptions = {},
 ): ProjectView {
   const { paused, queue, reach } = project;
   const snapshot = project.snapshot;
@@ -137,7 +138,7 @@ export function describe(
   } else if (reach.status === REACH_CHECKING) {
     notice = "Checking on the next poll.";
   } else if (reach.status !== REACH_REACHABLE) {
-    notice = unreachableWords(project);
+    notice = unreachableWords(project, name, now);
   } else if (snapshot === null) {
     notice = "The phases have not been read yet.";
   } else if (project.start_refusal) {
@@ -159,13 +160,14 @@ export function describe(
 
 // unreachableWords says why the dispatcher could not read the repository, from
 // the closed set of reasons it records.
-function unreachableWords(project: Project): string {
+function unreachableWords(project: Project, name: string, now: number): string {
   const { repository, reach } = project;
   if (reach.reason === "not-found") {
     return `${repository} was not found, or the dispatcher's token cannot see it. Check its name and access on GitHub to start a phase.`;
   }
   if (reach.reason === "forbidden" || reach.reason === "unauthorized") {
-    return `The dispatcher's token cannot read ${repository}. Check its access on GitHub to start a phase.`;
+    const words = `The dispatcher's token cannot read ${name}. Check its access on GitHub, then refresh to check again.`;
+    return reach.checked_at ? `${words} Last checked ${ago(reach.checked_at, now)}.` : words;
   }
   return `The dispatcher could not reach ${repository}. It is checked again on the next poll.`;
 }
