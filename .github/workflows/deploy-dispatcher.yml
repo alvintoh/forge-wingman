@@ -1,0 +1,209 @@
+# Deploys the dispatcher when a merge to main changes what its image is built from:
+# builds the image, pushes it by the commit's sha, confirms the tag reached the
+# registry, and applies the dispatcher job alone with that digest, refusing any
+# plan that would change more than its image. The surface and the webhook are
+# never touched. Needs the GCP_WIF_PROVIDER and
+# GCP_DISPATCHER_DEPLOY_SERVICE_ACCOUNT variables (infra/README.md, Deploy).
+name: deploy-dispatcher
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - cmd/dispatcher/**
+      - internal/**
+      - Dockerfile
+      - go.mod
+      - go.sum
+  # Deploys main as it stands, for a commit whose push changed nothing above.
+  workflow_dispatch:
+
+permissions: {}
+
+# One dispatcher deploy at a time, and an apply is never killed mid-flight. The
+# group is this workflow's own: GitHub keeps one pending run per group, so
+# sharing deploy-surface.yml's group would let a later surface deploy replace a
+# queued dispatcher deploy and drop it without a run. Dispatcher and surface
+# deploys share infra's state; -lock-timeout below waits on the lock, and a wait
+# that runs out fails the run visibly.
+concurrency:
+  group: deploy-dispatcher
+  cancel-in-progress: false
+
+env:
+  PROJECT: forge-wingman
+  REGION: us-central1
+  JOB: forge-wingman-dispatcher
+  REPOSITORY: us-central1-docker.pkg.dev/forge-wingman/forge-wingman/dispatcher
+
+jobs:
+  deploy:
+    # The identity provider admits main alone; a run from another branch stops here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The repository is public, so the fetch of main below needs no token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DISPATCHER_DEPLOY_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: us-central1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      # Cloud Run rejects an arm64 image, and without provenance the manifest lists
+      # linux/amd64 alone.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          push: true
+          build-args: |
+            CMD=dispatcher
+            COMMIT_SHA=${{ github.sha }}
+          tags: ${{ env.REPOSITORY }}:${{ github.sha }}
+
+      - id: image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          case "$DIGEST" in sha256:*) ;; *) echo "no digest from the push: '$DIGEST'"; exit 1 ;; esac
+          echo "ref=${REPOSITORY}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # A local build passes even when the push went elsewhere, so read the tag
+      # back from the registry and check it resolves to the digest just pushed.
+      - name: Confirm the tag reached the registry
+        env:
+          SHA: ${{ github.sha }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          got=$(gcloud artifacts docker images describe "${REPOSITORY}:${SHA}" --project="$PROJECT" \
+            --format='value(image_summary.digest)')
+          if [ "$got" != "$DIGEST" ]; then
+            echo "the registry tag ${REPOSITORY}:${SHA} resolves to '$got', not ${DIGEST}"
+            exit 1
+          fi
+
+      # An older commit never overwrites a newer image: when main has moved on and
+      # the newer commits change the dispatcher too, their own run deploys them.
+      - id: latest
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          head=$(git rev-parse FETCH_HEAD)
+          if [ "$head" != "$SHA" ] && [ -n "$(git diff --name-only "$SHA" "$head" -- cmd/dispatcher internal Dockerfile go.mod go.sum)" ]; then
+            echo "main is at $head, which changes the dispatcher again; its run deploys it" >> "$GITHUB_STEP_SUMMARY"
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.latest.outputs.superseded == 'false'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.12.6
+          tofu_wrapper: false
+
+      # A plan of the job must carry the live LINEAR_DELEGATE, or it reads as a
+      # change to the env and the image-only check refuses it.
+      - id: delegate
+        name: Read the live Linear delegate
+        if: steps.latest.outputs.superseded == 'false'
+        run: |
+          delegate=$(gcloud run jobs describe "$JOB" --region="$REGION" --project="$PROJECT" --format=json \
+            | jq -r '.spec.template.spec.template.spec.containers[0].env[] | select(.name == "LINEAR_DELEGATE") | .value')
+          if [ -z "$delegate" ] || [ "$delegate" = "null" ]; then
+            echo "the dispatcher job has no LINEAR_DELEGATE to keep" >&2
+            exit 1
+          fi
+          printf 'value<<EOF_DELEGATE\n%s\nEOF_DELEGATE\n' "$delegate" >> "$GITHUB_OUTPUT"
+
+      # The variables the dispatcher job does not use take placeholders, as in
+      # infra/README.md; dispatcher_settings comes from settings.auto.tfvars.
+      - name: Plan the dispatcher job
+        if: steps.latest.outputs.superseded == 'false'
+        working-directory: infra
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          DELEGATE: ${{ steps.delegate.outputs.value }}
+        run: |
+          tofu init -input=false -lockfile=readonly
+          tofu plan -input=false -lock-timeout=5m -target=google_cloud_run_v2_job.dispatcher -out=plan \
+            -var="dispatcher_image=${IMAGE}" -var="linear_delegate=${DELEGATE}" \
+            -var=webhook_image=x -var=surface_image=x -var=surface_owner_email=x@example.com
+
+      # The plan may change one resource, the dispatcher job, in place, and only
+      # its container image; an attribute unknown until apply is not a change. No
+      # change at all is a re-run of a digest already applied: nothing to apply,
+      # read it back.
+      - id: check
+        name: Check the plan changes the image alone
+        if: steps.latest.outputs.superseded == 'false'
+        working-directory: infra
+        run: |
+          tofu show -json plan > plan.json
+          if jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 0' plan.json >/dev/null; then
+            echo "apply=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "apply=true" >> "$GITHUB_OUTPUT"
+          jq -e '
+            def unknown($u; $p): any(range(0; ($p | length) + 1) as $i | (try ($u | getpath($p[0:$i])) catch null); . == true);
+            [.resource_changes[] | select(.change.actions != ["no-op"])] as $changes
+            | ($changes | length) == 1
+            and $changes[0].address == "google_cloud_run_v2_job.dispatcher"
+            and $changes[0].change.actions == ["update"]
+            and ($changes[0].change as $c
+              # A value unknown until apply is ignored only outside `template`: the job's
+              # computed fields (generation, etag, conditions) sit at the top level, while an
+              # unknown under `template` may be an env var, secret reference or account.
+              | ([$c.after_unknown | paths(. == true) | select(.[0] == "template")] | length) == 0
+              and ([($c.before, $c.after) | paths(type != "object" and type != "array")] | unique
+                | map(select(
+                    (. as $p | ($c.before | try getpath($p) catch null)) != (. as $p | ($c.after | try getpath($p) catch null))
+                    and (unknown($c.after_unknown; .) | not)))
+                | . == [["template", 0, "template", 0, "containers", 0, "image"]]))
+          ' plan.json || {
+            echo "the plan changes more than the dispatcher's image:"
+            jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address, actions: .change.actions}]' plan.json
+            exit 1
+          }
+
+      - name: Apply
+        if: steps.latest.outputs.superseded == 'false' && steps.check.outputs.apply == 'true'
+        working-directory: infra
+        run: tofu apply -input=false -lock-timeout=5m plan
+
+      # The job must run the digest just applied.
+      - name: Read the job back
+        if: steps.latest.outputs.superseded == 'false'
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          job=$(gcloud run jobs describe "$JOB" --region="$REGION" --project="$PROJECT" --format=json)
+          image=$(jq -r '.spec.template.spec.template.spec.containers[0].image' <<<"$job")
+          echo "job image $image"
+          [ "$image" = "$IMAGE" ] || {
+            echo "the dispatcher job does not run $IMAGE"
+            exit 1
+          }
+          echo "deployed $IMAGE to $JOB" >> "$GITHUB_STEP_SUMMARY"

@@ -72,3 +72,7 @@ output "surface_url" {
 output "surface_deploy_service_account" {
   value = google_service_account.surface_deploy.email
 }
+
+output "dispatcher_deploy_service_account" {
+  value = google_service_account.dispatcher_deploy.email
+}

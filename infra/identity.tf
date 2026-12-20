@@ -325,3 +325,104 @@ resource "google_secret_manager_secret_iam_member" "surface_deploy_secret_reader
   role      = google_project_iam_custom_role.surface_deploy_secret_reader.id
   member    = google_service_account.surface_deploy.member
 }
+
+# The identity deploy-dispatcher.yml runs under: it pushes the dispatcher's image
+# and applies the dispatcher job alone, and holds no secret value, no Firestore
+# grant and nothing on the surface or the webhook.
+resource "google_service_account" "dispatcher_deploy" {
+  account_id   = "wingman-dispatcher-deploy"
+  display_name = "Forge Wingman dispatcher deploy"
+
+  depends_on = [google_project_service.this]
+}
+
+resource "google_service_account_iam_member" "dispatcher_deploy_wif" {
+  service_account_id = google_service_account.dispatcher_deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = format(local.workflow_principal, "deploy-dispatcher.yml")
+}
+
+resource "google_artifact_registry_repository_iam_member" "dispatcher_deploy_push" {
+  location   = google_artifact_registry_repository.images.location
+  repository = google_artifact_registry_repository.images.name
+  role       = "roles/artifactregistry.writer"
+  member     = google_service_account.dispatcher_deploy.member
+}
+
+# Updating the job alone: get and update the job, and read the operation a job
+# update returns, without run.jobs.run or execution control.
+resource "google_project_iam_custom_role" "dispatcher_deploy_updater" {
+  role_id = "dispatcherDeployUpdater"
+  title   = "Dispatcher deploy updater"
+  permissions = [
+    "run.jobs.get",
+    "run.jobs.update",
+    "run.operations.get",
+  ]
+}
+
+resource "google_cloud_run_v2_job_iam_member" "dispatcher_deploy_updater" {
+  project  = var.project_id
+  location = google_cloud_run_v2_job.dispatcher.location
+  name     = google_cloud_run_v2_job.dispatcher.name
+  role     = google_project_iam_custom_role.dispatcher_deploy_updater.id
+  member   = google_service_account.dispatcher_deploy.member
+}
+
+# The job runs as the dispatcher's account, so deploying one acts as it.
+resource "google_service_account_iam_member" "dispatcher_deploy_act_as" {
+  service_account_id = google_service_account.dispatcher.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = google_service_account.dispatcher_deploy.member
+}
+
+resource "google_storage_bucket_iam_member" "dispatcher_deploy_state" {
+  bucket = "forge-wingman-tfstate"
+  role   = "roles/storage.objectUser"
+  member = google_service_account.dispatcher_deploy.member
+
+  condition {
+    title      = "infra-prefix-only"
+    expression = "resource.name.startsWith(\"projects/_/buckets/forge-wingman-tfstate/objects/infra/\") || (resource.name == \"projects/_/buckets/forge-wingman-tfstate\" && api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"infra/\"))"
+  }
+}
+
+# What a plan targeted at the dispatcher job refreshes besides the job: the
+# project and its IAM policy, the enabled APIs, and the operation a job update
+# returns. A custom role, as no predefined one holds these reads without others.
+resource "google_project_iam_custom_role" "dispatcher_deploy_reader" {
+  role_id = "dispatcherDeployReader"
+  title   = "Dispatcher deploy reader"
+  permissions = [
+    "resourcemanager.projects.get",
+    "resourcemanager.projects.getIamPolicy",
+    "run.operations.get",
+    "serviceusage.services.get",
+    "serviceusage.services.list",
+  ]
+}
+
+resource "google_project_iam_member" "dispatcher_deploy_reader" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.dispatcher_deploy_reader.id
+  member  = google_service_account.dispatcher_deploy.member
+}
+
+# The Linear app credentials' metadata and policy, which the job's plan refreshes
+# through dispatcher_linear_app; never their value.
+resource "google_project_iam_custom_role" "dispatcher_deploy_secret_reader" {
+  role_id = "dispatcherDeploySecretReader"
+  title   = "Dispatcher deploy secret metadata reader"
+  permissions = [
+    "secretmanager.secrets.get",
+    "secretmanager.secrets.getIamPolicy",
+  ]
+}
+
+resource "google_secret_manager_secret_iam_member" "dispatcher_deploy_secret_reader" {
+  for_each = local.linear_app_credentials
+
+  secret_id = google_secret_manager_secret.app[each.value].id
+  role      = google_project_iam_custom_role.dispatcher_deploy_secret_reader.id
+  member    = google_service_account.dispatcher_deploy.member
+}
