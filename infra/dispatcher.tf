@@ -4,10 +4,20 @@ locals {
   # The v2 run endpoint for a regional job; the job resource does not export it.
   dispatcher_run_uri = "https://${var.region}-run.googleapis.com/v2/projects/${var.project_id}/locations/${var.region}/jobs/${local.dispatcher}:run"
 
-  # The token the job reads GitHub with, and the OpenCode Go key admission
-  # reads the plan's live usage with. Both values are added by hand, so an apply
-  # never carries a credential and a rotation is not a redeploy.
-  dispatcher_secrets = toset(["github-token", "opencode-api-key"])
+  # The GitHub App's private key the job signs its own token with, the personal
+  # token it falls back to when the App key cannot be read or exchanged, and
+  # the OpenCode Go key admission reads the plan's live usage with. The values
+  # are added by hand, so an apply never carries a credential and a rotation is
+  # not a redeploy.
+  dispatcher_secrets = toset(["github-app-private-key", "github-token", "opencode-api-key"])
+}
+
+# The App's private key was created by hand on 2026-12-20; adopt it so an
+# apply grants the dispatcher access and never creates or replaces it, and
+# holds no value.
+import {
+  to = google_secret_manager_secret.dispatcher["github-app-private-key"]
+  id = "projects/${var.project_id}/secrets/github-app-private-key"
 }
 
 # The identity one poll runs under: it reads its credentials and the queue, and
@@ -91,6 +101,11 @@ resource "google_cloud_run_v2_job" "dispatcher" {
         env {
           name  = "LINEAR_DELEGATE"
           value = var.linear_delegate
+        }
+
+        env {
+          name  = "GITHUB_APP_ID"
+          value = "5097147"
         }
 
         dynamic "env" {

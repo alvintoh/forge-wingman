@@ -4,19 +4,22 @@
 // ones it can build, and dispatches the queued runs admission lets start, in
 // priority order, each into the repository its ticket names. Everything it
 // holds is a reference to a value provisioned with the job: the Linear app's
-// client credentials, the GitHub token and the OpenCode Go key admission reads
-// the plan's live usage with are read from Secret Manager as the run starts,
-// and the allowlist a ticket's repo: label must name is read from the owner
-// database. Each poll mints its own Linear token and revokes it as the poll
-// ends.
+// client credentials, the GitHub App's private key and the OpenCode Go key
+// admission reads the plan's live usage with are read from Secret Manager as
+// the run starts, and the allowlist a ticket's repo: label must name is read
+// from the owner database. Each poll mints its own Linear token and revokes it
+// as the poll ends, and mints its own GitHub App installation token, falling
+// back to the personal GitHub token when the App token cannot be minted.
 //
 // The job runs under its own service account, holds the store, the Linear
-// credentials, the GitHub token, the OpenCode Go key and the notice webhook,
-// and holds nothing that reaches a repository.
+// credentials, the GitHub App key (and the personal token it falls back to),
+// the OpenCode Go key and the notice webhook, and holds nothing that reaches a
+// repository beyond the App's installation scope.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -43,10 +46,12 @@ const (
 	// jobs refuse any other ref.
 	runWorkflow = "run.yml"
 	runBranch   = "main"
-	// githubTokenSecret names the Secret Manager secret the job reads its
-	// GitHub token from, which infra/ creates without a value: the value is
-	// added by hand, and a rotation is the next run's problem rather than a
-	// redeploy's.
+	// githubAppKeySecret names the Secret Manager secret holding the GitHub
+	// App's private key, which a poll signs its JWT with and whose installation
+	// token every GitHub call uses.
+	githubAppKeySecret = "github-app-private-key"
+	// githubTokenSecret names the personal token a poll falls back to when the
+	// App installation token cannot be minted.
 	githubTokenSecret = "github-token"
 	// noticeWebhookSecret names the Slack webhook notices are posted to, read
 	// only when a notice is waiting.
@@ -109,11 +114,12 @@ func main() {
 // where zero means the default. The tokens are not here because a poll reads
 // them from Secret Manager.
 type config struct {
-	project  string
-	delegate string
-	limits   dispatcher.Limits
-	tuning   dispatcher.Tuning
-	twoStage bool
+	project     string
+	delegate    string
+	githubAppID string
+	limits      dispatcher.Limits
+	tuning      dispatcher.Tuning
+	twoStage    bool
 	// decisionTimeout is how long a run waits on an owner decision; zero takes
 	// the code default.
 	decisionTimeout time.Duration
@@ -123,8 +129,9 @@ type config struct {
 
 func loadConfig(getenv func(string) string) (config, error) {
 	c := config{
-		project:  getenv("GOOGLE_CLOUD_PROJECT"),
-		delegate: getenv("LINEAR_DELEGATE"),
+		project:     getenv("GOOGLE_CLOUD_PROJECT"),
+		delegate:    getenv("LINEAR_DELEGATE"),
+		githubAppID: strings.TrimSpace(getenv("GITHUB_APP_ID")),
 	}
 	var missing []string
 	for _, kv := range [][2]string{
@@ -186,6 +193,74 @@ func ownerRepositories(ctx context.Context, owner *firestore.Client) ([]string, 
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	return listedRepositories(ctx, store.NewProjects(owner))
+}
+
+// repositoryOwner returns the GitHub account owning the listed repositories.
+// The caller passes the listedRepositories output, so each repo is valid
+// owner/name; they must all share one owner since one installation token
+// covers only that account.
+func repositoryOwner(repos []string) (string, error) {
+	if len(repos) == 0 {
+		return "", errors.New("no listed repository names the GitHub account owner")
+	}
+	owner, _, _ := strings.Cut(repos[0], "/")
+	for _, repo := range repos[1:] {
+		other, _, _ := strings.Cut(repo, "/")
+		if !strings.EqualFold(other, owner) {
+			return "", fmt.Errorf("listed repositories %s and %s have different owners", repos[0], repo)
+		}
+	}
+	return owner, nil
+}
+
+// githubTokenForPoll mints the App's installation token for every GitHub call
+// this poll makes. When the allowlist cannot be read or is empty, the listed
+// repositories have no single owner, the App id is unset, or the key or
+// exchange fails, it falls back to the personal github-token and logs
+// githubAppTokenFallback with the reason, so a poll runs whichever of the
+// merge and the apply lands first.
+func githubTokenForPoll(ctx context.Context, logger *slog.Logger, token func(context.Context, string) (string, error), appID string, repos []string, reposErr error, gh dispatcher.GitHub) (string, error) {
+	fallback := func(reason string) (string, error) {
+		logger.Warn("githubAppTokenFallback", "reason", reason)
+		personal, err := token(ctx, githubTokenSecret)
+		if err != nil {
+			return "", err
+		}
+		if personal == "" {
+			return "", errors.New("github-token secret is empty")
+		}
+		return personal, nil
+	}
+	if reposErr != nil {
+		return fallback(reposErr.Error())
+	}
+	if appID == "" {
+		return fallback("GITHUB_APP_ID is not set")
+	}
+	owner, err := repositoryOwner(repos)
+	if err != nil {
+		return fallback(err.Error())
+	}
+	key, err := token(ctx, githubAppKeySecret)
+	if err != nil {
+		return fallback(err.Error())
+	}
+	minted, err := gh.InstallationToken(ctx, appID, owner, []byte(key))
+	if err != nil {
+		return fallback(err.Error())
+	}
+	return minted, nil
+}
+
+// githubClientForPoll adds the token githubTokenForPoll returns to the GitHub
+// client one poll uses, so every call it makes carries that poll's credential.
+func githubClientForPoll(ctx context.Context, logger *slog.Logger, token func(context.Context, string) (string, error), appID string, repos []string, reposErr error, gh dispatcher.GitHub) (dispatcher.GitHub, error) {
+	githubToken, err := githubTokenForPoll(ctx, logger, token, appID, repos, reposErr, gh)
+	if err != nil {
+		return dispatcher.GitHub{}, err
+	}
+	gh.Token = githubToken
+	return gh, nil
 }
 
 // settingReader is one of the owner's whole-number settings as a poll reads it.
@@ -389,15 +464,15 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		if err != nil {
 			return nil, err
 		}
-		githubToken, err := secrets.Token(ctx, githubTokenSecret)
+		tokens = linear.NewPollSource(creds)
+		repos, reposErr := ownerRepositories(ctx, owner)
+		gh := dispatcher.GitHub{Workflow: runWorkflow, Branch: runBranch, Client: client}
+		gh, err = githubClientForPoll(ctx, logger, secrets.Token, c.githubAppID, repos, reposErr, gh)
 		if err != nil {
 			return nil, err
 		}
-		tokens = linear.NewPollSource(creds)
-		repos, reposErr := ownerRepositories(ctx, owner)
 		c.limits = ownerLimits(ctx, logger, c.limits, store.NewRunsPerRepo(owner), store.NewReviewWIP(owner))
 		dispatcher.LogPhase(logger, "setup", started, time.Now())
-		gh := dispatcher.GitHub{Token: githubToken, Workflow: runWorkflow, Branch: runBranch, Client: client}
 		queue := store.NewQueue(fsc).WithLogger(logger)
 		adoptRunsAtOnce(ctx, logger, store.NewRunsAtOnce(owner), queue, c.limits.OrDefault().PlatformCap)
 		plans := store.NewPlans(fsc)
