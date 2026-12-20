@@ -19,25 +19,42 @@ const historyLimit = 30
 // includes the historyLimit newest.
 const baselineLimit = 100
 
-// RunHistoryReader lists the latest settled runs, newest first. It has no write
-// method: the history only reads what the runs already recorded.
+// RunHistoryReader lists the latest settled runs, newest first, of every
+// repository or of one. It has no write method: the history only reads what the
+// runs already recorded.
 type RunHistoryReader interface {
 	RecentSettled(ctx context.Context, limit int) ([]store.SettledRun, error)
+	RecentSettledFor(ctx context.Context, repo string, limit int) ([]store.SettledRun, error)
 }
 
-// runHistory serves GET /api/run-history.
+// runHistory serves GET /api/run-history, which a repo parameter scopes to one
+// repository.
 func (d Deps) runHistory(w http.ResponseWriter, r *http.Request) {
 	if d.History == nil {
 		http.Error(w, "the run history needs a run store", http.StatusServiceUnavailable)
 		return
 	}
-	runs, err := d.History.RecentSettled(r.Context(), historyLimit)
+	repo, err := scopeRepo(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	runs, err := recentSettled(r.Context(), d.History, repo, historyLimit)
 	if err != nil {
 		d.Logger.Error("runHistoryNotRead", "err", err.Error())
 		http.Error(w, "reading the run history", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, renderRunHistory(runs))
+}
+
+// recentSettled reads the limit newest settled runs of every repository, or of
+// repo alone when it is set.
+func recentSettled(ctx context.Context, reader RunHistoryReader, repo string, limit int) ([]store.SettledRun, error) {
+	if repo == "" {
+		return reader.RecentSettled(ctx, limit)
+	}
+	return reader.RecentSettledFor(ctx, repo, limit)
 }
 
 // The kinds a settled run is drawn as. The page maps each to a colour and the

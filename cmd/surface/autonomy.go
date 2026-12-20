@@ -144,22 +144,43 @@ type autonomyResponse struct {
 	// Rewrite is the measured merges' own figures and the open PRs', the rates a
 	// page draws, or one repository's alone when the request names it.
 	Rewrite rewriteView `json:"rewrite"`
+	// RepoRate is the named repository's own rate; omitted when the request names none.
+	RepoRate *repoRate `json:"repo_rate,omitempty"`
+}
+
+// repoRate is one repository's rewrite rate over its own trailing merged PRs,
+// read by the rule the pooled rate is. It gates nothing: auto-merge reads the
+// pooled rate alone.
+type repoRate struct {
+	// RateValue is the trailing rate as the view prints it.
+	RateValue string `json:"rate_value"`
+	// Window is how many trailing merged PRs the rate covers.
+	Window int `json:"window"`
+	// RateReason is where the rate sits against the guideline, or which condition stopped it being computed.
+	RateReason string `json:"rate_reason"`
 }
 
 // renderAutonomy renders the auto-merge state and the rewrite figures of the
 // measured merges and the open PRs as JSON. The rate and the figures drawn beside
 // it cover every measured merge, whoever merged it. A repo scopes the figures,
-// open PRs included, to that repository and never the rate, which reads every
-// merge given.
+// open PRs included, to that repository and adds its own rate, and never scopes
+// the auto-merge rate, which reads every merge given.
 func renderAutonomy(samples []dispatcher.Sample, open []dispatcher.OpenRewrite, repo string, setting store.AutoMergeSetting, readErr error) autonomyResponse {
+	out := autonomyResponse{AutoMerge: renderAutoMerge(samples, setting, readErr)}
 	shown, shownOpen := samples, open
 	if repo != "" {
 		shown, shownOpen = dispatcher.ForRepo(samples, repo), openRewritesOfRepo(open, repo)
+		out.RepoRate = renderRepoRate(shown)
 	}
-	return autonomyResponse{
-		AutoMerge: renderAutoMerge(samples, setting, readErr),
-		Rewrite:   renderRewrite(shown, shownOpen),
-	}
+	out.Rewrite = renderRewrite(shown, shownOpen)
+	return out
+}
+
+// renderRepoRate renders one repository's merged PRs, newest first, as its own
+// trailing rate.
+func renderRepoRate(samples []dispatcher.Sample) *repoRate {
+	rate := dispatcher.AutoMergeOn(dispatcher.Evidence{Trailing: samples})
+	return &repoRate{RateValue: rate.RateText(), Window: dispatcher.TrailingPRs, RateReason: rate.Reason}
 }
 
 // autoMergeState is the owner's auto-merge settings beside the rewrite rate's

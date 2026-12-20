@@ -14,17 +14,24 @@ const rateMinCount = 20
 // counted over: the read the run history makes, deeper.
 type RunSuccessReader interface {
 	RecentSettled(ctx context.Context, limit int) ([]store.SettledRun, error)
+	RecentSettledFor(ctx context.Context, repo string, limit int) ([]store.SettledRun, error)
 }
 
 // runSuccess serves GET /api/run-success: the share of runs whose PR merged
 // over the last historyLimit settled runs (the strip's own runs) and over the
-// last baselineLimit, and the most common way the recent ones did not.
+// last baselineLimit, and the most common way the recent ones did not. A repo
+// parameter counts that repository's runs alone.
 func (d Deps) runSuccess(w http.ResponseWriter, r *http.Request) {
 	if d.RunSuccess == nil {
 		http.Error(w, "the run success rate needs a run store", http.StatusServiceUnavailable)
 		return
 	}
-	runs, err := d.RunSuccess.RecentSettled(r.Context(), baselineLimit)
+	repo, err := scopeRepo(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	runs, err := recentSettled(r.Context(), d.RunSuccess, repo, baselineLimit)
 	if err != nil {
 		d.Logger.Error("runSuccessNotRead", "err", err.Error())
 		http.Error(w, "reading the run success rate", http.StatusInternalServerError)

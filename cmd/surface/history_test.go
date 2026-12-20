@@ -19,14 +19,27 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// stubHistory is a RunHistoryReader that answers with the runs it holds.
+// stubHistory is a RunHistoryReader that answers with the runs it holds, scoped
+// or not: the store matches the repository, so the runs given are its own.
 type stubHistory struct {
 	runs  []store.SettledRun
 	err   error
 	limit int
+	// reads is each read asked for, the repository a scoped one named or "*".
+	reads []string
 }
 
 func (s *stubHistory) RecentSettled(_ context.Context, limit int) ([]store.SettledRun, error) {
+	s.reads = append(s.reads, "*")
+	return s.answer(limit)
+}
+
+func (s *stubHistory) RecentSettledFor(_ context.Context, repo string, limit int) ([]store.SettledRun, error) {
+	s.reads = append(s.reads, repo)
+	return s.answer(limit)
+}
+
+func (s *stubHistory) answer(limit int) ([]store.SettledRun, error) {
 	s.limit = limit
 	if s.err != nil {
 		return nil, s.err
@@ -196,5 +209,53 @@ func TestRunHistoryReportsAStoreItCannotRead(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "runHistoryNotRead") || !strings.Contains(log.String(), "firestore unreachable") {
 		t.Errorf("log = %q, want the token and the error", log.String())
+	}
+}
+
+// TestRunHistoryScopedToARepository asserts a repo parameter reads that
+// repository's own settled runs, as named, the store matching its case; that no
+// parameter reads every repository's; that a repository with no run lists none;
+// and that a malformed one is a 400 before the store is read.
+func TestRunHistoryScopedToARepository(t *testing.T) {
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	scratch := []store.SettledRun{
+		{Run: "run-2", Ticket: "ABC-2", Repo: "octo/scratch", Outcome: runner.OutcomePROpened, Merged: true, SettledAt: at.Add(time.Hour)},
+		{Run: "run-1", Ticket: "ABC-1", Repo: "octo/scratch", Outcome: runner.OutcomeNoChanges, SettledAt: at},
+	}
+	tests := []struct {
+		name   string
+		target string
+		runs   []store.SettledRun
+		status int
+		reads  []string
+		body   string
+	}{
+		{"no repo reads every repository", "/api/run-history", scratch, http.StatusOK, []string{"*"},
+			`{"runs":[{"run":"run-1","ticket":"ABC-1","repo":"octo/scratch","kind":"no-changes","words":"ended with no changes","settled_at":"2026-10-20T09:00:00Z"},{"run":"run-2","ticket":"ABC-2","repo":"octo/scratch","kind":"merged","words":"merged","settled_at":"2026-10-20T10:00:00Z"}],"merged":1}`},
+		{"a repository in another case", "/api/run-history?repo=Octo/Scratch", scratch, http.StatusOK, []string{"Octo/Scratch"},
+			`{"runs":[{"run":"run-1","ticket":"ABC-1","repo":"octo/scratch","kind":"no-changes","words":"ended with no changes","settled_at":"2026-10-20T09:00:00Z"},{"run":"run-2","ticket":"ABC-2","repo":"octo/scratch","kind":"merged","words":"merged","settled_at":"2026-10-20T10:00:00Z"}],"merged":1}`},
+		{"a repository with no run", "/api/run-history?repo=octo/missing", nil, http.StatusOK, []string{"octo/missing"},
+			`{"runs":[],"merged":0}`},
+		{"a malformed repository", "/api/run-history?repo=widget", scratch, http.StatusBadRequest, nil,
+			"repo is not one owner/name repository"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &stubHistory{runs: tt.runs}
+			rec := httptest.NewRecorder()
+			historyMux(reader).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.target, nil))
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.status, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != tt.body {
+				t.Errorf("body = %s, want %s", got, tt.body)
+			}
+			if !slices.Equal(reader.reads, tt.reads) {
+				t.Errorf("reads = %q, want %q", reader.reads, tt.reads)
+			}
+			if tt.reads != nil && reader.limit != historyLimit {
+				t.Errorf("asked for %d runs, want %d", reader.limit, historyLimit)
+			}
+		})
 	}
 }

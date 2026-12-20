@@ -212,3 +212,47 @@ func TestNoTouchAnswers500AndLogsWhenTheReadFails(t *testing.T) {
 		t.Fatalf("log = %q, want noTouchNotRead with the error", logs.String())
 	}
 }
+
+// TestNoTouchScopedToARepository asserts a repo parameter counts that
+// repository's own PRs among the measured merges, matched without regard to
+// case; that no parameter pools every repository's; that a repository with no
+// merge serves the empty windows; and that a malformed one is a 400 before the
+// store is read.
+func TestNoTouchScopedToARepository(t *testing.T) {
+	touchedWeb := dispatcher.Sample{Repo: "octo/web", MergedBy: "forge-wingman[bot]", OwnerLines: 1}
+	var samples []dispatcher.Sample
+	for range 20 {
+		samples = append(samples, untouched, touchedWeb)
+	}
+	tests := []struct {
+		name   string
+		target string
+		status int
+		read   int
+		body   string
+	}{
+		{"no repo pools every repository", "/api/no-touch", http.StatusOK, noTouchRows,
+			noTouchBody(`{"passed":15,"prs":30,"rate":0.5}`, `{"passed":20,"prs":40,"rate":0.5}`)},
+		{"a repository in another case", "/api/no-touch?repo=OCTO/Api", http.StatusOK, noTouchRows,
+			noTouchBody(`{"passed":20,"prs":20,"rate":1}`, `{"passed":20,"prs":20,"rate":1}`)},
+		{"a repository with no merge", "/api/no-touch?repo=octo/missing", http.StatusOK, noTouchRows,
+			noTouchBody(`{"passed":0,"prs":0,"rate":null}`, `{"passed":0,"prs":0,"rate":null}`)},
+		{"a malformed repository", "/api/no-touch?repo=a/b&repo=c/d", http.StatusBadRequest, 0,
+			"repo is not one owner/name repository"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &stubMeasured{merges: samples}
+			rec := serveNoTouch(reader, tt.target)
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.status, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != tt.body {
+				t.Errorf("body = %s, want %s", got, tt.body)
+			}
+			if reader.limit != tt.read {
+				t.Errorf("read %d measured merges, want %d", reader.limit, tt.read)
+			}
+		})
+	}
+}
