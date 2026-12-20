@@ -880,12 +880,15 @@ It runs as `wingman-dispatcher-deploy`, bound to that workflow file on `main` al
 | `roles/iam.serviceAccountUser` | the `dispatcher` service account | the job runs as it |
 | `roles/storage.objectUser` | `gs://forge-wingman-tfstate`, objects under `infra/` and a listing of that prefix | reading and writing state, and its lock (the bucket keeps versions, so a bad write rolls back) |
 | `dispatcherDeployReader` (custom) | the project | `resourcemanager.projects.get`, `resourcemanager.projects.getIamPolicy`, `serviceusage.services.get`, `serviceusage.services.list`, `run.operations.get` |
-| `dispatcherDeploySecretReader` (custom) | `linear-client-id` and `linear-client-secret` | `secretmanager.secrets.get`, `secretmanager.secrets.getIamPolicy`: their metadata, never their value |
+| `dispatcherDeploySecretReader` (custom) | every app secret (`app_secrets`) | `secretmanager.secrets.get`, `secretmanager.secrets.getIamPolicy`: their metadata, never their value |
 
 The custom roles hold what a plan targeted at the job refreshes besides the job itself:
-`google_project_service.this`, the dispatcher service account, the app secrets (all six, since a targeted plan refreshes the whole resource) and
-the `dispatcher_linear_app` binding, and the operation a job update returns. Nothing grants
-a secret's value, Firestore, the surface or the webhook. `run.operations.get` is exercised by
+`google_project_service.this`, the dispatcher service account, the app secrets and the `dispatcher_linear_app` binding, and the operation a job update returns.
+A plan targeted at the job refreshes every instance of `google_secret_manager_secret.app`, not
+only the two the job reads: planning as the deploy account with a grant on those two failed with
+`secretmanager.secrets.get` denied on `linear-review-client-id`, `linear-review-client-secret`
+and `linear-webhook-secret`, so the grant covers `app_secrets`. Nothing grants a secret's value,
+Firestore, the surface or the webhook. `run.operations.get` is exercised by
 the first deploy, since a plan makes no update.
 
 Roll it out once, by the owner:
