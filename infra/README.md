@@ -30,6 +30,7 @@ this repository — the model's included — cannot become the runner.
 | `wingman-pr-review` | `pr-review.yml` | read of `linear-review-client-id` and `linear-review-client-secret`; read of the Firestore documents outside the owner database |
 | `wingman-plans-refresh` | `plans-refresh.yml` | Firestore read/write on the default database, as the runner has it; no storage, secret or Cloud Run grant |
 | `wingman-surface-deploy` | `deploy-surface.yml` | push to the `forge-wingman` registry; deploy of the surface service, acting as `surface`; the state objects under `infra/`; the reads a plan of the surface needs ([Deploy](#deploy)) |
+| `wingman-dispatcher-deploy` | `deploy-dispatcher.yml` | push to the `forge-wingman` registry; deploy of the dispatcher job, acting as `dispatcher`; the state objects under `infra/`; the reads a plan of the job needs ([Deploy](#deploy)) |
 
 The publisher is the one identity for another repository: the rule stack, which is
 private, so nothing here names it. It has its own provider, `rule-stack`, whose
@@ -49,6 +50,7 @@ Set from the outputs after `apply`:
 | `GCP_PR_REVIEW_SERVICE_ACCOUNT` | `pr_review_service_account` |
 | `GCP_PLANS_REFRESH_SERVICE_ACCOUNT` | `plans_refresh_service_account` |
 | `GCP_SURFACE_DEPLOY_SERVICE_ACCOUNT` | `surface_deploy_service_account` |
+| `GCP_DISPATCHER_DEPLOY_SERVICE_ACCOUNT` | `dispatcher_deploy_service_account` |
 
 `WINGMAN_ACCOUNT` is set by hand, not from an output: it must name the repository's
 owner. When it does not, run.yml's ticket, model and pr-meta jobs refuse to run and
@@ -376,7 +378,7 @@ Three variables name what OpenTofu cannot guess, and a fourth is optional:
 
 | Variable | What it is |
 |---|---|
-| `dispatcher_image` | the image to run. The `Dockerfile` builds it with `CMD=dispatcher`; nothing here pushes it, so push it yourself and name the digest |
+| `dispatcher_image` | the image to run. `deploy-dispatcher.yml` pushes it on merge with `CMD=dispatcher` and names the digest ([Deploy](#deploy)); by hand, push it yourself and name the digest |
 | `webhook_image` | the webhook service's image, built with `CMD=webhook`; pushed and named by digest the same way |
 | `linear_delegate` | the Linear id of the agent the job acts for; a poll whose token is another agent's admits nothing |
 | `dispatcher_settings` | optional. A map of `WINGMAN_PLATFORM_CAP`, `WINGMAN_LARGE_CAP`, `WINGMAN_REVIEW_WIP`, `WINGMAN_STABLE_RUNS`, `WINGMAN_RISE_WITHIN`, `WINGMAN_HALVE_BEYOND`, `WINGMAN_TWO_STAGE` and `WINGMAN_DECISION_TIMEOUT` to a value; a key left out keeps its default. `WINGMAN_DECISION_TIMEOUT` is how long a run waits on an owner decision (e.g. `24h`) before it is stopped as waiting-on-owner. Both the dispatcher job and the surface service read it: the job runs under these settings and the surface's configuration view shows them, so a change needs both applied. The live values are in `settings.auto.tfvars`, which every plan and apply reads, so change them there. `WINGMAN_REVIEW_WIP` is the value admission holds until the owner saves a Review WIP in the owner database |
@@ -394,9 +396,9 @@ Where each dispatcher setting lives decides how it changes:
 | peak-hour mode | `runner peak-mode`, or the surface's Avoid peak hours switch | the next poll, no deploy |
 
 A `settings.auto.tfvars` change is applied by hand once merged, the job and the surface each
-alone. `deploy-surface.yml` does not run for an `infra/` change, and it refuses a plan that
-changes more than the image, so it never carries a setting. Pass each deployable's live image so
-neither is redeployed:
+alone. Neither `deploy-surface.yml` nor `deploy-dispatcher.yml` runs for an `infra/` change,
+and each refuses a plan that changes more than the image, so neither carries a setting. Pass
+each deployable's live image so neither is redeployed:
 
 ```sh
 cd infra
@@ -841,6 +843,117 @@ curl -I "$URL"
 - A second targeted plan with the same `T` and `V` arrays reads No changes.
 
 ## Deploy
+
+### The dispatcher
+
+`.github/workflows/deploy-dispatcher.yml` deploys the dispatcher job on every push to `main`
+that changes `cmd/dispatcher/`, `internal/`, the `Dockerfile`, `go.mod` or `go.sum`. It
+builds the image for `linux/amd64` with `CMD=dispatcher` and the commit's sha, pushes it
+tagged with that sha, reads the tag back from the registry to confirm it resolves to the
+pushed digest, and plans `google_cloud_run_v2_job.dispatcher` alone (`-target`) with that
+digest. It applies only when the plan changes one resource, the job, in place, and nothing
+but its container image; then it reads the job back and fails unless it runs that digest.
+Runs queue in one concurrency group and are never cancelled mid-apply; a run whose commit
+`main` has since moved past with another dispatcher change skips the apply and leaves it to
+the newer run. The surface and the webhook are never planned or applied.
+
+`deploy-dispatcher.yml` and `deploy-surface.yml` share `infra/`'s state and the
+`deploy-surface` concurrency group (GitHub concurrency groups are repository-wide), so a
+merge touching `internal/` queues the two deploys instead of letting them contend for the
+state lock. The dispatcher's plan and apply also pass `-lock-timeout=5m`, which waits for
+the lock if any other actor holds it. If `deploy-surface.yml` renames its group, rename the
+dispatcher's group to match.
+
+The plan carries the live `LINEAR_DELEGATE` read from the job, so an image-only plan passes;
+`dispatcher_settings` comes from `settings.auto.tfvars`. The other image and owner variables
+take placeholders.
+
+To deploy `main` as it stands, for example after a merge that changed none of those paths,
+run it by hand: `gh workflow run deploy-dispatcher.yml --ref main`. A run from any other
+branch stops before signing in.
+
+It runs as `wingman-dispatcher-deploy`, bound to that workflow file on `main` alone:
+
+| Grant | Scope | For |
+|---|---|---|
+| `roles/artifactregistry.writer` | the `forge-wingman` repository | pushing the image |
+| `dispatcherDeployUpdater` (custom) | the `forge-wingman-dispatcher` job | `run.jobs.get`, `run.jobs.update`, `run.operations.get`: updating the job alone, with no `run.jobs.run` or execution control |
+| `roles/iam.serviceAccountUser` | the `dispatcher` service account | the job runs as it |
+| `roles/storage.objectUser` | `gs://forge-wingman-tfstate`, objects under `infra/` and a listing of that prefix | reading and writing state, and its lock (the bucket keeps versions, so a bad write rolls back) |
+| `dispatcherDeployReader` (custom) | the project | `resourcemanager.projects.get`, `resourcemanager.projects.getIamPolicy`, `serviceusage.services.get`, `serviceusage.services.list`, `run.operations.get` |
+| `dispatcherDeploySecretReader` (custom) | `linear-client-id` and `linear-client-secret` | `secretmanager.secrets.get`, `secretmanager.secrets.getIamPolicy`: their metadata, never their value |
+
+The custom roles hold what a plan targeted at the job refreshes besides the job itself:
+`google_project_service.this`, the dispatcher service account, the two Linear app secrets and
+their `dispatcher_linear_app` binding, and the operation a job update returns. Nothing grants
+a secret's value, Firestore, the surface or the webhook. `run.operations.get` is exercised by
+the first deploy, since a plan makes no update.
+
+Roll it out once, by the owner:
+
+1. Apply the account and its grants, targeted. Targeting the job's grant pulls the dispatcher
+   job into the plan, so `dispatcher_image` and `linear_delegate` take the values it runs
+   with; the other variables are unused and take placeholders.
+
+   ```sh
+   cd infra
+   D=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+     --format='value(spec.template.spec.template.spec.containers[0].image)')
+   L=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+     --format=json | jq -r '.spec.template.spec.template.spec.containers[0].env[] | select(.name=="LINEAR_DELEGATE") | .value')
+   T=(-target=google_service_account.dispatcher_deploy
+      -target=google_service_account_iam_member.dispatcher_deploy_wif
+      -target=google_artifact_registry_repository_iam_member.dispatcher_deploy_push
+      -target=google_project_iam_custom_role.dispatcher_deploy_updater
+      -target=google_cloud_run_v2_job_iam_member.dispatcher_deploy_updater
+      -target=google_service_account_iam_member.dispatcher_deploy_act_as
+      -target=google_storage_bucket_iam_member.dispatcher_deploy_state
+      -target=google_project_iam_custom_role.dispatcher_deploy_reader
+      -target=google_project_iam_member.dispatcher_deploy_reader
+      -target=google_project_iam_custom_role.dispatcher_deploy_secret_reader
+      -target=google_secret_manager_secret_iam_member.dispatcher_deploy_secret_reader)
+   V=(-var="dispatcher_image=${D}" -var="linear_delegate=${L}" -var=webhook_image=x
+      -var=surface_image=x -var=surface_owner_email=x@example.com)
+   # expect: Plan: 12 to add, 0 to change, 0 to destroy.
+   tofu plan "${T[@]}" "${V[@]}"
+   tofu apply "${T[@]}" "${V[@]}"
+   ```
+
+   Read it back: `gcloud iam service-accounts get-iam-policy "$(tofu output -raw dispatcher_deploy_service_account)"`
+   lists the workflow principal for `deploy-dispatcher.yml`.
+
+2. Run the job's plan as the account. Impersonating it needs the token creator role, granted
+   for this step and removed after it. Expect `No changes.`
+
+   ```sh
+   SA=$(tofu output -raw dispatcher_deploy_service_account)
+   D=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+     --format='value(spec.template.spec.template.spec.containers[0].image)')
+   L=$(gcloud run jobs describe forge-wingman-dispatcher --region=us-central1 --project=forge-wingman \
+     --format=json | jq -r '.spec.template.spec.template.spec.containers[0].env[] | select(.name=="LINEAR_DELEGATE") | .value')
+   gcloud iam service-accounts add-iam-policy-binding "$SA" --project=forge-wingman \
+     --role=roles/iam.serviceAccountTokenCreator --member="user:<owner google account>"
+   GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$SA" GOOGLE_BACKEND_IMPERSONATE_SERVICE_ACCOUNT="$SA" \
+     tofu plan -target=google_cloud_run_v2_job.dispatcher \
+       -var="dispatcher_image=${D}" -var="linear_delegate=${L}" \
+       -var=webhook_image=x -var=surface_image=x -var=surface_owner_email=x@example.com
+   gcloud iam service-accounts remove-iam-policy-binding "$SA" --project=forge-wingman \
+     --role=roles/iam.serviceAccountTokenCreator --member="user:<owner google account>"
+   ```
+
+   A 403 names the permission the account lacks: add it to the custom role whose scope holds
+   that resource, apply, and plan again.
+
+3. Set the repository variable `GCP_DISPATCHER_DEPLOY_SERVICE_ACCOUNT`:
+
+   ```sh
+   gh variable set GCP_DISPATCHER_DEPLOY_SERVICE_ACCOUNT --body "$(tofu output -raw dispatcher_deploy_service_account)"
+   ```
+
+   `GCP_WIF_PROVIDER` is already set. Then merge: a merge changing only `infra/` and `.github/`
+   deploys nothing, and the next dispatcher change is the first deploy.
+
+### The surface
 
 `.github/workflows/deploy-surface.yml` deploys the surface on every push to `main` that
 changes `cmd/surface/`, `web/`, `internal/`, the `Dockerfile`, `go.mod` or `go.sum`. It

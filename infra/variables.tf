@@ -32,20 +32,20 @@ variable "github_repository" {
   default = "alvintoh/forge-wingman"
 }
 
-# Nothing here builds or pushes the dispatcher's image: the Dockerfile builds it
-# with CMD=dispatcher, and the push stays with whoever holds the registry.
+# The dispatcher's image; deploy-dispatcher.yml pushes it by digest and applies
+# the job with it. Built from the Dockerfile with CMD=dispatcher.
 variable "dispatcher_image" {
   type = string
 }
 
-# The Dockerfile builds the webhook's image with CMD=webhook; as with the
-# dispatcher's, nothing here pushes it.
+# The webhook's image; built from the Dockerfile with CMD=webhook, pushed by hand
+# and named by digest.
 variable "webhook_image" {
   type = string
 }
 
-# The Dockerfile builds the surface's image with CMD=surface; as with the
-# dispatcher's, nothing here pushes it.
+# The surface's image; deploy-surface.yml pushes it by digest and applies the
+# service with it. Built from the Dockerfile with CMD=surface.
 variable "surface_image" {
   type = string
 }
