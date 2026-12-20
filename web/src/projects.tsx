@@ -273,6 +273,70 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
     </button>
   );
 
+  // Everything a section draws under its status lines and Details control. The modal shares the
+  // REMOVE cell's row with it, so the last line of any of it is what the pill centres on and the
+  // rule under the section stays below the pill.
+  const below = (
+    <>
+      {project.snapshot?.unreadable && (
+        <div className="mt-3 flex items-center justify-between gap-4">
+          <p role="status" className="text-cap text-ink2">
+            The phases could not be read at {new Date(project.snapshot.at).toLocaleTimeString()}.
+          </p>
+          <span className={`relative flex${onRemoved ? " -my-3.5" : ""}`}>
+            <TryAgainPill onClick={refresh} />
+          </span>
+        </div>
+      )}
+      {view.notice !== null && (
+        <p id={noticeId} className="mt-0.5 text-cap leading-4 wrap-break-word text-muted">
+          {view.notice}
+        </p>
+      )}
+      {resumeError && (
+        <p role="alert" className="mt-3 text-cap text-stop">
+          The resume was not made. Nothing changed; try again.
+        </p>
+      )}
+      {moved !== null && (
+        <p role="alert" className="mt-3 text-cap text-defer">
+          The start was not requested: {moved}.
+        </p>
+      )}
+
+      {readable !== null && open && (
+        <div id={detailId} className="mt-4 border-t border-hair pt-3">
+          <div className="mb-3 text-cap text-ink2 @md:hidden">
+            {view.lines
+              .filter((l) => !l.keep)
+              .map((l, i) => (
+                <p key={i}>{l.text}</p>
+              ))}
+          </div>
+          <h4 className="font-mono text-label font-semibold text-ink2">IN FLIGHT NOW</h4>
+          {readable.in_flight.length === 0 ? (
+            <p className="mt-2 text-cap text-ink2">Nothing is running.</p>
+          ) : (
+            <ul className="mt-2 flex flex-col gap-2">
+              {readable.in_flight.map((ticket) => (
+                <li key={ticket.id} className="flex items-baseline gap-3 text-label">
+                  <span className="font-mono text-ink2">{ticket.id}</span>
+                  <span className="min-w-0 flex-1 break-words text-ink">{ticket.title}</span>
+                  <span className="text-cap text-ink2">{ticket.stage}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-3 text-cap text-ink2">
+            {readable.queued} queued, {readable.queued_blocked} of them wait on a blocker
+          </p>
+        </div>
+      )}
+    </>
+  );
+
+  const pad = onRemoved ? "pb-[22px]" : "pb-4";
+
   return (
     // One project is one section of the Projects card. Its vertical rhythm is the drawing's,
     // measured from the section's top (the card's edge, or the rule above it): the pill at 22.8 and
@@ -280,13 +344,16 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
     // 108 and 16 apart, Details 24 under the last line, and the next rule (or the card's edge) 20
     // under the last baseline. Each margin below is that gap less the 16px line box around the
     // baseline (its baseline sits 12px down). pt: 22.8, less the 8px between the 44px hit area and
-    // the 28px pill, less the 1px rule or card edge. pb: 20, less the 4px under a last line's
-    // baseline. Beside the Overview's 32px gutter, a card whose content box is under 17rem (272px),
-    // about 326px of card with its 26px padding and 1px border a side, leaves the name under 8
-    // characters between the chip and the pill, so the pill takes a line of its own.
+    // the 28px pill, less the 1px rule or card edge. A 16px line box leaves 4px under its baseline,
+    // so the rule 20 under the baseline is pb-4 (16px) under the box; the modal's REMOVE sections
+    // put it 22px under the box (26 under the baseline), so the 28px pill centred on the box ends
+    // 6px below it and 16px above the rule. Beside the Overview's 32px gutter, a card whose content
+    // box is under 17rem (272px), about 326px of card with its 26px padding and 1px border a side,
+    // leaves the name under 8 characters between the chip and the pill, so the pill takes a line
+    // of its own.
     <li
       role={grouped ? "none" : undefined}
-      className={`border-t border-hair pt-[13.8px] pb-4 first:border-t-0 ${filter ? `relative ${RADIO_INDENT} nth-2:border-t-0` : ""}`}
+      className={`border-t border-hair pt-[13.8px] ${pad} first:border-t-0 ${filter ? `relative ${RADIO_INDENT} nth-2:border-t-0` : ""}`}
     >
       {filter && (
         <span className={`contents ${PHONE_HIDDEN}`}>
@@ -351,15 +418,18 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
           )}
           {onRemoved ? (
             // REMOVE sits at the right of the section's last line of text, 12px clear of every line,
-            // its pill centred on that line (a 16px line box, the cell it sits in). With no phase row
-            // the first line's baseline is 24 under the name's (42 to 66): its 16px box starts at 54,
-            // 3.8 above the 57.8 where the name's 44px row ends.
+            // its pill centred on that line (a 16px line box, the cell it sits in). Everything
+            // under the status lines shares the left cell, so the last line shown is the row's
+            // bottom and the rule stays its padding below it. With no phase row the first line's
+            // baseline is 24 under the name's (42 to 66): its 16px box starts at 54, 3.8 above the
+            // 57.8 where the name's 44px row ends.
             <div
               className={`${phase === null ? "-mt-[3.8px]" : "mt-1.5"} grid grid-cols-[minmax(0,1fr)_auto] gap-x-3`}
             >
               <div className="min-w-0">
                 {statusLines}
                 {details}
+                {below}
               </div>
               <span
                 style={PROJECT_PILL_WIDTH}
@@ -386,60 +456,7 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
         </div>
       </div>
 
-      {project.snapshot?.unreadable && (
-        <div className="mt-3 flex items-center justify-between gap-4">
-          <p role="status" className="text-cap text-ink2">
-            The phases could not be read at {new Date(project.snapshot.at).toLocaleTimeString()}.
-          </p>
-          <span className="relative flex">
-            <TryAgainPill onClick={refresh} />
-          </span>
-        </div>
-      )}
-      {view.notice !== null && (
-        <p id={noticeId} className="mt-0.5 text-cap leading-4 wrap-break-word text-muted">
-          {view.notice}
-        </p>
-      )}
-      {resumeError && (
-        <p role="alert" className="mt-3 text-cap text-stop">
-          The resume was not made. Nothing changed; try again.
-        </p>
-      )}
-      {moved !== null && (
-        <p role="alert" className="mt-3 text-cap text-defer">
-          The start was not requested: {moved}.
-        </p>
-      )}
-
-      {readable !== null && open && (
-        <div id={detailId} className="mt-4 border-t border-hair pt-3">
-          <div className="mb-3 text-cap text-ink2 @md:hidden">
-            {view.lines
-              .filter((l) => !l.keep)
-              .map((l, i) => (
-                <p key={i}>{l.text}</p>
-              ))}
-          </div>
-          <h4 className="font-mono text-label font-semibold text-ink2">IN FLIGHT NOW</h4>
-          {readable.in_flight.length === 0 ? (
-            <p className="mt-2 text-cap text-ink2">Nothing is running.</p>
-          ) : (
-            <ul className="mt-2 flex flex-col gap-2">
-              {readable.in_flight.map((ticket) => (
-                <li key={ticket.id} className="flex items-baseline gap-3 text-label">
-                  <span className="font-mono text-ink2">{ticket.id}</span>
-                  <span className="min-w-0 flex-1 break-words text-ink">{ticket.title}</span>
-                  <span className="text-cap text-ink2">{ticket.stage}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="mt-3 text-cap text-ink2">
-            {readable.queued} queued, {readable.queued_blocked} of them wait on a blocker
-          </p>
-        </div>
-      )}
+      {!onRemoved && below}
 
       {onRemoved && (
         <RemoveProjectDialog
