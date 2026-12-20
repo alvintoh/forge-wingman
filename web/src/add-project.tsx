@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
 import { postJSON } from "./post-json";
 
-// The slug of the runner's GitHub App, which names its install page.
+// The slug of Forge Wingman's GitHub App, which names its install page.
 const GITHUB_APP_SLUG = "forge-wingman-runner";
 const INSTALL_URL = `https://github.com/apps/${GITHUB_APP_SLUG}/installations/new`;
 
@@ -40,6 +40,55 @@ async function readOptions(signal: AbortSignal): Promise<string[]> {
 
 const fieldClass =
   "block h-12 w-full rounded-tile border border-ink2 bg-ground pl-3.25 text-head text-ink placeholder:text-muted";
+
+type RepositoryFieldProps = {
+  repository: string;
+  valid: boolean;
+  helperId: string;
+  onChange: (repository: string) => void;
+};
+
+// RepositoryField is the Add dialog's repository input with its helper and install link.
+export function RepositoryField({ repository, valid, helperId, onChange }: RepositoryFieldProps) {
+  return (
+    <>
+      <label className="mt-2.5 block">
+        <span className="block font-mono text-label leading-4 font-semibold tracking-[1.4px] text-ink2">
+          REPOSITORY
+        </span>
+        <input
+          type="text"
+          inputMode="url"
+          value={repository}
+          maxLength={MAX_REPOSITORY}
+          placeholder="owner/name"
+          autoCapitalize="none"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          aria-describedby={helperId}
+          aria-invalid={repository !== "" && !valid}
+          onChange={(event) => onChange(event.target.value)}
+          className={`${fieldClass} mt-1.5 pr-3.25 ${repository === "" ? "" : "font-mono"}`}
+        />
+      </label>
+      <p id={helperId} className="mt-2 text-cap leading-4 text-muted">
+        Type owner/name. Forge Wingman&apos;s GitHub App must be installed on it first.
+      </p>
+      <a
+        href={INSTALL_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="relative flex min-h-11 w-fit items-center text-label font-semibold text-accent underline"
+      >
+        Install the App on GitHub<span className="sr-only"> (opens in a new tab)</span>
+      </a>
+      <p className="-mt-[1.75px] text-cap leading-4 text-muted">
+        The dispatcher checks it can reach the repository on its next poll.
+      </p>
+    </>
+  );
+}
 
 type DialogProps = {
   open: boolean;
@@ -225,40 +274,12 @@ export function AddProjectDialog({ open, onClose, onAdded }: DialogProps) {
           </p>
         )}
 
-        <label className="mt-2.5 block">
-          <span className="block font-mono text-label leading-4 font-semibold tracking-[1.4px] text-ink2">
-            REPOSITORY
-          </span>
-          <input
-            type="text"
-            inputMode="url"
-            value={repository}
-            maxLength={MAX_REPOSITORY}
-            placeholder="owner/name"
-            autoCapitalize="none"
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-            aria-describedby={helperId}
-            aria-invalid={repository !== "" && !repositoryValid}
-            onChange={(event) => setRepository(event.target.value)}
-            className={`${fieldClass} mt-1.5 pr-3.25 ${repository === "" ? "" : "font-mono"}`}
-          />
-        </label>
-        <p id={helperId} className="mt-2 text-cap leading-4 text-muted">
-          Type owner/name. The runner&apos;s GitHub App must be installed on it first.
-        </p>
-        <a
-          href={INSTALL_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="relative flex min-h-11 w-fit items-center text-label font-semibold text-accent underline"
-        >
-          Install the App on GitHub<span className="sr-only"> (opens in a new tab)</span>
-        </a>
-        <p className="-mt-[1.75px] text-cap leading-4 text-muted">
-          The dispatcher checks it can reach the repository on its next poll.
-        </p>
+        <RepositoryField
+          repository={repository}
+          valid={repositoryValid}
+          helperId={helperId}
+          onChange={setRepository}
+        />
 
         {problem !== null && (
           <p

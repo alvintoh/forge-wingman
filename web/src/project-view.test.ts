@@ -149,7 +149,7 @@ suite("a project whose phases are all done", () => {
   });
 });
 
-suite("a project the dispatcher's token cannot read", () => {
+suite("a project the dispatcher cannot read", () => {
   const checkedAt = new Date(NOW - 6 * 60_000).toISOString();
 
   it("names it, says a refresh checks again, and says when it was last checked", () => {
@@ -159,7 +159,7 @@ suite("a project the dispatcher's token cannot read", () => {
         reach: { status: "unreachable", reason, checked_at: checkedAt },
       });
       expect(describe(p, NOW, { name: "parallax" }).notice).toBe(
-        "The dispatcher's token cannot read parallax. Check its access on GitHub, then refresh to check again. Last checked 6m ago.",
+        "Forge Wingman's GitHub App cannot read parallax. Check it is installed on the repository, then refresh to check again. Last checked 6m ago.",
       );
     }
   });
@@ -167,7 +167,14 @@ suite("a project the dispatcher's token cannot read", () => {
   it("leaves out the last check when none is recorded", () => {
     const p = project({ reach: { status: "unreachable", reason: "forbidden" } });
     expect(describe(p, NOW, { name: "forge-wingman" }).notice).toBe(
-      "The dispatcher's token cannot read forge-wingman. Check its access on GitHub, then refresh to check again.",
+      "Forge Wingman's GitHub App cannot read forge-wingman. Check it is installed on the repository, then refresh to check again.",
+    );
+  });
+
+  it("names the repository and the app where it is not found", () => {
+    const p = project({ reach: { status: "unreachable", reason: "not-found" } });
+    expect(describe(p, NOW).notice).toBe(
+      "alvintoh/forge-wingman was not found, or Forge Wingman's GitHub App cannot see it. Check its name and access on GitHub to start a phase.",
     );
   });
 });
