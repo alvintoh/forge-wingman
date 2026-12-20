@@ -7,7 +7,8 @@ import (
 )
 
 // noTouchRows is how many measured merges, newest first, the no-touch windows
-// are counted from.
+// are counted from. A repository's scoped windows filter this same read, so they
+// cover only its merges among these.
 const noTouchRows = 200
 
 // noTouch serves GET /api/no-touch: the share of back-end PRs that merged with

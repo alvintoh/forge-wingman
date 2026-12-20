@@ -163,6 +163,20 @@ func TestAutonomyWithoutARepoIsTheWholeAnswer(t *testing.T) {
 	if !bytes.Equal(scoped.AutoMerge, whole.AutoMerge) || !bytes.Equal(scoped.Rewrite, whole.Rewrite) {
 		t.Errorf("scoped = %s %s, want the whole answer %s %s", scoped.AutoMerge, scoped.Rewrite, whole.AutoMerge, whole.Rewrite)
 	}
+	scopedKeys, wholeKeys := keysOf(t, autonomyBody(t, single, "/api/autonomy?repo=octo/scratch")), keysOf(t, autonomyBody(t, single, "/api/autonomy"))
+	if want := append(slices.Clone(wholeKeys), "repo_rate"); !slices.Equal(scopedKeys, slices.Sorted(slices.Values(want))) {
+		t.Errorf("scoped keys = %v, want the whole answer's %v plus repo_rate", scopedKeys, wholeKeys)
+	}
+}
+
+// keysOf returns an answer's top-level keys, sorted.
+func keysOf(t *testing.T, body string) []string {
+	t.Helper()
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &top); err != nil {
+		t.Fatal(err)
+	}
+	return slices.Sorted(maps.Keys(top))
 }
 
 // TestAutonomyScopedAnswerServesTheRepositorysOwnRate asserts a repo parameter

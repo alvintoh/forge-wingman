@@ -162,8 +162,8 @@ func TestSettledMergedIsTrueOnlyForAMergeThatHappened(t *testing.T) {
 
 // TestRecentSettledForListsOneRepositorysRunsAmongTheScanned asserts a scoped read
 // matches the repository without regard to case, stops at the limit, pages on
-// from the last run read, and never reaches a run past the scan bound, on a project of its own so the newest rows
-// are these.
+// from the last run read, and never reaches a run past the scan bound. It runs
+// on a project of its own so the newest rows are these.
 func TestRecentSettledForListsOneRepositorysRunsAmongTheScanned(t *testing.T) {
 	queue(t) // skips without the emulator
 	ctx := context.Background()
