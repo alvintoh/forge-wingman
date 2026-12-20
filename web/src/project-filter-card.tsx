@@ -102,8 +102,6 @@ type ProjectFilterColumnProps = RowsProps & {
   // Whether the PROJECTS caption sits above the card, hidden from the split width so the column
   // starts with its card or sentence; otherwise the card opens with the caption inside it.
   captionAbove?: boolean;
-  // How many rows of the page's desktop grid this column spans so the sticky card stays in view.
-  rowSpan?: 1 | 2 | 3;
 };
 
 const WIDE_HIDDEN = "@[51.25rem]:hidden";
@@ -111,16 +109,11 @@ const GAP_UNDER_CAPTION = "mt-4";
 const WIDE_NO_GAP = "@[51.25rem]:mt-0";
 const UNDER_CARD_CAPTION = "mt-2";
 const STICKY = "@[51.25rem]:sticky @[51.25rem]:top-0 @[51.25rem]:self-start";
-const ROW_SPAN = {
-  1: "",
-  2: "@[51.25rem]:row-span-2",
-  3: "@[51.25rem]:row-span-3",
-} as const;
 
 /**
  * ProjectFilterColumn is a card holding the filter's radio list (ProjectFilterRows) that narrows a
  * page to one project, under its PROJECTS caption. From the split width it sticks at the top of
- * the viewport, and spans the page grid rows the caller names.
+ * the viewport while the cards in its grid row scroll past.
  */
 export function ProjectFilterColumn({
   state,
@@ -129,11 +122,10 @@ export function ProjectFilterColumn({
   onChoose,
   className,
   captionAbove = false,
-  rowSpan = 1,
 }: ProjectFilterColumnProps) {
   const headingId = useId();
   const rows = <ProjectFilterRows state={state} known={known} onChoose={onChoose} />;
-  const classes = [STICKY, ROW_SPAN[rowSpan], className].filter(Boolean).join(" ");
+  const classes = [STICKY, className].filter(Boolean).join(" ");
   if (captionAbove) {
     const gap = `${GAP_UNDER_CAPTION} ${WIDE_NO_GAP}`;
     return (

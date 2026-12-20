@@ -66,7 +66,7 @@ async function statsPage(): Promise<string> {
   return renderToString(<RouterProvider router={router} />);
 }
 
-function column(captionAbove = false, known?: Project, rowSpan?: 1 | 2 | 3): string {
+function column(captionAbove = false, known?: Project): string {
   return renderToStaticMarkup(
     <ProjectFilterColumn
       state={STATE}
@@ -74,7 +74,6 @@ function column(captionAbove = false, known?: Project, rowSpan?: 1 | 2 | 3): str
       known={known}
       onChoose={() => {}}
       captionAbove={captionAbove}
-      rowSpan={rowSpan}
     />,
   );
 }
@@ -91,18 +90,6 @@ describe("the desktop project filter column", () => {
     }
   });
 
-  it("spans rows only when the page asks for them, independent of its caption placement", () => {
-    const normal = classesOf(column(), /<section[^>]*class="([^"]*)"/);
-    expect(normal).not.toContain("@[51.25rem]:row-span-2");
-    expect(normal).not.toContain("@[51.25rem]:row-span-3");
-    const above = classesOf(column(true), /<section[^>]*class="([^"]*)"/);
-    expect(above).not.toContain("@[51.25rem]:row-span-2");
-    expect(above).not.toContain("@[51.25rem]:row-span-3");
-    const spanning = classesOf(column(false, undefined, 3), /<section[^>]*class="([^"]*)"/);
-    expect(spanning).toContain("@[51.25rem]:row-span-3");
-    expect(spanning).toContain("card-frame");
-  });
-
   it("keeps the radios open so choosing a project takes one click", () => {
     const html = column(false, PROJECTS[1]);
     expect(html).toContain('role="radiogroup"');
@@ -113,12 +100,13 @@ describe("the desktop project filter column", () => {
 });
 
 describe("the Statistics page's filter column", () => {
-  it("sticks across the cards and cache table rows", async () => {
-    const classes = stickySection(await statsPage());
+  it("sticks beside the cards in its own row, leaving the cache table full width", async () => {
+    const html = await statsPage();
+    const classes = stickySection(html);
     expect(classes).toContain("@[51.25rem]:top-0");
     expect(classes).toContain("@[51.25rem]:col-start-2");
     expect(classes).toContain("@[51.25rem]:self-start");
-    expect(classes).toContain("@[51.25rem]:row-span-2");
+    expect(classes).not.toContain("row-span");
   });
 });
 

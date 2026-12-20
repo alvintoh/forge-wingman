@@ -76,10 +76,10 @@ export function Stats() {
         onChoose={choose}
         className="mt-4 @[51.25rem]:hidden"
       />
-      {/* Two columns once the page's width holds the filter card beside a run history and the
-          cache table, at the Overview's 51.25rem, each starting 16px under the title. */}
-      <div className="mt-2 grid grid-cols-1 @[51.25rem]:mt-4 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto] @[51.25rem]:gap-x-8">
-        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:row-start-1 @[51.25rem]:gap-y-4">
+      {/* Two columns once the page's width holds the filter card beside a run history, at the
+          Overview's 51.25rem, each starting 16px under the title. */}
+      <div className="mt-2 mb-8 grid grid-cols-1 @[51.25rem]:mt-4 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
+        <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:gap-y-4">
           {narrowed === null ? (
             <>
               <RunSuccessCard project={null} name={null} />
@@ -99,22 +99,17 @@ export function Stats() {
             </>
           )}
         </div>
-        {/* The filter card spans both rows so it stays in view beside every card and the cache
-            table; its own height keeps it from stretching down the column. */}
+        {/* The filter card keeps its own height: stretched to the row, it would run down beside
+            every Statistics card. */}
         <ProjectFilterColumn
           state={list}
           retry={retry}
           known={known}
           onChoose={choose}
-          rowSpan={2}
-          className="hidden min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:block"
+          className="hidden min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:block @[51.25rem]:self-start"
         />
-        {settled && (
-          <div className="@[51.25rem]:col-start-1 @[51.25rem]:row-start-2 mt-6">
-            <CacheTable state={state} project={project} />
-          </div>
-        )}
       </div>
+      {settled && <CacheTable state={state} project={project} />}
     </section>
   );
 }
