@@ -77,7 +77,7 @@ func decodeModelChoice(t *testing.T, rec *httptest.ResponseRecorder) modelChoice
 	return got
 }
 
-var wantOptions = []string{"opencode-go/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"}
+var wantOptions = []string{"opencode-go/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3", "opencode-go/muse-ember-1.1"}
 
 func TestModelChoiceServesTheDefaultsAndTheOptions(t *testing.T) {
 	got := decodeModelChoice(t, getModelChoice(&stubModelChoice{}))

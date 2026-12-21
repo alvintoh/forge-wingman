@@ -616,7 +616,7 @@ func TestRefreshChangesNoModelAClaimChooses(t *testing.T) {
 	before, candidates, version := claim(), providers.BuildCandidates(), providers.RatesVersion()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-v4.1-flash"},{"id":"muse-ember-1.1"},{"id":"claude-haiku-5-5"}]}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"deepseek-v4.1-flash"},{"id":"muse-ember-1.1"},{"id":"claude-haiku-5-5"},{"id":"glm-5.3"}]}`)
 	}))
 	t.Cleanup(srv.Close)
 	refresher := planrefresh.Refresher{
