@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { PAGER_WIDE_QUERY } from "../page-size";
 import * as pageWindowModule from "../page-window";
+import * as media from "../use-media";
 import { DataSection } from "./data-table";
 import type { PR, RewriteView, Tile } from "./types";
 
@@ -11,8 +13,24 @@ mock.module("../page-window", () => ({
   pageWindow: (total: number, page: number, size: number) =>
     realPageWindow(total, forcedPage ?? page, size),
 }));
+
+const realUseMedia = media.useMedia;
+let wide = false;
+const queries: string[] = [];
+mock.module("../use-media", () => ({
+  ...media,
+  useMedia: (query: string) => {
+    queries.push(query);
+    return wide ? true : realUseMedia(query);
+  },
+}));
 afterEach(() => {
   forcedPage = null;
+  wide = false;
+  queries.length = 0;
+});
+afterAll(() => {
+  mock.module("../use-media", () => media);
 });
 
 const pr: PR = {
@@ -86,6 +104,51 @@ describe("the per-PR table", () => {
     expect(markup).toContain(">Build</dt>");
     expect(markup).toContain(">Review</dt>");
     expect(markup).toContain(">Plan, build and review are the strip's lanes in words.</p>");
+  });
+
+  it("draws both PRs pagers under 768px and announces the page once", () => {
+    const paged = render({ prs: twelve, tiles: [] });
+    expect(paged.match(/<span class="sr-only">Previous page<\/span>/g)).toHaveLength(2);
+    expect(paged.match(/Page 1 of 3/g)).toHaveLength(2);
+    expect(paged.match(/role="status"/g)).toHaveLength(1);
+    expect(paged).not.toContain('aria-current="page"');
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.every((query) => query === PAGER_WIDE_QUERY)).toBe(true);
+  });
+
+  it("draws only the top PRs pager from 768px", () => {
+    wide = true;
+    const paged = render({ prs: twelve, tiles: [] });
+    expect(paged.match(/<span class="sr-only">Previous page<\/span>/g)).toHaveLength(1);
+    expect(paged).toContain('aria-label="Page 1"');
+    expect(paged).not.toContain("Page 1 of 2");
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.every((query) => query === PAGER_WIDE_QUERY)).toBe(true);
+  });
+
+  it("draws the wide table layout from 768px", () => {
+    wide = true;
+    const paged = render({ prs: twelve, tiles: [trailing] });
+    expect(paged).toContain("mt-4 space-y-6");
+    expect(paged).not.toContain("mt-4 space-y-5");
+    expect(paged).not.toContain('<thead class="sr-only">');
+    expect(paged).not.toContain('<tbody class="block">');
+    expect(paged).toContain("text-left font-normal py-2 pr-4");
+    expect(paged).not.toContain("text-left font-normal block py-1 pr-4 col-span-2");
+    expect(paged).not.toContain("before:content-[attr(data-label)]");
+    expect(paged).toContain("mt-2 w-full text-label ");
+    expect(paged).toContain("pr-4 align-baseline last:pr-0");
+    expect(paged).toContain("wrap-anywhere pr-4 pb-2 align-top leading-[17px]");
+    expect(paged).toContain("pb-2 align-top");
+    expect(paged).not.toContain("order-1 col-span-2");
+    expect(paged).toContain("flex gap-x-2 text-cap leading-4");
+    expect(paged).toContain("shrink-0 text-ink2 w-[46px]");
+    expect(paged).not.toContain("shrink-0 text-ink2 w-auto text-cap");
+    expect(paged).toMatch(/class="border-b-2 border-b-ink2\s*"/);
+    expect(paged).not.toContain("border-b-2 border-b-ink2 grid");
+    expect(paged).toContain("text-left font-semibold text-ink pr-4 align-baseline");
+    expect(paged).not.toContain("text-left font-semibold text-ink col-span-2 text-body");
+    expect(paged).not.toContain('<td class="hidden"></td>');
   });
 });
 
