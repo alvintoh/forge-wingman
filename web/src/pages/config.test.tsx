@@ -6,6 +6,7 @@ import { SavePair, SettingsCard } from "./config";
 const SAVED = {
   autoMerge: null,
   avoidPeak: null,
+  models: null,
   runsAtOnce: null,
   reviewWip: null,
   pollMinutes: 15,
@@ -26,12 +27,14 @@ describe("the Configuration card", () => {
           url: "/api/config",
           body: { phases: [], concurrency: { review_wip: 3, platform_cap: 20 }, peak_windows: [] },
         }}
+        choice={{ status: "loading" }}
         runsPerRepo={{ status: "ready", url: "/api/runs-per-repo", body: { runs_per_repo: 5 } }}
         pollInterval={{ status: "ready", url: "/api/poll-interval", body: { poll_minutes: 15 } }}
         form={{
           ...view,
           saving: false,
           toggle: noop,
+          setModel: noop,
           setRunsAtOnce: noop,
           setReviewWip: noop,
           setPollMinutes: noop,

@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import type { SavedAnswer } from "./save-state";
+import type { Form, SavedAnswer } from "./save-state";
 import {
   EMPTY_FORM,
   afterSave,
   canSave,
+  failureWords,
   formView,
   isChanged,
   isSavable,
   restage,
+  saveForm,
   saveStaged,
   saveWhenAllowed,
   statusWords,
   withStaged,
+  withoutStaged,
 } from "./save-state";
 
 const realFetch = globalThis.fetch;
@@ -59,7 +62,7 @@ describe("saveStaged", () => {
       ["/api/poll-interval", "POST", '{"poll_minutes":10}'],
     ]);
     expect(on.mock.calls).toEqual([[{ setting: "pollMinutes", minutes: 10 }]]);
-    expect(result).toEqual({ failed: [], done: ["pollMinutes"] });
+    expect(result).toEqual({ failed: [], done: ["pollMinutes"], refused: {} });
   });
 
   it("posts nothing for an interval that is not staged", async () => {
@@ -80,6 +83,7 @@ describe("saveStaged", () => {
       expect(await saveStaged({ pollMinutes: 10 }, on)).toEqual({
         failed: ["pollMinutes"],
         done: [],
+        refused: {},
       });
       expect(on).not.toHaveBeenCalled();
     }
@@ -90,6 +94,7 @@ describe("saveStaged", () => {
 const SAVED = {
   autoMerge: true,
   avoidPeak: true,
+  models: null,
   runsAtOnce: null,
   reviewWip: null,
   pollMinutes: 15,
@@ -112,7 +117,10 @@ describe("a save of Poll every", () => {
   });
 
   it("stops saying what it saved at the next change", () => {
-    const saved = afterSave(EMPTY_FORM, { setting: "pollMinutes", minutes: 10 });
+    const saved = afterSave(EMPTY_FORM, {
+      setting: "pollMinutes",
+      minutes: 10,
+    });
     const next = withStaged(saved, "pollMinutes", 15, 10);
     expect(formView(SAVED, next, false).status).toBe("Change not saved yet.");
     expect(formView(SAVED, withStaged(next, "pollMinutes", 10, 10), false).status).toBe(
@@ -130,7 +138,7 @@ describe("a save of Review WIP", () => {
       ["/api/review-wip", "POST", '{"review_wip":4}'],
     ]);
     expect(on.mock.calls).toEqual([[{ setting: "reviewWip", reviewWip: 4 }]]);
-    expect(result).toEqual({ failed: [], done: ["reviewWip"] });
+    expect(result).toEqual({ failed: [], done: ["reviewWip"], refused: {} });
 
     const form = afterSave(withStaged(EMPTY_FORM, "reviewWip", "4", "3"), {
       setting: "reviewWip",
@@ -148,6 +156,7 @@ describe("a save of Review WIP", () => {
     expect(await saveStaged({ reviewWip: "1.5" }, on)).toEqual({
       failed: ["reviewWip"],
       done: [],
+      refused: {},
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(on).not.toHaveBeenCalled();
@@ -160,6 +169,7 @@ describe("a save of Review WIP", () => {
     expect(await saveStaged({ reviewWip: "" }, on)).toEqual({
       failed: ["reviewWip"],
       done: [],
+      refused: {},
     });
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(on).not.toHaveBeenCalled();
@@ -172,6 +182,7 @@ describe("a save of Review WIP", () => {
     expect(await saveStaged({ reviewWip: "25" }, on)).toEqual({
       failed: ["reviewWip"],
       done: [],
+      refused: {},
     });
     expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.body])).toEqual([
       ["/api/review-wip", '{"review_wip":25}'],
@@ -271,3 +282,283 @@ describe("statusWords after a save", () => {
     ).toBe("Saved. Runs at once is now 3 and Poll every is now 10 minutes.");
   });
 });
+
+const CHOICE = {
+  plan: "muse-spark-1.3",
+  build: "deepseek-v4.1-flash",
+  review: "glm-5.3",
+  options: ["deepseek-v4.1-flash", "muse-spark-1.3", "glm-5.3"],
+  invalid: [],
+};
+const WITH_MODELS = { ...SAVED, models: CHOICE };
+
+describe("staging a model", () => {
+  it("shows the staged model, changes nothing saved and says the change is not saved", () => {
+    const form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
+    const view = formView(WITH_MODELS, form, false);
+    expect(view.shown.models).toEqual({
+      plan: "muse-spark-1.3",
+      build: "glm-5.3",
+      review: "glm-5.3",
+    });
+    expect(view.saved.models).toEqual(CHOICE);
+    expect(view.changed).toBe(true);
+    expect(view.status).toBe("Change not saved yet.");
+  });
+
+  it("is no change once the saved model is chosen again", () => {
+    const staged = restage({}, "planModel", "glm-5.3", "muse-spark-1.3");
+    expect(isChanged(restage(staged, "planModel", "muse-spark-1.3", "muse-spark-1.3"))).toBe(false);
+  });
+
+  it("shows no models until they are read", () => {
+    expect(formView(SAVED, EMPTY_FORM, false).shown.models).toBeNull();
+  });
+
+  it("shows the stored model of a phase whose model is no longer offered", () => {
+    const stale = { ...CHOICE, build: "retired-model", invalid: ["build"] };
+    expect(formView({ ...SAVED, models: stale }, EMPTY_FORM, false).shown.models?.build).toBe(
+      "retired-model",
+    );
+  });
+});
+
+describe("saving a model", () => {
+  it("posts every changed model in one request and hands back its answer", async () => {
+    const fetchSpy = answering(200, CHOICE);
+    const on = handlers();
+    const result = await saveStaged({ reviewModel: "glm-5.3", planModel: "muse-spark-1.3" }, on);
+    expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      ["/api/model-choice", "POST", '{"models":{"plan":"muse-spark-1.3","review":"glm-5.3"}}'],
+    ]);
+    expect(on.mock.calls).toEqual([
+      [
+        {
+          setting: "models",
+          choice: CHOICE,
+          changed: ["planModel", "reviewModel"],
+        },
+      ],
+    ]);
+    expect(result).toEqual({
+      failed: [],
+      done: ["planModel", "reviewModel"],
+      refused: {},
+    });
+  });
+
+  it("adopts the answer, leaves nothing staged and says what it saved", async () => {
+    answering(200, { ...CHOICE, build: "glm-5.3" });
+    let form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
+    await saveStaged(form.staged, (answer) => {
+      form = afterSave(form, answer);
+    });
+    const view = formView(WITH_MODELS, form, false);
+    expect(view.changed).toBe(false);
+    expect(view.saved.models?.build).toBe("glm-5.3");
+    expect(view.shown.models?.build).toBe("glm-5.3");
+    expect(view.status).toBe("Saved. Build model is now glm-5.3.");
+  });
+
+  it("keeps a refused model failed with the endpoint's reason and saves no answer", async () => {
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response("glm-5.3 is not a model the plan offers\n", {
+          status: 400,
+        }),
+      )) as unknown as typeof fetch;
+    const on = handlers();
+    expect(await saveStaged({ buildModel: "glm-5.3" }, on)).toEqual({
+      failed: ["buildModel"],
+      done: [],
+      refused: { buildModel: "glm-5.3 is not a model the plan offers" },
+    });
+    expect(on).not.toHaveBeenCalled();
+  });
+
+  it("fails a model the endpoint answers in another shape without a reason", async () => {
+    answering(200, { plan: "x" });
+    expect(await saveStaged({ planModel: "x" }, handlers())).toEqual({
+      failed: ["planModel"],
+      done: [],
+      refused: {},
+    });
+  });
+
+  it("does not read a 400 from another endpoint as a reason", async () => {
+    globalThis.fetch = (() =>
+      Promise.resolve(new Response("a reason\n", { status: 400 }))) as unknown as typeof fetch;
+    expect((await saveStaged({ pollMinutes: 10 }, handlers())).refused).toEqual({});
+  });
+});
+
+describe("a refused model", () => {
+  it("shows the previous model again once it is no longer staged", () => {
+    const staged = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("glm-5.3");
+    const form = withoutStaged(staged, ["planModel"]);
+    const view = formView(WITH_MODELS, form, false);
+    expect(view.shown.models?.plan).toBe("muse-spark-1.3");
+    expect(view.changed).toBe(false);
+  });
+
+  it("is worded with its reason beside the model that was not saved", () => {
+    expect(failureWords(["planModel"], [], { planModel: "not offered" })).toBe(
+      "Plan model could not be saved. not offered",
+    );
+    expect(
+      failureWords(["planModel"], ["pollMinutes"], {
+        planModel: "not offered",
+      }),
+    ).toBe("Plan model could not be saved. not offered Poll every was saved.");
+  });
+});
+
+describe("saveForm", () => {
+  it("drops a refused model from the form, keeps the saved one shown and answers its words", async () => {
+    globalThis.fetch = (() =>
+      Promise.resolve(new Response("not offered\n", { status: 400 }))) as unknown as typeof fetch;
+    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    const failure = await saveForm(
+      form.staged,
+      (answer) => {
+        form = afterSave(form, answer);
+      },
+      (change) => {
+        form = change(form);
+      },
+    );
+    expect(failure).toBe("Plan model could not be saved. not offered");
+    expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("muse-spark-1.3");
+  });
+
+  it("answers null and applies each answer when everything saved", async () => {
+    answering(200, { ...CHOICE, plan: "glm-5.3" });
+    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    const failure = await saveForm(
+      form.staged,
+      (answer) => {
+        form = afterSave(form, answer);
+      },
+      (change) => {
+        form = change(form);
+      },
+    );
+    expect(failure).toBeNull();
+    expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("glm-5.3");
+  });
+});
+
+describe("leaving the page with a model staged", () => {
+  it("shows the saved model on the form a new visit starts from, which is what BACK leaves", () => {
+    const staged = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("glm-5.3");
+    const fresh = formView(WITH_MODELS, EMPTY_FORM, false);
+    expect(fresh.shown.models?.plan).toBe("muse-spark-1.3");
+    expect(fresh.changed).toBe(false);
+  });
+});
+
+describe("saving several models together", () => {
+  function run(form: Form) {
+    return saveForm(
+      form.staged,
+      (answer) => {
+        form = afterSave(form, answer);
+      },
+      (change) => {
+        form = change(form);
+      },
+    ).then((failure) => ({ failure, form }));
+  }
+
+  it("saves a swap of Build and Review in the one request", async () => {
+    const fetchSpy = answering(200, {
+      ...CHOICE,
+      build: "glm-5.3",
+      review: "deepseek-v4.1-flash",
+    });
+    let form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
+    form = withStaged(form, "reviewModel", "deepseek-v4.1-flash", "glm-5.3");
+    const { failure, form: after } = await run(form);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(failure).toBeNull();
+    const view = formView(WITH_MODELS, after, false);
+    expect(view.shown.models).toEqual({
+      plan: "muse-spark-1.3",
+      build: "glm-5.3",
+      review: "deepseek-v4.1-flash",
+    });
+    expect(view.changed).toBe(false);
+    expect(view.status).toBe(
+      "Saved. Build model is now glm-5.3 and Review model is now DeepSeek V4.1 Flash.",
+    );
+  });
+
+  it("keeps every previous model, with nothing staged, when the combination is refused", async () => {
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response("build and review must differ\n", { status: 400 }),
+      )) as unknown as typeof fetch;
+    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    form = withStaged(form, "buildModel", "muse-spark-1.3", "deepseek-v4.1-flash");
+    const { failure, form: after } = await run(form);
+    expect(failure).toBe(
+      "Plan model and Build model could not be saved. build and review must differ",
+    );
+    const view = formView(WITH_MODELS, after, false);
+    expect(view.shown.models).toEqual(shownOf(CHOICE));
+    expect(view.changed).toBe(false);
+  });
+
+  it("saves the models between Auto-merge and Avoid peak hours, in page order", async () => {
+    const fetchSpy = answering(200, {});
+    await saveStaged(
+      {
+        pollMinutes: 10,
+        avoidPeak: true,
+        reviewModel: "glm-5.3",
+        autoMerge: true,
+      },
+      handlers(),
+    );
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+      "/api/auto-merge",
+      "/api/model-choice",
+      "/api/peak",
+      "/api/poll-interval",
+    ]);
+  });
+
+  it("says what it saved for each of the three phases, in run order", async () => {
+    const choice = {
+      ...CHOICE,
+      plan: "glm-5.3",
+      build: "muse-spark-1.3",
+      review: "deepseek-v4.1-flash",
+    };
+    answering(200, choice);
+    let form = withStaged(EMPTY_FORM, "reviewModel", "deepseek-v4.1-flash", "glm-5.3");
+    form = withStaged(form, "planModel", "glm-5.3", "muse-spark-1.3");
+    form = withStaged(form, "buildModel", "muse-spark-1.3", "deepseek-v4.1-flash");
+    const { form: after } = await run(form);
+    expect(formView(WITH_MODELS, after, false).status).toBe(
+      "Saved. Plan model is now glm-5.3 and Build model is now Muse Spark 1.3 and Review model is now DeepSeek V4.1 Flash.",
+    );
+  });
+
+  it("shows a staged Review model over the saved one", () => {
+    const form = withStaged(EMPTY_FORM, "reviewModel", "muse-spark-1.3", "glm-5.3");
+    expect(formView(WITH_MODELS, form, false).shown.models?.review).toBe("muse-spark-1.3");
+  });
+
+  it("posts nothing for models when none is staged", async () => {
+    const fetchSpy = answering(200, { enabled: true });
+    await saveStaged({ autoMerge: true }, handlers());
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(["/api/auto-merge"]);
+  });
+});
+
+function shownOf(choice: typeof CHOICE) {
+  return { plan: choice.plan, build: choice.build, review: choice.review };
+}

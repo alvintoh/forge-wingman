@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { linesFigures, modelName, wholePercent } from "./format";
 import type { Tile } from "./types";
 
@@ -56,5 +57,18 @@ describe("linesFigures", () => {
 
   it("states nothing for a window with no agent lines", () => {
     expect(linesFigures({ ...tile, agent_lines: 0, owner_lines: 4715 })).toBeNull();
+  });
+});
+
+describe("modelName", () => {
+  it("has a name for every model the plan rates, so a new one fails here rather than showing raw", () => {
+    const file = new URL("../../../internal/providers/providers.json", import.meta.url);
+    const rated = Object.keys(
+      JSON.parse(readFileSync(file, "utf8")).providers["opencode-go"].rates,
+    );
+    expect(rated.length).toBeGreaterThan(0);
+    for (const id of rated) {
+      expect([id, modelName(id) === id]).toEqual([id, false]);
+    }
   });
 });
