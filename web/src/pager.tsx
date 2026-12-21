@@ -193,20 +193,20 @@ export function PagerView({
   );
   if (!wide) {
     return (
-      <div className="flex flex-col gap-y-2">
+      <nav aria-label={`${noun} pages`} className="flex flex-col gap-y-2">
         {rangeLine}
         <div className="flex items-center justify-between gap-x-4">
           {previousButton}
-          <p className="text-label text-ink2">
+          <p className="text-label font-semibold text-ink">
             Page {range.page + 1} of {pages}
           </p>
           {nextButton}
         </div>
-      </div>
+      </nav>
     );
   }
   return (
-    <div className="flex items-center justify-between gap-x-4">
+    <nav aria-label={`${noun} pages`} className="flex items-center justify-between gap-x-4">
       {rangeLine}
       <div className="flex items-center gap-2">
         {previousButton}
@@ -226,7 +226,7 @@ export function PagerView({
                 className={`${PAGE_SLOT} cursor-pointer transition-colors duration-150 ${
                   slot === range.page
                     ? "bg-accent font-semibold text-card"
-                    : "text-ink2 hover:bg-track"
+                    : "text-ink hover:bg-track"
                 }`}
               >
                 {slot + 1}
@@ -236,6 +236,6 @@ export function PagerView({
         </div>
         {nextButton}
       </div>
-    </div>
+    </nav>
   );
 }

@@ -160,6 +160,39 @@ describe("Pager narrowing focus wiring", () => {
     expect(focused).toEqual([]);
   });
 
+  it("keeps the focus flag when focus moves between the page numbers", () => {
+    wide = true;
+    const tree = renderPager({ page: 1 });
+    const focused: string[] = [];
+    refs[1]!.current = { focus: () => focused.push("previous") };
+    refs[2]!.current = { focus: () => focused.push("next") };
+    (tree.props["onNumbersFocus"] as () => void)();
+    (tree.props["onNumbersBlur"] as (event: unknown) => void)({
+      currentTarget: { contains: () => true, isConnected: true },
+      relatedTarget: {},
+    });
+    wide = false;
+    renderPager({ page: 1 });
+    expect(focused).toEqual(["previous"]);
+  });
+
+  it("clears the focus flag after a blur with no related target while still mounted", async () => {
+    wide = true;
+    const tree = renderPager({ page: 1 });
+    const focused: string[] = [];
+    refs[1]!.current = { focus: () => focused.push("previous") };
+    refs[2]!.current = { focus: () => focused.push("next") };
+    (tree.props["onNumbersFocus"] as () => void)();
+    (tree.props["onNumbersBlur"] as (event: unknown) => void)({
+      currentTarget: { contains: () => false, isConnected: true },
+      relatedTarget: null,
+    });
+    await new Promise((done) => setTimeout(done, 10));
+    wide = false;
+    renderPager({ page: 1 });
+    expect(focused).toEqual([]);
+  });
+
   it("leaves focus alone when no page number had focus", () => {
     wide = true;
     renderPager({ page: 1 });
