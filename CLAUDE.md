@@ -361,6 +361,12 @@ the work profile's `@claude` request for this repo.
 *(Verified 2026-11-15 on PR 368: the `@claude` comment started no workflow, and marking the
 PR ready produced the review.)*
 
+A follow-up PR for a gap in an already-merged ticket is graded against the ORIGINAL ticket's
+criteria, so a one-line fix reads high ("criteria 1-5 not implemented"). Read the review's own
+summary line and the checks, then the owner merges; do not widen the diff to satisfy it.
+*(Judgment call. Verified 2026-12-21 on #536 and #537: both read "high" for criteria they never
+claimed, with the summary "clean" and every check green.)*
+
 ## Applying OpenTofu for the owner
 
 When a change needs `tofu apply`, I run it myself instead of handing the command back. Only when
