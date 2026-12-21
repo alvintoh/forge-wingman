@@ -506,11 +506,11 @@ describe("the filter card with no project listed", () => {
   });
 });
 
-const FIVE: Project[] = ["alpha", "bravo", "charlie", "delta", "echo"].map((name) => ({
+const SIX: Project[] = ["a", "b", "c", "d", "e", "f"].map((name) => ({
   ...LISTED_PROJECT,
   repository: `alvintoh/${name}`,
 }));
-const FIVE_STATE: ProjectsRead["state"] = { ...LISTED.state, total: 5, projects: FIVE };
+const SIX_STATE: ProjectsRead["state"] = { ...LISTED.state, total: 6, projects: SIX };
 
 // rowOf is the filter card's row naming one project, from its list item to the next.
 function rowOf(html: string, name: string): string {
@@ -518,22 +518,28 @@ function rowOf(html: string, name: string): string {
 }
 
 describe("the filter card's rows", () => {
-  it("list the first three, then a chosen project that ranks lower, then Show all", () => {
+  const ORDER = ["All projects", ...SIX.map((p) => p.repository.split("/")[1])];
+
+  // names is the filter card's rows, top to bottom, with the filled dot's row.
+  function rows(known: Project | undefined): { names: string[]; html: string } {
     const html = renderToString(
-      <ProjectFilterColumn
-        state={FIVE_STATE}
-        retry={() => {}}
-        known={FIVE[4]}
-        onChoose={() => {}}
-      />,
+      <ProjectFilterColumn state={SIX_STATE} retry={() => {}} known={known} onChoose={() => {}} />,
     );
     const names = [...html.matchAll(/font-semibold text-ink">([a-z ]+)<\/span>/gi)].map(
       (m) => m[1],
     );
-    expect(names).toEqual(["All projects", "alpha", "bravo", "charlie", "echo"]);
-    expect(html).toContain("Show all 5 projects");
-    expect(rowOf(html, "echo")).toContain('aria-checked="true"');
-    expect(rowOf(html, "alpha")).toContain('aria-checked="false"');
+    return { names, html };
+  }
+
+  it("list every project in one order, whichever is chosen, with no Show all link", () => {
+    for (const known of [undefined, SIX[0], SIX[5]]) {
+      const { names, html } = rows(known);
+      expect(names).toEqual(ORDER);
+      expect(html).not.toContain("Show all");
+      expect(html).not.toContain("Show fewer");
+    }
+    expect(rowOf(rows(SIX[5]).html, "f")).toContain('aria-checked="true"');
+    expect(rowOf(rows(SIX[5]).html, "a")).toContain('aria-checked="false"');
   });
 
   it("end every state chip on the card's inner edge, the name taking the room", () => {

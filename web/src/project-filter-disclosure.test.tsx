@@ -95,9 +95,9 @@ describe("the open project filter", () => {
     expect(toggle(html)).toContain('aria-expanded="true"');
     expect(toggle(html)).toContain("rotate-180");
     expect(html).toContain('<div id="list" class="border-t border-hair pb-1.25">');
-    expect(html.match(/role="radio"/g)).toHaveLength(5);
+    expect(html.match(/role="radio"/g)).toHaveLength(6);
     expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
-    expect(html).toContain("Show all 5 projects");
+    expect(html).not.toContain("Show all");
   });
 
   it("closes when a row is chosen, and hands the choice on", () => {

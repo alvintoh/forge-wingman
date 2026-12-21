@@ -1,8 +1,6 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import { captionClass } from "./caption";
-import { DisclosureRow } from "./disclosure-row";
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
-import { foldWithChosen } from "./project-fold";
 import { displayName, type Project, type ProjectsState } from "./project-list";
 import { sameRepository } from "./project-search";
 import { NO_PROJECT_LISTED, ProjectStateChip, ProjectsHeading, ProjectsPanels } from "./projects";
@@ -48,51 +46,29 @@ type RowsProps = {
   onChoose: (repository: string | null) => void;
 };
 
-const FILTER_PROJECTS = 3;
-
 /**
- * ProjectFilterRows is the filter's radio list: All projects first, then the first three projects
- * and the chosen one when it ranks lower, with a link that opens the rest in place whenever more
- * projects exist than are listed, a project chosen or not. The chosen project holds the filled dot
- * among the others, so switching is one tap.
+ * ProjectFilterRows is the filter's radio list: All projects first, then every project in the
+ * list's own order, so a choice moves only the filled dot and no row.
  */
 export function ProjectFilterRows({ state, known, onChoose }: RowsProps) {
-  const [open, setOpen] = useState(false);
-  const folds = state.projects.length > FILTER_PROJECTS;
-  if (!folds && open) {
-    setOpen(false);
+  if (state.projects.length === 0) {
+    return <p className="flex min-h-13 items-center text-body">{NO_PROJECT_LISTED}</p>;
   }
-  const listed =
-    folds && !open ? foldWithChosen(state.projects, FILTER_PROJECTS, known) : state.projects;
   return (
-    <>
-      {listed.length === 0 ? (
-        <p className="flex min-h-13 items-center text-body">{NO_PROJECT_LISTED}</p>
-      ) : (
-        <ul role="radiogroup" aria-label="Project filter">
-          <li role="none">
-            <AllProjectsRow checked={known === undefined} onChoose={() => onChoose(null)} />
-          </li>
-          {listed.map((project) => (
-            <ProjectRow
-              key={project.repository}
-              project={project}
-              name={displayName(project.repository, state.projects)}
-              checked={known !== undefined && sameRepository(project.repository, known.repository)}
-              onChoose={onChoose}
-            />
-          ))}
-        </ul>
-      )}
-      {folds && (
-        <DisclosureRow
-          open={open}
-          label={`Show all ${state.projects.length} projects`}
-          onClick={() => setOpen((was) => !was)}
-          className="pl-8"
+    <ul role="radiogroup" aria-label="Project filter">
+      <li role="none">
+        <AllProjectsRow checked={known === undefined} onChoose={() => onChoose(null)} />
+      </li>
+      {state.projects.map((project) => (
+        <ProjectRow
+          key={project.repository}
+          project={project}
+          name={displayName(project.repository, state.projects)}
+          checked={known !== undefined && sameRepository(project.repository, known.repository)}
+          onChoose={onChoose}
         />
-      )}
-    </>
+      ))}
+    </ul>
   );
 }
 
