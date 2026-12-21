@@ -7,6 +7,8 @@ WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web/ ./
+# The web tests read the provider rates from outside web/.
+COPY internal/providers/providers.json /src/internal/providers/providers.json
 RUN bun run build
 
 FROM golang:1.27 AS build
