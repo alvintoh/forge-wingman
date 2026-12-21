@@ -21,6 +21,11 @@ func ChoiceModels() []string {
 	return providers.RatedModels(Provider(embeddedModels.Default))
 }
 
+// Slot is the field holding phase's model, or nil for a phase that has none.
+func (c *ModelChoice) Slot(phase Phase) *string {
+	return map[Phase]*string{PhasePlan: &c.Plan, PhaseBuild: &c.Build, PhaseReview: &c.Review}[phase]
+}
+
 // WithDefaults is c with each phase that is not chosen set to its models.json default.
 func (c ModelChoice) WithDefaults() ModelChoice {
 	if c.Plan == "" {
@@ -56,16 +61,11 @@ func ValidateModelChoice(c ModelChoice) error {
 
 // WithPhase is c with phase set to model, or the reason the result is not a valid choice.
 func (c ModelChoice) WithPhase(phase Phase, model string) (ModelChoice, error) {
-	switch phase {
-	case PhasePlan:
-		c.Plan = model
-	case PhaseBuild:
-		c.Build = model
-	case PhaseReview:
-		c.Review = model
-	default:
+	slot := c.Slot(phase)
+	if slot == nil {
 		return c, fmt.Errorf("%w: the phase %q is not %s, %s or %s", ErrModelChoice, phase, PhasePlan, PhaseBuild, PhaseReview)
 	}
+	*slot = model
 	if model == "" {
 		return c, fmt.Errorf("%w: the %s model is empty", ErrModelChoice, phase)
 	}

@@ -54,14 +54,7 @@ func decodeModelChoice(data map[string]any) (runner.ModelChoice, []runner.Phase)
 			notString = append(notString, p.phase)
 			continue
 		}
-		switch p.phase {
-		case runner.PhasePlan:
-			c.Plan = id
-		case runner.PhaseBuild:
-			c.Build = id
-		case runner.PhaseReview:
-			c.Review = id
-		}
+		*c.Slot(p.phase) = id
 	}
 	return c, notString
 }
