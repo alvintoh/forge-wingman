@@ -1,0 +1,68 @@
+# Moving forge-wingman's Firestore data into one database
+
+`runner firestore-copy` copies every document, with the same ids and every
+subcollection, from one Firestore database of the project into another. It is
+a manual operator action and is safe to repeat.
+
+## What it writes and never writes
+
+- It writes only the destination (`-to`), each document with a full overwrite
+  (`Set`), in commits of at most 400 writes.
+- It never writes the source, and it never deletes anything, in either
+  database. A document already in the destination that the source lacks stays,
+  and the verification then fails on it, so a destination must start empty or
+  hold only copies from an earlier run.
+- A document holding only subcollections (no fields of its own) is walked for
+  its subcollections and not created itself.
+- Reference-type fields would point at the source database; the collections
+  copied here hold none, and verification fails on any it finds.
+
+## Order
+
+1. Create the destination database with `tofu apply` (a saved plan, as for any
+   infra change).
+2. Dry run: counts only, writes nothing.
+3. Quiesce: pause the dispatcher scheduler and wait until no run is in flight,
+   so nothing writes the source during the copy.
+4. Live copy. It re-reads both databases afterwards and fails on any count or
+   data difference.
+5. Check the output (below).
+6. Ship the code cutover release that points the services at the new database.
+
+## Commands
+
+Dry run:
+
+```
+WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-copy -from '(default)' -to forge-wingman -dry-run
+```
+
+Live copy:
+
+```
+WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-copy -from '(default)' -to forge-wingman
+```
+
+`-collections a,b,c` limits the copy to those root collections; without it
+every root collection of `-from` is copied. `-from` and `-to` must differ, and
+`(default)` is the name of the default database.
+
+## Reading the output
+
+- One `firestoreCopyPath` line per collection path, subcollections included,
+  with its `documents` count.
+- A final `firestoreCopied` line: `from`, `to`, `collections` (paths walked),
+  `documents` (total), `dryRun`, and `verified`. `verified=true` means every
+  path has the same document count and equal data in both databases; a dry run
+  logs `verified=false` because it checks nothing.
+- A failed verification exits non-zero with an error naming the path, such as
+  `runs/abc: missing from the destination`, listing the first ten problems.
+  Compare the live run's counts against the dry run's.
+
+## Undo
+
+The source is never touched, so nothing needs restoring: leave the services
+on the source database and stop. To retry, run the live command again; it
+overwrites the same documents and changes nothing already copied. To discard
+the destination's data, delete it in the console yourself; the command never
+does.
