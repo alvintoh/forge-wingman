@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
-import { LabelledSection } from "../labelled-section";
 import { pageTitleClass } from "../page-title";
 import { useKnownProject, useProjectFilter } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { ProjectFilterDisclosure } from "../project-filter-disclosure";
 import { displayName, useProjects } from "../project-list";
-import { AllProjectsCard } from "../stats/all-projects-card";
 import { CacheTable } from "../stats/cache-table";
 import { ConcurrencyCard } from "../stats/concurrency-card";
 import { isComparison, type RunsState } from "../stats/comparison";
@@ -16,9 +14,9 @@ import { RunSuccessCard } from "../stats/run-success-card";
 // Statistics shows the run success against its target with the recent runs as the card's last
 // section, the no-touch merges against the same target, the rewrite rate, the concurrency and the
 // share of each phase's input the provider served from cache, with the project filter that narrows
-// them. With a project chosen the page reads every project's first, a summary card and the
-// concurrency, the dispatcher's own, then the project's name over its own run success, runs,
-// no-touch and rewrite-rate cards.
+// them. With a project chosen only its own run success, runs, no-touch and rewrite-rate cards are
+// shown. The concurrency card is the dispatcher's own across every project and is shown only with
+// every project chosen.
 export function Stats() {
   const [state, setState] = useState<RunsState>({ status: "loading", runs: [] });
   const { state: list, retry } = useProjects();
@@ -80,24 +78,10 @@ export function Stats() {
           Overview's 51.25rem, each starting 16px under the title. */}
       <div className="mt-2 mb-8 grid grid-cols-1 @[51.25rem]:mt-4 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8">
         <div className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:col-start-1 @[51.25rem]:gap-y-4">
-          {narrowed === null ? (
-            <>
-              <RunSuccessCard project={null} name={null} />
-              <NoTouchCard project={null} name={null} />
-              <RewriteRate project={null} name={null} />
-              <ConcurrencyCard />
-            </>
-          ) : (
-            <>
-              <AllProjectsCard />
-              <ConcurrencyCard />
-              <LabelledSection id="stats-project" label={name ?? narrowed}>
-                <RunSuccessCard project={narrowed} name={name} />
-                <NoTouchCard project={narrowed} name={name} />
-                <RewriteRate project={narrowed} name={name} />
-              </LabelledSection>
-            </>
-          )}
+          <RunSuccessCard project={narrowed} name={name} />
+          <NoTouchCard project={narrowed} name={name} />
+          <RewriteRate project={narrowed} name={name} />
+          {narrowed === null && <ConcurrencyCard />}
         </div>
         {/* The filter card keeps its own height: stretched to the row, it would run down beside
             every Statistics card. */}
