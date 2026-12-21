@@ -140,6 +140,12 @@ resource "google_project_iam_member" "plans_refresh_datastore" {
     expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
   }
 
+  # IAM grants add up: create the conditional binding before destroying the unconditional
+  # one, or the identity has no datastore access while the apply runs.
+  lifecycle {
+    create_before_destroy = true
+  }
+
   depends_on = [google_project_service.this]
 }
 
@@ -155,6 +161,12 @@ resource "google_project_iam_member" "pr_review_datastore" {
     title       = "only-the-app-database"
     description = "Only the forge-wingman database; a database created later stays denied until a binding names it (adr/0026)"
     expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
+  }
+
+  # IAM grants add up: create the conditional binding before destroying the unconditional
+  # one, or the identity has no datastore access while the apply runs.
+  lifecycle {
+    create_before_destroy = true
   }
 
   depends_on = [google_project_service.this]

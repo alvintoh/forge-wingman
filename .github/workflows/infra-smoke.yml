@@ -54,7 +54,7 @@ jobs:
           PROJECT: ${{ steps.auth.outputs.project_id }}
           DOC_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          base="https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/smoke"
+          base="https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/forge-wingman/documents/smoke"
           curl --fail-with-body -sS -X POST "${base}?documentId=${DOC_ID}" \
             -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
             -d '{"fields":{"source":{"stringValue":"infra-smoke"}}}'

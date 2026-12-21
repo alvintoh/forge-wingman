@@ -27,8 +27,8 @@ this repository — the model's included — cannot become the runner.
 | `runner` | `run.yml`, `infra-smoke.yml` | Firestore read/write, completions create, projections read |
 | `wingman-model` | `model.yml`, `model-smoke.yml`, `fix-round.yml`, `rebase-repair.yml` | completions create, projections read |
 | `wingman-publisher` | any job of the rule stack on `main` | projections create; get and overwrite of `projections/current` only |
-| `wingman-pr-review` | `pr-review.yml` | read of `linear-review-client-id` and `linear-review-client-secret`; read of the Firestore documents outside the owner database |
-| `wingman-plans-refresh` | `plans-refresh.yml` | Firestore read/write on the default database, as the runner has it; no storage, secret or Cloud Run grant |
+| `wingman-pr-review` | `pr-review.yml` | read of `linear-review-client-id` and `linear-review-client-secret`; read of the Firestore documents in the `forge-wingman` database |
+| `wingman-plans-refresh` | `plans-refresh.yml` | Firestore read/write on the `forge-wingman` database, as the runner has it; no storage, secret or Cloud Run grant |
 | `wingman-surface-deploy` | `deploy-surface.yml` | push to the `forge-wingman` registry; deploy of the surface service, acting as `surface`; the state objects under `infra/`; the reads a plan of the surface needs ([Deploy](#deploy)) |
 | `wingman-dispatcher-deploy` | `deploy-dispatcher.yml` | push to the `forge-wingman` registry; deploy of the dispatcher job, acting as `dispatcher`; the state objects under `infra/`; the reads a plan of the job needs ([Deploy](#deploy)) |
 
@@ -257,14 +257,14 @@ in Linear's Members.
 `plans-refresh.yml` runs `runner plans-refresh` every Monday at 03:17 UTC and on
 `workflow_dispatch`: it writes one dated facts document per configured plan and changes nothing
 else. It runs as `wingman-plans-refresh` (`identity.tf`), bound to that workflow file alone,
-with `roles/datastore.user` carrying the runner's owner-database condition. It holds no
+with `roles/datastore.user` carrying the runner's condition (only the `forge-wingman` database). It holds no
 storage or Cloud Run grant and no secret.
 
 Firestore IAM scopes to databases, not collections, so the account holds the same write the
-runner does on the default database: plan records, settings and the auto-merge switch
+runner does on the `forge-wingman` database: plan records, settings and the auto-merge switch
 included. That the refresh writes facts alone is enforced by the command's store interface
 (`planFactsStore` in `cmd/runner/plans_refresh.go`), not by IAM. Like the runner, it cannot
-reach the owner database.
+reach any other database.
 
 The job needs `GCP_WIF_PROVIDER`, `GCP_PLANS_REFRESH_SERVICE_ACCOUNT` and `WINGMAN_ACCOUNT`
 (already set repository-wide: the owner commands refuse to open the store without it), and
@@ -297,7 +297,7 @@ tofu apply "$TMPDIR/plans-refresh.tfplan"
 ```
 
 2. Add `plans_refresh_service_account` to the `for` loop of the probe in
-   [Owner database, Read it back](#read-it-back). Expect `owner: w=403 r=403  default: w=200 r=200`,
+   [Owner database, Read it back](#read-it-back). Expect `forge-wingman: w=200 r=200` and `403` on the others,
    then delete the `probe/check` documents.
 3. Set `GCP_PLANS_REFRESH_SERVICE_ACCOUNT` from `plans_refresh_service_account`.
 4. Push `.github/workflows/plans-refresh.yml` by hand and merge.
@@ -517,6 +517,11 @@ gcloud logging read 'resource.type="cloud_run_job"' --freshness=1h --limit=50
 
 ## Owner database
 
+*Updated (2026-12-22):* the app's data now lives in one database, `forge-wingman`
+(`docs/adr/0026-all-of-the-apps-data-lives-in-one-database.md`), and every datastore binding
+allows only it; the text below describes the earlier two-database layout, kept until the
+`(default)` and `owner` databases are retired.
+
 `owner` is a second Firestore database holding the owner's controls: the repository
 allowlist and each project's phase state (`docs/adr/0019-owner-controls-live-in-an-owner-database.md`).
 It exists so the runner cannot change what it works on. The runner's
@@ -581,18 +586,17 @@ probe() { # $1 service account, $2 database id
 }
 for out in runner_service_account webhook_service_account dispatcher_service_account surface_service_account; do
   sa=$(tofu output -raw "$out")
-  echo "$out owner: $(probe "$sa" owner)  default: $(probe "$sa" '(default)')"
+  echo "$out forge-wingman: $(probe "$sa" forge-wingman)  owner: $(probe "$sa" owner)  default: $(probe "$sa" '(default)')"
 done
 ```
 
-Expect `w=403 r=403` for the runner and the webhook on `owner`, and `w=200 r=200` everywhere
-else: on `(default)` for all four, and on `owner` for the dispatcher and the surface. Then delete
-the probe documents in both databases (`probe/check`) from the console or with the same token.
+Expect `w=200 r=200` on `forge-wingman` for all four, and `w=403 r=403` on `owner` and
+`(default)` for all four. Then delete the probe document (`probe/check`) in `forge-wingman`
+from the console or with the same token.
 Also confirm the database exists: `gcloud firestore databases list --project=forge-wingman`.
 
-If the runner gets `200` on `owner`, the condition does not bind: store nothing in `owner`
-(no allowlist, no phase state) until the expression, and whether `resource.type` must be
-pinned, is settled.
+If the runner gets `200` on `owner` or `(default)`, the condition does not bind: settle the expression, and whether `resource.type` must be
+pinned, before relying on it.
 
 IAM's attribute reference advises pinning `resource.type` beside `resource.name`. Its
 Firestore value is not on that page, so the condition uses the name alone; the check
@@ -1200,9 +1204,9 @@ gcloud run services update forge-wingman-webhook --region=us-central1 \
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="forge-wingman-webhook"' --freshness=10m --limit=50
 ```
 
-### Excluding the owner database
+### Restricting the webhook to the app database
 
-The webhook's datastore binding carries the runner's condition (`webhook.tf`), applied alone.
+The webhook's datastore binding carries the runner's allowlist condition (`webhook.tf`), applied alone.
 No other identity's binding is in the plan, and no target uses an image, so placeholders do:
 
 ```sh
@@ -1217,10 +1221,10 @@ The conditional binding is created before the unconditional one is destroyed, so
 mid-apply still writes its marker. Then read it back:
 
 1. Run the probe in [Owner database, Read it back](#read-it-back). The webhook line must read
-   `owner: w=403 r=403  default: w=200 r=200`; IAM can take a few minutes to apply a change, so
-   rerun a `200` on `owner` before treating it as a failure. Delete the `probe/check` documents
+   `forge-wingman: w=200 r=200` and `403` on the others; IAM can take a few minutes to apply a change, so
+   rerun a `200` on `owner` or `(default)` before treating it as a failure. Delete the `probe/check` documents
    after.
-2. Delegate a test ticket and confirm the webhook still records it in `(default)`: the log shows
+2. Delegate a test ticket and confirm the webhook still records it in `forge-wingman`: the log shows
    `webhookWoke` and a `dispatch/webhook-<session id>` document appears.
 
 ```sh
