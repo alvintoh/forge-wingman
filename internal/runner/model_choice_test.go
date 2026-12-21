@@ -63,33 +63,40 @@ func TestValidateModelChoiceKeepsTheReviewOffTheBuilder(t *testing.T) {
 	}
 }
 
-func TestWithPhaseSetsOnePhase(t *testing.T) {
-	got, err := ModelChoice{}.WithPhase(PhaseReview, "opencode-go/claude-haiku-5-5")
-	if err != nil || got != (ModelChoice{Review: "opencode-go/claude-haiku-5-5"}) {
-		t.Fatalf("WithPhase = %+v, %v", got, err)
+func TestWithOverlaysOnlyThePostedPhases(t *testing.T) {
+	const haiku, muse = "opencode-go/claude-haiku-5-5", "opencode-go/muse-ember-1.1"
+	got, err := ModelChoice{Plan: haiku}.With(map[Phase]string{PhaseReview: haiku})
+	if err != nil || got != (ModelChoice{Plan: haiku, Review: haiku}) {
+		t.Fatalf("With = %+v, %v", got, err)
 	}
-	for phase, want := range map[Phase]ModelChoice{
-		PhasePlan:  {Plan: "opencode-go/claude-haiku-5-5"},
-		PhaseBuild: {Build: "opencode-go/claude-haiku-5-5"},
-	} {
-		if got, err := (ModelChoice{}).WithPhase(phase, "opencode-go/claude-haiku-5-5"); err != nil || got != want {
-			t.Errorf("%s: WithPhase = %+v, %v, want %+v", phase, got, err, want)
+	// Build and review swap in one request: neither half is valid against the old other half.
+	got, err = ModelChoice{Build: haiku, Review: muse}.With(map[Phase]string{PhaseBuild: muse, PhaseReview: haiku})
+	if err != nil || got != (ModelChoice{Build: muse, Review: haiku}) {
+		t.Fatalf("swap = %+v, %v", got, err)
+	}
+}
+
+func TestWithNamesTheSameFirstProblemWhateverTheMapOrder(t *testing.T) {
+	models := map[Phase]string{PhasePlan: "", PhaseBuild: "", PhaseReview: ""}
+	for range 50 {
+		_, err := ModelChoice{}.With(models)
+		if err == nil || !strings.Contains(err.Error(), "the build model is empty") {
+			t.Fatalf("err = %v, want the build model named first", err)
 		}
 	}
 }
 
-func TestWithPhaseRefusesAnUnknownPhaseAnEmptyModelAndAConflict(t *testing.T) {
-	for name, tc := range map[string]struct {
-		phase Phase
-		model string
-	}{
-		"unknown phase": {PhaseFix, "opencode-go/claude-haiku-5-5"},
-		"empty phase":   {"", "opencode-go/claude-haiku-5-5"},
-		"empty model":   {PhaseBuild, ""},
-		"conflict":      {PhaseBuild, "opencode-go/muse-ember-1.1"},
-		"not offered":   {PhasePlan, "opencode-go/other"},
+func TestWithRefusesAnUnknownPhaseAnEmptyModelAnEmptySetAndAConflict(t *testing.T) {
+	for name, models := range map[string]map[Phase]string{
+		"unknown phase": {PhaseFix: "opencode-go/claude-haiku-5-5"},
+		"empty phase":   {"": "opencode-go/claude-haiku-5-5"},
+		"empty model":   {PhaseBuild: ""},
+		"no phases":     {},
+		"nil":           nil,
+		"conflict":      {PhaseBuild: "opencode-go/muse-ember-1.1"},
+		"not offered":   {PhasePlan: "opencode-go/other"},
 	} {
-		if _, err := (ModelChoice{}).WithPhase(tc.phase, tc.model); !errors.Is(err, ErrModelChoice) {
+		if _, err := (ModelChoice{}).With(models); !errors.Is(err, ErrModelChoice) {
 			t.Errorf("%s: err = %v, want ErrModelChoice", name, err)
 		}
 	}
