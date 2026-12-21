@@ -25,6 +25,8 @@ func TestCopyOptionsValidate(t *testing.T) {
 		{"empty destination", CopyOptions{From: "a"}, true},
 		{"same database", CopyOptions{From: "a", To: "a"}, true},
 		{"empty collection", CopyOptions{From: "a", To: "b", Collections: []string{"runs", " "}}, true},
+		{"padded collection", CopyOptions{From: "a", To: "b", Collections: []string{"runs", " settings"}}, true},
+		{"duplicate collection", CopyOptions{From: "a", To: "b", Collections: []string{"runs", "runs"}}, true},
 		{"nested collection", CopyOptions{From: "a", To: "b", Collections: []string{"runs/x/y"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

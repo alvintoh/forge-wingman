@@ -23,8 +23,8 @@ func init() {
 // operator action, safe to repeat. It writes only the destination.
 func firestoreCopy(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("firestore-copy", flag.ContinueOnError)
-	from := fs.String("from", "", "source database; (default) names the default database")
-	to := fs.String("to", "", "destination database")
+	from := fs.String("from", "", "source database (required); the default database is named (default)")
+	to := fs.String("to", "", "destination database (required)")
 	collections := fs.String("collections", "", "comma-separated root collections; every root collection of the source when empty")
 	dryRun := fs.Bool("dry-run", false, "count the documents and write nothing")
 	if err := fs.Parse(args); err != nil {

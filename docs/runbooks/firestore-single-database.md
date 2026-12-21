@@ -10,12 +10,15 @@ a manual operator action and is safe to repeat.
   (`Set`), in bulk-writer chunks of at most 400 documents.
 - It never writes the source, and it never deletes anything, in either
   database. A document already in the destination that the source lacks stays,
-  and the verification then fails on it, so a destination must start empty or
-  hold only copies from an earlier run.
+  and the verification then fails on it when it is at a path the source has, so
+  a destination must start empty or hold only copies from an earlier run.
+  Verification walks the source's paths, so a destination-only subcollection
+  is not seen.
 - A document holding only subcollections (no fields of its own) is walked for
   its subcollections and not created itself.
-- Reference-type fields would point at the source database; the collections
-  copied here hold none, and verification fails on any it finds.
+- Reference-type fields would point at the source database and NaN numbers
+  never compare equal; the collections copied here hold neither, and the
+  command does not check for them.
 
 ## Order
 

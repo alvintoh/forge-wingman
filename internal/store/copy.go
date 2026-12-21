@@ -64,10 +64,15 @@ func (o CopyOptions) Validate() error {
 	if o.From == o.To {
 		return fmt.Errorf("copy source and destination are both %q", o.From)
 	}
+	seen := map[string]bool{}
 	for _, c := range o.Collections {
-		if strings.TrimSpace(c) == "" || strings.Contains(c, "/") {
+		if strings.TrimSpace(c) == "" || c != strings.TrimSpace(c) || strings.Contains(c, "/") {
 			return fmt.Errorf("collection name %q is not a root collection", c)
 		}
+		if seen[c] {
+			return fmt.Errorf("collection %q is named twice", c)
+		}
+		seen[c] = true
 	}
 	return nil
 }
