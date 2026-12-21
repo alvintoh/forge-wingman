@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -70,6 +71,8 @@ type GitHub struct {
 	// gated on it.
 	Branch string
 	Client *http.Client
+	// Models is the owner's saved model for each phase; nil dispatches none.
+	Models SavedModels
 }
 
 // Dispatch starts the run workflow for the claimed run in the repository the
@@ -87,6 +90,10 @@ type GitHub struct {
 // input before this sends it, or GitHub answers 422. return_run_details is a
 // request field beside ref and inputs, not an input the workflow declares.
 //
+// The phases the owner saved a model for add that model's input; a phase not
+// saved, or a read that failed, adds none. A ticket's own model label still wins
+// in the workflow.
+//
 // A claim of the plan stage dispatches with stage=plan, which gates the
 // workflows' jobs onto the plan; every other claim dispatches no stage, which
 // the workflows' own default reads as build.
@@ -94,6 +101,11 @@ func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
 	inputs := map[string]string{"run_id": c.RunID, "attempt": strconv.Itoa(c.Attempt)}
 	if c.Stage == StagePlan {
 		inputs["stage"] = StagePlan
+	}
+	if g.Models != nil {
+		if saved, _, err := g.Models.Saved(ctx); err == nil {
+			maps.Copy(inputs, modelInputs(saved))
+		}
 	}
 	body, err := json.Marshal(map[string]any{
 		"ref":                g.Branch,

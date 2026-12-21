@@ -466,7 +466,8 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		}
 		tokens = linear.NewPollSource(creds)
 		repos, reposErr := ownerRepositories(ctx, owner)
-		gh := dispatcher.GitHub{Workflow: runWorkflow, Branch: runBranch, Client: client}
+		gh := dispatcher.GitHub{Workflow: runWorkflow, Branch: runBranch, Client: client,
+			Models: dispatcher.NewModelChoiceReader(store.NewModelChoice(owner), logger)}
 		gh, err = githubClientForPoll(ctx, logger, secrets.Token, c.githubAppID, repos, reposErr, gh)
 		if err != nil {
 			return nil, err

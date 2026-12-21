@@ -1034,6 +1034,12 @@ func PlanModels(plan string) Models {
 	return m
 }
 
+// RatedModels are the models plan's rate card prices, by id, empty for a plan
+// that is not configured.
+func RatedModels(plan string) []string {
+	return slices.Sorted(maps.Keys(embeddedConfig.Providers[plan].Rates))
+}
+
 // RunModels are the models a run may use, each named once: every configured
 // plan in name order, and within a plan its build, review and plan models, then
 // its free-tier models.
