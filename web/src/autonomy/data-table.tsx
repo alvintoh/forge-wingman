@@ -11,7 +11,6 @@ import {
   NO_RATE,
   UNKNOWN_MODEL,
   count,
-  countWord,
   isPrsWord,
   isRed,
   lastPrRepo,
@@ -25,10 +24,9 @@ import {
   spreadText,
   trendWords,
   whole,
-  windowAboveGuideline,
 } from "./format";
 import { PHASES } from "./types";
-import type { Group, ModelRow, Phase, PR, RewriteView, SizeRow, Tile } from "./types";
+import type { Group, ModelRow, Phase, PR, RewriteView, SizeRow } from "./types";
 
 // The house card, drawn 10px wider each side than the page's text on a phone, with 16px inside.
 const CARD = "card-frame py-4 max-sm:-mx-2.5 max-sm:px-4";
@@ -383,15 +381,13 @@ type PerPRTableProps = {
   showRepo: boolean;
   // The id of the caption above the table, which names it.
   captionId: string;
-  // The trailing-window tile, whose totals the pinned row above the PRs states on every page.
-  pinned: Tile | undefined;
   wide: boolean;
 };
 
-// PerPRTable is the one table of every measured PR, newest first, under the pinned row: its first
+// PerPRTable is the one table of every measured PR, newest first: its first
 // line is the record's numbers and its second the title and the models that ran it, so twelve
 // figures fit the page's width. Below 768 each cell names itself and the record stacks into pairs.
-function PerPRTable({ prs, bar, showRepo, captionId, pinned, wide }: PerPRTableProps) {
+function PerPRTable({ prs, bar, showRepo, captionId, wide }: PerPRTableProps) {
   const first = prFirstLine(bar);
   return (
     <table aria-labelledby={captionId} className={`mt-2 w-full text-label ${wide ? "" : "block"}`}>
@@ -416,7 +412,6 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned, wide }: PerPRTableP
           </th>
         </tr>
       </thead>
-      {pinned !== undefined && <PinnedRow tile={pinned} bar={bar} wide={wide} />}
       {prs.map((pr) => (
         <tbody
           key={prKey(pr.repo, pr.pr)}
@@ -471,66 +466,16 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned, wide }: PerPRTableP
   );
 }
 
-// PinnedRow is the per-PR table's first row, "Last 30 PRs": the trailing-window tile's agent lines,
-// owner lines and rate, red as the tile's is, the same on every page.
-function PinnedRow({ tile, bar, wide }: { tile: Tile; bar: number; wide: boolean }) {
-  return (
-    <tbody
-      className={`border-b-2 border-b-ink2 ${
-        wide ? "" : "grid grid-cols-2 gap-x-4 border-t border-t-hair pb-2.5"
-      }`}
-    >
-      <tr className={wide ? undefined : "contents"}>
-        <th
-          scope="row"
-          colSpan={4}
-          className={`text-left font-semibold text-ink ${
-            wide ? "pr-4 align-baseline" : "col-span-2 text-body"
-          }`}
-        >
-          <span className="inline-flex min-h-11 items-center">{pinnedLabel(tile.prs.length)}</span>
-        </th>
-        <td data-label="Agent lines" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
-          <span className="font-mono font-semibold">{count(tile.agent_lines)}</span>
-        </td>
-        <td data-label="Owner lines" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
-          <span className="font-mono font-semibold">{count(tile.owner_lines)}</span>
-        </td>
-        <td data-label="Rate" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
-          <Rate
-            value={tile.rate_value}
-            text={tile.rate}
-            words={tile.rate}
-            bar={bar}
-            red={windowAboveGuideline(tile, bar)}
-          />
-        </td>
-        <td className={wide ? undefined : "hidden"} />
-      </tr>
-    </tbody>
-  );
-}
-
 const PR_NOTES = [
   "Trailing 30 is the rewrite rate over the thirty merged PRs ending at that one, the trend chart's numbers; it starts at the thirtieth measured PR, so the oldest twenty-nine PRs show none.",
   "Plan, build and review are the strip's lanes in words.",
 ];
-// pinnedLabel names the pinned row by the PRs its window holds: "Last 30 PRs".
-function pinnedLabel(prs: number): string {
-  return `Last ${prsWord(prs)}`;
-}
 
-// pinnedNote says what the pinned row totals, counted as its label counts.
-function pinnedNote(prs: number): string {
-  const newest = prs === 1 ? "the newest PR" : `the ${countWord(prs)} newest PRs`;
-  return `${pinnedLabel(prs)} totals ${newest} on every page; its rate is the Trailing 30 on the tile.`;
-}
-
-type PagedPRsProps = { prs: PR[]; bar: number; showRepo: boolean; pinned: Tile | undefined };
+type PagedPRsProps = { prs: PR[]; bar: number; showRepo: boolean };
 
 // PagedPRs is the per-PR table's card: its caption, the pager, the notes and the rows, with a
 // second pager 16px under the last row on a phone.
-function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
+function PagedPRs({ prs, bar, showRepo }: PagedPRsProps) {
   const pageSize = usePageSize();
   const wide = useMedia(PAGER_WIDE_QUERY);
   const [page, setPage] = useState(0);
@@ -539,7 +484,6 @@ function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
   // sit past the last one: the window clamps it.
   const range = pageWindow(prs.length, page, pageSize);
   const rows = prs.slice(range.page * range.size, range.page * range.size + range.size);
-  const notes = pinned === undefined ? PR_NOTES : [...PR_NOTES, pinnedNote(pinned.prs.length)];
   return (
     <div className={CARD}>
       <p id={captionId} className="text-cap font-semibold text-ink2">
@@ -556,7 +500,7 @@ function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
           />
         </div>
       )}
-      {notes.map((note, i) => (
+      {PR_NOTES.map((note, i) => (
         <p
           key={note}
           className={`text-label leading-[18px] text-ink2 ${i === 0 ? "mt-4" : "mt-1.5"}`}
@@ -564,14 +508,7 @@ function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
           {note}
         </p>
       ))}
-      <PerPRTable
-        prs={rows}
-        bar={bar}
-        showRepo={showRepo}
-        captionId={captionId}
-        pinned={pinned}
-        wide={wide}
-      />
+      <PerPRTable prs={rows} bar={bar} showRepo={showRepo} captionId={captionId} wide={wide} />
       {range.paged && !wide && (
         <div className="mt-4">
           <Pager
@@ -613,9 +550,6 @@ export function DataSection({ rewrite, className }: DataSectionProps) {
   // lists span more than one.
   const manyRepos = new Set(rewrite.prs.map((pr) => pr.repo)).size > 1;
   const measured = rewrite.prs.length > 0;
-  // A trailing window with no PRs has nothing to pin.
-  const trailing = rewrite.tiles[0];
-  const pinned = trailing !== undefined && trailing.prs.length > 0 ? trailing : undefined;
   return (
     <section aria-labelledby="data-title" className={className}>
       <h2 id="data-title" className="text-head font-semibold text-ink">
@@ -757,7 +691,7 @@ export function DataSection({ rewrite, className }: DataSectionProps) {
               </p>
             ))}
           </div>
-          <PagedPRs prs={rewrite.prs} bar={bar} showRepo={manyRepos} pinned={pinned} />
+          <PagedPRs prs={rewrite.prs} bar={bar} showRepo={manyRepos} />
         </div>
       )}
     </section>

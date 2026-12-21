@@ -9,7 +9,7 @@ import { pageTitleClass } from "../page-title";
 import { useKnownProject } from "../project-filter";
 import { ProjectFilterColumn } from "../project-filter-card";
 import { ProjectFilterDisclosure } from "../project-filter-disclosure";
-import { useProjects } from "../project-list";
+import { displayName, useProjects } from "../project-list";
 import { ProjectsPanels } from "../projects";
 import { useRead } from "../stats/use-read";
 
@@ -49,6 +49,13 @@ export function Autonomy() {
   ) {
     setReleased(true);
   }
+  // Label and line both come from the figures on screen, so they name one scope, also while the next is read.
+  const figures = shown?.figures;
+  const trailing = isRewrite(figures) ? figures.tiles[0] : undefined;
+  const projectTile =
+    shown?.repo != null && trailing !== undefined
+      ? { name: displayName(shown.repo, list.projects), tile: trailing }
+      : undefined;
   const mounted = released && pooled !== null && shown !== null;
 
   return (
@@ -78,14 +85,11 @@ export function Autonomy() {
             </p>
           )}
           {read.status === "error" && <p role="alert">The auto-merge state could not be read.</p>}
-          {mounted &&
-            (chosen === null ? (
-              <MergeStatusCard merge={pooled.auto_merge} />
-            ) : (
-              <LabelledSection id="autonomy-all-projects" label="all projects">
-                <MergeStatusCard merge={pooled.auto_merge} />
-              </LabelledSection>
-            ))}
+          {mounted && (
+            <LabelledSection id="autonomy-all-projects" label={projectTile?.name ?? "all projects"}>
+              <MergeStatusCard merge={pooled.auto_merge} project={projectTile} />
+            </LabelledSection>
+          )}
         </div>
         {mounted && (
           <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">

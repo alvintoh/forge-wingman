@@ -177,6 +177,23 @@ function rateAgainstGuideline(merge: MergeState): string {
   return `${merge.rate_value} rewrite rate over the last ${merge.window} merged PRs, ${place} the ${guideline} guideline`;
 }
 
+const MAX_NAME = 24;
+
+function projectLine(name: string, rate: string, window: number): string {
+  const short = name.length > MAX_NAME ? `${name.slice(0, MAX_NAME - 1)}…` : name;
+  return `${short}: ${rate} rewrite rate over its last ${window} merged PRs. One switch for all projects.`;
+}
+
+/** projectRateLine words a chosen project's trailing rate beside the one switch all projects share, its name cut to MAX_NAME. */
+export function projectRateLine(name: string, tile: Tile): string {
+  return projectLine(name, tile.rate_value === null ? "no" : tile.rate, tile.asked);
+}
+
+/** widestRateLine is the longest line the card can draw, which sizes its rate paragraph in every state. */
+export function widestRateLine(merge: MergeState): string {
+  return projectLine("W".repeat(MAX_NAME), "100.0%", merge.window);
+}
+
 /**
  * rateLine words the auto-merge state the card draws: what holds auto-merge, and the trailing rate
  * beside where it sits against the guideline. Only the switch and an escaped PR turn auto-merge off;
@@ -247,26 +264,6 @@ export function trendWords(tile: Tile): string | null {
   }
   return `${tile.trend} from ${percent(tile.previous_rate_value)}`;
 }
-
-// countWord spells a count of at most ten as a word, "three", and a larger one in
-// figures.
-export function countWord(n: number): string {
-  return COUNT_WORDS[n] ?? String(n);
-}
-
-const COUNT_WORDS = [
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "ten",
-];
 
 // LINES_NOUN follows a tile's line figures, under them where the tile is narrow.
 export const LINES_NOUN = "agent lines";

@@ -16,7 +16,11 @@ export function LabelledSection({
 }) {
   return (
     <section aria-labelledby={id} className="flex min-w-0 flex-col gap-y-2 @[51.25rem]:gap-y-4">
-      <h2 id={id} className={`${captionClass} px-padx pt-2 text-ink2`}>
+      <h2
+        id={id}
+        title={label}
+        className={`${captionClass} min-w-0 truncate px-padx pt-2 text-ink2`}
+      >
         {label}
       </h2>
       {children}

@@ -144,16 +144,11 @@ describe("the per-PR table", () => {
     expect(paged).toContain("flex gap-x-2 text-cap leading-4");
     expect(paged).toContain("shrink-0 text-ink2 w-[46px]");
     expect(paged).not.toContain("shrink-0 text-ink2 w-auto text-cap");
-    expect(paged).toMatch(/class="border-b-2 border-b-ink2\s*"/);
-    expect(paged).not.toContain("border-b-2 border-b-ink2 grid");
-    expect(paged).toContain("text-left font-semibold text-ink pr-4 align-baseline");
-    expect(paged).not.toContain("text-left font-semibold text-ink col-span-2 text-body");
     expect(paged).not.toContain('<td class="hidden"></td>');
   });
 });
 
-// Twelve PRs whose own lines sum to neither of the tile's figures, so a pinned row
-// added up from the rows on screen cannot match it.
+// Twelve PRs, a second page at ten a page.
 const twelve: PR[] = Array.from({ length: 12 }, (_, i) => ({
   ...pr,
   pr: 200 - i,
@@ -189,75 +184,17 @@ function render(view: Partial<RewriteView>) {
   return renderToStaticMarkup(<DataSection rewrite={{ ...rewrite, ...view }} />);
 }
 
-function pinnedBody(markup: string) {
-  return /<table aria-labelledby=.*?(<\/thead><tbody[^>]*>.*?<\/tbody>)/s.exec(markup)?.[1] ?? "";
-}
-
-describe("the pinned trailing row", () => {
-  forcedPage = 1;
-  const pageTwo = render({ prs: twelve, tiles: [trailing, lastFive, noLines] });
-  forcedPage = null;
-  const pinned = pinnedBody(pageTwo);
-
-  it("leads the PRs on a later page with the trailing tile's figures", () => {
-    expect(pinned).toContain(">Last 10 PRs</span></th>");
-    expect(pinned).toContain(">5,879</span>");
-    expect(pinned).toContain(">719</span>");
-    expect(pinned).toContain("no rate");
-    expect(pinned).not.toContain("#19");
-    expect(pageTwo).toContain("#195");
-    expect(pageTwo).not.toContain(">#200<");
-  });
-
-  it("sets its label and line figures heavier than a row's, over a darker rule", () => {
-    expect(pinned).toMatch(/<th[^>]*class="[^"]*font-semibold[^"]*"[^>]*><span[^>]*>Last 10 PRs</);
-    expect(pinned).toContain('<span class="font-mono font-semibold">5,879</span>');
-    expect(pinned).toContain('<span class="font-mono font-semibold">719</span>');
-    expect(pinned).toContain('<span class="font-semibold">no rate</span>');
-    expect(pageTwo).toContain('<span class="font-mono">520</span>');
-    expect(pinned).toMatch(/^<\/thead><tbody class="[^"]*border-b-2 border-b-ink2/);
-  });
-
-  it("counts the PRs of a window shorter than its own, in its label and its note", () => {
-    const short = render({ prs: twelve, tiles: [{ ...trailing, prs: [200, 199, 198] }] });
-    expect(pinnedBody(short)).toContain(">Last 3 PRs</span></th>");
-    expect(short).toContain(
-      "Last 3 PRs totals the three newest PRs on every page; its rate is the Trailing 30 on the tile.",
-    );
-    expect(short).not.toContain("ten newest");
-  });
-
-  it("is left out, with its note, while the trailing window has no PRs", () => {
-    const empty = render({ prs: twelve, tiles: [{ ...trailing, prs: [] }] });
-    expect(empty).not.toContain("Last 0");
-    expect(empty).not.toContain("totals the");
-    expect(empty).toContain("#200");
-  });
-
-  it("is red above the guideline only once its window is full, as the tile is", () => {
-    const fullTile = {
-      ...trailing,
-      prs: Array.from({ length: 30 }, (_, i) => 200 - i),
-      rate: "12.2%",
-      rate_value: 0.122,
-    };
-    const full = pinnedBody(render({ prs: twelve, tiles: [fullTile] }));
-    expect(full).toContain("text-stop");
-    expect(full).toContain("(above 10%)");
-    const short = pinnedBody(
-      render({ prs: twelve, tiles: [{ ...trailing, prs: [200, 199, 198] }] }),
-    );
-    expect(short).toContain("no rate");
-    expect(short).not.toContain("text-stop");
-    expect(short).not.toContain("above");
-  });
-
-  it("is named in the table's notes, which leave it out with no tile to pin", () => {
-    const note =
-      "Last 10 PRs totals the ten newest PRs on every page; its rate is the Trailing 30 on the tile.";
-    expect(pageTwo).toContain(note);
-    expect(markup).not.toContain(note);
-    expect(markup).not.toContain("Last 10 PRs");
+describe("the per-PR table", () => {
+  it("has no pinned row on any page, and its notes are the two PR notes", () => {
+    for (const page of [0, 1]) {
+      forcedPage = page;
+      const view = render({ prs: twelve, tiles: [trailing, lastFive, noLines] });
+      expect(view).not.toContain("Last 10 PRs");
+      expect(view).not.toContain("on every page");
+      expect(view).not.toContain("border-b-ink2");
+    }
+    forcedPage = null;
+    expect(render({ prs: twelve, tiles: [trailing] })).toContain("Plan, build and review are");
   });
 });
 

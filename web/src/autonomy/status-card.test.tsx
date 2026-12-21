@@ -40,7 +40,7 @@ describe("MergeStatusCard", () => {
     expect(markup).toContain(
       "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
-    expect(markup).not.toContain("all projects");
+    expect(markup).not.toContain('<h2 id="autonomy-all-projects"');
   });
 
   it("says who merges what as drawn", async () => {
