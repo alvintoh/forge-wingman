@@ -970,3 +970,13 @@ func TestEmbeddedAllowanceMarkersPassValidation(t *testing.T) {
 		t.Fatalf("embedded configuration is invalid: %v", err)
 	}
 }
+
+func TestRatedModelsAreAPlansRateCardIDsSorted(t *testing.T) {
+	want := []string{"opencode-go/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"}
+	if got := RatedModels("opencode-go"); !slices.Equal(got, want) {
+		t.Fatalf("RatedModels = %v, want %v", got, want)
+	}
+	if got := RatedModels("no-such-plan"); len(got) != 0 {
+		t.Fatalf("RatedModels of an unconfigured plan = %v, want none", got)
+	}
+}

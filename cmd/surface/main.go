@@ -71,6 +71,7 @@ func run(logger *slog.Logger) error {
 	var runsCap RunsPerRepoStore
 	var reviewWIP ReviewWIPStore
 	var pollInterval PollIntervalStore
+	var modelChoice ModelChoiceStore
 	var runsAtOnce RunsAtOnceStore
 	var recommender RunsAtOnceRecommender
 	var concurrency ConcurrencyReader
@@ -111,6 +112,7 @@ func run(logger *slog.Logger) error {
 		runsCap = store.NewRunsPerRepo(owner)
 		reviewWIP = store.NewReviewWIP(owner)
 		pollInterval = store.NewPollInterval(owner)
+		modelChoice = store.NewModelChoice(owner)
 		runsAtOnce = store.NewRunsAtOnce(owner)
 		gcs, err := storage.NewClient(context.Background())
 		if err != nil {
@@ -161,6 +163,7 @@ func run(logger *slog.Logger) error {
 		RepoCap:      runsCap,
 		ReviewWIP:    reviewWIP,
 		PollInterval: pollInterval,
+		ModelChoice:  modelChoice,
 		RunsAtOnce:   runsAtOnce,
 		Recommend:    recommender,
 		Concurrency:  concurrency,
@@ -235,8 +238,10 @@ type Deps struct {
 	// PollInterval is the owner's poll interval; the configuration endpoint
 	// reports the default without it.
 	PollInterval PollIntervalStore
-	RunsAtOnce   RunsAtOnceStore
-	Recommend    RunsAtOnceRecommender
+	// ModelChoice is the owner's model for each phase.
+	ModelChoice ModelChoiceStore
+	RunsAtOnce  RunsAtOnceStore
+	Recommend   RunsAtOnceRecommender
 	// Concurrency reads the peak in flight and the held runs; the concurrency
 	// endpoint needs RepoCap beside it.
 	Concurrency ConcurrencyReader
@@ -273,6 +278,8 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/review-wip", d.setReviewWIP)
 	mux.HandleFunc("GET /api/poll-interval", d.pollInterval)
 	mux.HandleFunc("POST /api/poll-interval", d.setPollInterval)
+	mux.HandleFunc("GET /api/model-choice", d.modelChoice)
+	mux.HandleFunc("POST /api/model-choice", d.setModelChoice)
 	mux.HandleFunc("GET /api/runs-at-once", d.runsAtOnce)
 	mux.HandleFunc("POST /api/runs-at-once", d.setRunsAtOnce)
 	mux.HandleFunc("GET /api/projects", d.projects)
