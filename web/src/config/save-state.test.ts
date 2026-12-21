@@ -286,20 +286,20 @@ describe("statusWords after a save", () => {
 const CHOICE = {
   plan: "muse-spark-1.3",
   build: "deepseek-v4.1-flash",
-  review: "glm-5.3",
-  options: ["deepseek-v4.1-flash", "muse-spark-1.3", "glm-5.3"],
+  review: "unlisted-model-9",
+  options: ["deepseek-v4.1-flash", "muse-spark-1.3", "unlisted-model-9"],
   invalid: [],
 };
 const WITH_MODELS = { ...SAVED, models: CHOICE };
 
 describe("staging a model", () => {
   it("shows the staged model, changes nothing saved and says the change is not saved", () => {
-    const form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
+    const form = withStaged(EMPTY_FORM, "buildModel", "unlisted-model-9", "deepseek-v4.1-flash");
     const view = formView(WITH_MODELS, form, false);
     expect(view.shown.models).toEqual({
       plan: "muse-spark-1.3",
-      build: "glm-5.3",
-      review: "glm-5.3",
+      build: "unlisted-model-9",
+      review: "unlisted-model-9",
     });
     expect(view.saved.models).toEqual(CHOICE);
     expect(view.changed).toBe(true);
@@ -307,7 +307,7 @@ describe("staging a model", () => {
   });
 
   it("is no change once the saved model is chosen again", () => {
-    const staged = restage({}, "planModel", "glm-5.3", "muse-spark-1.3");
+    const staged = restage({}, "planModel", "unlisted-model-9", "muse-spark-1.3");
     expect(isChanged(restage(staged, "planModel", "muse-spark-1.3", "muse-spark-1.3"))).toBe(false);
   });
 
@@ -327,9 +327,16 @@ describe("saving a model", () => {
   it("posts every changed model in one request and hands back its answer", async () => {
     const fetchSpy = answering(200, CHOICE);
     const on = handlers();
-    const result = await saveStaged({ reviewModel: "glm-5.3", planModel: "muse-spark-1.3" }, on);
+    const result = await saveStaged(
+      { reviewModel: "unlisted-model-9", planModel: "muse-spark-1.3" },
+      on,
+    );
     expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
-      ["/api/model-choice", "POST", '{"models":{"plan":"muse-spark-1.3","review":"glm-5.3"}}'],
+      [
+        "/api/model-choice",
+        "POST",
+        '{"models":{"plan":"muse-spark-1.3","review":"unlisted-model-9"}}',
+      ],
     ]);
     expect(on.mock.calls).toEqual([
       [
@@ -348,30 +355,30 @@ describe("saving a model", () => {
   });
 
   it("adopts the answer, leaves nothing staged and says what it saved", async () => {
-    answering(200, { ...CHOICE, build: "glm-5.3" });
-    let form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
+    answering(200, { ...CHOICE, build: "unlisted-model-9" });
+    let form = withStaged(EMPTY_FORM, "buildModel", "unlisted-model-9", "deepseek-v4.1-flash");
     await saveStaged(form.staged, (answer) => {
       form = afterSave(form, answer);
     });
     const view = formView(WITH_MODELS, form, false);
     expect(view.changed).toBe(false);
-    expect(view.saved.models?.build).toBe("glm-5.3");
-    expect(view.shown.models?.build).toBe("glm-5.3");
-    expect(view.status).toBe("Saved. Build model is now glm-5.3.");
+    expect(view.saved.models?.build).toBe("unlisted-model-9");
+    expect(view.shown.models?.build).toBe("unlisted-model-9");
+    expect(view.status).toBe("Saved. Build model is now unlisted-model-9.");
   });
 
   it("keeps a refused model failed with the endpoint's reason and saves no answer", async () => {
     globalThis.fetch = (() =>
       Promise.resolve(
-        new Response("glm-5.3 is not a model the plan offers\n", {
+        new Response("unlisted-model-9 is not a model the plan offers\n", {
           status: 400,
         }),
       )) as unknown as typeof fetch;
     const on = handlers();
-    expect(await saveStaged({ buildModel: "glm-5.3" }, on)).toEqual({
+    expect(await saveStaged({ buildModel: "unlisted-model-9" }, on)).toEqual({
       failed: ["buildModel"],
       done: [],
-      refused: { buildModel: "glm-5.3 is not a model the plan offers" },
+      refused: { buildModel: "unlisted-model-9 is not a model the plan offers" },
     });
     expect(on).not.toHaveBeenCalled();
   });
@@ -394,8 +401,8 @@ describe("saving a model", () => {
 
 describe("a refused model", () => {
   it("shows the previous model again once it is no longer staged", () => {
-    const staged = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
-    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("glm-5.3");
+    const staged = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
+    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("unlisted-model-9");
     const form = withoutStaged(staged, ["planModel"]);
     const view = formView(WITH_MODELS, form, false);
     expect(view.shown.models?.plan).toBe("muse-spark-1.3");
@@ -418,7 +425,7 @@ describe("saveForm", () => {
   it("drops a refused model from the form, keeps the saved one shown and answers its words", async () => {
     globalThis.fetch = (() =>
       Promise.resolve(new Response("not offered\n", { status: 400 }))) as unknown as typeof fetch;
-    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    let form = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
     const failure = await saveForm(
       form.staged,
       (answer) => {
@@ -433,8 +440,8 @@ describe("saveForm", () => {
   });
 
   it("answers null and applies each answer when everything saved", async () => {
-    answering(200, { ...CHOICE, plan: "glm-5.3" });
-    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    answering(200, { ...CHOICE, plan: "unlisted-model-9" });
+    let form = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
     const failure = await saveForm(
       form.staged,
       (answer) => {
@@ -445,14 +452,14 @@ describe("saveForm", () => {
       },
     );
     expect(failure).toBeNull();
-    expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("glm-5.3");
+    expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("unlisted-model-9");
   });
 });
 
 describe("leaving the page with a model staged", () => {
   it("shows the saved model on the form a new visit starts from, which is what BACK leaves", () => {
-    const staged = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
-    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("glm-5.3");
+    const staged = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
+    expect(formView(WITH_MODELS, staged, false).shown.models?.plan).toBe("unlisted-model-9");
     const fresh = formView(WITH_MODELS, EMPTY_FORM, false);
     expect(fresh.shown.models?.plan).toBe("muse-spark-1.3");
     expect(fresh.changed).toBe(false);
@@ -475,23 +482,23 @@ describe("saving several models together", () => {
   it("saves a swap of Build and Review in the one request", async () => {
     const fetchSpy = answering(200, {
       ...CHOICE,
-      build: "glm-5.3",
+      build: "unlisted-model-9",
       review: "deepseek-v4.1-flash",
     });
-    let form = withStaged(EMPTY_FORM, "buildModel", "glm-5.3", "deepseek-v4.1-flash");
-    form = withStaged(form, "reviewModel", "deepseek-v4.1-flash", "glm-5.3");
+    let form = withStaged(EMPTY_FORM, "buildModel", "unlisted-model-9", "deepseek-v4.1-flash");
+    form = withStaged(form, "reviewModel", "deepseek-v4.1-flash", "unlisted-model-9");
     const { failure, form: after } = await run(form);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(failure).toBeNull();
     const view = formView(WITH_MODELS, after, false);
     expect(view.shown.models).toEqual({
       plan: "muse-spark-1.3",
-      build: "glm-5.3",
+      build: "unlisted-model-9",
       review: "deepseek-v4.1-flash",
     });
     expect(view.changed).toBe(false);
     expect(view.status).toBe(
-      "Saved. Build model is now glm-5.3 and Review model is now DeepSeek V4.1 Flash.",
+      "Saved. Build model is now unlisted-model-9 and Review model is now DeepSeek V4.1 Flash.",
     );
   });
 
@@ -500,7 +507,7 @@ describe("saving several models together", () => {
       Promise.resolve(
         new Response("build and review must differ\n", { status: 400 }),
       )) as unknown as typeof fetch;
-    let form = withStaged(EMPTY_FORM, "planModel", "glm-5.3", "muse-spark-1.3");
+    let form = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
     form = withStaged(form, "buildModel", "muse-spark-1.3", "deepseek-v4.1-flash");
     const { failure, form: after } = await run(form);
     expect(failure).toBe(
@@ -517,7 +524,7 @@ describe("saving several models together", () => {
       {
         pollMinutes: 10,
         avoidPeak: true,
-        reviewModel: "glm-5.3",
+        reviewModel: "unlisted-model-9",
         autoMerge: true,
       },
       handlers(),
@@ -533,22 +540,22 @@ describe("saving several models together", () => {
   it("says what it saved for each of the three phases, in run order", async () => {
     const choice = {
       ...CHOICE,
-      plan: "glm-5.3",
+      plan: "unlisted-model-9",
       build: "muse-spark-1.3",
       review: "deepseek-v4.1-flash",
     };
     answering(200, choice);
-    let form = withStaged(EMPTY_FORM, "reviewModel", "deepseek-v4.1-flash", "glm-5.3");
-    form = withStaged(form, "planModel", "glm-5.3", "muse-spark-1.3");
+    let form = withStaged(EMPTY_FORM, "reviewModel", "deepseek-v4.1-flash", "unlisted-model-9");
+    form = withStaged(form, "planModel", "unlisted-model-9", "muse-spark-1.3");
     form = withStaged(form, "buildModel", "muse-spark-1.3", "deepseek-v4.1-flash");
     const { form: after } = await run(form);
     expect(formView(WITH_MODELS, after, false).status).toBe(
-      "Saved. Plan model is now glm-5.3 and Build model is now Muse Spark 1.3 and Review model is now DeepSeek V4.1 Flash.",
+      "Saved. Plan model is now unlisted-model-9 and Build model is now Muse Spark 1.3 and Review model is now DeepSeek V4.1 Flash.",
     );
   });
 
   it("shows a staged Review model over the saved one", () => {
-    const form = withStaged(EMPTY_FORM, "reviewModel", "muse-spark-1.3", "glm-5.3");
+    const form = withStaged(EMPTY_FORM, "reviewModel", "muse-spark-1.3", "unlisted-model-9");
     expect(formView(WITH_MODELS, form, false).shown.models?.review).toBe("muse-spark-1.3");
   });
 

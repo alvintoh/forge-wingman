@@ -434,10 +434,11 @@ const (
 	rankFlash  = "opencode-go/deepseek-v4.1-flash"
 	rankHaiku  = "opencode-go/claude-haiku-5-5"
 	rankMuse   = "opencode-go/muse-ember-1.1"
+	rankGLM    = "opencode-go/glm-5.3"
 )
 
 // rankedList is the vendor's own list holding every model on rankedPlan's rate card.
-var rankedList = modelList("deepseek-v4.1-flash", "claude-haiku-5-5", "muse-ember-1.1")
+var rankedList = modelList("deepseek-v4.1-flash", "claude-haiku-5-5", "glm-5.3", "muse-ember-1.1")
 
 // rankingRecord is a model's settled record of a size at a 95% cache share.
 func rankingRecord(model, size string, settled, passed int) dispatcher.ModelRecord {
@@ -499,12 +500,12 @@ func TestRefreshPlansRecordsEachSizesRankingFromSettledRuns(t *testing.T) {
 	want := []providers.SizeRanking{
 		{Size: "S",
 			Ranked:   []providers.RankedModel{{Model: rankFlash, Settled: 5, Passed: 5}, {Model: rankHaiku, Settled: 6, Passed: 5}},
-			BelowBar: []providers.RankedModel{{Model: rankMuse}}},
+			BelowBar: []providers.RankedModel{{Model: rankGLM}, {Model: rankMuse}}},
 		{Size: "M",
 			Ranked:   []providers.RankedModel{{Model: rankHaiku, Settled: 5, Passed: 4}},
-			BelowBar: []providers.RankedModel{{Model: rankFlash, Settled: 5, Passed: 3}, {Model: rankMuse}}},
+			BelowBar: []providers.RankedModel{{Model: rankFlash, Settled: 5, Passed: 3}, {Model: rankGLM}, {Model: rankMuse}}},
 		{Size: "L",
-			BelowBar: []providers.RankedModel{{Model: rankHaiku}, {Model: rankFlash}, {Model: rankMuse, Settled: 4, Passed: 4}}},
+			BelowBar: []providers.RankedModel{{Model: rankHaiku}, {Model: rankFlash}, {Model: rankGLM}, {Model: rankMuse, Settled: 4, Passed: 4}}},
 	}
 	got := plans.facts[rankedPlan].Ranking
 	if !reflect.DeepEqual(got.Sizes, want) || got.Source.State != providers.ReadChanged || got.Source.LastGoodReadOn != "2026-10-14" {

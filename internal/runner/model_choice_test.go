@@ -8,7 +8,7 @@ import (
 )
 
 func TestChoiceModelsAreTheDefaultProvidersRatedModels(t *testing.T) {
-	want := []string{"opencode-go/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"}
+	want := []string{"opencode-go/claude-haiku-5-5", "opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3", "opencode-go/muse-ember-1.1"}
 	if got := ChoiceModels(); !slices.Equal(got, want) {
 		t.Fatalf("ChoiceModels = %v, want %v", got, want)
 	}

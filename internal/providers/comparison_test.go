@@ -85,8 +85,8 @@ func TestComparePlansReadsTheEmbeddedConfiguration(t *testing.T) {
 	if len(g.Harnesses) != 1 || g.Harnesses[0] != (HarnessComparison{Harness: "omp"}) {
 		t.Errorf("harnesses = %+v, want omp with every fact unconfirmed", g.Harnesses)
 	}
-	if len(g.Models) != 3 {
-		t.Fatalf("models = %d, want the three rate cards", len(g.Models))
+	if len(g.Models) != 4 {
+		t.Fatalf("models = %d, want the four rate cards", len(g.Models))
 	}
 }
 
