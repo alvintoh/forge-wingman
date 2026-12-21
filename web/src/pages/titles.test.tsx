@@ -296,7 +296,9 @@ describe("the page titles", () => {
       expect(html).toContain(
         "forge-wingman: 7.5% rewrite rate over its last 30 merged PRs. One switch for all projects.",
       );
-      expect(html).not.toContain("On: 12.2%");
+      const shown =
+        /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">([^<]*)<\/span>/.exec(html);
+      expect(shown?.[1]).not.toContain("On: 12.2%");
     });
 
     it("sizes the rate paragraph by the widest line in both states", async () => {

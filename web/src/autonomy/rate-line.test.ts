@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { projectRateLine, rateLine, widestRateLine } from "./format";
+import { projectRateLine, rateLine, widestProjectLine } from "./format";
 import type { MergeState } from "./types";
 
 // state is the endpoint's auto-merge answer with the fields a test does not set
@@ -171,9 +171,9 @@ describe("projectRateLine", () => {
     expect(line.length).toBe(projectRateLine("x".repeat(24), tile).length);
   });
 
-  it("is never shorter than the pooled line or a capped project line", () => {
-    const widest = widestRateLine(state({})).length;
-    expect(widest).toBeGreaterThanOrEqual(rateLine(state({})).length);
+  it("is never shorter than a capped project line, whatever window the tile asked for", () => {
+    const widest = widestProjectLine(state({}), tile.asked).length;
     expect(widest).toBeGreaterThanOrEqual(projectRateLine("x".repeat(80), tile).length);
+    expect(widestProjectLine(state({}), 100).length).toBeGreaterThan(widest);
   });
 });

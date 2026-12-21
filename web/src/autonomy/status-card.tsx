@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { captionClass } from "../caption";
 import { StatusMark } from "../status-mark";
-import { projectRateLine, rateLine, widestRateLine } from "./format";
+import { projectRateLine, rateLine, widestProjectLine } from "./format";
 import type { MergeState, Tile } from "./types";
 
 const ON_WORD = "Auto-merge is on";
@@ -53,7 +53,7 @@ function SettingsPill() {
   );
 }
 
-type MergeStatusCardProps = {
+export type MergeStatusCardProps = {
   merge: MergeState;
   // A chosen project's name and trailing-30 tile, whose rate replaces the pooled one in the line.
   project?: { name: string; tile: Tile };
@@ -77,7 +77,7 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
         </div>
         <SettingsPill />
       </div>
-      {/* The longest line sits invisible in the same cell, so the card is as tall in every state. */}
+      {/* Both lines the card can draw sit invisible in the same cell, so it is as tall in every state. */}
       <p className="mt-1 grid grid-cols-1 text-body leading-5.5 text-ink2">
         <span className="col-start-1 row-start-1 min-w-0 wrap-anywhere">
           {project === undefined ? rateLine(merge) : projectRateLine(project.name, project.tile)}
@@ -86,7 +86,13 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
           aria-hidden="true"
           className="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere"
         >
-          {widestRateLine(merge)}
+          {rateLine(merge)}
+        </span>
+        <span
+          aria-hidden="true"
+          className="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere"
+        >
+          {widestProjectLine(merge, project?.tile.asked ?? 0)}
         </span>
       </p>
       <Rules />

@@ -189,9 +189,9 @@ export function projectRateLine(name: string, tile: Tile): string {
   return projectLine(name, tile.rate_value === null ? "no" : tile.rate, tile.asked);
 }
 
-/** widestRateLine is the longest line the card can draw, which sizes its rate paragraph in every state. */
-export function widestRateLine(merge: MergeState): string {
-  return projectLine("W".repeat(MAX_NAME), "100.0%", merge.window);
+/** widestProjectLine is the longest project line the card can draw, whatever window the tile asked for. */
+export function widestProjectLine(merge: MergeState, asked: number): string {
+  return projectLine("W".repeat(MAX_NAME), "100.0%", Math.max(merge.window, asked));
 }
 
 /**
