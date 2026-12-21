@@ -14,7 +14,7 @@ import (
 // ModelChoiceStore reads and sets the owner's model for each phase.
 type ModelChoiceStore interface {
 	Value(ctx context.Context) (runner.ModelChoice, []runner.Phase, error)
-	Set(ctx context.Context, phase runner.Phase, model string, at time.Time) error
+	Set(ctx context.Context, models map[runner.Phase]string, at time.Time) error
 }
 
 // modelChoiceResponse is the model-choice endpoint's wire shape.
@@ -52,7 +52,7 @@ func (d Deps) modelChoice(w http.ResponseWriter, r *http.Request) {
 }
 
 // setModelChoice serves POST /api/model-choice, gated as the poll interval's
-// write is: a JSON body names the setting and nothing else.
+// write is: a JSON body names the models to set and nothing else.
 func (d Deps) setModelChoice(w http.ResponseWriter, r *http.Request) {
 	if d.ModelChoice == nil {
 		http.Error(w, "the model choice needs a store", http.StatusServiceUnavailable)
@@ -63,15 +63,21 @@ func (d Deps) setModelChoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Phase *string `json:"phase"`
-		Model *string `json:"model"`
+		Models map[string]*string `json:"models"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Phase == nil || body.Model == nil {
-		http.Error(w, "the request body is not JSON naming a phase and a model", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "the request body is not JSON with a models object", http.StatusBadRequest)
 		return
 	}
-	phase := runner.Phase(*body.Phase)
-	if err := d.ModelChoice.Set(r.Context(), phase, *body.Model, time.Now()); err != nil {
+	models := make(map[runner.Phase]string, len(body.Models))
+	for phase, model := range body.Models {
+		if model == nil {
+			http.Error(w, "the "+phase+" model is not a string", http.StatusBadRequest)
+			return
+		}
+		models[runner.Phase(phase)] = *model
+	}
+	if err := d.ModelChoice.Set(r.Context(), models, time.Now()); err != nil {
 		if errors.Is(err, runner.ErrModelChoice) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -80,7 +86,7 @@ func (d Deps) setModelChoice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "setting the model choice", http.StatusInternalServerError)
 		return
 	}
-	d.Logger.Info("modelChoiceSet", "phase", *body.Phase, "model", *body.Model)
+	d.Logger.Info("modelChoiceSet", "phases", len(models))
 	c, invalid, err := d.ModelChoice.Value(r.Context())
 	if err != nil {
 		d.Logger.Error("modelChoiceNotRead", "err", err.Error())

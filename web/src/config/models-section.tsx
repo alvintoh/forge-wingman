@@ -1,5 +1,10 @@
-import { modelName } from "../autonomy/format";
+import { useEffect, useState } from "react";
 import type { Read } from "../stats/use-read";
+import { MODEL_PHASES, isShownStale, listChoices } from "./model-choice";
+import type { ModelChoiceView, ModelPhase, ShownModels } from "./model-choice";
+import { SHUT, choose, optionId, pressed, pressedOutside, toggled } from "./model-list";
+import type { ListState } from "./model-list";
+import { ModelSelect } from "./model-select";
 import { SwitchRow } from "./switch";
 import { peakText } from "./types";
 import type { ConfigView, PeakView } from "./types";
@@ -7,9 +12,13 @@ import type { ConfigView, PeakView } from "./types";
 type ModelsSectionProps = {
   config: Read<ConfigView>;
   peak: Read<PeakView>;
+  choice: Read<ModelChoiceView>;
+  // Each phase's model as shown: the staged one, else the saved one; null until the models are read.
+  models: ShownModels | null;
   // Avoid peak hours as shown: the staged value, else the saved one; null until the mode is read.
   avoidPeak: boolean | null;
   disabled: boolean;
+  onChoose: (phase: ModelPhase, model: string) => void;
   onToggle: () => void;
 };
 
@@ -23,15 +32,81 @@ const PEAK_SENTENCE = {
   off: "Runs start at any hour, including the peak window.",
 } as const;
 
+// focusSelect puts focus back on a phase's combobox, which a press may not have focused (Safari).
+function focusSelect(phase: ModelPhase) {
+  document.querySelector<HTMLElement>(`[data-model-select="${phase}"] [role="combobox"]`)?.focus();
+}
+
 /**
- * ModelsSection lists the phases in the order they run, each with its model's full name and that
- * model's peak window, then the Avoid peak hours switch that acts on those windows.
+ * ModelsSection lists the phases in the order they run, each a dropdown of the model it runs and
+ * under it that model's peak window, then the Avoid peak hours switch that acts on those windows.
+ * One list is open at a time; a choice, Escape, Tab and a press outside close it.
  */
-export function ModelsSection({ config, peak, avoidPeak, disabled, onToggle }: ModelsSectionProps) {
+export function ModelsSection({
+  config,
+  peak,
+  choice,
+  models,
+  avoidPeak,
+  disabled,
+  onChoose,
+  onToggle,
+}: ModelsSectionProps) {
+  const [list, setList] = useState<ListState>(SHUT);
+  const reads = [config, choice];
+  const failed = reads.some((read) => read.status === "error");
+  const loading = !failed && reads.some((read) => read.status === "loading");
+  const view = choice.status === "ready" ? choice.body : null;
+  const open = list.phase !== null;
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    function onPress(event: PointerEvent) {
+      const select =
+        event.target instanceof Element ? event.target.closest("[data-model-select]") : null;
+      setList((was) => pressedOutside(was, select?.getAttribute("data-model-select") ?? null));
+    }
+    document.addEventListener("pointerdown", onPress);
+    return () => document.removeEventListener("pointerdown", onPress);
+  }, [open]);
+
+  // The active option stays in view as the arrow keys move it through a list that scrolls.
+  useEffect(() => {
+    if (list.phase !== null && list.active >= 0) {
+      document
+        .getElementById(optionId(list.phase, list.active))
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [list]);
+
+  function choices(phase: ModelPhase) {
+    return listChoices(view, models, phase);
+  }
+
+  function toggle(phase: ModelPhase) {
+    setList((was) => toggled(was, phase, choices(phase)));
+    focusSelect(phase);
+  }
+
+  function press(phase: ModelPhase, key: string): boolean {
+    const result = pressed(list, phase, key, choices(phase));
+    setList(result.state);
+    if (result.choose !== null) {
+      onChoose(phase, result.choose);
+    }
+    return result.handled;
+  }
+
+  function onOption(phase: ModelPhase, model: string) {
+    choose(phase, model, { shut: () => setList(SHUT), onChoose, focus: focusSelect });
+  }
+
   return (
     <section
       aria-labelledby="config-models"
-      aria-busy={config.status === "loading" || peak.status === "loading"}
+      aria-busy={loading || peak.status === "loading"}
       className="border-t border-hair pt-3.5 pb-5"
     >
       <h2
@@ -40,32 +115,49 @@ export function ModelsSection({ config, peak, avoidPeak, disabled, onToggle }: M
       >
         Models
       </h2>
-      {/* A loading place holds the three rows: 168px while peak lines wrap, 132px from 451px. */}
-      {config.status === "loading" && (
-        <p role="status" className="min-h-42 text-label leading-5 text-ink2 min-[451px]:min-h-33">
-          Reading the models…
-        </p>
-      )}
-      {config.status === "error" && (
+      {failed ? (
         <p role="alert" className="min-h-42 text-label leading-5 text-ink2 min-[451px]:min-h-33">
           The models could not be read.
         </p>
-      )}
-      {config.status === "ready" && (
-        <dl className="space-y-3">
-          {config.body.phases.map(({ phase, model }) => (
-            <div
-              key={phase}
-              className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 text-label leading-4.5"
-            >
-              <dt className="text-ink2 capitalize">{phase}</dt>
-              <dd className="text-right font-semibold wrap-break-word text-ink">
-                {modelName(model)}
-              </dd>
-              <dd className="col-span-2 text-ink2">{peakLine(config.body, model)}</dd>
-            </div>
-          ))}
-        </dl>
+      ) : (
+        <>
+          <p className="text-label leading-5 text-ink2">Models come from OpenCode Go.</p>
+          {loading && (
+            <p role="status" className="text-label leading-5 text-ink2">
+              Reading the models…
+            </p>
+          )}
+          <dl className="mt-1 space-y-[15px]">
+            {MODEL_PHASES.map((phase) => {
+              const model = models?.[phase] ?? null;
+              return (
+                <div
+                  key={phase}
+                  className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-[13px] text-label leading-4.5"
+                >
+                  <dt className="text-ink2 capitalize">{phase}</dt>
+                  <dd className="ml-auto w-full max-w-65">
+                    <ModelSelect
+                      phase={phase}
+                      model={model}
+                      options={view?.options ?? []}
+                      open={list.phase === phase}
+                      active={list.active}
+                      disabled={disabled || model === null}
+                      stale={isShownStale(view, models, phase)}
+                      onToggle={toggle}
+                      onKey={press}
+                      onChoose={onOption}
+                    />
+                  </dd>
+                  {config.status === "ready" && model !== null && (
+                    <dd className="col-span-2 text-ink2">{peakLine(config.body, model)}</dd>
+                  )}
+                </div>
+              );
+            })}
+          </dl>
+        </>
       )}
       <div className="mt-1">
         <SwitchRow

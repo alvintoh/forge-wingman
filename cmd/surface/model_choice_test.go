@@ -31,15 +31,19 @@ func (s *stubModelChoice) Value(context.Context) (runner.ModelChoice, []runner.P
 	return s.saved.WithDefaults(), s.invalid, nil
 }
 
-func (s *stubModelChoice) Set(_ context.Context, phase runner.Phase, model string, at time.Time) error {
+func (s *stubModelChoice) Set(_ context.Context, models map[runner.Phase]string, at time.Time) error {
 	if s.setErr != nil {
 		return s.setErr
 	}
-	c, err := s.saved.WithPhase(phase, model)
+	valid, _ := s.saved.Valid()
+	c, err := valid.With(models)
 	if err != nil {
 		return err
 	}
-	s.saved, s.setAt = c, at
+	for phase := range models {
+		*s.saved.Slot(phase) = *c.Slot(phase)
+	}
+	s.setAt = at
 	return nil
 }
 
@@ -91,7 +95,7 @@ func TestModelChoiceServesEachSavedPhase(t *testing.T) {
 		runner.PhaseBuild:  {Plan: "opencode-go/deepseek-v4.1-flash", Build: "opencode-go/claude-haiku-5-5", Review: "opencode-go/muse-ember-1.1"},
 		runner.PhaseReview: {Plan: "opencode-go/deepseek-v4.1-flash", Build: "opencode-go/deepseek-v4.1-flash", Review: "opencode-go/claude-haiku-5-5"},
 	} {
-		saved, err := runner.ModelChoice{}.WithPhase(phase, "opencode-go/claude-haiku-5-5")
+		saved, err := runner.ModelChoice{}.With(map[runner.Phase]string{phase: "opencode-go/claude-haiku-5-5"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +111,7 @@ func TestModelChoiceNeedsAStore(t *testing.T) {
 	if rec := getModelChoice(nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET status = %d, want 503", rec.Code)
 	}
-	rec := postModelChoice(modelChoiceMux(nil), "application/json", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`)
+	rec := postModelChoice(modelChoiceMux(nil), "application/json", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("POST status = %d, want 503", rec.Code)
 	}
@@ -118,11 +122,11 @@ func TestModelChoiceReportsReadAndSetFailures(t *testing.T) {
 		t.Fatalf("GET status = %d, want 500", rec.Code)
 	}
 	mux := modelChoiceMux(&stubModelChoice{setErr: errors.New("write failed")})
-	if rec := postModelChoice(mux, "application/json", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`); rec.Code != http.StatusInternalServerError {
+	if rec := postModelChoice(mux, "application/json", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("set failure status = %d, want 500", rec.Code)
 	}
 	failing := &readAfterSet{}
-	if rec := postModelChoice(modelChoiceMux(failing), "application/json", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`); rec.Code != http.StatusInternalServerError {
+	if rec := postModelChoice(modelChoiceMux(failing), "application/json", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("read-back failure status = %d, want 500", rec.Code)
 	}
 }
@@ -142,7 +146,7 @@ func TestSetModelChoiceSavesEachPhaseAndAnswersWithTheChoice(t *testing.T) {
 	} {
 		store := &stubModelChoice{}
 		rec := postModelChoice(modelChoiceMux(store), "application/json",
-			fmt.Sprintf(`{"phase":%q,"model":"opencode-go/claude-haiku-5-5"}`, phase))
+			fmt.Sprintf(`{"models":{%q:"opencode-go/claude-haiku-5-5"}}`, phase))
 		if got := field(decodeModelChoice(t, rec)); got != "opencode-go/claude-haiku-5-5" {
 			t.Errorf("%s: answered %q, want the saved model", phase, got)
 		}
@@ -152,14 +156,17 @@ func TestSetModelChoiceSavesEachPhaseAndAnswersWithTheChoice(t *testing.T) {
 	}
 }
 
-func TestSetModelChoiceRefusesWithTheReason(t *testing.T) {
+func TestSetModelChoiceRefusesWithTheReasonAndSavesNothing(t *testing.T) {
 	for name, tc := range map[string]struct{ body, reason string }{
-		"not opencode-go":     {`{"phase":"plan","model":"openrouter/deepseek-v4.1-flash"}`, "plan model"},
-		"typo":                {`{"phase":"build","model":"opencode-go/deepseek-v4.1-flsh"}`, "build model"},
-		"empty model":         {`{"phase":"review","model":""}`, "review model is empty"},
-		"unknown phase":       {`{"phase":"fix","model":"opencode-go/claude-haiku-5-5"}`, `phase "fix"`},
-		"review is the build": {`{"phase":"review","model":"opencode-go/deepseek-v4.1-flash"}`, "build model"},
-		"build is the review": {`{"phase":"build","model":"opencode-go/muse-ember-1.1"}`, "build model"},
+		"not opencode-go":     {`{"models":{"plan":"openrouter/deepseek-v4.1-flash"}}`, "plan model"},
+		"typo":                {`{"models":{"build":"opencode-go/deepseek-v4.1-flsh"}}`, "build model"},
+		"empty model":         {`{"models":{"review":""}}`, "review model is empty"},
+		"unknown phase":       {`{"models":{"fix":"opencode-go/claude-haiku-5-5"}}`, `phase "fix"`},
+		"review is the build": {`{"models":{"review":"opencode-go/deepseek-v4.1-flash"}}`, "build model"},
+		"build is the review": {`{"models":{"build":"opencode-go/muse-ember-1.1"}}`, "build model"},
+		"valid beside bad":    {`{"models":{"plan":"opencode-go/claude-haiku-5-5","build":"opencode-go/muse-ember-1.1"}}`, "build model"},
+		"non-string value":    {`{"models":{"plan":5}}`, ""},
+		"null value":          {`{"models":{"plan":null}}`, "not a string"},
 	} {
 		store := &stubModelChoice{}
 		rec := postModelChoice(modelChoiceMux(store), "application/json", tc.body)
@@ -172,16 +179,41 @@ func TestSetModelChoiceRefusesWithTheReason(t *testing.T) {
 	}
 }
 
-func TestSetModelChoiceNeedsAJSONBodyNamingPhaseAndModel(t *testing.T) {
+func TestSetModelChoiceSavesSeveralPhasesAndSwapsBuildWithReview(t *testing.T) {
+	const haiku, muse = "opencode-go/claude-haiku-5-5", "opencode-go/muse-ember-1.1"
+	store := &stubModelChoice{saved: runner.ModelChoice{Build: haiku, Review: muse}}
+	rec := postModelChoice(modelChoiceMux(store), "application/json",
+		`{"models":{"build":"`+muse+`","review":"`+haiku+`","plan":"`+haiku+`"}}`)
+	got := decodeModelChoice(t, rec)
+	if got.Plan != haiku || got.Build != muse || got.Review != haiku {
+		t.Fatalf("answered %+v, want plan and review haiku, build muse", got)
+	}
+}
+
+func TestSetModelChoiceIgnoresAStalePhaseThatIsNotPosted(t *testing.T) {
+	const haiku = "opencode-go/claude-haiku-5-5"
+	store := &stubModelChoice{saved: runner.ModelChoice{Plan: "opencode-go/retired"}, invalid: []runner.Phase{runner.PhasePlan}}
+	rec := postModelChoice(modelChoiceMux(store), "application/json", `{"models":{"build":"`+haiku+`"}}`)
+	got := decodeModelChoice(t, rec)
+	if got.Build != haiku || got.Plan != "opencode-go/retired" {
+		t.Fatalf("answered %+v, want the build saved and the stale plan untouched", got)
+	}
+	rec = postModelChoice(modelChoiceMux(store), "application/json", `{"models":{"plan":"`+haiku+`"}}`)
+	if got := decodeModelChoice(t, rec); got.Plan != haiku {
+		t.Fatalf("posted plan answered %q, want it overwritten", got.Plan)
+	}
+}
+
+func TestSetModelChoiceNeedsAJSONBodyWithModels(t *testing.T) {
 	mux := modelChoiceMux(&stubModelChoice{})
-	if rec := postModelChoice(mux, "text/plain", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`); rec.Code != http.StatusUnsupportedMediaType {
+	if rec := postModelChoice(mux, "text/plain", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`); rec.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("text/plain status = %d, want 415", rec.Code)
 	}
-	if rec := postModelChoice(mux, "", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`); rec.Code != http.StatusUnsupportedMediaType {
+	if rec := postModelChoice(mux, "", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`); rec.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("no content type status = %d, want 415", rec.Code)
 	}
 	for name, body := range map[string]string{
-		"not json": "plan", "no phase": `{"model":"opencode-go/claude-haiku-5-5"}`, "no model": `{"phase":"plan"}`, "empty": `{}`,
+		"not json": "plan", "no models": `{"plan":"opencode-go/claude-haiku-5-5"}`, "empty models": `{"models":{}}`, "empty": `{}`, "old form": `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`,
 	} {
 		if rec := postModelChoice(mux, "application/json", body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", name, rec.Code)
@@ -204,7 +236,7 @@ func TestModelChoiceNamesTheInvalidPhasesBesideTheirStoredValues(t *testing.T) {
 
 func TestSetModelChoiceAnswersWithTheInvalidPhasesStillStored(t *testing.T) {
 	store := &stubModelChoice{invalid: []runner.Phase{runner.PhaseReview}}
-	rec := postModelChoice(modelChoiceMux(store), "application/json", `{"phase":"plan","model":"opencode-go/claude-haiku-5-5"}`)
+	rec := postModelChoice(modelChoiceMux(store), "application/json", `{"models":{"plan":"opencode-go/claude-haiku-5-5"}}`)
 	if got := decodeModelChoice(t, rec); fmt.Sprint(got.Invalid) != "[review]" {
 		t.Fatalf("invalid = %v, want [review]", got.Invalid)
 	}

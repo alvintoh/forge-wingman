@@ -5,6 +5,8 @@ import { isAutonomy } from "../autonomy/guard";
 import type { AutonomyView } from "../autonomy/types";
 import { AutoMergeSection } from "../config/auto-merge-section";
 import { ConcurrencySection } from "../config/concurrency-section";
+import { isModelChoiceView } from "../config/model-choice";
+import type { ModelChoiceView } from "../config/model-choice";
 import { ModelsSection } from "../config/models-section";
 import { isRunsAtOnceView } from "../config/runs-at-once";
 import type { RunsAtOnceView } from "../config/runs-at-once";
@@ -27,12 +29,20 @@ type SettingsCardProps = {
   autonomy: Read<AutonomyView>;
   peak: Read<PeakView>;
   config: Read<ConfigView>;
+  choice: Read<ModelChoiceView>;
   runsPerRepo: Read<RunsPerRepoView>;
   runsAtOnce: Read<RunsAtOnceView>;
   pollInterval: Read<PollIntervalView>;
   form: Pick<
     ConfigForm,
-    "shown" | "saved" | "saving" | "toggle" | "setRunsAtOnce" | "setReviewWip" | "setPollMinutes"
+    | "shown"
+    | "saved"
+    | "saving"
+    | "toggle"
+    | "setModel"
+    | "setRunsAtOnce"
+    | "setReviewWip"
+    | "setPollMinutes"
   >;
 };
 
@@ -41,6 +51,7 @@ export function SettingsCard({
   autonomy,
   peak,
   config,
+  choice,
   runsPerRepo,
   runsAtOnce,
   pollInterval,
@@ -65,8 +76,11 @@ export function SettingsCard({
       <ModelsSection
         config={config}
         peak={peak}
+        choice={choice}
+        models={form.shown.models}
         avoidPeak={form.shown.avoidPeak}
         disabled={form.saving}
+        onChoose={form.setModel}
         onToggle={toggleAvoidPeak}
       />
       <RunsAtOnceSection
@@ -118,15 +132,16 @@ export function SavePair({ form, statusId, onBack, onSave }: SavePairProps) {
 
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
- * the models by phase with the Avoid peak hours switch, runs at once (N), then the concurrency
- * limits: the Review WIP stepper and Poll every, which the page saves; Runs per repo, saved in
- * the owner database but read-only on this page; and the dispatcher's GitHub job limit. One
- * BACK / SAVE pair ends the page and saves whatever changed.
+ * the model of each phase, chosen from a list, with the Avoid peak hours switch, runs at once
+ * (N), then the concurrency limits: the Review WIP stepper and Poll every, which the page saves;
+ * Runs per repo, saved in the owner database but read-only on this page; and the dispatcher's
+ * GitHub job limit. One BACK / SAVE pair ends the page and saves whatever changed.
  */
 export function Configuration() {
   const autonomy = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");
   const peak = useRead("/api/peak", isPeakView, "peakNotRead");
   const config = useRead("/api/config", isConfigView, "configNotRead");
+  const choice = useRead("/api/model-choice", isModelChoiceView, "modelChoiceNotRead");
   const runsPerRepo = useRead("/api/runs-per-repo", isRunsPerRepoView, "runsPerRepoNotRead");
   const runsAtOnce = useRead("/api/runs-at-once", isRunsAtOnceView, "runsAtOnceNotRead");
   const pollInterval = useRead("/api/poll-interval", isPollIntervalView, "pollIntervalNotRead");
@@ -134,6 +149,7 @@ export function Configuration() {
     {
       autoMerge: autonomy.status === "ready" ? autonomy.body.auto_merge.switch_on : null,
       avoidPeak: peak.status === "ready" ? avoidsPeak(peak.body.mode) : null,
+      models: choice.status === "ready" ? choice.body : null,
       runsAtOnce: runsAtOnce.status === "ready" ? runsAtOnce.body : null,
       reviewWip: config.status === "ready" ? config.body.concurrency.review_wip : null,
       pollMinutes: pollInterval.status === "ready" ? pollInterval.body.poll_minutes : null,
@@ -167,6 +183,7 @@ export function Configuration() {
           autonomy={autonomy}
           peak={peak}
           config={config}
+          choice={choice}
           runsPerRepo={runsPerRepo}
           runsAtOnce={runsAtOnce}
           pollInterval={pollInterval}

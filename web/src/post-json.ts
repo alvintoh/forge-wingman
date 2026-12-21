@@ -1,7 +1,4 @@
-export function postJSON(
-  path: string,
-  body: Record<string, string | number | boolean>,
-): Promise<Response> {
+export function postJSON(path: string, body: Record<string, unknown>): Promise<Response> {
   return fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -14,7 +14,9 @@ const NO_MODEL_WORD: Record<Phase, string> = {
 // The names the page gives the models it knows; any other id reads as it is, so
 // a new version never shows blank.
 const MODEL_NAMES: Record<string, string> = {
+  "claude-haiku-5-5": "Claude Haiku 5.5",
   "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+  "muse-ember-1.1": "Muse Ember 1.1",
   "muse-spark-1.3": "Muse Spark 1.3",
 };
 

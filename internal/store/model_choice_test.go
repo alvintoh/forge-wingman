@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -37,13 +38,21 @@ func TestModelChoiceReadsAsDefaultsWhileNoneIsSaved(t *testing.T) {
 	}
 }
 
+func TestModelChoiceWriteHoldsTheTimeAndOnlyThePostedPhases(t *testing.T) {
+	got := modelChoiceWrite(map[runner.Phase]string{runner.PhaseBuild: "b", runner.PhaseReview: "r"}, noticeAt)
+	want := map[string]any{setAtField: noticeAt, "build": "b", "review": "r"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("write = %v, want %v", got, want)
+	}
+}
+
 func TestModelChoiceSetKeepsTheOtherPhasesAndRecordsWhen(t *testing.T) {
 	m, client := modelChoiceOver(t)
 	ctx := context.Background()
-	if err := m.Set(ctx, runner.PhaseBuild, "opencode-go/claude-haiku-5-5", noticeAt); err != nil {
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseBuild: "opencode-go/claude-haiku-5-5"}, noticeAt); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Set(ctx, runner.PhaseReview, "opencode-go/muse-ember-1.1", noticeAt); err != nil {
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseReview: "opencode-go/muse-ember-1.1"}, noticeAt); err != nil {
 		t.Fatal(err)
 	}
 	saved, _, err := m.Saved(ctx)
@@ -70,7 +79,7 @@ func TestModelChoiceSetRefusesAChoiceThatIsNotValidAndSavesNothing(t *testing.T)
 		"unknown phase":       {runner.PhaseFix, "opencode-go/claude-haiku-5-5"},
 		"build is the review": {runner.PhaseBuild, "opencode-go/muse-ember-1.1"},
 	} {
-		if err := m.Set(ctx, tc.phase, tc.model, noticeAt); !errors.Is(err, runner.ErrModelChoice) {
+		if err := m.Set(ctx, map[runner.Phase]string{tc.phase: tc.model}, noticeAt); !errors.Is(err, runner.ErrModelChoice) {
 			t.Errorf("%s: err = %v, want ErrModelChoice", name, err)
 		}
 	}
@@ -95,14 +104,34 @@ func TestModelChoiceReadKeepsTheValidPhasesBesideAStaleOne(t *testing.T) {
 		t.Fatalf("Value = %+v %v, %v, want the stale plan shown", value, invalid, err)
 	}
 	// An unrelated stale phase does not block a save, and the save keeps the stale one for the owner to fix.
-	if err := m.Set(ctx, runner.PhaseReview, "opencode-go/claude-haiku-5-5", noticeAt); !errors.Is(err, runner.ErrModelChoice) {
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseReview: "opencode-go/claude-haiku-5-5"}, noticeAt); !errors.Is(err, runner.ErrModelChoice) {
 		t.Fatalf("review equal to the valid build: err = %v, want ErrModelChoice", err)
 	}
-	if err := m.Set(ctx, runner.PhaseReview, "opencode-go/muse-ember-1.1", noticeAt); err != nil {
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseReview: "opencode-go/muse-ember-1.1"}, noticeAt); err != nil {
 		t.Fatalf("Set beside a stale plan: %v", err)
 	}
-	if err := m.Set(ctx, runner.PhasePlan, "opencode-go/deepseek-v4.1-flash", noticeAt); err != nil {
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhasePlan: "opencode-go/deepseek-v4.1-flash"}, noticeAt); err != nil {
 		t.Fatalf("Set over the stale plan: %v", err)
+	}
+}
+
+func TestModelChoiceSetSwapsBuildAndReviewAtomicallyAndRefusesTheWholeCombination(t *testing.T) {
+	m, _ := modelChoiceOver(t)
+	ctx := context.Background()
+	const haiku, muse = "opencode-go/claude-haiku-5-5", "opencode-go/muse-ember-1.1"
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseBuild: haiku, runner.PhaseReview: muse}, noticeAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Set(ctx, map[runner.Phase]string{runner.PhaseBuild: muse, runner.PhaseReview: haiku}, noticeAt); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	err := m.Set(ctx, map[runner.Phase]string{runner.PhasePlan: haiku, runner.PhaseReview: muse}, noticeAt)
+	if !errors.Is(err, runner.ErrModelChoice) {
+		t.Fatalf("review equal to build: err = %v, want ErrModelChoice", err)
+	}
+	saved, _, _ := m.Saved(ctx)
+	if saved != (runner.ModelChoice{Build: muse, Review: haiku}) {
+		t.Fatalf("saved = %+v after a refusal", saved)
 	}
 }
 
@@ -115,7 +144,7 @@ func TestModelChoiceConcurrentSavesNeverLeaveBuildEqualToReview(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = m.Set(ctx, phase, a, noticeAt)
+			_ = m.Set(ctx, map[runner.Phase]string{phase: a}, noticeAt)
 		}()
 	}
 	wg.Wait()

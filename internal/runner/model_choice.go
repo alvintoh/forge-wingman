@@ -59,15 +59,25 @@ func ValidateModelChoice(c ModelChoice) error {
 	return nil
 }
 
-// WithPhase is c with phase set to model, or the reason the result is not a valid choice.
-func (c ModelChoice) WithPhase(phase Phase, model string) (ModelChoice, error) {
-	slot := c.Slot(phase)
-	if slot == nil {
-		return c, fmt.Errorf("%w: the phase %q is not %s, %s or %s", ErrModelChoice, phase, PhasePlan, PhaseBuild, PhaseReview)
+// With is c with each posted phase set to its model, or the reason the result as a whole is not a valid choice.
+func (c ModelChoice) With(models map[Phase]string) (ModelChoice, error) {
+	if len(models) == 0 {
+		return c, fmt.Errorf("%w: no model is named", ErrModelChoice)
 	}
-	*slot = model
-	if model == "" {
-		return c, fmt.Errorf("%w: the %s model is empty", ErrModelChoice, phase)
+	phases := make([]Phase, 0, len(models))
+	for phase := range models {
+		phases = append(phases, phase)
+	}
+	slices.Sort(phases)
+	for _, phase := range phases {
+		slot := c.Slot(phase)
+		if slot == nil {
+			return c, fmt.Errorf("%w: the phase %q is not %s, %s or %s", ErrModelChoice, phase, PhasePlan, PhaseBuild, PhaseReview)
+		}
+		if models[phase] == "" {
+			return c, fmt.Errorf("%w: the %s model is empty", ErrModelChoice, phase)
+		}
+		*slot = models[phase]
 	}
 	return c, ValidateModelChoice(c)
 }

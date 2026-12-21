@@ -106,16 +106,20 @@ func (m *ModelChoice) Value(ctx context.Context) (runner.ModelChoice, []runner.P
 	return stored.WithDefaults(), invalid, nil
 }
 
-// Set saves model for phase in one transaction, effective from the next dispatch.
-// It checks the phase against the other phases' valid models only, so a stale
-// phase beside it neither blocks the save nor is saved over.
-func (m *ModelChoice) Set(ctx context.Context, phase runner.Phase, model string, at time.Time) error {
-	field := ""
+// modelChoiceWrite is the fields a save merges into the document: each posted phase's model and when.
+func modelChoiceWrite(models map[runner.Phase]string, at time.Time) map[string]any {
+	write := map[string]any{setAtField: at}
 	for _, p := range modelChoicePhases {
-		if p.phase == phase {
-			field = p.field
+		if model, posted := models[p.phase]; posted {
+			write[p.field] = model
 		}
 	}
+	return write
+}
+
+// Set saves each posted phase's model in one transaction, effective from the next dispatch, the
+// combination checked against the other phases' valid models only so a stale one neither blocks it nor is saved over.
+func (m *ModelChoice) Set(ctx context.Context, models map[runner.Phase]string, at time.Time) error {
 	err := m.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(m.doc())
 		var data map[string]any
@@ -127,10 +131,10 @@ func (m *ModelChoice) Set(ctx context.Context, phase runner.Phase, model string,
 			data = snap.Data()
 		}
 		_, valid, _ := readModelChoice(data)
-		if _, err := valid.WithPhase(phase, model); err != nil {
+		if _, err := valid.With(models); err != nil {
 			return err
 		}
-		return tx.Set(m.doc(), map[string]any{field: model, setAtField: at}, firestore.MergeAll)
+		return tx.Set(m.doc(), modelChoiceWrite(models, at), firestore.MergeAll)
 	})
 	if err != nil {
 		return fmt.Errorf("setting the model choice: %w", err)
