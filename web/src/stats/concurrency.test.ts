@@ -78,7 +78,7 @@ describe("peakReachedN", () => {
 });
 
 describe("ConcurrencyCard's caption", () => {
-  it("carries no all-projects tag: the page groups the pooled cards instead", () => {
+  it("carries no all-projects tag in its caption", () => {
     expect(ready(concurrency())).not.toContain("all projects");
   });
 });

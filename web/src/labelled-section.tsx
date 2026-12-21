@@ -3,7 +3,7 @@ import { captionClass } from "./caption";
 
 /**
  * LabelledSection is a run of cards under a label on the page's ground: "all projects" over the cards
- * a chosen project cannot narrow, or the project's name over its own.
+ * a chosen project cannot narrow.
  */
 export function LabelledSection({
   id,
