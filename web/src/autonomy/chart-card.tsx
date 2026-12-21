@@ -44,7 +44,7 @@ export function ChartHeader({ title, aside, padx }: ChartHeaderProps) {
       style={{ paddingInline: padx }}
     >
       <h3 className={`${captionClass} text-ink2`}>{title}</h3>
-      {aside !== undefined && <p className="text-cap text-muted">{aside}</p>}
+      {aside !== undefined && <p className="min-w-0 text-cap break-words text-muted">{aside}</p>}
     </div>
   );
 }

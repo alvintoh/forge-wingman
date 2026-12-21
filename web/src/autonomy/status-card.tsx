@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { captionClass } from "../caption";
 import { StatusMark } from "../status-mark";
-import { rateLine } from "./format";
-import type { MergeState } from "./types";
+import { projectRateLine, rateLine, widestProjectLine } from "./format";
+import type { MergeState, Tile } from "./types";
 
 const ON_WORD = "Auto-merge is on";
 const OFF_WORD = "Auto-merge is off";
@@ -53,8 +53,10 @@ function SettingsPill() {
   );
 }
 
-type MergeStatusCardProps = {
+export type MergeStatusCardProps = {
   merge: MergeState;
+  // A chosen project's name and trailing-30 tile, whose rate replaces the pooled one in the line.
+  project?: { name: string; tile: Tile };
 };
 
 /**
@@ -63,7 +65,7 @@ type MergeStatusCardProps = {
  * what. The page draws it once the state has been read; the wait and the failure are page text, not
  * this card.
  */
-export function MergeStatusCard({ merge }: MergeStatusCardProps) {
+export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
   return (
     <section aria-labelledby="auto-merge-card" className="card-frame py-4 max-sm:-mx-2.5">
       <h2 id="auto-merge-card" className={`${captionClass} text-ink2`}>
@@ -75,7 +77,24 @@ export function MergeStatusCard({ merge }: MergeStatusCardProps) {
         </div>
         <SettingsPill />
       </div>
-      <p className="mt-1 text-body leading-5.5 text-ink2">{rateLine(merge)}</p>
+      {/* Both lines the card can draw sit invisible in the same cell, so it is as tall in every state. */}
+      <p className="mt-1 grid grid-cols-1 text-body leading-5.5 text-ink2">
+        <span className="col-start-1 row-start-1 min-w-0 wrap-anywhere">
+          {project === undefined ? rateLine(merge) : projectRateLine(project.name, project.tile)}
+        </span>
+        <span
+          aria-hidden="true"
+          className="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere"
+        >
+          {rateLine(merge)}
+        </span>
+        <span
+          aria-hidden="true"
+          className="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere"
+        >
+          {widestProjectLine(merge, project?.tile.asked ?? 0)}
+        </span>
+      </p>
       <Rules />
     </section>
   );

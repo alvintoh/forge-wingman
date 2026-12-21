@@ -265,20 +265,85 @@ describe("the page titles", () => {
 
   describe("the Autonomy auto-merge card's all-projects label", () => {
     const label = /all projects<\/h2><section aria-labelledby="auto-merge-card"/;
+    const scopedFixture = {
+      ...autonomyFixture,
+      rewrite: {
+        ...autonomyFixture.rewrite,
+        tiles: [{ ...autonomyFixture.rewrite.tiles[0], rate: "7.5%" }],
+      },
+    };
     const reads = new Map<string, unknown>([
       ["/api/autonomy", autonomyFixture],
-      ["/api/autonomy?repo=alvintoh%2Fforge-wingman", autonomyFixture],
+      ["/api/autonomy?repo=alvintoh%2Fforge-wingman", scopedFixture],
     ]);
 
-    it("is absent with no project chosen", async () => {
+    const project = /<h2 id="autonomy-all-projects"[^>]*>([^<]*)<\/h2>/;
+
+    it("reads all projects, and the pooled rate, with no project chosen", async () => {
       const html = await answered("/autonomy", "/autonomy", <Autonomy />, reads);
-      expect(html).toContain("auto-merge</h2>");
-      expect(html).not.toContain("all projects");
+      expect(html).toMatch(label);
+      expect(project.exec(html)?.[1]).toBe("all projects");
+      expect(html).toContain("On: 12.2% rewrite rate over the last 30 merged PRs");
+      expect(html).not.toMatch(
+        /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">[^<]*One switch for all projects/,
+      );
     });
 
-    it("is drawn while a listed project is chosen", async () => {
+    it("reads the project's title and its own trailing rate while it is chosen", async () => {
       const url = "/autonomy?project=alvintoh%2Fforge-wingman";
-      expect(await answered("/autonomy", url, <Autonomy />, reads)).toMatch(label);
+      const html = await answered("/autonomy", url, <Autonomy />, reads);
+      expect(project.exec(html)?.[1]).toBe("forge-wingman");
+      expect(html).toContain(
+        "forge-wingman: 7.5% rewrite rate over its last 30 merged PRs. One switch for all projects.",
+      );
+      const shown =
+        /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">([^<]*)<\/span>/.exec(html);
+      expect(shown?.[1]).not.toContain("On: 12.2%");
+    });
+
+    it("sizes the rate paragraph by the widest line in both states", async () => {
+      const sizer =
+        /aria-hidden="true" class="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere">WWWWWWWWWWWWWWWWWWWWWWWW: 100.0% rewrite rate over its last 30 merged PRs/;
+      const url = "/autonomy?project=alvintoh%2Fforge-wingman";
+      expect(await answered("/autonomy", "/autonomy", <Autonomy />, reads)).toMatch(sizer);
+      expect(await answered("/autonomy", url, <Autonomy />, reads)).toMatch(sizer);
+    });
+
+    it("keeps the rate paragraph one shrinkable column so the sizer cannot widen the page", async () => {
+      const html = await answered("/autonomy", "/autonomy", <Autonomy />, reads);
+      expect(html).toContain('<p class="mt-1 grid grid-cols-1 ');
+    });
+
+    it("falls back to all projects and the pooled line when the project has no figures", async () => {
+      const none = new Map<string, unknown>([
+        ["/api/autonomy", autonomyFixture],
+        [
+          "/api/autonomy?repo=alvintoh%2Fforge-wingman",
+          { ...autonomyFixture, rewrite: { ...autonomyFixture.rewrite, tiles: [] } },
+        ],
+      ]);
+      const url = "/autonomy?project=alvintoh%2Fforge-wingman";
+      const html = await answered("/autonomy", url, <Autonomy />, none);
+      expect(project.exec(html)?.[1]).toBe("all projects");
+      expect(html).toContain("On: 12.2% rewrite rate over the last 30 merged PRs");
+      expect(html).not.toMatch(
+        /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">[^<]*One switch for all projects/,
+      );
+    });
+
+    it("wraps the card in the same ancestors in both states", async () => {
+      const wrap =
+        /(<div class="[^"]*"><section aria-labelledby="autonomy-all-projects".*?<section aria-labelledby="auto-merge-card")/s;
+      const url = "/autonomy?project=alvintoh%2Fforge-wingman";
+      const shape = (html: string) =>
+        wrap
+          .exec(html)?.[1]
+          ?.replace(/ title="[^"]*"/, "")
+          .replace(/>[^<>]*<\/h2>/, "></h2>");
+      const none = shape(await answered("/autonomy", "/autonomy", <Autonomy />, reads));
+      const chosen = shape(await answered("/autonomy", url, <Autonomy />, reads));
+      expect(none).toBeDefined();
+      expect(none).toBe(chosen);
     });
   });
 

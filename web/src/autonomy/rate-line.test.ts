@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { rateLine } from "./format";
+import { projectRateLine, rateLine, widestProjectLine } from "./format";
 import type { MergeState } from "./types";
 
 // state is the endpoint's auto-merge answer with the fields a test does not set
@@ -134,5 +134,46 @@ describe("rateLine", () => {
       }),
     );
     expect(fixed).toContain("octo/scratch#344 was named as fixed by #350");
+  });
+});
+
+describe("projectRateLine", () => {
+  const tile = {
+    prs: [1],
+    asked: 30,
+    agent_lines: 10,
+    owner_lines: 1,
+    rate: "7.5%",
+    rate_value: 0.075,
+    previous_rate_value: null,
+    trend: "flat" as const,
+  };
+
+  it("names the project, its trailing rate and the shared switch", () => {
+    expect(projectRateLine("widgets", tile)).toBe(
+      "widgets: 7.5% rewrite rate over its last 30 merged PRs. One switch for all projects.",
+    );
+  });
+
+  it("says no rate while the window has none", () => {
+    expect(projectRateLine("widgets", { ...tile, rate_value: null, rate: "no rate" })).toBe(
+      "widgets: no rewrite rate over its last 30 merged PRs. One switch for all projects.",
+    );
+  });
+
+  it("takes its window from the tile", () => {
+    expect(projectRateLine("w", { ...tile, asked: 20 })).toContain("its last 20 merged PRs");
+  });
+
+  it("cuts a very long name so the line keeps its length", () => {
+    const line = projectRateLine("x".repeat(80), tile);
+    expect(line.startsWith(`${"x".repeat(23)}…: 7.5%`)).toBe(true);
+    expect(line.length).toBe(projectRateLine("x".repeat(24), tile).length);
+  });
+
+  it("is never shorter than a capped project line, whatever window the tile asked for", () => {
+    const widest = widestProjectLine(state({}), tile.asked).length;
+    expect(widest).toBeGreaterThanOrEqual(projectRateLine("x".repeat(80), tile).length);
+    expect(widestProjectLine(state({}), 100).length).toBeGreaterThan(widest);
   });
 });

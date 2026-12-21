@@ -6,7 +6,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { renderToString } from "react-dom/server";
-import { MergeStatusCard } from "./status-card";
+import { MergeStatusCard, type MergeStatusCardProps } from "./status-card";
 import type { MergeState } from "./types";
 
 const merge: MergeState = {
@@ -25,9 +25,9 @@ const merge: MergeState = {
 };
 
 // The settings pill is a router Link, so the card renders inside a one-route memory router.
-async function card(): Promise<string> {
+async function card(props: Partial<MergeStatusCardProps> = {}): Promise<string> {
   const root = createRootRoute({
-    component: () => <MergeStatusCard merge={merge} />,
+    component: () => <MergeStatusCard merge={merge} {...props} />,
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory() });
   await router.load();
@@ -40,7 +40,30 @@ describe("MergeStatusCard", () => {
     expect(markup).toContain(
       "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
-    expect(markup).not.toContain("all projects");
+    expect(markup).not.toContain('<h2 id="autonomy-all-projects"');
+  });
+
+  it("keeps the pooled line in the sizer when a project's own line is shown", async () => {
+    const markup = await card({
+      project: {
+        name: "widgets",
+        tile: {
+          prs: [],
+          asked: 30,
+          agent_lines: 10,
+          owner_lines: 1,
+          rate: "7.5%",
+          rate_value: 0.075,
+          previous_rate_value: null,
+          trend: "flat",
+        },
+      },
+    });
+    const sizers = markup.split('aria-hidden="true"').slice(1);
+    expect(
+      sizers.some((s) => s.includes("On: 12.2% rewrite rate over the last 30 merged PRs")),
+    ).toBe(true);
+    expect(sizers.some((s) => s.includes("WWWWWWWWWWWWWWWWWWWWWWWW"))).toBe(true);
   });
 
   it("says who merges what as drawn", async () => {
