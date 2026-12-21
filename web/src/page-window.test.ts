@@ -16,7 +16,7 @@ describe("pageWindow", () => {
     expect(pageWindow(37, 7, 10).page).toBe(3);
   });
 
-  it("allows PREVIOUS and NEXT only where a page lies that way", () => {
+  it("allows previous and next only where a page lies that way", () => {
     expect(pageWindow(37, 0, 10)).toMatchObject({ previous: false, next: true });
     expect(pageWindow(37, 1, 10)).toMatchObject({ previous: true, next: true });
   });

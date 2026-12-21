@@ -1,9 +1,10 @@
 import { useId, useState, type ReactNode } from "react";
 import { parsePull } from "../inbox/run";
-import { usePageSize } from "../page-size";
+import { PAGER_WIDE_QUERY, usePageSize } from "../page-size";
 import { pageWindow } from "../page-window";
 import { Pager } from "../pager";
 import { sydneyDateTime } from "../sydney-date-time";
+import { useMedia } from "../use-media";
 import { prKey } from "./axis";
 import {
   LINES_NOUN,
@@ -55,9 +56,10 @@ type TableProps<T> = {
 };
 
 // DataTable is one table of the Data section. Its first column heads each row, and
-// below the md breakpoint a row stacks, each cell naming itself, so the table needs
-// no sideways scroll on a phone.
+// below 768px a row stacks, each cell naming itself, so the table needs no sideways
+// scroll on a phone.
 function DataTable<T>({ title, columns, rows, rowKey }: TableProps<T>) {
+  const wide = useMedia(PAGER_WIDE_QUERY);
   const [first, ...rest] = columns;
   if (first === undefined) {
     return null;
@@ -65,11 +67,13 @@ function DataTable<T>({ title, columns, rows, rowKey }: TableProps<T>) {
   // The 5px at the left keeps a link's 3px focus ring and its 2px offset inside the scroller.
   return (
     <div className="-ml-[5px] overflow-x-auto pl-[5px]">
-      <table className="w-full text-label max-md:block">
-        <caption className="pb-1 text-left text-cap font-semibold text-ink2 max-md:block">
+      <table className={`w-full text-label ${wide ? "" : "block"}`}>
+        <caption
+          className={`pb-1 text-left text-cap font-semibold text-ink2 ${wide ? "" : "block"}`}
+        >
           {title}
         </caption>
-        <thead className="max-md:sr-only">
+        <thead className={wide ? undefined : "sr-only"}>
           <tr className="border-b border-hair text-left text-cap text-ink2">
             {columns.map((column) => (
               <th
@@ -82,22 +86,34 @@ function DataTable<T>({ title, columns, rows, rowKey }: TableProps<T>) {
             ))}
           </tr>
         </thead>
-        <tbody className="max-md:block">
+        <tbody className={wide ? undefined : "block"}>
           {rows.map((row) => (
             <tr
               key={rowKey(row)}
-              className="border-b border-hair max-md:grid max-md:grid-cols-2 max-md:gap-x-4 max-md:py-2"
+              className={`border-b border-hair ${wide ? "" : "grid grid-cols-2 gap-x-4 py-2"}`}
             >
               <th
                 scope="row"
-                className="py-2 pr-4 text-left font-normal max-md:col-span-2 max-md:block max-md:py-1"
+                className={`text-left font-normal ${
+                  wide ? "py-2 pr-4" : "block py-1 pr-4 col-span-2"
+                }`}
               >
                 {first.render(row)}
               </th>
               {rest.map((column) => (
                 <td
                   key={column.head}
-                  className={`py-2 pr-4 max-md:py-1 max-md:pr-0 max-md:before:text-cap max-md:before:text-ink2 max-md:before:content-[attr(data-label)] ${column.figure ? "md:text-right" : ""} ${column.long ? "max-md:col-span-2 max-md:block max-md:before:block" : "max-md:flex max-md:items-baseline max-md:justify-between max-md:gap-2"}`}
+                  className={`${
+                    wide
+                      ? "py-2 pr-4"
+                      : "py-1 pr-0 before:text-cap before:text-ink2 before:content-[attr(data-label)]"
+                  } ${column.figure && wide ? "text-right" : ""} ${
+                    wide
+                      ? ""
+                      : column.long
+                        ? "col-span-2 block before:block"
+                        : "flex items-baseline justify-between gap-2"
+                  }`}
                   data-label={column.head}
                 >
                   <Figure on={column.figure}>{column.render(row)}</Figure>
@@ -321,7 +337,7 @@ const PR_MODELS: { phase: Phase; head: string; of: (pr: PR) => string }[] = [
 
 // PRModels names the model of each phase a PR ran, one to a line. A phase that did not run reads
 // dim; a build with no single model reads in ink.
-function PRModels({ pr }: { pr: PR }) {
+function PRModels({ pr, wide }: { pr: PR; wide: boolean }) {
   return (
     <dl>
       {PR_MODELS.map(({ phase, head, of }) => {
@@ -329,9 +345,13 @@ function PRModels({ pr }: { pr: PR }) {
         return (
           <div
             key={phase}
-            className="flex gap-x-2 text-cap leading-4 max-md:justify-between max-md:text-body max-md:leading-[26px]"
+            className={`flex gap-x-2 ${
+              wide ? "text-cap leading-4" : "justify-between text-body leading-[26px]"
+            }`}
           >
-            <dt className="w-[46px] shrink-0 text-ink2 max-md:w-auto max-md:text-cap">{head}</dt>
+            <dt className={`shrink-0 text-ink2 ${wide ? "w-[46px]" : "w-auto text-cap"}`}>
+              {head}
+            </dt>
             <dd className={model === UNKNOWN_MODEL && phase !== "build" ? "text-ink2" : undefined}>
               {phaseWord(phase, model)}
             </dd>
@@ -345,12 +365,15 @@ function PRModels({ pr }: { pr: PR }) {
 // The per-PR table's cells. From 768 a row is two lines: the figures, then the title beside the
 // models, the headers on one line. Below 768 the row is a grid of two columns, the number and
 // title over the figures as label-and-value pairs, then the models.
-const FIRST_CELL =
-  "md:pr-4 md:align-baseline md:last:pr-0 max-md:flex max-md:items-baseline max-md:justify-between max-md:gap-x-2 max-md:text-body max-md:leading-[26px] max-md:before:text-cap max-md:before:text-ink2 max-md:before:content-[attr(data-label)]";
-const TITLE_CELL =
-  "wrap-anywhere md:pr-4 md:pb-2 md:align-top md:leading-[17px] max-md:-order-1 max-md:col-span-2 max-md:text-cap max-md:leading-[18px] max-md:text-ink2";
-const MODELS_CELL = "md:pb-2 md:align-top max-md:order-1 max-md:col-span-2";
-const HEAD = "font-semibold md:pr-4 md:whitespace-nowrap md:last:pr-0";
+function firstCell(wide: boolean): string {
+  return wide
+    ? "pr-4 align-baseline last:pr-0"
+    : "flex items-baseline justify-between gap-x-2 text-body leading-[26px] before:text-cap before:text-ink2 before:content-[attr(data-label)]";
+}
+
+function headCell(wide: boolean): string {
+  return wide ? "font-semibold pr-4 whitespace-nowrap last:pr-0" : "font-semibold";
+}
 
 type PerPRTableProps = {
   prs: PR[];
@@ -362,46 +385,51 @@ type PerPRTableProps = {
   captionId: string;
   // The trailing-window tile, whose totals the pinned row above the PRs states on every page.
   pinned: Tile | undefined;
+  wide: boolean;
 };
 
 // PerPRTable is the one table of every measured PR, newest first, under the pinned row: its first
 // line is the record's numbers and its second the title and the models that ran it, so twelve
 // figures fit the page's width. Below 768 each cell names itself and the record stacks into pairs.
-function PerPRTable({ prs, bar, showRepo, captionId, pinned }: PerPRTableProps) {
+function PerPRTable({ prs, bar, showRepo, captionId, pinned, wide }: PerPRTableProps) {
   const first = prFirstLine(bar);
   return (
-    <table aria-labelledby={captionId} className="mt-2 w-full text-label max-md:block">
-      <thead className="max-md:sr-only">
+    <table aria-labelledby={captionId} className={`mt-2 w-full text-label ${wide ? "" : "block"}`}>
+      <thead className={wide ? undefined : "sr-only"}>
         <tr className="text-left text-cap text-ink2">
-          <th scope="col" className={`${HEAD} pt-2 pb-1`}>
+          <th scope="col" className={`${headCell(wide)} pt-2 pb-1`}>
             PR
           </th>
           {first.map((field) => (
             <th
               key={field.head}
               scope="col"
-              className={`${HEAD} pt-2 pb-1 ${field.figure ? "text-right" : ""}`}
+              className={`${headCell(wide)} pt-2 pb-1 ${field.figure ? "text-right" : ""}`}
             >
               {field.head}
             </th>
           ))}
         </tr>
         <tr className="border-b border-hair text-left text-cap text-ink2">
-          <th scope="col" colSpan={5} className={`${HEAD} pt-1 pb-2`}>
+          <th scope="col" colSpan={5} className={`${headCell(wide)} pt-1 pb-2`}>
             Title
           </th>
         </tr>
       </thead>
-      {pinned !== undefined && <PinnedRow tile={pinned} bar={bar} />}
+      {pinned !== undefined && <PinnedRow tile={pinned} bar={bar} wide={wide} />}
       {prs.map((pr) => (
         <tbody
           key={prKey(pr.repo, pr.pr)}
-          className="border-b border-hair max-md:grid max-md:grid-cols-2 max-md:gap-x-4 max-md:pb-4 max-md:first-of-type:border-t"
+          className={`border-b border-hair ${
+            wide ? "" : "grid grid-cols-2 gap-x-4 pb-4 first-of-type:border-t"
+          }`}
         >
-          <tr className="max-md:contents">
+          <tr className={wide ? undefined : "contents"}>
             <th
               scope="row"
-              className="text-left font-normal md:pr-4 md:align-baseline max-md:-order-2 max-md:col-span-2 max-md:text-body"
+              className={`text-left font-normal ${
+                wide ? "pr-4 align-baseline" : "-order-2 col-span-2 text-body"
+              }`}
             >
               <PRNumber pr={pr} />
             </th>
@@ -409,14 +437,23 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned }: PerPRTableProps) 
               <td
                 key={field.head}
                 data-label={field.head}
-                className={`${FIRST_CELL} ${field.figure ? "md:text-right" : ""} ${field.long ? "max-md:col-span-2" : ""}`}
+                className={`${firstCell(wide)} ${field.figure && wide ? "text-right" : ""} ${
+                  field.long && !wide ? "col-span-2" : ""
+                }`}
               >
                 {field.render(pr)}
               </td>
             ))}
           </tr>
-          <tr className="max-md:contents">
-            <td colSpan={5} className={TITLE_CELL}>
+          <tr className={wide ? undefined : "contents"}>
+            <td
+              colSpan={5}
+              className={`wrap-anywhere ${
+                wide
+                  ? "pr-4 pb-2 align-top leading-[17px]"
+                  : "-order-1 col-span-2 text-cap leading-[18px] text-ink2"
+              }`}
+            >
               {showRepo && (
                 <span className="mr-2 font-mono text-micro whitespace-nowrap text-ink2">
                   {pr.repo}
@@ -424,8 +461,8 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned }: PerPRTableProps) 
               )}
               {pr.title}
             </td>
-            <td colSpan={3} className={MODELS_CELL}>
-              <PRModels pr={pr} />
+            <td colSpan={3} className={wide ? "pb-2 align-top" : "order-1 col-span-2"}>
+              <PRModels pr={pr} wide={wide} />
             </td>
           </tr>
         </tbody>
@@ -436,24 +473,30 @@ function PerPRTable({ prs, bar, showRepo, captionId, pinned }: PerPRTableProps) 
 
 // PinnedRow is the per-PR table's first row, "Last 30 PRs": the trailing-window tile's agent lines,
 // owner lines and rate, red as the tile's is, the same on every page.
-function PinnedRow({ tile, bar }: { tile: Tile; bar: number }) {
+function PinnedRow({ tile, bar, wide }: { tile: Tile; bar: number; wide: boolean }) {
   return (
-    <tbody className="border-b-2 border-b-ink2 max-md:grid max-md:grid-cols-2 max-md:gap-x-4 max-md:border-t max-md:border-t-hair max-md:pb-2.5">
-      <tr className="max-md:contents">
+    <tbody
+      className={`border-b-2 border-b-ink2 ${
+        wide ? "" : "grid grid-cols-2 gap-x-4 border-t border-t-hair pb-2.5"
+      }`}
+    >
+      <tr className={wide ? undefined : "contents"}>
         <th
           scope="row"
           colSpan={4}
-          className="text-left font-semibold text-ink md:pr-4 md:align-baseline max-md:col-span-2 max-md:text-body"
+          className={`text-left font-semibold text-ink ${
+            wide ? "pr-4 align-baseline" : "col-span-2 text-body"
+          }`}
         >
           <span className="inline-flex min-h-11 items-center">{pinnedLabel(tile.prs.length)}</span>
         </th>
-        <td data-label="Agent lines" className={`${FIRST_CELL} md:text-right`}>
+        <td data-label="Agent lines" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
           <span className="font-mono font-semibold">{count(tile.agent_lines)}</span>
         </td>
-        <td data-label="Owner lines" className={`${FIRST_CELL} md:text-right`}>
+        <td data-label="Owner lines" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
           <span className="font-mono font-semibold">{count(tile.owner_lines)}</span>
         </td>
-        <td data-label="Rate" className={`${FIRST_CELL} md:text-right`}>
+        <td data-label="Rate" className={`${firstCell(wide)} ${wide ? "text-right" : ""}`}>
           <Rate
             value={tile.rate_value}
             text={tile.rate}
@@ -462,7 +505,7 @@ function PinnedRow({ tile, bar }: { tile: Tile; bar: number }) {
             red={windowAboveGuideline(tile, bar)}
           />
         </td>
-        <td className="max-md:hidden" />
+        <td className={wide ? undefined : "hidden"} />
       </tr>
     </tbody>
   );
@@ -489,6 +532,7 @@ type PagedPRsProps = { prs: PR[]; bar: number; showRepo: boolean; pinned: Tile |
 // second pager 16px under the last row on a phone.
 function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
   const pageSize = usePageSize();
+  const wide = useMedia(PAGER_WIDE_QUERY);
   const [page, setPage] = useState(0);
   const captionId = useId();
   // Five a page below 768 leaves fewer pages than ten, so a page kept across a width change can
@@ -520,9 +564,16 @@ function PagedPRs({ prs, bar, showRepo, pinned }: PagedPRsProps) {
           {note}
         </p>
       ))}
-      <PerPRTable prs={rows} bar={bar} showRepo={showRepo} captionId={captionId} pinned={pinned} />
-      {range.paged && (
-        <div className="mt-4 md:hidden">
+      <PerPRTable
+        prs={rows}
+        bar={bar}
+        showRepo={showRepo}
+        captionId={captionId}
+        pinned={pinned}
+        wide={wide}
+      />
+      {range.paged && !wide && (
+        <div className="mt-4">
           <Pager
             noun="PRs"
             total={prs.length}
@@ -548,6 +599,7 @@ type DataSectionProps = {
 // card, then the per-PR table, paged, in another. A rate above the guideline is red with a triangle,
 // and the legend says what red means. With no measured PR it says so in one card.
 export function DataSection({ rewrite, className }: DataSectionProps) {
+  const wide = useMedia(PAGER_WIDE_QUERY);
   const bar = rewrite.bars.guideline;
   const sizes = rewrite.by_size.filter((size) => size.prs > 0);
   const models: ModelTableRow[] = PHASES.flatMap((phase) =>
@@ -587,7 +639,7 @@ export function DataSection({ rewrite, className }: DataSectionProps) {
         </div>
       )}
       {measured && (
-        <div className="mt-4 space-y-5 md:space-y-6">
+        <div className={`mt-4 ${wide ? "space-y-6" : "space-y-5"}`}>
           <div className={`${CARD} space-y-6`}>
             <div>
               <DataTable

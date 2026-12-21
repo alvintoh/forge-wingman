@@ -20,7 +20,7 @@ export type PageWindow = {
 
 /**
  * pageWindow maps a table's total, the page asked for and its page size to the slice to draw:
- * 34 rows on page 3 of ten rows is rows 31 to 34, with PREVIOUS allowed and NEXT not. A page
+ * 34 rows on page 3 of ten rows is rows 31 to 34, with previous allowed and next not. A page
  * size below 1 is read as 1, so the last page is always finite.
  */
 export function pageWindow(total: number, page: number, pageSize: number): PageWindow {

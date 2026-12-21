@@ -61,6 +61,10 @@ describe("CacheTable", () => {
     const runs = Array.from({ length: 37 }, (_, i) => run({ run_id: `FRG-${100 + i}` }));
     const { markup, table } = render(ready(runs));
     expect(markup.match(/Runs 1-5 of 37/g)).toHaveLength(1);
+    expect(markup).toContain("Page 1 of 8");
+    expect(markup).toContain('<span class="sr-only">Previous page</span>');
+    expect(markup).toContain('<span class="sr-only">Next page</span>');
+    expect(markup).not.toContain('aria-label="Page 1"');
     expect(markup.indexOf("Runs 1-5 of 37")).toBeLessThan(markup.indexOf("<table"));
     expect(table.match(/<tbody>.*<\/tbody>/s)?.[0].match(/<tr/g)).toHaveLength(5);
   });
