@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect } from "react";
 import {
   UNKNOWN_MODEL,
+  modelName,
   isRed,
   phaseWord,
   prsWord,
@@ -47,7 +48,7 @@ function LeadModel({ phase, row, bar }: RowProps) {
   const counted = tooFewForSpread(row);
   const tone = toneOf(row, above);
   return (
-    <li className="mt-3">
+    <li className="mt-3 mb-1">
       <div className="flex items-baseline justify-between gap-3">
         <p className="min-w-0 text-label leading-4 font-semibold wrap-break-word">
           {phaseWord(phase, row.model)}
@@ -98,11 +99,11 @@ function CompactModel({ phase, row, bar }: RowProps) {
 }
 
 // recordedModels are a phase's models with a recorded name, the most PRs first and equal PRs by
-// name; the model with no recorded name is not one of them.
+// the name a reader sees; the model with no recorded name is not one of them.
 function recordedModels(rows: ModelRow[]): ModelRow[] {
   return rows
     .filter((row) => row.model !== UNKNOWN_MODEL)
-    .sort((a, b) => b.prs - a.prs || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
+    .sort((a, b) => b.prs - a.prs || modelName(a.model).localeCompare(modelName(b.model)));
 }
 
 type PhasesProps = { byModel: Record<Phase, ModelRow[]>; bar: number; project: string | null };
@@ -134,7 +135,7 @@ function Phases({ byModel, bar, project }: PhasesProps) {
                     to="/autonomy"
                     search={project === null ? undefined : { project }}
                     aria-label={`Show every ${phase} model on Autonomy`}
-                    className={`${hitAreaFocus} -my-2 mt-0 flex min-h-11 w-fit items-center text-label leading-4 font-semibold text-accent`}
+                    className={`${hitAreaFocus} -mb-2 flex min-h-11 w-fit items-center text-label leading-4 font-semibold text-accent`}
                   >
                     <span
                       className={`rounded-tag ${labelFocusRing}`}

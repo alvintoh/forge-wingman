@@ -189,4 +189,31 @@ describe("the top three models of a phase", () => {
     expect(build).toContain("not recorded");
     expect(build).not.toContain("more on Autonomy");
   });
+
+  it("puts the words beside a compact model's figure, and none at exactly the guideline", async () => {
+    const build = await withBuild(
+      [model("big", 30, 0.05), model("hot", 20, 0.31), model("edge", 10, 0.2)],
+      null,
+    );
+    expect(build.match(/above 20%/g)).toHaveLength(1);
+    expect(build).toMatch(/above 20%<\/span><span class="[^"]*text-defer[^"]*">31\.0%/);
+    expect(build).toMatch(/text-accent[^>]*>20\.0%/);
+  });
+
+  it("counts every model past the third in the link", async () => {
+    const six = ["a", "b", "c", "d", "e", "f"].map((name, i) => model(name, 30 - i, 0.05));
+    expect(await withBuild(six, null)).toContain("+3 more on Autonomy");
+  });
+
+  it("ranks equal PRs by the name a reader sees", async () => {
+    const build = await withBuild(
+      [
+        model("big", 30, 0.05),
+        model("muse-spark-1.3", 9, 0.05),
+        model("deepseek-v4.1-flash", 9, 0.05),
+      ],
+      null,
+    );
+    expect(build.indexOf("DeepSeek V4.1 Flash")).toBeLessThan(build.indexOf("Muse Spark 1.3"));
+  });
 });
