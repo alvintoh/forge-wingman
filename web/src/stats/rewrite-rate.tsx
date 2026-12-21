@@ -20,7 +20,7 @@ const KEY =
 export function RewriteRate({ project, name }: { project: string | null; name: string | null }) {
   const url = scopedUrl("/api/autonomy", project);
   const read = useRead(url, isStatsAutonomy, "autonomyNotRead");
-  return <RewriteRateView read={readFor(read, url)} name={name} />;
+  return <RewriteRateView read={readFor(read, url)} name={name} project={project} />;
 }
 
 // RewriteRateView draws the card for the read it is given, for the project name names, or for every
@@ -28,9 +28,11 @@ export function RewriteRate({ project, name }: { project: string | null; name: s
 export function RewriteRateView({
   read,
   name = null,
+  project = null,
 }: {
   read: Read<StatsAutonomy>;
   name?: string | null;
+  project?: string | null;
 }) {
   const view = read.status === "ready" ? read.body : null;
   const shown = view === null ? null : rewriteLine(view, name);
@@ -62,7 +64,11 @@ export function RewriteRateView({
         </div>
       )}
       {models && (
-        <PhaseModels figures={view.rewrite} bar={guidelineOf(view.auto_merge.guideline)} />
+        <PhaseModels
+          figures={view.rewrite}
+          bar={guidelineOf(view.auto_merge.guideline)}
+          project={project}
+        />
       )}
     </section>
   );
