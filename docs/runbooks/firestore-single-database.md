@@ -22,15 +22,22 @@ a manual operator action and is safe to repeat.
 
 ## Order
 
-1. Create the destination database with `tofu apply` (a saved plan, as for any
-   infra change).
+1. Create the destination database with `tofu apply` (done).
 2. Dry run: counts only, writes nothing.
-3. Quiesce: pause the dispatcher scheduler and wait until no run is in flight,
-   so nothing writes the source during the copy.
-4. Live copy. It re-reads both databases afterwards and fails on any count or
-   data difference.
+3. Pause the dispatcher scheduler and confirm no run is in flight, so nothing
+   writes the source during the copy:
+   `gcloud scheduler jobs pause forge-wingman-dispatcher --location us-central1`
+4. Live copy of `(default)`, then of `owner`. Each re-reads both databases
+   afterwards and fails on any count or data difference.
 5. Check the output (below).
-6. Ship the code cutover release that points the services at the new database.
+6. Merge the code cutover (every service opens `forge-wingman`).
+7. Deploy the surface and the dispatcher, and wait until both are green.
+8. `tofu apply` the IAM allowlist from a saved plan: the runner, webhook,
+   plans-refresh and pr-review bindings then name only `forge-wingman`.
+9. Resume the scheduler:
+   `gcloud scheduler jobs resume forge-wingman-dispatcher --location us-central1`
+10. Read back: a poll logs on the new database, and the surface shows the
+    owner's settings and projects.
 
 ## Commands
 

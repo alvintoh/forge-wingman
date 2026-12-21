@@ -24,7 +24,7 @@ type RunsAtOnce struct {
 }
 
 // NewRunsAtOnce returns a RunsAtOnce backed by client, which must be one
-// opened on OwnerDatabase.
+// opened by OpenFirestore.
 func NewRunsAtOnce(client *firestore.Client) *RunsAtOnce {
 	return &RunsAtOnce{setting: intSetting{
 		client: client, docID: runsAtOnceDocID, field: runsAtOnceField, name: "runs at once",

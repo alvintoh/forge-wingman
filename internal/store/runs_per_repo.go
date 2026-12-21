@@ -22,7 +22,7 @@ type RunsPerRepo struct {
 }
 
 // NewRunsPerRepo returns a RunsPerRepo backed by client, which must be one
-// opened on OwnerDatabase.
+// opened by OpenFirestore.
 func NewRunsPerRepo(client *firestore.Client) *RunsPerRepo {
 	return &RunsPerRepo{setting: intSetting{
 		client: client, docID: runsPerRepoDocID, field: runsPerRepoField, name: "runs per repo cap",

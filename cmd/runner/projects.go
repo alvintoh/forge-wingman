@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"cloud.google.com/go/firestore"
-
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
@@ -65,7 +63,7 @@ func projectAdd(ctx context.Context, logger *slog.Logger, e env, args []string) 
 	if e.project == "" {
 		return errors.New("GOOGLE_CLOUD_PROJECT is not set")
 	}
-	fsc, err := firestore.NewClientWithDatabase(ctx, e.project, store.OwnerDatabase)
+	fsc, err := store.OpenFirestore(ctx, e.project)
 	if err != nil {
 		return fmt.Errorf("firestore client: %w", err)
 	}
@@ -94,7 +92,7 @@ func projectRemove(ctx context.Context, logger *slog.Logger, e env, args []strin
 	if e.project == "" {
 		return errors.New("GOOGLE_CLOUD_PROJECT is not set")
 	}
-	fsc, err := firestore.NewClientWithDatabase(ctx, e.project, store.OwnerDatabase)
+	fsc, err := store.OpenFirestore(ctx, e.project)
 	if err != nil {
 		return fmt.Errorf("firestore client: %w", err)
 	}
@@ -115,7 +113,7 @@ func projectResume(ctx context.Context, logger *slog.Logger, e env, args []strin
 // openPhases opens the owner database's pause store and the function that closes
 // it; a test replaces it to fail the open.
 var openPhases = func(ctx context.Context, project string) (phaseStore, func() error, error) {
-	fsc, err := firestore.NewClientWithDatabase(ctx, project, store.OwnerDatabase)
+	fsc, err := store.OpenFirestore(ctx, project)
 	if err != nil {
 		return nil, nil, err
 	}

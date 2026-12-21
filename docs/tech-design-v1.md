@@ -59,6 +59,8 @@ runs the default, so the query is walked rather than truncated; `adr/0003` recor
 the claim transaction and the `dispatch/ledger` document that makes reservations
 exact.
 
+*Updated (2026-12-22):* the data moves from two Firestore databases, `(default)` and `owner`, into one named `forge-wingman`, so every collection of the app sits in one place (`adr/0026`, which supersedes `adr/0019`). The collections are then reshaped to one kind of record each: the dispatcher's one-off documents in `dispatch` (`ledger`, `auto-merge` and the other singleton switches) and the notice, webhook, session, rejected and unfound records told apart by an id prefix become `settings` documents and their own collections. Rules: `base/CLAUDE.md`, `stacks/databases.md`.
+
 *Updated (2026-10-13), forge-wingman #116:* the order gains a tie-break, `queued_at`
 (oldest first; stamped at enqueue and requeue, kept when a run is answered or
 released), and the webhook refreshes a queued or planned run's stored priority

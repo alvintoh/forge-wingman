@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"cloud.google.com/go/firestore"
 	"cloud.google.com/go/storage"
 	"golang.org/x/oauth2/google"
 	"golang.org/x/sync/singleflight"
@@ -79,7 +78,7 @@ func run(logger *slog.Logger) error {
 	var shapes RequestShapeReader
 	var recheck Recheck
 	if project := os.Getenv("GOOGLE_CLOUD_PROJECT"); project != "" {
-		fsc, err := firestore.NewClient(context.Background(), project)
+		fsc, err := store.OpenFirestore(context.Background(), project)
 		if err != nil {
 			return fmt.Errorf("firestore client: %w", err)
 		}
@@ -92,14 +91,8 @@ func run(logger *slog.Logger) error {
 		openRewrites = store.NewOpenRewrites(fsc)
 		peak = store.NewPeakModes(fsc)
 		autoMerge = store.NewAutoMergeSwitches(fsc)
-		// A project's phase is requested, and a project added, in the owner database.
-		owner, err := firestore.NewClientWithDatabase(context.Background(), project, store.OwnerDatabase)
-		if err != nil {
-			return fmt.Errorf("owner database client: %w", err)
-		}
-		defer func() { _ = owner.Close() }()
-		phases, queue, reaches := store.NewPhases(owner), store.NewQueue(fsc), store.NewReaches(fsc)
-		projectList := store.NewProjects(owner)
+		phases, queue, reaches := store.NewPhases(fsc), store.NewQueue(fsc), store.NewReaches(fsc)
+		projectList := store.NewProjects(fsc)
 		retries = queue
 		recommender = queue
 		running = queue
@@ -109,11 +102,11 @@ func run(logger *slog.Logger) error {
 			Loads: queue, Activity: queue, Starts: phases, Pauses: phases,
 			Adds: projectList, Removes: projectList, Names: store.NewProjectNames(fsc),
 		}
-		runsCap = store.NewRunsPerRepo(owner)
-		reviewWIP = store.NewReviewWIP(owner)
-		pollInterval = store.NewPollInterval(owner)
-		modelChoice = store.NewModelChoice(owner)
-		runsAtOnce = store.NewRunsAtOnce(owner)
+		runsCap = store.NewRunsPerRepo(fsc)
+		reviewWIP = store.NewReviewWIP(fsc)
+		pollInterval = store.NewPollInterval(fsc)
+		modelChoice = store.NewModelChoice(fsc)
+		runsAtOnce = store.NewRunsAtOnce(fsc)
 		gcs, err := storage.NewClient(context.Background())
 		if err != nil {
 			return fmt.Errorf("storage client: %w", err)

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"cloud.google.com/go/firestore"
-
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
@@ -33,7 +31,7 @@ func resetBreaker(ctx context.Context, logger *slog.Logger, e env, args []string
 	if e.project == "" {
 		return errors.New("GOOGLE_CLOUD_PROJECT is not set")
 	}
-	fsc, err := firestore.NewClient(ctx, e.project)
+	fsc, err := store.OpenFirestore(ctx, e.project)
 	if err != nil {
 		return fmt.Errorf("firestore client: %w", err)
 	}

@@ -2,6 +2,7 @@
 
 - **Date:** 2026-10-20
 - **Status:** proposed — lands through the stored-allowlist ticket, then the phase-state ticket
+- **Superseded (2026-12-22) by `0026`:** the owner moved the app's data into one database, `forge-wingman`, and accepts that the runner can then write these controls. This record stays as the reasoning for the two-database boundary.
 
 ## Context
 
