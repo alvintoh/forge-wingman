@@ -7,7 +7,7 @@ a manual operator action and is safe to repeat.
 ## What it writes and never writes
 
 - It writes only the destination (`-to`), each document with a full overwrite
-  (`Set`), in commits of at most 400 writes.
+  (`Set`), in bulk-writer chunks of at most 400 documents.
 - It never writes the source, and it never deletes anything, in either
   database. A document already in the destination that the source lacks stays,
   and the verification then fails on it, so a destination must start empty or
@@ -37,10 +37,20 @@ Dry run:
 WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-copy -from '(default)' -to forge-wingman -dry-run
 ```
 
-Live copy:
+Live copy, one source at a time. The two sources share no root collection
+name (the project's collections were listed on 2026-12-21: `(default)` holds
+`dispatch`, `linear_projects`, `project_phases`, `provider_plans`, `providers`,
+`repo_reach` and `runs`; `owner` holds `projects` and `settings`), so the
+second copy adds to the first and verification of each passes. Re-list both
+before copying; if a name now appears in both, stop, because the second copy
+would overwrite the first's documents.
 
 ```
 WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-copy -from '(default)' -to forge-wingman
+```
+
+```
+WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-copy -from owner -to forge-wingman
 ```
 
 `-collections a,b,c` limits the copy to those root collections; without it
