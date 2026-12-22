@@ -108,8 +108,15 @@ func TestDiscoverAddsTheModelsTheFiltersAdmit(t *testing.T) {
 	store := newFakeRates(providers.DefaultRateDocs())
 	discoverFrom(t, http.StatusOK, fixture(t), store)
 	want := []string{
-		"opencode-go/deepseek-v4-pro", "opencode-go/deepseek-v4.1-flash-fast",
-		"opencode-go/glm-5.3-flash", "opencode-go/glm-5.4",
+		"opencode-go/deepseek-v4-pro", "opencode-go/deepseek-v4.1-flash-fast", "opencode-go/gemini-4-argon",
+		"opencode-go/glm-5.3-fast", "opencode-go/glm-5.3-flash", "opencode-go/glm-5.4",
+		"opencode-go/gpt-5.6-luna", "opencode-go/gpt-6-luna", "opencode-go/grok-4.7",
+		"opencode-go/hy4", "opencode-go/hy4-flash",
+		"opencode-go/kimi-k3", "opencode-go/kimi-k3.1-pro", "opencode-go/kimi-k3.1-pro-fast",
+		"opencode-go/longcat-2.5", "opencode-go/mimo-v2.6-flash", "opencode-go/mimo-v2.6-pro",
+		"opencode-go/minimax-m3", "opencode-go/minimax-m3.1-flash", "opencode-go/minimax-m4",
+		"opencode-go/qwen3.7-plus", "opencode-go/qwen3.8-flash", "opencode-go/qwen3.8-max", "opencode-go/qwen4-max",
+		"opencode-go/step-5",
 	}
 	got := slices.Clone(store.added)
 	slices.Sort(got)
@@ -138,11 +145,11 @@ func TestDiscoverFilters(t *testing.T) {
 		add  bool
 	}{
 		{"admitted", listing("glm", "chat", []string{"text"}, "1", "2"), true},
-		{"family outside the four", listing("kimi", "chat", []string{"text"}, "1", "2"), false},
+		{"a family never seen before", listing("brand-new", "chat", []string{"text"}, "1", "2"), true},
+		{"no family", listing("", "chat", []string{"text"}, "1", "2"), true},
 		{"type is not chat", listing("glm", "embedding", []string{"text"}, "1", "2"), false},
 		{"output beyond text", listing("glm", "chat", []string{"text", "image"}, "1", "2"), false},
-		{"output cap is inclusive", listing("glm", "chat", []string{"text"}, "1", "5"), true},
-		{"over the output cap", listing("glm", "chat", []string{"text"}, "1", "5.01"), false},
+		{"any price", listing("kimi", "chat", []string{"text"}, "4", "20"), true},
 		{"zero input", listing("glm", "chat", []string{"text"}, "0", "2"), false},
 		{"zero output", listing("glm", "chat", []string{"text"}, "1", "0"), false},
 		{"missing input", listing("glm", "chat", []string{"text"}, "", "2"), false},
@@ -291,9 +298,9 @@ func TestDiscoverNeverDegradesAStoredCard(t *testing.T) {
 	}
 }
 
-func TestDiscoverLeavesACataloguedModelOutsideTheFiltersAlone(t *testing.T) {
+func TestDiscoverLeavesACataloguedModelOfAnotherTypeAlone(t *testing.T) {
 	store := newFakeRates([]providers.RateDoc{storedCard("opencode-go/probe-1")})
-	discoverFrom(t, http.StatusOK, withCost("probe-1", "kimi", `{"text":{"input":{"price":9},"output":{"price":9}}}`), store)
+	discoverFrom(t, http.StatusOK, listing("kimi", "embedding", []string{"text"}, "9", "9"), store)
 	if len(store.changed) != 0 {
 		t.Fatalf("changed %v, want the hand-added model left alone", store.changed)
 	}
@@ -337,18 +344,13 @@ func TestDiscoverKeepsAStoredPeakAndTierTheListingDoesNotState(t *testing.T) {
 	}
 }
 
-func TestDiscoverFollowsACataloguedModelPastTheCap(t *testing.T) {
+func TestDiscoverFollowsACataloguedModelOfAnyFamilyAndPrice(t *testing.T) {
 	const model = "opencode-go/probe-1"
 	store := newFakeRates([]providers.RateDoc{providers.RateDocOf(model, providers.Rates{Input: 1, Output: 4})})
-	discoverFrom(t, http.StatusOK, withCost("probe-1", "glm", `{"text":{"input":{"price":1},"output":{"price":9}}}`), store)
+	discoverFrom(t, http.StatusOK, withCost("probe-1", "kimi", `{"text":{"input":{"price":1},"output":{"price":20}}}`), store)
 	r, _ := store.docs[providers.RateDocID(model)].Rates()
-	if r.Output != 9 || store.marks[model] != providers.MarkPriceChanged {
-		t.Fatalf("stored output %v, marks %v, want 9 and price_changed", r.Output, store.marks)
-	}
-	fresh := newFakeRates(nil)
-	discoverFrom(t, http.StatusOK, withCost("probe-1", "glm", `{"text":{"input":{"price":1},"output":{"price":9}}}`), fresh)
-	if len(fresh.added) != 0 {
-		t.Fatalf("added %v over the cap", fresh.added)
+	if r.Output != 20 || store.marks[model] != providers.MarkPriceChanged {
+		t.Fatalf("stored output %v, marks %v, want 20 and price_changed", r.Output, store.marks)
 	}
 }
 

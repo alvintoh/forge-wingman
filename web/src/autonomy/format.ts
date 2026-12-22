@@ -15,6 +15,10 @@ const NO_MODEL_WORD: Record<Phase, string> = {
 const MODEL_WORDS = new Map([
   ["deepseek", "DeepSeek"],
   ["glm", "GLM"],
+  ["gpt", "GPT"],
+  ["longcat", "LongCat"],
+  ["mimo", "MiMo"],
+  ["minimax", "MiniMax"],
 ]);
 
 // modelKey is a model id without its provider and vendor path and without the "-contributor"
