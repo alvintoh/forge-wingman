@@ -96,7 +96,7 @@ describe("the Models section", () => {
 
   it("shows a stored model that is no longer offered", () => {
     const html = draw({ models: { ...SHOWN, build: "retired-model" } });
-    expect(html).toContain("retired-model");
+    expect(html).toContain("Retired Model");
     expect(html.match(/No longer offered/g)).toHaveLength(1);
   });
 

@@ -94,7 +94,7 @@ describe("a model select, open", () => {
 describe("a model select whose stored model is no longer offered", () => {
   it("still shows that model and ticks no option", () => {
     const html = renderToStaticMarkup(select({ model: "retired-model", open: true }));
-    expect(html).toContain("retired-model");
+    expect(html).toContain("Retired Model");
     expect(html).not.toContain('aria-selected="true"');
   });
 });
@@ -245,12 +245,12 @@ describe("a model select's marks", () => {
     expect(option).not.toContain('aria-hidden="true">Price');
   });
 
-  it("truncates a long name before the pill and shows an unnamed model by its id", () => {
+  it("truncates a long name before the pill and names a model the page has not seen", () => {
     const html = renderToStaticMarkup(
       select({ open: true, markers: { "brand-new-9": "new" }, options: ["brand-new-9"] }),
     );
     expect(html).toMatch(
-      /<span class="min-w-0 flex-1 truncate">brand-new-9<\/span><span class="ml-2/,
+      /<span class="min-w-0 flex-1 truncate">Brand New 9<\/span><span class="ml-2/,
     );
   });
 });

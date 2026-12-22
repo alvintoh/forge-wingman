@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
 import { linesFigures, modelName, wholePercent } from "./format";
 import type { Tile } from "./types";
 
@@ -34,8 +33,25 @@ describe("modelName", () => {
     expect(modelName("command-code/meta/muse-spark-1.3-contributor")).toBe("Muse Spark 1.3");
   });
 
-  it("reads an unknown id as it is", () => {
-    expect(modelName("vendor/new-model")).toBe("vendor/new-model");
+  it.each([
+    ["opencode-go/claude-haiku-5-5", "Claude Haiku 5.5"],
+    ["opencode-go/deepseek-v4-pro", "DeepSeek V4 Pro"],
+    ["opencode-go/deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash Fast"],
+    ["opencode-go/glm-5.3-flash", "GLM 5.3 Flash"],
+    ["opencode-go/glm-5.4", "GLM 5.4"],
+    ["gemini/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"],
+    ["vendor/new-model", "New Model"],
+  ])("builds the name of %s from its id", (id, name) => {
+    expect(modelName(id)).toBe(name);
+  });
+
+  it("joins only the parts of a version, not a date or a size after it", () => {
+    expect(modelName("claude-haiku-5-5-20251001")).toBe("Claude Haiku 5.5 20251001");
+    expect(modelName("glm-4-32b")).toBe("GLM 4 32b");
+  });
+
+  it("reads a word that is an Object property as a word", () => {
+    expect(modelName("constructor-1")).toBe("Constructor 1");
   });
 });
 
@@ -57,18 +73,5 @@ describe("linesFigures", () => {
 
   it("states nothing for a window with no agent lines", () => {
     expect(linesFigures({ ...tile, agent_lines: 0, owner_lines: 4715 })).toBeNull();
-  });
-});
-
-describe("modelName", () => {
-  it("has a name for every model the plan rates, so a new one fails here rather than showing raw", () => {
-    const file = new URL("../../../internal/providers/providers.json", import.meta.url);
-    const rated = Object.keys(
-      JSON.parse(readFileSync(file, "utf8")).providers["opencode-go"].rates,
-    );
-    expect(rated.length).toBeGreaterThan(0);
-    for (const id of rated) {
-      expect([id, modelName(id) === id]).toEqual([id, false]);
-    }
   });
 });

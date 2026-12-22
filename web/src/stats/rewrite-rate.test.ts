@@ -142,10 +142,10 @@ describe("the top three models of a phase", () => {
 
   it("lists the three most used, equal PRs by name, with no unknown model among them", async () => {
     const build = await withBuild(four, "acme/widgets");
-    const order = ["mid", "alpha", "zeta"].map((name) => build.indexOf(`>${name}</p>`));
+    const order = ["Mid", "Alpha", "Zeta"].map((name) => build.indexOf(`>${name}</p>`));
     expect(order.every((at) => at > 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(build).not.toContain(">low</p>");
+    expect(build).not.toContain(">Low</p>");
     expect(build).not.toContain("not recorded");
   });
 
