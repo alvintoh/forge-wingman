@@ -11,6 +11,8 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/runner"
@@ -131,19 +133,14 @@ const (
 func (r *Rewrites) MarkUnfound(ctx context.Context, repo string, number int, at time.Time) (bool, error) {
 	id := unfoundDocID(repo, number)
 	doc := r.client.Collection(unfoundPRsCollection).Doc(id)
-	fresh := false
-	err := r.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		fresh = false
-		if exists, err := txExistsEither(tx, doc, legacyDoc(r.client, unfoundPrefix, id)); err != nil || exists {
-			return err
-		}
-		fresh = true
-		return tx.Set(doc, map[string]any{unfoundAtField: at})
-	})
+	_, err := doc.Create(ctx, map[string]any{unfoundAtField: at})
+	if status.Code(err) == codes.AlreadyExists {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("marking %s#%d as having no run: %w", repo, number, err)
 	}
-	return fresh, nil
+	return true, nil
 }
 
 // unfoundDocID names the marker of one repository's unfound pull request.

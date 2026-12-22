@@ -233,7 +233,7 @@ func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
 	want := map[string][]string{
 		"agent-probe": nil, "egress-proxy": nil, "fix-await": nil, "fix-push": nil, "plan-smoke": nil,
 		"pr": nil, "pr-review": nil, "pr-review-context": nil, "pr-review-post": nil, "review-smoke": nil, "size": nil,
-		"auto-merge": project, "backfill-queued-at": project, "enable-provider": project, "firestore-copy": project, "firestore-reshape": project, "peak-mode": project,
+		"auto-merge": project, "backfill-queued-at": project, "enable-provider": project, "firestore-copy": project, "firestore-reshape-cleanup": project, "peak-mode": project,
 		"plan-define": project, "plan-list": project, "plan-optin": project, "plan-reply": project,
 		"plan-verdict": project, "plans-refresh": project, "pr-meta": project, "project-add": project,
 		"project-remove": project, "project-resume": project, "project-stop": project, "requeue": project,

@@ -35,7 +35,7 @@ func (p *PeakModes) doc() *firestore.DocumentRef {
 // Mode returns the stored mode, off-peak-only while none is set. A stored value
 // naming no mode is an error, so a caller does not guess what it meant.
 func (p *PeakModes) Mode(ctx context.Context) (dispatcher.PeakMode, error) {
-	snap, err := getOrLegacy(ctx, p.doc(), legacyDoc(p.client, "", peakModeDocID))
+	snap, err := p.doc().Get(ctx)
 	if status.Code(err) == codes.NotFound {
 		return dispatcher.PeakOffPeakOnly, nil
 	}

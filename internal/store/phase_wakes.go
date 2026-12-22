@@ -31,10 +31,6 @@ func (p *PhaseWakes) doc() *firestore.DocumentRef {
 	return p.client.Collection(settingsCollection).Doc(phaseWakeDocID)
 }
 
-func (p *PhaseWakes) legacyDoc() *firestore.DocumentRef {
-	return legacyDoc(p.client, "", phaseWakeDocID)
-}
-
 // Claim records a wake at at and reports true, unless one was recorded within
 // window of at, either side: a stored time ahead of the clock by more than the
 // window is not trusted, so it cannot hold every later wake back.
@@ -43,7 +39,7 @@ func (p *PhaseWakes) Claim(ctx context.Context, at time.Time, window time.Durati
 	var claimed bool
 	err := p.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		claimed = false
-		snap, err := txGetOrLegacy(tx, p.doc(), p.legacyDoc())
+		snap, err := tx.Get(p.doc())
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
@@ -69,7 +65,7 @@ func (p *PhaseWakes) Claim(ctx context.Context, at time.Time, window time.Durati
 func (p *PhaseWakes) Release(ctx context.Context, at time.Time) error {
 	at = at.Truncate(time.Microsecond)
 	err := p.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		snap, err := txGetOrLegacy(tx, p.doc(), p.legacyDoc())
+		snap, err := tx.Get(p.doc())
 		if status.Code(err) == codes.NotFound {
 			return nil
 		}
@@ -79,10 +75,7 @@ func (p *PhaseWakes) Release(ctx context.Context, at time.Time) error {
 		if last, ok := snap.Data()[wokeAtField].(time.Time); !ok || !last.Equal(at) {
 			return nil
 		}
-		if err := tx.Delete(p.doc()); err != nil {
-			return err
-		}
-		return tx.Delete(p.legacyDoc())
+		return tx.Delete(p.doc())
 	})
 	if err != nil {
 		return fmt.Errorf("releasing a phase wake: %w", err)

@@ -146,7 +146,7 @@ func (q *Queue) TakeRecommendation(ctx context.Context, runID string, d runner.D
 func (q *Queue) settleDecision(ctx context.Context, runID, runURL string, at time.Time, apply func(*decisionsRow) []firestore.Update) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	return q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	return q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if err != nil {
 			return err
@@ -752,33 +752,13 @@ func (q *Queue) Decisions(ctx context.Context, runID string) ([]runner.Answer, e
 // when the webhook recorded none. It is the binding the dispatcher resolves
 // before it asks a decision in a run's session.
 func (q *Queue) Session(ctx context.Context, ticketID string) (string, error) {
-	// A webhook still on the old image binds at the old path after a copy, so
-	// the later of the two bindings wins, the old one on a tie; both are read
-	// in one transaction so a binding written between the reads cannot split them.
-	var best map[string]any
-	err := q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		best = nil
-		for _, ref := range []*firestore.DocumentRef{
-			legacyDoc(q.client, sessionBindingPrefix, ticketID),
-			q.client.Collection(sessionBindingsCollection).Doc(ticketID),
-		} {
-			snap, err := tx.Get(ref)
-			if status.Code(err) == codes.NotFound {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			at, _ := snap.Data()[receivedAtField].(time.Time)
-			if prev, _ := best[receivedAtField].(time.Time); best == nil || at.After(prev) {
-				best = snap.Data()
-			}
-		}
-		return nil
-	}, firestore.ReadOnly)
+	snap, err := q.client.Collection(sessionBindingsCollection).Doc(ticketID).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return "", nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("reading the session for %s: %w", ticketID, err)
 	}
-	session, _ := best[sessionIDField].(string)
+	session, _ := snap.Data()[sessionIDField].(string)
 	return session, nil
 }
