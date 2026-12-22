@@ -247,25 +247,40 @@ func allDocs(iter *firestore.DocumentIterator) ([]*firestore.DocumentSnapshot, e
 	}
 }
 
-// holder is the document that holds the notice, at either path.
-func (n *Notices) holder(ctx context.Context, id string) (*firestore.DocumentRef, error) {
-	snap, err := getOrLegacy(ctx, n.doc(id), n.legacyDoc(id))
-	if status.Code(err) == codes.NotFound {
-		return n.doc(id), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return snap.Ref, nil
+// transition applies updates to the notice. One that exists only at the old
+// path is created at the new path with the updates applied and deleted from the
+// old one, so nothing is ever written to an old document.
+func (n *Notices) transition(ctx context.Context, id string, updates []firestore.Update) error {
+	return n.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		_, err := tx.Get(n.doc(id))
+		if err == nil {
+			return tx.Update(n.doc(id), updates)
+		}
+		if status.Code(err) != codes.NotFound {
+			return err
+		}
+		old, err := tx.Get(n.legacyDoc(id))
+		if err != nil {
+			return err
+		}
+		data := old.Data()
+		for _, u := range updates {
+			if u.Value == firestore.Delete {
+				delete(data, u.Path)
+			} else {
+				data[u.Path] = u.Value
+			}
+		}
+		if err := tx.Create(n.doc(id), data); err != nil {
+			return err
+		}
+		return tx.Delete(old.Ref)
+	})
 }
 
 // Posted marks a claimed notice posted, so no poll takes it again.
 func (n *Notices) Posted(ctx context.Context, id string, at time.Time) error {
-	ref, err := n.holder(ctx, id)
-	if err != nil {
-		return fmt.Errorf("marking notice %s posted: %w", id, err)
-	}
-	if _, err := ref.Update(ctx, []firestore.Update{
+	if err := n.transition(ctx, id, []firestore.Update{
 		{Path: noticeStateField, Value: noticePosted},
 		{Path: postedAtField, Value: at},
 		{Path: claimedAtField, Value: firestore.Delete},
@@ -305,11 +320,7 @@ func (n *Notices) Clear(ctx context.Context, id string) error {
 
 // Unclaim returns a claimed notice to pending for the next poll.
 func (n *Notices) Unclaim(ctx context.Context, id string) error {
-	ref, err := n.holder(ctx, id)
-	if err != nil {
-		return fmt.Errorf("unclaiming notice %s: %w", id, err)
-	}
-	if _, err := ref.Update(ctx, []firestore.Update{
+	if err := n.transition(ctx, id, []firestore.Update{
 		{Path: noticeStateField, Value: noticePending},
 		{Path: claimedAtField, Value: firestore.Delete},
 	}); err != nil {

@@ -474,7 +474,7 @@ func TestReshapeDispatchCopiesEachKindOnceAndNeverOverwritesOrDeletes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dry.Kinds["notice"] != (ReshapeCounts{Found: 1, Copied: 1}) || dry.Kinds["auto-merge"] != (ReshapeCounts{Found: 1, Present: 1}) {
+	if dry.Kinds["notice"] != (ReshapeCounts{Found: 1, Copied: 1}) || dry.Kinds["auto-merge"] != (ReshapeCounts{Found: 1, Present: 1, After: 1}) {
 		t.Fatalf("dry run counts = %+v", dry.Kinds)
 	}
 	if exists(t, client.Collection(noticesCollection).Doc("n1")) {
@@ -486,8 +486,11 @@ func TestReshapeDispatchCopiesEachKindOnceAndNeverOverwritesOrDeletes(t *testing
 		t.Fatal(err)
 	}
 	copied := 0
-	for _, c := range res.Kinds {
+	for kind, c := range res.Kinds {
 		copied += c.Copied
+		if c.After != c.Found {
+			t.Errorf("%s after = %d, want %d", kind, c.After, c.Found)
+		}
 	}
 	if copied != 12 || !reflect.DeepEqual(res.Unmapped, []string{"autonomy"}) {
 		t.Fatalf("copied %d, unmapped %v; want 12 and [autonomy]; kinds %+v", copied, res.Unmapped, res.Kinds)
@@ -679,7 +682,7 @@ func TestRecordEscapeAdoptsAnOldOnlySwitch(t *testing.T) {
 	}
 }
 
-func TestPostedAndUnclaimUpdateTheNoticeWhereverItIs(t *testing.T) {
+func TestPostedAndUnclaimMoveAnOldOnlyNoticeToTheNewPath(t *testing.T) {
 	n, client := noticesOver(t)
 	ctx := context.Background()
 	id := fresh("legacy-posted")
@@ -688,21 +691,61 @@ func TestPostedAndUnclaimUpdateTheNoticeWhereverItIs(t *testing.T) {
 	claimed := noticeData(dispatcher.Notice{ID: id, Class: "c"}, noticeAt)
 	claimed[noticeStateField] = noticeClaimed
 	claimed[claimedAtField] = noticeAt
-	put(t, old, claimed)
-	if err := n.Unclaim(ctx, id); err != nil {
+	for _, tc := range []struct {
+		name  string
+		call  func() error
+		state string
+	}{
+		{"Unclaim", func() error { return n.Unclaim(ctx, id) }, noticePending},
+		{"Posted", func() error { return n.Posted(ctx, id, noticeAt) }, noticePosted},
+	} {
+		put(t, old, claimed)
+		if _, err := n.doc(id).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.call(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if exists(t, old) {
+			t.Fatalf("%s left the old document", tc.name)
+		}
+		snap, err := n.doc(id).Get(ctx)
+		if err != nil || snap.Data()[noticeStateField] != tc.state || snap.Data()[classField] != "c" {
+			t.Fatalf("%s: new notice = %v, %v, want state %s with its data", tc.name, snap, err, tc.state)
+		}
+		if _, has := snap.Data()[claimedAtField]; has {
+			t.Fatalf("%s kept claimed_at", tc.name)
+		}
+	}
+	if err := n.Posted(ctx, id, noticeAt.Add(time.Hour)); err != nil {
+		t.Fatalf("Posted on a notice at the new path: %v", err)
+	}
+}
+
+func TestMarkRequiredKeepsTheTimeOfAnOldOnlyMark(t *testing.T) {
+	_, client := queue(t)
+	m := NewRulesetMarks(client)
+	repo := "Octo/" + fresh("OldMark")
+	old := legacyDoc(client, rulesetMarkPrefix, projectDocID(repo))
+	wipe(t, m.doc(repo), old)
+	put(t, old, map[string]any{markedAtField: noticeAt})
+	if err := m.MarkRequired(context.Background(), repo, noticeAt.Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if snap, err := old.Get(ctx); err != nil || snap.Data()[noticeStateField] != noticePending {
-		t.Fatalf("old notice after Unclaim = %v, %v", snap, err)
+	snap, err := m.doc(repo).Get(context.Background())
+	if err != nil || !snap.Data()[markedAtField].(time.Time).Equal(noticeAt) {
+		t.Fatalf("new mark = %v, %v, want the old marked_at", snap, err)
 	}
-	if err := n.Posted(ctx, id, noticeAt); err != nil {
-		t.Fatal(err)
+}
+
+func TestReshapeShortfallNamesAKindMissingDocuments(t *testing.T) {
+	ok := ReshapeResult{Kinds: map[string]ReshapeCounts{"notice": {Found: 2, After: 2}, "ledger": {Found: 1, After: 1}}}
+	if err := ok.shortfall(); err != nil {
+		t.Fatalf("shortfall = %v, want none", err)
 	}
-	if snap, err := old.Get(ctx); err != nil || snap.Data()[noticeStateField] != noticePosted {
-		t.Fatalf("old notice after Posted = %v, %v", snap, err)
-	}
-	if exists(t, n.doc(id)) {
-		t.Fatal("Posted created a notice at the new path")
+	short := ReshapeResult{Kinds: map[string]ReshapeCounts{"notice": {Found: 2, After: 1}}}
+	if err := short.shortfall(); !errors.Is(err, ErrReshapeMismatch) {
+		t.Fatalf("shortfall = %v, want ErrReshapeMismatch", err)
 	}
 }
 

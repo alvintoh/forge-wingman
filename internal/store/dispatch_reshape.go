@@ -21,6 +21,9 @@ var ErrReshapeMismatch = errors.New("reshaped document differs from its source")
 // Copied counts the documents a live run would copy.
 type ReshapeCounts struct {
 	Found, Copied, Present int
+	// After is how many of the found documents exist at their new path: read
+	// back after a live run, and the present ones in a dry run.
+	After int
 }
 
 // ReshapeResult is what one reshape did, by kind, and the ids it left alone.
@@ -37,6 +40,7 @@ type ReshapeResult struct {
 func ReshapeDispatch(ctx context.Context, client *firestore.Client, dryRun bool) (ReshapeResult, error) {
 	res := ReshapeResult{Kinds: map[string]ReshapeCounts{}}
 	var made []reshapedDoc
+	var targets []reshapeTarget
 	it := client.Collection(dispatchCollection).Documents(ctx)
 	defer it.Stop()
 	for {
@@ -66,11 +70,53 @@ func ReshapeDispatch(ctx context.Context, client *firestore.Client, dryRun bool)
 			counts.Present++
 		}
 		res.Kinds[to.Kind] = counts
+		targets = append(targets, reshapeTarget{to.Kind, ref})
 	}
 	if dryRun {
+		for kind, c := range res.Kinds {
+			c.After = c.Present
+			res.Kinds[kind] = c
+		}
 		return res, nil
 	}
-	return res, verifyReshaped(ctx, made)
+	for _, t := range targets {
+		_, err := t.ref.Get(ctx)
+		if status.Code(err) == codes.NotFound {
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("counting %s: %w", t.ref.Path, err)
+		}
+		c := res.Kinds[t.kind]
+		c.After++
+		res.Kinds[t.kind] = c
+	}
+	if err := verifyReshaped(ctx, made); err != nil {
+		return res, err
+	}
+	return res, res.shortfall()
+}
+
+// reshapeTarget is a document's destination and the kind it belongs to.
+type reshapeTarget struct {
+	kind string
+	ref  *firestore.DocumentRef
+}
+
+// shortfall fails when a kind has fewer documents at its destination than it
+// found at the source.
+func (r ReshapeResult) shortfall() error {
+	var short []string
+	for kind, c := range r.Kinds {
+		if c.After < c.Found {
+			short = append(short, fmt.Sprintf("%s: %d found, %d at the destination", kind, c.Found, c.After))
+		}
+	}
+	if len(short) == 0 {
+		return nil
+	}
+	slices.Sort(short)
+	return fmt.Errorf("%w: %v", ErrReshapeMismatch, short)
 }
 
 // reshapedDoc is a document a reshape created and the data it copied.

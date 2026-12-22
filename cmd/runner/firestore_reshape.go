@@ -45,7 +45,7 @@ func firestoreReshape(ctx context.Context, logger *slog.Logger, e env, args []st
 	slices.Sort(kinds)
 	for _, kind := range kinds {
 		c := res.Kinds[kind]
-		logger.Info("firestoreReshapeKind", "kind", kind, "found", c.Found, "copied", c.Copied, "present", c.Present, "dryRun", *dryRun)
+		logger.Info("firestoreReshapeKind", "kind", kind, "found", c.Found, "copied", c.Copied, "present", c.Present, "after", c.After, "dryRun", *dryRun)
 	}
 	for _, id := range res.Unmapped {
 		logger.Info("firestoreReshapeUnmapped", "id", id)
