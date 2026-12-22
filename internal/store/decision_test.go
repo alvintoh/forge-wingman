@@ -27,7 +27,7 @@ var storeDecision = runner.Decision{
 // seedLedger replaces the shared ledger with the reservations a test needs.
 func seedLedger(t *testing.T, client *firestore.Client, n int, reservations map[string]reservationEntry) {
 	t.Helper()
-	ref := client.Collection(dispatchCollection).Doc(ledgerDocID)
+	ref := client.Collection(settingsCollection).Doc(ledgerDocID)
 	if _, err := ref.Set(context.Background(), ledgerDoc{Reservations: reservations, N: n}); err != nil {
 		t.Fatal(err)
 	}
@@ -277,13 +277,13 @@ func TestPostedAndSessionBind(t *testing.T) {
 	}
 	markers := NewMarkers(client)
 	t.Cleanup(func() {
-		_, _ = client.Collection(dispatchCollection).Doc(sessionBindingPrefix + id).Delete(context.Background())
+		_, _ = client.Collection(sessionBindingsCollection).Doc(id).Delete(context.Background())
 	})
 	if _, err := markers.Mark(ctx, "session-9", id, queueAt); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = client.Collection(dispatchCollection).Doc(webhookPrefix + "session-9").Delete(context.Background())
+		_, _ = client.Collection(webhookSessionsCollection).Doc("session-9").Delete(context.Background())
 	})
 	got, err := q.Session(ctx, id)
 	if err != nil {

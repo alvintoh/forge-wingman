@@ -24,15 +24,7 @@ import (
 )
 
 const (
-	// dispatchCollection holds the bookkeeping beside the run records: one
-	// rejected-<ticket id> doc per ticket the queue would not admit, which a
-	// later refusal of the same ticket replaces, one webhook-<session id> doc
-	// per Linear agent session the webhook has taken, one notice-<id> doc per
-	// systemic-failure notice, the breaker document while a systemic stop
-	// holds dispatch, and the single ledger document (adr/0003).
-	dispatchCollection = "dispatch"
-	rejectedPrefix     = "rejected-"
-	// ledgerDocID is the dispatch/ledger document adr/0003 describes: the
+	// ledgerDocID is the settings/ledger document adr/0003 describes: the
 	// in-flight reservation of every claimed-but-not-yet-settled run.
 	ledgerDocID = "ledger"
 
@@ -313,6 +305,9 @@ func (q *Queue) Enqueue(ctx context.Context, run dispatcher.Queued) error {
 			return err
 		}
 		if err := tx.Delete(rejected); err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err := tx.Delete(legacyDoc(q.client, rejectedPrefix, run.RunID)); err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
 		return nil
@@ -728,7 +723,7 @@ func modelLabelsOf(row map[string]any) runner.ModelLabels {
 	return runner.ModelLabels{Build: str(labels, "build"), Review: str(labels, "review"), Plan: stringList(labels, "plan")}
 }
 
-// ledgerDoc is the dispatch/ledger document's own shape (adr/0003): the
+// ledgerDoc is the settings/ledger document's own shape (adr/0003): the
 // reservation every claimed-but-not-yet-settled run holds, keyed by run id and
 // attempt, the owner's concurrency limit N admission claims under, and the N
 // the concurrency rule recommends beside it. A ledger written before N existed
@@ -805,7 +800,7 @@ func inFlightByRepo(doc ledgerDoc) map[string]int {
 // ledgerOutsideTx reads the ledger, which is empty before the first claim.
 func (q *Queue) ledgerOutsideTx(ctx context.Context) (ledgerDoc, error) {
 	var ledger ledgerDoc
-	switch snap, err := q.ledgerRef().Get(ctx); {
+	switch snap, err := getOrLegacy(ctx, q.ledgerRef(), legacyDoc(q.client, "", ledgerDocID)); {
 	case status.Code(err) == codes.NotFound:
 	case err != nil:
 		return ledgerDoc{}, fmt.Errorf("reading the ledger: %w", err)
@@ -888,7 +883,7 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 func (q *Queue) RecordStageRunURL(ctx context.Context, c dispatcher.Claim, url string) error {
 	key := reservationKey(c.RunID, c.Attempt, c.Stage)
 	ledgerRef := q.ledgerRef()
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1036,7 +1031,17 @@ func subject(row map[string]any) dispatcher.Subject {
 }
 
 func (q *Queue) ledgerRef() *firestore.DocumentRef {
-	return q.client.Collection(dispatchCollection).Doc(ledgerDocID)
+	return q.client.Collection(settingsCollection).Doc(ledgerDocID)
+}
+
+// ledgerTx runs fn in a transaction after copying the old ledger to
+// settings/ledger when that does not exist yet, so an update in fn finds a
+// document to update.
+func (q *Queue) ledgerTx(ctx context.Context, fn func(context.Context, *firestore.Transaction) error) error {
+	if err := adoptLegacy(ctx, q.ledgerRef(), legacyDoc(q.client, "", ledgerDocID)); err != nil {
+		return fmt.Errorf("adopting the ledger: %w", err)
+	}
+	return q.client.RunTransaction(ctx, fn)
 }
 
 // reservedTotals sums every in-flight reservation the ledger doc holds.
@@ -1076,7 +1081,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 	var claimed bool
 	var settledRow bool
 	var endedOutcome string
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		binding, claimed, settledRow, endedOutcome = "", false, false, ""
 		row, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
@@ -1342,7 +1347,7 @@ func (q *Queue) planSince(tx *firestore.Transaction, since time.Time, plan strin
 // readLedger reads the ledger document within tx, reporting an empty ledger
 // when none has been written yet.
 func (q *Queue) readLedger(tx *firestore.Transaction, ledgerRef *firestore.DocumentRef) (ledgerDoc, error) {
-	snap, err := tx.Get(ledgerRef)
+	snap, err := txGetOrLegacy(tx, ledgerRef, legacyDoc(q.client, "", ledgerDocID))
 	if status.Code(err) == codes.NotFound {
 		return ledgerDoc{Reservations: map[string]reservationEntry{}}, nil
 	}
@@ -1495,7 +1500,7 @@ func (d ledgerDoc) reservation(runID string, attempt int) (key string, entry res
 func (q *Queue) Release(ctx context.Context, runID string, at time.Time) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1551,7 +1556,7 @@ func (q *Queue) Release(ctx context.Context, runID string, at time.Time) error {
 func (q *Queue) Stop(ctx context.Context, runID string, reason runner.StopReason, detail string, at time.Time) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1815,7 +1820,7 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
 	var result RequeueResult
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
 			return runner.ErrRecordNotFound
@@ -2060,7 +2065,7 @@ func (q *Queue) settle(ctx context.Context, runID string, attempt *int, stage st
 	if attempt != nil {
 		key = reservationKey(runID, *attempt, stage)
 	}
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -2129,8 +2134,7 @@ func planSettle(key string, entry reservationEntry, row planRow) ([]firestore.Up
 // Reject records why the queue would not admit a ticket, replacing any earlier
 // refusal of the same ticket.
 func (q *Queue) Reject(ctx context.Context, r dispatcher.Rejection) error {
-	doc := q.client.Collection(dispatchCollection).Doc(rejectedPrefix + r.Ticket)
-	if _, err := doc.Set(ctx, map[string]any{
+	if _, err := q.rejected(r.Ticket).Set(ctx, map[string]any{
 		"reason": string(r.Reason),
 		"detail": r.Detail,
 		"at":     r.At,
@@ -2142,5 +2146,5 @@ func (q *Queue) Reject(ctx context.Context, r dispatcher.Rejection) error {
 
 // rejected is the document one ticket's refusal is kept in.
 func (q *Queue) rejected(ticketID string) *firestore.DocumentRef {
-	return q.client.Collection(dispatchCollection).Doc(rejectedPrefix + ticketID)
+	return q.client.Collection(rejectedTicketsCollection).Doc(ticketID)
 }

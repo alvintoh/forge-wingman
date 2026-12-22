@@ -22,7 +22,7 @@ import (
 func openRewritesOver(t *testing.T) (*OpenRewrites, *firestore.Client) {
 	t.Helper()
 	_, client := queue(t)
-	doc := client.Collection(dispatchCollection).Doc(openRewritesDocID)
+	doc := client.Collection(settingsCollection).Doc(openRewritesDocID)
 	_, _ = doc.Delete(context.Background())
 	t.Cleanup(func() { _, _ = doc.Delete(context.Background()) })
 	return NewOpenRewrites(client), client
@@ -71,7 +71,7 @@ func TestOpenRewritesStoresTheDocumentTheServingTicketReads(t *testing.T) {
 	if got[0].Repo != "octo/alpha" || got[0].PR != 1 || got[1].Repo != "octo/beta" || got[1].PR != 2 {
 		t.Fatalf("read %+v, want each repository's own PR, oldest first", got)
 	}
-	snap, err := client.Collection("dispatch").Doc("open-rewrites").Get(ctx)
+	snap, err := client.Collection(settingsCollection).Doc(openRewritesDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ type OpenRewriteReader interface {
 	Read(ctx context.Context) ([]dispatcher.OpenRewrite, error)
 }
 
-// AutoMergeStore reads and sets the auto-merge settings: the dispatch/auto-merge
+// AutoMergeStore reads and sets the auto-merge settings: the settings/auto-merge
 // document the runner's pr-meta reads and the runner auto-merge command sets.
 // Like the peak mode's, the Configuration page's switch sets it and the service
 // sits behind IAP, whose only authorised principal is the owner.

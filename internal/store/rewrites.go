@@ -11,8 +11,6 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/runner"
@@ -124,7 +122,6 @@ func runRow(snap *firestore.DocumentSnapshot) dispatcher.RunRow {
 // The marker a merged PR with no run row is reported under, and when the poll
 // that found it did.
 const (
-	unfoundPrefix  = "unfound-"
 	unfoundAtField = "unfound_at"
 )
 
@@ -132,13 +129,12 @@ const (
 // whether this poll is the first to record it: a PR with no row at all keeps
 // having none, and every poll that reads the listing finds it again.
 func (r *Rewrites) MarkUnfound(ctx context.Context, repo string, number int, at time.Time) (bool, error) {
-	doc := r.client.Collection(dispatchCollection).Doc(unfoundDocID(repo, number))
+	id := unfoundDocID(repo, number)
+	doc := r.client.Collection(unfoundPRsCollection).Doc(id)
 	fresh := false
 	err := r.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		fresh = false
-		if _, err := tx.Get(doc); err == nil {
-			return nil
-		} else if status.Code(err) != codes.NotFound {
+		if exists, err := txExistsEither(tx, doc, legacyDoc(r.client, unfoundPrefix, id)); err != nil || exists {
 			return err
 		}
 		fresh = true
@@ -152,7 +148,7 @@ func (r *Rewrites) MarkUnfound(ctx context.Context, repo string, number int, at 
 
 // unfoundDocID names the marker of one repository's unfound pull request.
 func unfoundDocID(repo string, number int) string {
-	return fmt.Sprintf("%s%s#%d", unfoundPrefix, repoDocKey(repo), number)
+	return fmt.Sprintf("%s#%d", repoDocKey(repo), number)
 }
 
 // repoDocKey names a repository in a document id or field name, which cannot

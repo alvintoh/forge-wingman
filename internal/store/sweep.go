@@ -84,7 +84,7 @@ func (q *Queue) abandon(ctx context.Context, runID string, now time.Time, w disp
 	ledgerRef := q.ledgerRef()
 	var out dispatcher.Abandoned
 	var swept bool
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		out, swept = dispatcher.Abandoned{}, false
 		snap, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
@@ -187,7 +187,7 @@ func (q *Queue) releaseIfSettled(ctx context.Context, key string, now time.Time,
 	ledgerRef := q.ledgerRef()
 	rowRef := q.client.Collection(runsCollection).Doc(reservationRunID(key))
 	var released bool
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		released = false
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
