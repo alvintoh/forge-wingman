@@ -428,16 +428,11 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 	if err != nil {
 		return err
 	}
-	fsc, err := firestore.NewClient(ctx, c.project)
+	fsc, err := store.OpenFirestore(ctx, c.project)
 	if err != nil {
 		return fmt.Errorf("firestore client: %w", err)
 	}
 	defer func() { _ = fsc.Close() }()
-	owner, err := firestore.NewClientWithDatabase(ctx, c.project, store.OwnerDatabase)
-	if err != nil {
-		return fmt.Errorf("owner database client: %w", err)
-	}
-	defer func() { _ = owner.Close() }()
 	// The setup's clients outlive it, into the poll, so they close as run returns.
 	var secretsClient *secretmanager.Client
 	defer func() {
@@ -453,7 +448,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 			dispatcher.LogPhase(logger, "revoke", start, time.Now())
 		}
 	}()
-	return gatedPoll(ctx, logger, store.NewPollInterval(owner), store.NewPollClock(fsc), started, func(ctx context.Context) (func(context.Context) error, error) {
+	return gatedPoll(ctx, logger, store.NewPollInterval(fsc), store.NewPollClock(fsc), started, func(ctx context.Context) (func(context.Context) error, error) {
 		var err error
 		if secretsClient, err = secretmanager.NewClient(ctx); err != nil {
 			return nil, fmt.Errorf("secret manager client: %w", err)
@@ -465,17 +460,17 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 			return nil, err
 		}
 		tokens = linear.NewPollSource(creds)
-		repos, reposErr := ownerRepositories(ctx, owner)
+		repos, reposErr := ownerRepositories(ctx, fsc)
 		gh := dispatcher.GitHub{Workflow: runWorkflow, Branch: runBranch, Client: client,
-			Models: dispatcher.NewModelChoiceReader(store.NewModelChoice(owner), logger)}
+			Models: dispatcher.NewModelChoiceReader(store.NewModelChoice(fsc), logger)}
 		gh, err = githubClientForPoll(ctx, logger, secrets.Token, c.githubAppID, repos, reposErr, gh)
 		if err != nil {
 			return nil, err
 		}
-		c.limits = ownerLimits(ctx, logger, c.limits, store.NewRunsPerRepo(owner), store.NewReviewWIP(owner))
+		c.limits = ownerLimits(ctx, logger, c.limits, store.NewRunsPerRepo(fsc), store.NewReviewWIP(fsc))
 		dispatcher.LogPhase(logger, "setup", started, time.Now())
 		queue := store.NewQueue(fsc).WithLogger(logger)
-		adoptRunsAtOnce(ctx, logger, store.NewRunsAtOnce(owner), queue, c.limits.OrDefault().PlatformCap)
+		adoptRunsAtOnce(ctx, logger, store.NewRunsAtOnce(fsc), queue, c.limits.OrDefault().PlatformCap)
 		plans := store.NewPlans(fsc)
 		model := runner.DefaultModel()
 		others, err := planBudgets(providers.PaidPlans(), model)
@@ -498,7 +493,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				LinearProjects: tickets,
 				ProjectRecords: store.NewProjectNames(fsc),
 				ProjectPhases: dispatcher.ProjectPhaseDeps{
-					Projects:  store.NewPhases(owner),
+					Projects:  store.NewPhases(fsc),
 					Snapshots: store.NewPhaseSnapshots(fsc),
 					Runs:      queue,
 					Issues:    tickets,
@@ -515,7 +510,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 					Client: client,
 				},
 				Breaker:    store.NewBreaker(fsc),
-				Phases:     store.NewPhases(owner),
+				Phases:     store.NewPhases(fsc),
 				PeakModes:  store.NewPeakModes(fsc),
 				Notices:    store.NewNotices(fsc),
 				OpenPoster: slackPoster(secrets.Token, client),

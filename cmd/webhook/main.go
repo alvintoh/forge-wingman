@@ -140,7 +140,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 	if err != nil {
 		return err
 	}
-	fsc, err := firestore.NewClient(ctx, c.project)
+	fsc, err := store.OpenFirestore(ctx, c.project)
 	if err != nil {
 		return fmt.Errorf("firestore client: %w", err)
 	}

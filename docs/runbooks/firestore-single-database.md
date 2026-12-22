@@ -22,15 +22,70 @@ a manual operator action and is safe to repeat.
 
 ## Order
 
-1. Create the destination database with `tofu apply` (a saved plan, as for any
-   infra change).
-2. Dry run: counts only, writes nothing.
-3. Quiesce: pause the dispatcher scheduler and wait until no run is in flight,
-   so nothing writes the source during the copy.
-4. Live copy. It re-reads both databases afterwards and fails on any count or
-   data difference.
-5. Check the output (below).
-6. Ship the code cutover release that points the services at the new database.
+The owner does not use the surface and starts no pull requests during the
+window (steps a to g).
+
+a. Quiesce the writers. A Linear delivery the webhook refuses in the window
+   may be lost: after the resume, delegate again any ticket with no
+   `webhookWoke` log line.
+
+   ```
+   gcloud run services update forge-wingman-webhook --ingress=internal --region=us-central1 --project=forge-wingman
+   ```
+
+   ```
+   gcloud scheduler jobs pause forge-wingman-dispatcher --location us-central1 --project forge-wingman
+   ```
+
+b. Confirm quiet: no dispatcher execution running, no reservation in
+   `dispatch/ledger`, and no workflow run in progress.
+
+   ```
+   gcloud run jobs executions list --job=forge-wingman-dispatcher --region=us-central1 --project=forge-wingman --limit=5
+   ```
+
+   ```
+   gh run list --repo alvintoh/forge-wingman --status in_progress
+   ```
+
+c. Dry run, then the live copy of `(default)`, then of `owner`, into
+   `forge-wingman` (commands below). Check the output.
+d. Merge the cutover PR and wait for `deploy-surface` and `deploy-dispatcher`
+   to be green.
+e. Rebuild and deploy the webhook, which no workflow deploys. Build and push
+   the image for linux/amd64:
+
+   ```
+   docker buildx build --platform linux/amd64 --build-arg CMD=webhook --build-arg COMMIT_SHA=$(git rev-parse HEAD) -t us-central1-docker.pkg.dev/forge-wingman/forge-wingman/webhook:<sha> --push .
+   ```
+
+   Read its digest with
+   `docker buildx imagetools inspect us-central1-docker.pkg.dev/forge-wingman/forge-wingman/webhook:<sha>`,
+   then plan and apply `-target=google_cloud_run_v2_service.webhook` from a
+   saved plan (`-out`), with the live dispatcher and surface images and the
+   new webhook digest, as in `infra/README.md` (the targeted-apply pattern
+   with `V=(...)`). The apply also restores the ingress to its configured
+   value. Check the new revision is Ready and serving the new image.
+f. Re-check quiet exactly as in step b. Then `tofu plan -out` the IAM
+   targets (the runner, webhook, plans-refresh, pr-review, dispatcher and
+   surface datastore bindings), read it (binding replacements only, no
+   database change), and apply that saved plan.
+g. Resume the scheduler:
+
+   ```
+   gcloud scheduler jobs resume forge-wingman-dispatcher --location us-central1 --project forge-wingman
+   ```
+
+   Wait one poll and read the dispatcher log for a clean poll; delegate
+   nothing yet. Then compare counts: run the dry run with
+   `-from '(default)' -to forge-wingman` (the source counts), and again with
+   `-from forge-wingman -to '(default)'` (the destination's own counts, which
+   is the check, since the command only counts what it reads); each
+   collection's count must match. Counts do not show values, so also read
+   back the allowlist and phase state on the surface, the runs-per-repo cap
+   and the review WIP, and compare them with what they were before the
+   window.
+h. Leave `(default)` and `owner` untouched for the retire ticket.
 
 ## Commands
 

@@ -16,12 +16,12 @@ resource "google_project_iam_member" "webhook_datastore" {
   role    = "roles/datastore.user"
   member  = google_service_account.webhook.member
 
-  # The webhook writes its markers and the queue in (default) and never opens the
-  # owner's controls, so its binding excludes them the way the runner's does.
+  # The webhook writes its markers and the queue in the app database, the only one
+  # its binding names.
   condition {
-    title       = "not-the-owner-database"
-    description = "Every Firestore database except the owner's controls (adr/0019)"
-    expression  = "resource.name != \"projects/${var.project_id}/databases/${google_firestore_database.owner.name}\""
+    title       = "only-the-app-database"
+    description = "Only the forge-wingman database; a database created later stays denied until a binding names it (adr/0026)"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
   }
 
   # IAM grants add up: create the conditional binding before destroying the unconditional

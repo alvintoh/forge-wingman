@@ -30,7 +30,7 @@ type ModelChoice struct {
 }
 
 // NewModelChoice returns a ModelChoice backed by client, which must be one
-// opened on OwnerDatabase.
+// opened by OpenFirestore.
 func NewModelChoice(client *firestore.Client) *ModelChoice {
 	return &ModelChoice{client: client}
 }

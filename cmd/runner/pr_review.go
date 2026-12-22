@@ -323,12 +323,6 @@ func withStore(ctx context.Context, getenv func(string) string, open func(contex
 	return fn(fsc)
 }
 
-// openProjectStore is firestore.NewClient in the fixed-arity shape withStore's seam
-// takes, its options dropped: every read or write here opens a client without one.
-func openProjectStore(ctx context.Context, project string) (*firestore.Client, error) {
-	return firestore.NewClient(ctx, project)
-}
-
 // autoMergeSettings reads the owner's auto-merge settings.
 type autoMergeSettings func(ctx context.Context) (store.AutoMergeSetting, error)
 
@@ -338,7 +332,7 @@ type autoMergeSettings func(ctx context.Context) (store.AutoMergeSetting, error)
 func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 	return func(ctx context.Context) (store.AutoMergeSetting, error) {
 		var setting store.AutoMergeSetting
-		err := withStore(ctx, getenv, openProjectStore, func(fsc *firestore.Client) error {
+		err := withStore(ctx, getenv, store.OpenFirestore, func(fsc *firestore.Client) error {
 			var err error
 			setting, err = store.NewAutoMergeSwitches(fsc).Read(ctx)
 			return err

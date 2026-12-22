@@ -23,7 +23,7 @@ type ReviewWIP struct {
 }
 
 // NewReviewWIP returns a ReviewWIP backed by client, which must be one opened
-// on OwnerDatabase.
+// by OpenFirestore.
 func NewReviewWIP(client *firestore.Client) *ReviewWIP {
 	return &ReviewWIP{setting: intSetting{
 		client: client, docID: reviewWIPDocID, field: reviewWIPField, name: "review WIP",

@@ -134,7 +134,7 @@ func recordPRFailure(t *testing.T, prior map[string]any, prFlags ...string) (map
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}

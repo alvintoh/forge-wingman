@@ -9,6 +9,7 @@ import (
 	"cloud.google.com/go/firestore"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
+	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
 // runRecord reads run runID's record, failing the run when the record is
@@ -35,7 +36,7 @@ func recordsClient(ctx context.Context, project, runID string) (*firestore.Clien
 	if project == "" {
 		return nil, errors.New("GOOGLE_CLOUD_PROJECT is not set")
 	}
-	fsc, err := firestore.NewClient(ctx, project)
+	fsc, err := store.OpenFirestore(ctx, project)
 	if err != nil {
 		return nil, fmt.Errorf("firestore client: %w", err)
 	}

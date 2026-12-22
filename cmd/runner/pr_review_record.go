@@ -22,7 +22,7 @@ type reviewRecorder func(ctx context.Context, rec store.ReviewRecord) error
 // credentials, opening the client for the one write.
 func storedReviewRecorder(getenv func(string) string) reviewRecorder {
 	return func(ctx context.Context, rec store.ReviewRecord) error {
-		return withStore(ctx, getenv, openProjectStore, func(fsc *firestore.Client) error {
+		return withStore(ctx, getenv, store.OpenFirestore, func(fsc *firestore.Client) error {
 			return store.NewPRReviews(fsc).Write(ctx, rec)
 		})
 	}

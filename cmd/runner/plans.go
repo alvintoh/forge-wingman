@@ -302,7 +302,7 @@ func harnessLicences(harnesses []runner.Harness) map[string]runner.Licence {
 // project to read the store from — every run job — consults no opt-in at all,
 // and a plan whose record cannot be read contributes none.
 func harnessOptIn(ctx context.Context, logger *slog.Logger, getenv func(string) string, models []string) runner.HarnessOptIn {
-	fsc, err := firestore.NewClient(ctx, getenv("GOOGLE_CLOUD_PROJECT"))
+	fsc, err := store.OpenFirestore(ctx, getenv("GOOGLE_CLOUD_PROJECT"))
 	if err != nil {
 		logger.Warn("harnessOptInUnread", "err", err.Error())
 		return nil
@@ -361,7 +361,7 @@ func openStore(ctx context.Context, e env, provider string, named bool, inputErr
 	if e.project == "" {
 		return nil, nil, errors.New("GOOGLE_CLOUD_PROJECT is not set")
 	}
-	fsc, err := firestore.NewClient(ctx, e.project)
+	fsc, err := store.OpenFirestore(ctx, e.project)
 	if err != nil {
 		return nil, nil, fmt.Errorf("firestore client: %w", err)
 	}

@@ -58,7 +58,7 @@ func TestRequeueCommandReturnsAnAbandonedRunToTheQueue(t *testing.T) {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func replanClient(t *testing.T, overrides map[string]any) (*firestore.Client, *f
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}

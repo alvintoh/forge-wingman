@@ -15,11 +15,6 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 )
 
-// OwnerDatabase is the Firestore database the owner's controls live in — the
-// allowlist here and each project's phase state — and the one the runner's IAM
-// condition excludes (adr/0019).
-const OwnerDatabase = "owner"
-
 const projectsCollection = "projects"
 
 // ErrRepositoryListed reports an add whose repository is already listed.
@@ -45,7 +40,7 @@ type Projects struct {
 }
 
 // NewProjects returns a Projects backed by client, which must be one opened on
-// OwnerDatabase.
+// Database.
 func NewProjects(client *firestore.Client) *Projects {
 	return &Projects{client: client}
 }

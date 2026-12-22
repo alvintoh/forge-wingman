@@ -127,17 +127,23 @@ resource "google_service_account_iam_member" "plans_refresh_wif" {
 
 # The refresh writes only a plan's facts documents, but Firestore IAM scopes to databases,
 # not subcollections, so it holds the same read/write the runner does and the command's
-# store interface is what holds it to the facts. Like the runner's, it leaves the owner's
-# database out.
+# store interface is what holds it to the facts. Like the runner's, it is limited to the app
+# database.
 resource "google_project_iam_member" "plans_refresh_datastore" {
   project = var.project_id
   role    = "roles/datastore.user"
   member  = google_service_account.plans_refresh.member
 
   condition {
-    title       = "not-the-owner-database"
-    description = "Every Firestore database except the owner's controls (adr/0019)"
-    expression  = "resource.name != \"projects/${var.project_id}/databases/${google_firestore_database.owner.name}\""
+    title       = "only-the-app-database"
+    description = "Only the forge-wingman database; a database created later stays denied until a binding names it (adr/0026)"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
+  }
+
+  # IAM grants add up: create the conditional binding before destroying the unconditional
+  # one, or the identity has no datastore access while the apply runs.
+  lifecycle {
+    create_before_destroy = true
   }
 
   depends_on = [google_project_service.this]
@@ -145,16 +151,22 @@ resource "google_project_iam_member" "plans_refresh_datastore" {
 
 # pr-review.yml's post job reads the owner's auto-merge settings once more before it
 # requests a merge, so this identity can read documents, never write one. Like the runner's
-# grant it leaves the owner's database out: the settings live in the default database.
+# grant it is limited to the app database.
 resource "google_project_iam_member" "pr_review_datastore" {
   project = var.project_id
   role    = "roles/datastore.viewer"
   member  = google_service_account.pr_review.member
 
   condition {
-    title       = "not-the-owner-database"
-    description = "Every Firestore database except the owner's controls (adr/0019)"
-    expression  = "resource.name != \"projects/${var.project_id}/databases/${google_firestore_database.owner.name}\""
+    title       = "only-the-app-database"
+    description = "Only the forge-wingman database; a database created later stays denied until a binding names it (adr/0026)"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
+  }
+
+  # IAM grants add up: create the conditional binding before destroying the unconditional
+  # one, or the identity has no datastore access while the apply runs.
+  lifecycle {
+    create_before_destroy = true
   }
 
   depends_on = [google_project_service.this]
@@ -167,9 +179,9 @@ resource "google_project_iam_member" "runner_datastore" {
 
   # `resource.type` is not pinned: its Firestore value is undocumented (README, Owner database).
   condition {
-    title       = "not-the-owner-database"
-    description = "Every Firestore database except the owner's controls (adr/0019)"
-    expression  = "resource.name != \"projects/${var.project_id}/databases/${google_firestore_database.owner.name}\""
+    title       = "only-the-app-database"
+    description = "Only the forge-wingman database; a database created later stays denied until a binding names it (adr/0026)"
+    expression  = "resource.name == \"projects/${var.project_id}/databases/${google_firestore_database.forge_wingman.name}\""
   }
 
   # IAM grants add up: create the conditional binding before destroying the unconditional

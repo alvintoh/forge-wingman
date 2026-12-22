@@ -23,7 +23,7 @@ type PollInterval struct {
 }
 
 // NewPollInterval returns a PollInterval backed by client, which must be one
-// opened on OwnerDatabase.
+// opened by OpenFirestore.
 func NewPollInterval(client *firestore.Client) *PollInterval {
 	return &PollInterval{setting: intSetting{
 		client: client, docID: pollIntervalDocID, field: pollIntervalField, name: "poll interval",

@@ -44,7 +44,7 @@ type Phases struct {
 }
 
 // NewPhases returns a Phases backed by client, which must be one opened on
-// OwnerDatabase.
+// Database.
 func NewPhases(client *firestore.Client) *Phases {
 	return &Phases{client: client}
 }
