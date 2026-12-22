@@ -336,3 +336,26 @@ func TestDiscoverKeepsAStoredPeakAndTierTheListingDoesNotState(t *testing.T) {
 		t.Fatalf("above = %+v, want the listed input over the stored tier's other rates", r.Above)
 	}
 }
+
+func TestDiscoverFollowsACataloguedModelPastTheCap(t *testing.T) {
+	const model = "opencode-go/probe-1"
+	store := newFakeRates([]providers.RateDoc{providers.RateDocOf(model, providers.Rates{Input: 1, Output: 4})})
+	discoverFrom(t, http.StatusOK, withCost("probe-1", "glm", `{"text":{"input":{"price":1},"output":{"price":9}}}`), store)
+	r, _ := store.docs[providers.RateDocID(model)].Rates()
+	if r.Output != 9 || store.marks[model] != providers.MarkPriceChanged {
+		t.Fatalf("stored output %v, marks %v, want 9 and price_changed", r.Output, store.marks)
+	}
+	fresh := newFakeRates(nil)
+	discoverFrom(t, http.StatusOK, withCost("probe-1", "glm", `{"text":{"input":{"price":1},"output":{"price":9}}}`), fresh)
+	if len(fresh.added) != 0 {
+		t.Fatalf("added %v over the cap", fresh.added)
+	}
+}
+
+func TestDiscoverLeavesAStoredFreeModelAlone(t *testing.T) {
+	store := newFakeRates([]providers.RateDoc{providers.RateDocOf("opencode-go/probe-1", providers.Rates{})})
+	discoverFrom(t, http.StatusOK, withCost("probe-1", "glm", `{"text":{"input":{"price":1},"output":{"price":2}}}`), store)
+	if len(store.changed) != 0 {
+		t.Fatalf("changed %v, want the free-tier card left alone", store.changed)
+	}
+}

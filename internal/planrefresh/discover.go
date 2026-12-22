@@ -191,7 +191,7 @@ func (d Discoverer) Discover(ctx context.Context, provider string) error {
 
 // add adds a model that passes the filters, never as free.
 func (d Discoverer) add(ctx context.Context, model string, m listedModel) error {
-	if !admitted(m) {
+	if !wanted(m) || !affordable(m) {
 		return nil
 	}
 	rates, reason := checkedRates(model, m, providers.Rates{})
@@ -214,7 +214,7 @@ func (d Discoverer) add(ctx context.Context, model string, m listedModel) error 
 // state keeps its stored value.
 func (d Discoverer) follow(ctx context.Context, model string, m listedModel, doc providers.RateDoc) error {
 	have, err := doc.Rates()
-	if err != nil || free(have) || !admitted(m) {
+	if err != nil || free(have) || !wanted(m) { // a stored free model is free-tier by design
 		return nil
 	}
 	rates, reason := checkedRates(model, m, have)
@@ -249,14 +249,16 @@ func (d Discoverer) skip(model, reason string) {
 	d.Logger.Warn("modelDiscoverySkipped", "reason", reason, "model", model)
 }
 
-// admitted reports whether a listed model passes the family, type, modality and
-// output price filters.
-func admitted(m listedModel) bool {
+// wanted reports whether a listed model passes the family, type and modality filters.
+func wanted(m listedModel) bool {
 	return slices.ContainsFunc(discoveredFamilies, func(f string) bool { return strings.HasPrefix(m.Family, f) }) &&
 		m.Type == discoveredType &&
-		slices.Equal(m.Modalities.Output, []string{discoveredOutputModality}) &&
-		m.Cost.Text.Output.Price.value <= maxDiscoveredOutputUSD
+		slices.Equal(m.Modalities.Output, []string{discoveredOutputModality})
 }
+
+// affordable reports whether a listed model's output price is within the cap that
+// admits a new model. A catalogued model is followed past it, so its price is never stale.
+func affordable(m listedModel) bool { return m.Cost.Text.Output.Price.value <= maxDiscoveredOutputUSD }
 
 // listedRates is a listed model's rate card, or the reason it has none: an input
 // or output price that is missing (read as zero) or zero, long-context overrides
