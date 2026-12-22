@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
+	"github.com/alvintoh/forge-wingman/internal/providers"
 	"github.com/alvintoh/forge-wingman/internal/store"
 	"github.com/alvintoh/forge-wingman/internal/webhook"
 	"github.com/alvintoh/forge-wingman/web"
@@ -77,6 +78,7 @@ func run(logger *slog.Logger) error {
 	var plans PlanReader
 	var shapes RequestShapeReader
 	var recheck Recheck
+	var rates *providers.Loader
 	if project := os.Getenv("GOOGLE_CLOUD_PROJECT"); project != "" {
 		fsc, err := store.OpenFirestore(context.Background(), project)
 		if err != nil {
@@ -87,6 +89,7 @@ func run(logger *slog.Logger) error {
 		comparison, inbox, runs, history, success = records, records, records, records, records
 		cancels, shapes = records, records
 		plans = store.NewPlans(fsc)
+		rates = providers.NewLoader(store.NewModelRates(fsc), logger)
 		measured = store.NewRewrites(fsc)
 		openRewrites = store.NewOpenRewrites(fsc)
 		peak = store.NewPeakModes(fsc)
@@ -165,7 +168,7 @@ func run(logger *slog.Logger) error {
 		Recheck:      recheck,
 	}
 
-	handler, err := gate(context.Background(), logger, newMux(deps))
+	handler, err := gate(context.Background(), logger, withRates(rates, newMux(deps)))
 	if err != nil {
 		return err
 	}

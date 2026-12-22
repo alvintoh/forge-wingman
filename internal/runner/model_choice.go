@@ -16,9 +16,14 @@ type ModelChoice struct {
 	Plan, Build, Review string
 }
 
-// ChoiceModels are the models the owner may choose: the rate-carded ones of the default model's provider.
+// ChoiceModels are the models the owner may choose: the catalogue's rated models
+// of the default model's provider, when that provider names a harness to run them.
 func ChoiceModels() []string {
-	return providers.RatedModels(Provider(embeddedModels.Default))
+	plan := Provider(embeddedModels.Default)
+	if len(providers.Harnesses(plan)) == 0 {
+		return nil
+	}
+	return providers.RatedModels(plan)
 }
 
 // Slot is the field holding phase's model, or nil for a phase that has none.

@@ -641,3 +641,32 @@ func TestRefreshChangesNoModelAClaimChooses(t *testing.T) {
 		t.Fatal("the refresh changed the embedded build candidates or rates")
 	}
 }
+
+// A claim ranks by the installed catalogue's rates and records that catalogue's
+// version, not the embedded file's.
+func TestClaimReadsTheInstalledRateCatalogue(t *testing.T) {
+	rates := map[string]providers.Rates{}
+	for _, plan := range providers.Plans() {
+		for _, model := range providers.RatedModels(plan) {
+			rates[model], _ = providers.RatesFor(model)
+		}
+	}
+	file := providers.NewCatalogue(rates)
+	dear := rates[flash]
+	dear.Input, dear.Output, dear.CacheRead, dear.CacheWrite = dear.Input*1000, dear.Output*1000, dear.CacheRead*1000, dear.CacheWrite*1000
+	rates = maps.Clone(rates)
+	rates[flash] = dear
+	snap := providers.NewCatalogue(rates)
+	prior := providers.RatesVersion()
+	providers.SetCatalogue(snap)
+	t.Cleanup(func() { providers.SetCatalogue(file) })
+	q := &fakeQueue{candidates: []Candidate{{RunID: "small", Repo: "octo/scratch", Size: "S", Priority: 1}}}
+	records := []ModelRecord{cachedRecord(flash, "S", 5, 5), cachedRecord(haiku, "S", 5, 5)}
+	if _, err := Poll(context.Background(), choiceDeps(q, &fakeModelRecords{records: records}), choiceConfig()); err != nil {
+		t.Fatal(err)
+	}
+	res := q.tryClaims[0].res
+	if res.ChosenModel != haiku || res.RatesVersion != snap.Version() || snap.Version() == prior {
+		t.Fatalf("chosen %q at rates %q, want %q at the installed %q (file's %q)", res.ChosenModel, res.RatesVersion, haiku, snap.Version(), prior)
+	}
+}

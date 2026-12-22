@@ -19,7 +19,7 @@ import (
 func init() {
 	registerCommand("fix-round",
 		"-branch <b> -head <sha> [-state <path>] [-started <RFC3339>] -findings <text> -out <dir> -ticket-file <path> -agent-image <ref> -model <m>  run one fix round at a head and write its commit as fix.bundle and its state as fix-state.json",
-		envStage, runWithEnv(fixRound))
+		envStage, runWithEnv(fixRound), withRates())
 }
 
 // fixRoundJob is the job a fix-round step runs, a variable so a test can see the

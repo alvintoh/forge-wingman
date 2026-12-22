@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -553,23 +552,19 @@ func TestRefreshPlansKeepsTheLastRankingWhenItCannotBeRead(t *testing.T) {
 
 // TestRefreshPlansLeavesThePlanAndTheLadderAsTheyWere asserts a refresh that
 // records a ranking touches nothing but the facts: the plan's own record is the
-// one it was handed, the embedded configuration file is the same bytes, and the
+// one it was handed, the rate catalogue is the same prices, and the
 // store saw a listing, a read and the one facts write. That a claim chooses the
 // same model after a refresh is the dispatcher's TestRefreshChangesNoModelAClaimChooses.
 func TestRefreshPlansLeavesThePlanAndTheLadderAsTheyWere(t *testing.T) {
-	const embedded = "../../internal/providers/providers.json"
-	before, err := os.ReadFile(embedded)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before, modelsBefore := providers.RatesVersion(), providers.RatedModels(rankedPlan)
 	records := &stubRecords{records: []dispatcher.ModelRecord{rankingRecord(rankFlash, "S", 5, 5)}}
 	base := listSources(t, map[string]string{rankedPlan: rankedList})
 	plans, err := refreshRankingAt(t, base, records, lastRanking(), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after, err := os.ReadFile(embedded); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("the embedded configuration changed across the refresh (read error %v)", err)
+	if after := providers.RatesVersion(); after != before || !slices.Equal(providers.RatedModels(rankedPlan), modelsBefore) {
+		t.Fatalf("the rate catalogue changed across the refresh: version %s, was %s", after, before)
 	}
 	if want := rankedPlanRow(base); !reflect.DeepEqual(plans.rows[0], want) {
 		t.Fatalf("the plan's record is %+v, want the one it was handed %+v", plans.rows[0], want)

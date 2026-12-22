@@ -100,5 +100,8 @@ func run(ctx context.Context, logger *slog.Logger, args []string, getenv func(st
 		}
 		e = loaded
 	}
+	if c.usesRates {
+		ratesLoader(ctx, logger, getenv("GOOGLE_CLOUD_PROJECT"))
+	}
 	return c.run(ctx, logger, getenv, e, args[1:])
 }

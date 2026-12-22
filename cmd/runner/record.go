@@ -19,7 +19,7 @@ import (
 func init() {
 	registerCommand("record",
 		"-run-id <id> -summary ...  validate the build's summary and merge it into the run record",
-		envRun, record)
+		envRun, record, withRates())
 }
 
 const maxRebaseConflictRetries = 1

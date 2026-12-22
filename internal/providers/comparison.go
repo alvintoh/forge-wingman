@@ -193,7 +193,9 @@ type PlanComparison struct {
 
 // ComparePlans builds every configured plan's comparison fields: paid plans in
 // the owner's order, then the free tiers', then any other plan by name.
-func ComparePlans(in ComparisonInput) []PlanComparison { return comparePlans(embeddedConfig, in) }
+func ComparePlans(in ComparisonInput) []PlanComparison {
+	return comparePlans(live.Load().apply(embeddedConfig), in)
+}
 
 func comparePlans(cfg Config, in ComparisonInput) []PlanComparison {
 	var order []string
