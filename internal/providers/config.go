@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -570,22 +571,8 @@ func (c Config) validate() error {
 			return err
 		}
 		for model, r := range p.Rates {
-			free := slices.Contains(p.LastResort.Models, model)
-			switch {
-			case !isPlanModel(name, model):
-				return fmt.Errorf("provider %s has rates for %q, not a %s model", name, model, name)
-			case min(r.Input, r.Output, r.CacheRead, r.CacheWrite) < 0:
-				return fmt.Errorf("provider %s model %s has a negative rate", name, model)
-			case free && (r.Peak != nil || r.Above != nil || max(r.Input, r.Output, r.CacheRead, r.CacheWrite) > 0):
-				return fmt.Errorf("provider %s last-resort model %s is not priced $0", name, model)
-			case !free && max(r.Input, r.Output, r.CacheRead, r.CacheWrite) == 0:
-				return fmt.Errorf("provider %s model %s has no rate", name, model)
-			}
-			if err := checkPeak(r.Peak); err != nil {
-				return fmt.Errorf("provider %s model %s peak: %w", name, model, err)
-			}
-			if err := checkTier(r.Above); err != nil {
-				return fmt.Errorf("provider %s model %s above tier: %w", name, model, err)
+			if err := validateRates(name, model, r, slices.Contains(p.LastResort.Models, model)); err != nil {
+				return err
 			}
 		}
 	}
@@ -793,8 +780,8 @@ func checkPeak(p *Peak) error {
 	if p == nil {
 		return nil
 	}
-	if p.Multiplier < 1 {
-		return fmt.Errorf("multiplier %v is below 1", p.Multiplier)
+	if !(p.Multiplier >= 1) || math.IsInf(p.Multiplier, 0) {
+		return fmt.Errorf("multiplier %v is below 1 or not a number", p.Multiplier)
 	}
 	if len(p.Hours) == 0 {
 		return errors.New("no hours")
@@ -815,8 +802,79 @@ func checkTier(a *ContextTier) error {
 		return nil
 	case a.ContextTokens <= 0:
 		return fmt.Errorf("threshold %d is not a positive token count", a.ContextTokens)
+	case !finite(a.Input, a.Output, a.CacheRead, a.CacheWrite):
+		return errors.New("a rate is not a number")
 	case min(a.Input, a.Output, a.CacheRead, a.CacheWrite) < 0:
 		return errors.New("a rate is negative")
+	}
+	return nil
+}
+
+// Reasons a rate card is refused, each a stable kebab token the catalogue's log
+// line carries.
+const (
+	reasonPlanMismatch     = "plan-mismatch"
+	reasonNonFinite        = "non-finite-rate"
+	reasonNegative         = "negative-rate"
+	reasonFreePriced       = "free-model-priced"
+	reasonNoRate           = "no-rate"
+	reasonBadPeak          = "bad-peak"
+	reasonBadTier          = "bad-tier"
+	reasonMissingRate      = "missing-rate"
+	reasonIDMismatch       = "id-mismatch"
+	reasonTierModelMissing = "tier-model-missing"
+	reasonUndecodable      = "undecodable"
+	reasonUnknownPlan      = "unknown-plan"
+	reasonNoModel          = "no-model"
+	reasonIncompleteTier   = "incomplete-tier"
+)
+
+// rateFault is why a rate card is refused: Reason is a stable token for a log
+// aggregator, and the message names the plan and model.
+type rateFault struct {
+	Reason string
+	msg    string
+}
+
+func (f *rateFault) Error() string { return f.msg }
+
+func faultf(reason, format string, args ...any) error {
+	return &rateFault{Reason: reason, msg: fmt.Sprintf(format, args...)}
+}
+
+// finite reports whether every value is a real number, which a comparison with
+// zero cannot show: NaN is neither below nor above it.
+func finite(vs ...float64) bool {
+	for _, v := range vs {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// validateRates reports whether a rate card is usable for model under plan: the
+// model carries the plan's prefix, no rate is negative or not a number, a free
+// model is priced $0 and any other has a rate, and a surcharge and a tier are
+// well formed. The embedded file and every catalogue document are judged by it.
+func validateRates(plan, model string, r Rates, free bool) error {
+	switch {
+	case !isPlanModel(plan, model):
+		return faultf(reasonPlanMismatch, "provider %s has rates for %q, not a %s model", plan, model, plan)
+	case !finite(r.Input, r.Output, r.CacheRead, r.CacheWrite):
+		return faultf(reasonNonFinite, "provider %s model %s has a rate that is not a number", plan, model)
+	case min(r.Input, r.Output, r.CacheRead, r.CacheWrite) < 0:
+		return faultf(reasonNegative, "provider %s model %s has a negative rate", plan, model)
+	case free && (r.Peak != nil || r.Above != nil || max(r.Input, r.Output, r.CacheRead, r.CacheWrite) > 0):
+		return faultf(reasonFreePriced, "provider %s last-resort model %s is not priced $0", plan, model)
+	case !free && max(r.Input, r.Output, r.CacheRead, r.CacheWrite) == 0:
+		return faultf(reasonNoRate, "provider %s model %s has no rate", plan, model)
+	}
+	if err := checkPeak(r.Peak); err != nil {
+		return faultf(reasonBadPeak, "provider %s model %s peak: %v", plan, model, err)
+	}
+	if err := checkTier(r.Above); err != nil {
+		return faultf(reasonBadTier, "provider %s model %s above tier: %v", plan, model, err)
 	}
 	return nil
 }
@@ -868,14 +926,12 @@ func BaseURL(plan string) string { return embeddedConfig.Providers[plan].BaseURL
 
 // RatesFor returns the plan's rate card for model, and whether the plan prices
 // it. A model the plan does not price keeps the harness's own cost figure.
-func RatesFor(model string) (Rates, bool) { return ratesFor(embeddedConfig, model) }
+func RatesFor(model string) (Rates, bool) { return live.Load().RatesFor(model) }
 
 // RatesVersion identifies the prices every plan's rate cards set: a digest of
 // the prices alone, so a price change gives a new version and an edit to
 // anything else in providers.json, or a new field on Rates, does not.
-func RatesVersion() string { return embeddedRatesVersion }
-
-var embeddedRatesVersion = ratesVersion(embeddedConfig)
+func RatesVersion() string { return live.Load().Version() }
 
 // priceDigest is one model's prices as the rates version hashes them. Its tags
 // fix the encoding, so a field added to Rates moves the version only once it
@@ -901,14 +957,21 @@ type tierDigest struct {
 	CacheWrite    float64 `json:"cache_write"`
 }
 
-// ratesVersion is "sha256:" and the first 12 hex digits of the SHA-256 of cfg's
+// ratesVersion is the rates version of cfg's own rate cards.
+func ratesVersion(cfg Config) string { return catalogueOf(cfg).Version() }
+
+// digestRates is "sha256:" and the first 12 hex digits of the SHA-256 of the
 // prices, listed by plan then model so the digest does not depend on map order.
-func ratesVersion(cfg Config) string {
+func digestRates(rates map[string]Rates) string {
+	byPlan := map[string][]string{}
+	for model := range rates {
+		plan := planOf(model)
+		byPlan[plan] = append(byPlan[plan], model)
+	}
 	var prices []priceDigest
-	for _, plan := range slices.Sorted(maps.Keys(cfg.Providers)) {
-		cards := cfg.Providers[plan].Rates
-		for _, model := range slices.Sorted(maps.Keys(cards)) {
-			r := cards[model]
+	for _, plan := range slices.Sorted(maps.Keys(byPlan)) {
+		for _, model := range slices.Sorted(slices.Values(byPlan[plan])) {
+			r := rates[model]
 			d := priceDigest{Plan: plan, Model: model, Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite}
 			if r.Peak != nil {
 				d.PeakMultiplier = r.Peak.Multiplier
@@ -1036,13 +1099,11 @@ func PlanModels(plan string) Models {
 
 // RatedModels are the models plan's rate card prices, by id, empty for a plan
 // that is not configured.
-func RatedModels(plan string) []string {
-	return slices.Sorted(maps.Keys(embeddedConfig.Providers[plan].Rates))
-}
+func RatedModels(plan string) []string { return live.Load().Models(plan) }
 
 // RunModels are the models a run may use, each named once: every configured
 // plan in name order, and within a plan its build, review and plan models, then
-// its free-tier models.
+// its free-tier models. They come from the file, not the catalogue, which prices them.
 func RunModels() []string { return runModels(embeddedConfig.Providers, Plans()) }
 
 // runModels is RunModels over a providers map and the plan names to walk, so a
@@ -1077,7 +1138,7 @@ func runModels(providers map[string]Provider, plans []string) []string {
 // paid plan's rate-carded models that are not on its free tier, for a plan that
 // names a harness to run them through, in paid-plan order and by id within a
 // plan.
-func BuildCandidates() []string { return buildCandidates(embeddedConfig) }
+func BuildCandidates() []string { return buildCandidates(live.Load().apply(embeddedConfig)) }
 
 func buildCandidates(cfg Config) []string {
 	var models []string
@@ -1097,7 +1158,9 @@ func buildCandidates(cfg Config) []string {
 // RateCardModels are the ids plan's vendor states for each model on the plan's
 // rate card: each full model id with the plan's own prefix cut off, sorted.
 // Empty for a plan that prices nothing.
-func RateCardModels(plan string) []string { return rateCardModels(embeddedConfig, plan) }
+func RateCardModels(plan string) []string {
+	return rateCardModels(live.Load().apply(embeddedConfig), plan)
+}
 
 func rateCardModels(cfg Config, plan string) []string {
 	var ids []string

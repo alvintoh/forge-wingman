@@ -31,6 +31,9 @@ type command struct {
 	// envFailure handles a failed environment load where returning the error is
 	// not enough: build reports it as a setup failure its record job judges.
 	envFailure func(logger *slog.Logger, output string, err error) error
+	// usesRates marks a command that prices a run or ranks models, so it reads
+	// the rate catalogue before it starts.
+	usesRates bool
 }
 
 // The environment a subcommand declares it cannot run without. A command that
@@ -69,6 +72,9 @@ type commandOption func(*command)
 func onEnvFailure(fn func(logger *slog.Logger, output string, err error) error) commandOption {
 	return func(c *command) { c.envFailure = fn }
 }
+
+// withRates marks a command that reads the model rate catalogue.
+func withRates() commandOption { return func(c *command) { c.usesRates = true } }
 
 // lookupCommand finds the subcommand named name.
 func lookupCommand(name string) (command, bool) {

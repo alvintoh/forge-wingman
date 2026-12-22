@@ -449,6 +449,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		}
 	}()
 	return gatedPoll(ctx, logger, store.NewPollInterval(fsc), store.NewPollClock(fsc), started, func(ctx context.Context) (func(context.Context) error, error) {
+		installRates(ctx, logger, store.NewModelRates(fsc))
 		var err error
 		if secretsClient, err = secretmanager.NewClient(ctx); err != nil {
 			return nil, fmt.Errorf("secret manager client: %w", err)
@@ -542,6 +543,13 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 			return err
 		}, nil
 	})
+}
+
+// installRates loads the rate catalogue once for the poll, so the rates a claim
+// records its version from are the rates it was chosen by. It runs before
+// pollConfig, which reads the snapshot for the build candidates.
+func installRates(ctx context.Context, logger *slog.Logger, src providers.RateSource) {
+	providers.NewLoader(src, logger).Load(ctx)
 }
 
 // pollConfig is the boundary one poll admits inside: the owner's repositories,

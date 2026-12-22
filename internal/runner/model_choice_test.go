@@ -2,9 +2,12 @@ package runner
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/alvintoh/forge-wingman/internal/providers"
 )
 
 func TestChoiceModelsAreTheDefaultProvidersRatedModels(t *testing.T) {
@@ -123,5 +126,22 @@ func TestValidDropsOnlyThePhasesThatAreNotValid(t *testing.T) {
 		if got != tc.want || !slices.Equal(invalid, tc.invalid) {
 			t.Errorf("%s: Valid = %+v %v, want %+v %v", name, got, invalid, tc.want, tc.invalid)
 		}
+	}
+}
+
+func TestChoiceModelsListAModelOnlyTheCatalogueHolds(t *testing.T) {
+	rates := map[string]providers.Rates{}
+	for _, plan := range providers.Plans() {
+		for _, model := range providers.RatedModels(plan) {
+			rates[model], _ = providers.RatesFor(model)
+		}
+	}
+	file := providers.NewCatalogue(rates)
+	t.Cleanup(func() { providers.SetCatalogue(file) })
+	extra := maps.Clone(rates)
+	extra["opencode-go/new-model-9"] = rates["opencode-go/glm-5.3"]
+	providers.SetCatalogue(providers.NewCatalogue(extra))
+	if got := ChoiceModels(); !slices.Contains(got, "opencode-go/new-model-9") {
+		t.Fatalf("ChoiceModels = %v, want the model the catalogue added", got)
 	}
 }

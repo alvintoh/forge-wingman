@@ -21,7 +21,7 @@ import (
 func init() {
 	registerCommand("build",
 		"-model <provider/model>  fetch the projection, run the agent, bundle the branch, emit a summary",
-		envStage, runWithEnv(build), onEnvFailure(setupFailed))
+		envStage, runWithEnv(build), onEnvFailure(setupFailed), withRates())
 }
 
 func build(ctx context.Context, logger *slog.Logger, e env, args []string) error {

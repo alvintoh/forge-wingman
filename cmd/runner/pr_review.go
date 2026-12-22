@@ -30,6 +30,7 @@ func init() {
 	registerCommand("pr-review-context",
 		"-pr <n> -out <path>  write a pull request's diff and the ticket it names, read from Linear",
 		nil, runWithGetenv(prReviewContext))
+	// Review pricing uses the file's rates: the review job holds no credentials to read the catalogue.
 	registerCommand("pr-review",
 		"-context <path> ...  review the context on each model in turn and write the verdict",
 		nil, runWithGetenv(prReview))

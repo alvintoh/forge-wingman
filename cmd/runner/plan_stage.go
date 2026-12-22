@@ -23,7 +23,7 @@ import (
 func init() {
 	registerCommand("plan-stage",
 		"-ticket-file <path> -out <path>  run the plan phase alone and write its file list for the record job",
-		envStage, runWithEnv(planStage))
+		envStage, runWithEnv(planStage), withRates())
 	registerCommand("record-plan-stage",
 		"-run-id <id> -plan-file <path>  re-check the plan, record it, settle it and wake the dispatcher",
 		envRun, runWithEnv(recordPlanStage))

@@ -19,7 +19,7 @@ import (
 func init() {
 	registerCommand("plans-refresh",
 		"[-provider <name>]  read each configured plan's own pages and model list, and the leaderboard's scores, into a dated facts document",
-		envProject, runWithEnv(plansRefresh))
+		envProject, runWithEnv(plansRefresh), withRates())
 }
 
 // planFactsStore is everything plans-refresh reads and the one document it

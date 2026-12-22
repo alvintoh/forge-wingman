@@ -17,7 +17,7 @@ import (
 func init() {
 	registerCommand("record-fix-rounds",
 		"-run-id <id> [-state <path>] [-await-findings <text>] ...  record why a stopped fix-round loop leaves the PR to the owner and merge its rounds, the last with the await's review, into the run record",
-		envRun, runWithEnv(recordFixRounds))
+		envRun, runWithEnv(recordFixRounds), withRates())
 }
 
 // maxFixStateBytes is the most of a fix-state.json the record step reads: the
