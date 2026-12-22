@@ -11,6 +11,7 @@ function select(over: Partial<Parameters<typeof ModelSelect>[0]> = {}) {
       phase="plan"
       model="muse-spark-1.3"
       options={OPTIONS}
+      markers={{}}
       open={false}
       active={0}
       disabled={false}
@@ -182,6 +183,63 @@ describe("a long list", () => {
     );
     expect(renderToStaticMarkup(select({ open: true }))).not.toMatch(
       /<ul[^>]*class="[^"]*\bborder\b/,
+    );
+  });
+});
+
+describe("a model select's marks", () => {
+  const marked = { "muse-spark-1.3": "new", "glm-5.3": "price_changed" };
+
+  function pills(html: string): string[] {
+    return [...html.matchAll(/<span class="ml-2[^"]*">([^<]*)<\/span>/g)].map(([, text]) => text);
+  }
+
+  it("draws the pill of each marked model in an open list, and none for an unmarked one", () => {
+    const html = renderToStaticMarkup(select({ open: true, markers: marked }));
+    expect(pills(html)).toEqual(["New", "Price changed"]);
+    expect(html).toMatch(/data-model="muse-spark-1\.3"[^>]*>.*?New<\/span><\/li>/);
+  });
+
+  it("keeps the pills inside the list, which is hidden while shut, and out of the combobox", () => {
+    const html = renderToStaticMarkup(select({ markers: marked }));
+    expect(html).toMatch(/<ul[^>]*hidden=""/);
+    expect(html.slice(0, html.indexOf("<ul"))).not.toMatch(/New|Price changed/);
+    expect(html.slice(html.indexOf("<ul"))).toContain("Price changed");
+  });
+
+  it("draws no pill for a mark it does not know, or a model id that is an Object property", () => {
+    const html = renderToStaticMarkup(
+      select({
+        open: true,
+        markers: { "glm-5.3": "retired" },
+        options: ["constructor", "glm-5.3"],
+      }),
+    );
+    expect(pills(html)).toEqual([]);
+  });
+
+  it("draws the pill 20px high, outlined 1px, right of the name with 8px between, in the row's 44px", () => {
+    const html = renderToStaticMarkup(select({ open: true, markers: marked }));
+    const pill = html.match(/<span class="(ml-2[^"]*)">New/)?.[1] ?? "";
+    for (const word of ["ml-2", "h-5", "border", "rounded-full", "shrink-0"]) {
+      expect(pill.split(" ")).toContain(word);
+    }
+    expect(html).toMatch(/<li[^>]*class="[^"]*\bh-11\b[^"]*\bpx-3\b/);
+  });
+
+  it("puts the pill's words in the option's accessible name, which is its content", () => {
+    const html = renderToStaticMarkup(select({ open: true, markers: marked }));
+    const option = html.match(/<li[^>]*data-model="glm-5\.3"[^>]*>(.*?)<\/li>/)?.[1] ?? "";
+    expect(option.replace(/<[^>]*>/g, "")).toBe("GLM 5.3Price changed");
+    expect(option).not.toContain('aria-hidden="true">Price');
+  });
+
+  it("truncates a long name before the pill and shows an unnamed model by its id", () => {
+    const html = renderToStaticMarkup(
+      select({ open: true, markers: { "brand-new-9": "new" }, options: ["brand-new-9"] }),
+    );
+    expect(html).toMatch(
+      /<span class="min-w-0 flex-1 truncate">brand-new-9<\/span><span class="ml-2/,
     );
   });
 });

@@ -155,6 +155,7 @@ export function Configuration() {
       pollMinutes: pollInterval.status === "ready" ? pollInterval.body.poll_minutes : null,
     },
     autonomy.reload,
+    config.reload,
   );
   const router = useRouter();
   const navigate = useNavigate();

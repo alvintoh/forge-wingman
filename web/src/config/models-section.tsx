@@ -7,7 +7,7 @@ import type { ListState } from "./model-list";
 import { ModelSelect } from "./model-select";
 import { SwitchRow } from "./switch";
 import { peakText } from "./types";
-import type { ConfigView, PeakView } from "./types";
+import type { ConfigView, Markers, PeakView } from "./types";
 
 type ModelsSectionProps = {
   config: Read<ConfigView>;
@@ -26,6 +26,8 @@ function peakLine(view: ConfigView, model: string): string {
   const priced = view.peak_windows.find((entry) => entry.model === model);
   return priced === undefined ? "No peak window is known" : peakText(priced);
 }
+
+const NO_MARKERS: Markers = {};
 
 const PEAK_SENTENCE = {
   on: "Plan and build runs wait while their model's peak window is open, so they avoid the peak price.",
@@ -115,13 +117,16 @@ export function ModelsSection({
       >
         Models
       </h2>
+      <p className="text-label leading-5 text-ink2">Models come from OpenCode Go.</p>
+      <p className="text-label leading-5 text-ink2">
+        New models arrive weekly, never as a default.
+      </p>
       {failed ? (
         <p role="alert" className="min-h-42 text-label leading-5 text-ink2 min-[451px]:min-h-33">
           The models could not be read.
         </p>
       ) : (
         <>
-          <p className="text-label leading-5 text-ink2">Models come from OpenCode Go.</p>
           {loading && (
             <p role="status" className="text-label leading-5 text-ink2">
               Reading the models…
@@ -141,6 +146,7 @@ export function ModelsSection({
                       phase={phase}
                       model={model}
                       options={view?.options ?? []}
+                      markers={config.status === "ready" ? config.body.markers : NO_MARKERS}
                       open={list.phase === phase}
                       active={list.active}
                       disabled={disabled || model === null}

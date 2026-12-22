@@ -25,7 +25,12 @@ describe("the Configuration card", () => {
         config={{
           status: "ready",
           url: "/api/config",
-          body: { phases: [], concurrency: { review_wip: 3, platform_cap: 20 }, peak_windows: [] },
+          body: {
+            phases: [],
+            concurrency: { review_wip: 3, platform_cap: 20 },
+            peak_windows: [],
+            markers: {},
+          },
         }}
         choice={{ status: "loading" }}
         runsPerRepo={{ status: "ready", url: "/api/runs-per-repo", body: { runs_per_repo: 5 } }}
