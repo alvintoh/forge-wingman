@@ -879,6 +879,12 @@ func validateRates(plan, model string, r Rates, free bool) error {
 	return nil
 }
 
+// CheckDiscoveredRates reports whether rates a vendor listed for model are
+// usable as a stored card, by the rules every stored document is judged by.
+func CheckDiscoveredRates(model string, r Rates) error {
+	return validateRates(planOf(model), model, r, false)
+}
+
 // isPlanModel reports whether model is a full model id under plan: the plan's
 // prefix followed by a non-empty model name.
 func isPlanModel(plan, model string) bool {

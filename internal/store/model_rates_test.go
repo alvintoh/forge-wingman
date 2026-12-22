@@ -157,3 +157,90 @@ func TestLoaderOverTheCollectionSeedsAnEmptyOneAndSkipsABadDocument(t *testing.T
 		t.Fatalf("output = %v, want the file's %v kept under a refused document", r.Output, prior.Output)
 	}
 }
+
+func rateDocFor(model string, input, output float64) prov.RateDoc {
+	zero := 0.0
+	return prov.RateDoc{Model: model, Input: &input, Output: &output, CacheRead: &zero, CacheWrite: &zero}
+}
+
+func clearMarkers(t *testing.T, client *firestore.Client) {
+	t.Helper()
+	_, _ = modelMarkersDoc(client).Delete(context.Background())
+}
+
+func TestAddRateCreatesAndMarksNewButNeverOverwrites(t *testing.T) {
+	m, client := modelRatesOver(t)
+	clearMarkers(t, client)
+	t.Cleanup(func() { clearMarkers(t, client) })
+	ctx := context.Background()
+	created, err := m.AddRate(ctx, rateDocFor("opencode-go/glm-9", 1, 2))
+	if err != nil || !created {
+		t.Fatalf("AddRate = %v, %v, want created", created, err)
+	}
+	created, err = m.AddRate(ctx, rateDocFor("opencode-go/glm-9", 7, 9))
+	if err != nil || created {
+		t.Fatalf("second AddRate = %v, %v, want not created", created, err)
+	}
+	docs, _ := m.ReadRates(ctx)
+	if len(docs) != 1 || *docs[0].Input != 1 {
+		t.Fatalf("documents = %+v, want the first one untouched", docs)
+	}
+	marks, err := NewModelMarkers(client).Read(ctx)
+	if err != nil || marks["opencode-go/glm-9"] != prov.MarkNew {
+		t.Fatalf("marks = %v, %v, want new", marks, err)
+	}
+}
+
+func TestChangeRateMarksPriceChangedAndKeepsNew(t *testing.T) {
+	m, client := modelRatesOver(t)
+	clearMarkers(t, client)
+	t.Cleanup(func() { clearMarkers(t, client) })
+	ctx := context.Background()
+	if _, err := m.AddRate(ctx, rateDocFor("opencode-go/new-1", 1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SeedRates(ctx, []prov.RateDoc{rateDocFor("opencode-go/old-1", 1, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"opencode-go/new-1", "opencode-go/old-1"} {
+		if err := m.ChangeRate(ctx, rateDocFor(model, 3, 4)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marks, _ := NewModelMarkers(client).Read(ctx)
+	if marks["opencode-go/new-1"] != prov.MarkNew || marks["opencode-go/old-1"] != prov.MarkPriceChanged {
+		t.Fatalf("marks = %v, want new kept and old price_changed", marks)
+	}
+	docs, _ := m.ReadRates(ctx)
+	for _, d := range docs {
+		if *d.Input != 3 {
+			t.Fatalf("%s input = %v, want the changed rate", d.Model, *d.Input)
+		}
+	}
+}
+
+func TestClearOnSaveClearsPriceChangedAndTheChosenNew(t *testing.T) {
+	m, client := modelRatesOver(t)
+	clearMarkers(t, client)
+	t.Cleanup(func() { clearMarkers(t, client) })
+	ctx := context.Background()
+	for _, model := range []string{"opencode-go/a-1", "opencode-go/b-1"} {
+		if _, err := m.AddRate(ctx, rateDocFor(model, 1, 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.SeedRates(ctx, []prov.RateDoc{rateDocFor("opencode-go/c-1", 1, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ChangeRate(ctx, rateDocFor("opencode-go/c-1", 2, 3)); err != nil {
+		t.Fatal(err)
+	}
+	markers := NewModelMarkers(client)
+	if err := markers.ClearOnSave(ctx, []string{"opencode-go/a-1"}); err != nil {
+		t.Fatal(err)
+	}
+	marks, _ := markers.Read(ctx)
+	if len(marks) != 1 || marks["opencode-go/b-1"] != prov.MarkNew {
+		t.Fatalf("marks = %v, want only the unchosen new mark left", marks)
+	}
+}

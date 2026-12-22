@@ -63,3 +63,59 @@ func (m *ModelRates) SeedRates(ctx context.Context, docs []prov.RateDoc) error {
 	}
 	return nil
 }
+
+// AddRate creates doc and marks its model new in one transaction. It reports
+// false, and writes nothing, when the model already has a document, so an owner's
+// edit is never overwritten.
+func (m *ModelRates) AddRate(ctx context.Context, doc prov.RateDoc) (bool, error) {
+	ref := m.client.Collection(modelRatesCollection).Doc(prov.RateDocID(doc.Model))
+	marks := modelMarkersDoc(m.client)
+	created := false
+	err := m.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		created = false
+		if _, err := tx.Get(ref); err == nil {
+			return nil
+		} else if status.Code(err) != codes.NotFound {
+			return err
+		}
+		current, err := readMarkersTx(tx, marks)
+		if err != nil {
+			return err
+		}
+		current[doc.Model] = prov.MarkNew
+		if err := tx.Create(ref, doc); err != nil {
+			return err
+		}
+		created = true
+		return tx.Set(marks, map[string]any{markersField: current})
+	})
+	if err != nil {
+		return false, fmt.Errorf("adding the rates of %s: %w", doc.Model, err)
+	}
+	return created, nil
+}
+
+// ChangeRate replaces the stored document of doc's model with doc and marks the
+// model price_changed in one transaction; a model already marked new keeps that
+// mark, so choosing it is what clears it.
+func (m *ModelRates) ChangeRate(ctx context.Context, doc prov.RateDoc) error {
+	ref := m.client.Collection(modelRatesCollection).Doc(prov.RateDocID(doc.Model))
+	marks := modelMarkersDoc(m.client)
+	err := m.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		current, err := readMarkersTx(tx, marks)
+		if err != nil {
+			return err
+		}
+		if current[doc.Model] != prov.MarkNew {
+			current[doc.Model] = prov.MarkPriceChanged
+		}
+		if err := tx.Set(ref, doc); err != nil {
+			return err
+		}
+		return tx.Set(marks, map[string]any{markersField: current})
+	})
+	if err != nil {
+		return fmt.Errorf("changing the rates of %s: %w", doc.Model, err)
+	}
+	return nil
+}

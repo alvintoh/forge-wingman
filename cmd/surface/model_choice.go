@@ -87,6 +87,11 @@ func (d Deps) setModelChoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Logger.Info("modelChoiceSet", "phases", len(models))
+	chosen := make([]string, 0, len(models))
+	for _, model := range models {
+		chosen = append(chosen, model)
+	}
+	d.clearMarkers(r.Context(), chosen)
 	c, invalid, err := d.ModelChoice.Value(r.Context())
 	if err != nil {
 		d.Logger.Error("modelChoiceNotRead", "err", err.Error())
