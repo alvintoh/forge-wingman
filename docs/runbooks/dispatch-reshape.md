@@ -1,10 +1,8 @@
 # Reshaping the dispatch collection
 
 The `dispatch` collection of the `forge-wingman` database held thirteen kinds of
-record. Each now has its own path; `runner firestore-reshape` copies the old
-documents there. Reads accept both paths and writes use the new ones, so the
-copy can run after the deploy. The old paths are removed by the cleanup release
-that follows.
+record. Each now has its own path. The copy ran while reads accepted both
+paths; the cleanup below removes the old documents and the code that read them.
 
 | Old (`dispatch/`) | New |
 |---|---|
@@ -16,25 +14,27 @@ that follows.
 | `ruleset-required-<project>` | `ruleset_marks/<project>` |
 | `ledger`, `breaker`, `poll`, `peak-mode`, `auto-merge`, `open-rewrites`, `phase-wake` | `settings/<same id>` |
 
-## What it writes and never writes
+## The copy (done)
 
-It creates a document only where none exists at the new path, so a newer write
-there wins and a second run copies nothing. It deletes nothing and overwrites
-nothing. A `dispatch` document that matches no row above is listed as unmapped
-and left alone. After a live run it re-reads every document it created and
-fails, with a non-zero exit, if one is missing or differs from its source.
+`runner firestore-reshape` copied each old document to its new path, creating
+only where none existed, and was removed once the live copy had run and every
+count agreed. Its record is in the history of this file and the git log.
 
-## Order
+## Cleanup
 
-1. Merge the release and wait for `deploy-surface` and `deploy-dispatcher` to be
-   green.
-2. Rebuild and deploy the webhook by hand, as in step e of
-   [firestore-single-database.md](firestore-single-database.md). Until it runs,
-   the old webhook writes its markers at the old paths; the new readers see them.
-3. Before the first poll on the new dispatcher image, pause the dispatcher
-   scheduler and set the webhook ingress to `internal`, as in step a of that
-   runbook, and confirm quiet as in its step b: no dispatcher execution and no
-   run, fix-round or pr-review workflow in progress.
+The release that removed the fallback reads also replaced the copy command with
+`runner firestore-reshape-cleanup`. It deletes every document of the old
+`dispatch` collection, and the retired `dispatch/autonomy` document with them,
+only when each kind's old documents all exist at their new paths. When one does
+not, or an id belongs to no kind, it refuses with a non-zero exit and deletes
+nothing. Only presence at the new path is checked, not that the content is
+equal: the singletons and notices legitimately change at the new path after the
+backfill, so a content comparison would refuse every live run.
+
+1. Confirm quiet: no dispatcher execution running and no run, fix-round or
+   pr-review workflow in progress (step b of
+   [firestore-single-database.md](firestore-single-database.md)). Pausing the
+   scheduler is not required, but a delete can lose a write by a stale old image.
 
    ```
    gcloud run jobs executions list --job=forge-wingman-dispatcher --region=us-central1 --project=forge-wingman --limit=5
@@ -44,36 +44,25 @@ fails, with a non-zero exit, if one is missing or differs from its source.
    gh run list --repo alvintoh/forge-wingman --status in_progress
    ```
 
-   An old image still writes `dispatch/ledger`, which nothing reads once
-   `settings/ledger` exists, so a settle by an old runner or dispatcher would
-   be lost.
-4. Dry run, read the counts, then run it live:
+2. Dry run. Each `firestoreCleanupKind` line gives `old` documents and how many
+   are `atNew`. `firestoreCleanupReady` gives the count a live run would delete
+   once they are equal for every kind; `firestoreCleanupNothingLeftToMove` reads
+   only when no old document is left. `firestoreCleanupRetired` names the document deleted
+   without a counterpart.
 
    ```
-   WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-reshape -dry-run
+   WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-reshape-cleanup -dry-run
    ```
 
+3. Run it live.
+
    ```
-   WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-reshape
+   WINGMAN_ACCOUNT=alvintoh GITHUB_REPOSITORY_OWNER=alvintoh GOOGLE_CLOUD_PROJECT=forge-wingman go run ./cmd/runner firestore-reshape-cleanup
    ```
 
-5. Resume the scheduler and restore the webhook ingress to its configured value
-   with the targeted webhook plan and apply of step e of that runbook.
-6. Run it live a second time: every kind reads `copied=0`.
+4. Confirm the `dispatch` collection is empty: a second run logs `firestoreCleanupNothingLeftToMove`,
+   and the Firestore console shows no `dispatch` collection in the
+   `forge-wingman` database.
 
-## Reading the output
-
-One `firestoreReshapeKind` line per kind: `found` documents under `dispatch`,
-`copied` created now (in a dry run, what a live run would create) and `present`
-already at the new path. `firestoreReshapeUnmapped` names each id no kind owns.
-`firestoreReshaped` with `verified=true` ends a clean live run.
-
-## Undo
-
-Nothing was deleted, and the old documents still read as a fallback. Delete a
-wrong new document by hand and run the command again.
-
-## After
-
-The cleanup release removes the old paths and the fallback reads; it runs only
-once this has been run live and the counts agree.
+Undo: none. The new documents are the copies of record; restore a deleted old
+one only from a backup.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -51,16 +50,13 @@ func (b *Breaker) doc() *firestore.DocumentRef {
 	return b.client.Collection(settingsCollection).Doc(breakerDocID)
 }
 
-func (b *Breaker) legacyDoc() *firestore.DocumentRef {
-	return legacyDoc(b.client, "", breakerDocID)
-}
-
 // Trip trips the breaker for run runID's stop of class. A breaker already
 // tripped keeps the stop that first tripped it.
 func (b *Breaker) Trip(ctx context.Context, runID, class string, at time.Time) error {
 	err := b.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		tripped, err := txExistsEither(tx, b.doc(), b.legacyDoc())
-		if err != nil || tripped {
+		if _, err := tx.Get(b.doc()); err == nil {
+			return nil
+		} else if status.Code(err) != codes.NotFound {
 			return err
 		}
 		return tx.Create(b.doc(), map[string]any{
@@ -77,7 +73,7 @@ func (b *Breaker) Trip(ctx context.Context, runID, class string, at time.Time) e
 
 // Tripped reports whether the breaker is tripped.
 func (b *Breaker) Tripped(ctx context.Context) (bool, error) {
-	_, err := getOrLegacy(ctx, b.doc(), b.legacyDoc())
+	_, err := b.doc().Get(ctx)
 	if status.Code(err) == codes.NotFound {
 		return false, nil
 	}
@@ -90,10 +86,8 @@ func (b *Breaker) Tripped(ctx context.Context) (bool, error) {
 // Reset clears the breaker, admitting dispatch again: an operator's runner
 // reset-breaker action, never automatic.
 func (b *Breaker) Reset(ctx context.Context) error {
-	for _, ref := range []*firestore.DocumentRef{b.doc(), b.legacyDoc()} {
-		if _, err := ref.Delete(ctx); err != nil {
-			return fmt.Errorf("resetting the breaker: %w", err)
-		}
+	if _, err := b.doc().Delete(ctx); err != nil {
+		return fmt.Errorf("resetting the breaker: %w", err)
 	}
 	return nil
 }
@@ -114,15 +108,12 @@ func (n *Notices) doc(id string) *firestore.DocumentRef {
 	return n.client.Collection(noticesCollection).Doc(id)
 }
 
-func (n *Notices) legacyDoc(id string) *firestore.DocumentRef {
-	return legacyDoc(n.client, noticePrefix, id)
-}
-
 // Raise creates the notice, pending, unless one with its ID already exists.
 func (n *Notices) Raise(ctx context.Context, notice dispatcher.Notice, at time.Time) error {
 	err := n.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		exists, err := txExistsEither(tx, n.doc(notice.ID), n.legacyDoc(notice.ID))
-		if err != nil || exists {
+		if _, err := tx.Get(n.doc(notice.ID)); err == nil {
+			return nil
+		} else if status.Code(err) != codes.NotFound {
 			return err
 		}
 		return tx.Create(n.doc(notice.ID), noticeData(notice, at))
@@ -146,9 +137,7 @@ func noticeData(notice dispatcher.Notice, at time.Time) map[string]any {
 
 // Claim takes every pending notice, and any claimed before staleBefore, by
 // marking it claimed at at in one transaction. Pending and stale notices are
-// read apart, so claims still fresh never crowd a pending one out. A notice
-// found only in the dispatch collection is moved to the notices collection as
-// it is claimed.
+// read apart, so claims still fresh never crowd a pending one out.
 func (n *Notices) Claim(ctx context.Context, at, staleBefore time.Time) ([]dispatcher.Notice, error) {
 	var claimed []dispatcher.Notice
 	err := n.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
@@ -156,28 +145,6 @@ func (n *Notices) Claim(ctx context.Context, at, staleBefore time.Time) ([]dispa
 		current, err := n.claimable(tx, n.client.Collection(noticesCollection), staleBefore)
 		if err != nil {
 			return err
-		}
-		old, err := n.claimable(tx, n.client.Collection(dispatchCollection), staleBefore)
-		if err != nil {
-			return err
-		}
-		seen := map[string]bool{}
-		for _, snap := range current {
-			seen[snap.Ref.ID] = true
-		}
-		var moving []*firestore.DocumentSnapshot
-		for _, snap := range old {
-			id := strings.TrimPrefix(snap.Ref.ID, noticePrefix)
-			if !strings.HasPrefix(snap.Ref.ID, noticePrefix) || seen[id] {
-				continue
-			}
-			seen[id] = true
-			if _, err := tx.Get(n.doc(id)); err == nil {
-				continue
-			} else if status.Code(err) != codes.NotFound {
-				return err
-			}
-			moving = append(moving, snap)
 		}
 		for _, snap := range current {
 			if err := tx.Update(snap.Ref, []firestore.Update{
@@ -187,19 +154,6 @@ func (n *Notices) Claim(ctx context.Context, at, staleBefore time.Time) ([]dispa
 				return err
 			}
 			claimed = append(claimed, noticeFromDoc(snap.Ref.ID, snap.Data()))
-		}
-		for _, snap := range moving {
-			id := strings.TrimPrefix(snap.Ref.ID, noticePrefix)
-			data := snap.Data()
-			data[noticeStateField] = noticeClaimed
-			data[claimedAtField] = at
-			if err := tx.Set(n.doc(id), data); err != nil {
-				return err
-			}
-			if err := tx.Delete(snap.Ref); err != nil {
-				return err
-			}
-			claimed = append(claimed, noticeFromDoc(id, data))
 		}
 		return nil
 	})
@@ -247,35 +201,10 @@ func allDocs(iter *firestore.DocumentIterator) ([]*firestore.DocumentSnapshot, e
 	}
 }
 
-// transition applies updates to the notice. One that exists only at the old
-// path is created at the new path with the updates applied and deleted from the
-// old one, so nothing is ever written to an old document.
+// transition applies updates to the notice.
 func (n *Notices) transition(ctx context.Context, id string, updates []firestore.Update) error {
-	return n.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		_, err := tx.Get(n.doc(id))
-		if err == nil {
-			return tx.Update(n.doc(id), updates)
-		}
-		if status.Code(err) != codes.NotFound {
-			return err
-		}
-		old, err := tx.Get(n.legacyDoc(id))
-		if err != nil {
-			return err
-		}
-		data := old.Data()
-		for _, u := range updates {
-			if u.Value == firestore.Delete {
-				delete(data, u.Path)
-			} else {
-				data[u.Path] = u.Value
-			}
-		}
-		if err := tx.Create(n.doc(id), data); err != nil {
-			return err
-		}
-		return tx.Delete(old.Ref)
-	})
+	_, err := n.doc(id).Update(ctx, updates)
+	return err
 }
 
 // Posted marks a claimed notice posted, so no poll takes it again.
@@ -297,7 +226,7 @@ func (n *Notices) Posted(ctx context.Context, id string, at time.Time) error {
 func (n *Notices) Clear(ctx context.Context, id string) error {
 	ref := n.doc(id)
 	err := n.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		snap, err := txGetOrLegacy(tx, ref, n.legacyDoc(id))
+		snap, err := tx.Get(ref)
 		if status.Code(err) == codes.NotFound {
 			return nil
 		}
@@ -307,10 +236,7 @@ func (n *Notices) Clear(ctx context.Context, id string) error {
 		if state, _ := snap.Data()[noticeStateField].(string); state == noticeClaimed {
 			return nil
 		}
-		if err := tx.Delete(ref); err != nil {
-			return err
-		}
-		return tx.Delete(n.legacyDoc(id))
+		return tx.Delete(ref)
 	})
 	if err != nil {
 		return fmt.Errorf("clearing notice %s: %w", id, err)

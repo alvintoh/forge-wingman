@@ -44,10 +44,6 @@ func NewAutoMergeSwitches(client *firestore.Client) *AutoMergeSwitches {
 	return &AutoMergeSwitches{client: client}
 }
 
-func (a *AutoMergeSwitches) legacyDoc() *firestore.DocumentRef {
-	return legacyDoc(a.client, "", autoMergeSwitchDocID)
-}
-
 func (a *AutoMergeSwitches) doc() *firestore.DocumentRef {
 	return a.client.Collection(settingsCollection).Doc(autoMergeSwitchDocID)
 }
@@ -60,7 +56,7 @@ func (a *AutoMergeSwitches) doc() *firestore.DocumentRef {
 // a document — and an unreadable document is returned as it is.
 func (a *AutoMergeSwitches) Read(ctx context.Context) (AutoMergeSetting, error) {
 	out := AutoMergeSetting{Enabled: true}
-	snap, err := getOrLegacy(ctx, a.doc(), a.legacyDoc())
+	snap, err := a.doc().Get(ctx)
 	if status.Code(err) == codes.NotFound {
 		return out, nil
 	}
@@ -102,7 +98,7 @@ func escapedOf(row map[string]any) dispatcher.MergeEscape {
 // escapeSnapshot reads the stored document inside tx: its fields, and whether a
 // document exists at all.
 func (a *AutoMergeSwitches) escapeSnapshot(tx *firestore.Transaction) (map[string]any, bool, error) {
-	snap, err := txGetOrLegacy(tx, a.doc(), a.legacyDoc())
+	snap, err := tx.Get(a.doc())
 	if status.Code(err) == codes.NotFound {
 		return nil, false, nil
 	}
@@ -127,7 +123,7 @@ func clearedOf(row map[string]any) []string {
 // State reads what the document holds about escapes: whether one is latched and
 // which escaped PRs the owner has acknowledged.
 func (a *AutoMergeSwitches) State(ctx context.Context) (dispatcher.EscapeState, error) {
-	snap, err := getOrLegacy(ctx, a.doc(), a.legacyDoc())
+	snap, err := a.doc().Get(ctx)
 	if status.Code(err) == codes.NotFound {
 		return dispatcher.EscapeState{}, nil
 	}
@@ -143,9 +139,6 @@ func (a *AutoMergeSwitches) State(ctx context.Context) (dispatcher.EscapeState, 
 // owner switching it on again is what accepts that escape, and the same revert or
 // fix is read again on every poll, so without the memory it would latch again.
 func (a *AutoMergeSwitches) SetEnabled(ctx context.Context, enabled bool, at time.Time) error {
-	if err := adoptLegacy(ctx, a.doc(), a.legacyDoc()); err != nil {
-		return fmt.Errorf("setting the auto-merge switch: %w", err)
-	}
 	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		write := map[string]any{enabledField: enabled, setAtField: at}
 		if enabled {
@@ -174,9 +167,6 @@ func (a *AutoMergeSwitches) SetEnabled(ctx context.Context, enabled bool, at tim
 // has already acknowledged does not latch again. The latched escape seen again
 // with a PR naming it now does take that PR's number, and is not a first record.
 func (a *AutoMergeSwitches) RecordEscape(ctx context.Context, e dispatcher.MergeEscape) (bool, error) {
-	if err := adoptLegacy(ctx, a.doc(), a.legacyDoc()); err != nil {
-		return false, fmt.Errorf("recording the escaped pull request: %w", err)
-	}
 	fresh := false
 	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		fresh = false

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -27,14 +29,15 @@ func NewMarkers(client *firestore.Client) *Markers {
 // Mark creates the session's marker and, in the same transaction, binds the
 // issue to the session as session_bindings/<issue>, so whoever asks a decision
 // in the run can find the session it belongs to. It reports false when the
-// marker already exists, at either path.
+// marker already exists.
 func (m *Markers) Mark(ctx context.Context, sessionID, issue string, at time.Time) (bool, error) {
 	marker := m.client.Collection(webhookSessionsCollection).Doc(sessionID)
-	oldMarker := legacyDoc(m.client, webhookPrefix, sessionID)
 	var created bool
 	err := m.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		created = false
-		if exists, err := txExistsEither(tx, marker, oldMarker); err != nil || exists {
+		if _, err := tx.Get(marker); err == nil {
+			return nil
+		} else if status.Code(err) != codes.NotFound {
 			return err
 		}
 		if err := tx.Set(marker, map[string]any{
@@ -63,13 +66,8 @@ func (m *Markers) Mark(ctx context.Context, sessionID, issue string, at time.Tim
 
 // Unmark removes the session's marker; a missing one is not an error.
 func (m *Markers) Unmark(ctx context.Context, sessionID string) error {
-	for _, ref := range []*firestore.DocumentRef{
-		m.client.Collection(webhookSessionsCollection).Doc(sessionID),
-		legacyDoc(m.client, webhookPrefix, sessionID),
-	} {
-		if _, err := ref.Delete(ctx); err != nil {
-			return fmt.Errorf("unmarking session %s: %w", sessionID, err)
-		}
+	if _, err := m.client.Collection(webhookSessionsCollection).Doc(sessionID).Delete(ctx); err != nil {
+		return fmt.Errorf("unmarking session %s: %w", sessionID, err)
 	}
 	return nil
 }

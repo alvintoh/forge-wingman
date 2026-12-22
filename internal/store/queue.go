@@ -307,9 +307,6 @@ func (q *Queue) Enqueue(ctx context.Context, run dispatcher.Queued) error {
 		if err := tx.Delete(rejected); err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
-		if err := tx.Delete(legacyDoc(q.client, rejectedPrefix, run.RunID)); err != nil && status.Code(err) != codes.NotFound {
-			return err
-		}
 		return nil
 	})
 	if status.Code(err) == codes.AlreadyExists {
@@ -800,7 +797,7 @@ func inFlightByRepo(doc ledgerDoc) map[string]int {
 // ledgerOutsideTx reads the ledger, which is empty before the first claim.
 func (q *Queue) ledgerOutsideTx(ctx context.Context) (ledgerDoc, error) {
 	var ledger ledgerDoc
-	switch snap, err := getOrLegacy(ctx, q.ledgerRef(), legacyDoc(q.client, "", ledgerDocID)); {
+	switch snap, err := q.ledgerRef().Get(ctx); {
 	case status.Code(err) == codes.NotFound:
 	case err != nil:
 		return ledgerDoc{}, fmt.Errorf("reading the ledger: %w", err)
@@ -883,7 +880,7 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 func (q *Queue) RecordStageRunURL(ctx context.Context, c dispatcher.Claim, url string) error {
 	key := reservationKey(c.RunID, c.Attempt, c.Stage)
 	ledgerRef := q.ledgerRef()
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1034,16 +1031,6 @@ func (q *Queue) ledgerRef() *firestore.DocumentRef {
 	return q.client.Collection(settingsCollection).Doc(ledgerDocID)
 }
 
-// ledgerTx runs fn in a transaction after copying the old ledger to
-// settings/ledger when that does not exist yet, so an update in fn finds a
-// document to update.
-func (q *Queue) ledgerTx(ctx context.Context, fn func(context.Context, *firestore.Transaction) error) error {
-	if err := adoptLegacy(ctx, q.ledgerRef(), legacyDoc(q.client, "", ledgerDocID)); err != nil {
-		return fmt.Errorf("adopting the ledger: %w", err)
-	}
-	return q.client.RunTransaction(ctx, fn)
-}
-
 // reservedTotals sums every in-flight reservation the ledger doc holds.
 func reservedTotals(doc ledgerDoc) dispatcher.Totals {
 	var t dispatcher.Totals
@@ -1081,7 +1068,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 	var claimed bool
 	var settledRow bool
 	var endedOutcome string
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		binding, claimed, settledRow, endedOutcome = "", false, false, ""
 		row, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
@@ -1347,7 +1334,7 @@ func (q *Queue) planSince(tx *firestore.Transaction, since time.Time, plan strin
 // readLedger reads the ledger document within tx, reporting an empty ledger
 // when none has been written yet.
 func (q *Queue) readLedger(tx *firestore.Transaction, ledgerRef *firestore.DocumentRef) (ledgerDoc, error) {
-	snap, err := txGetOrLegacy(tx, ledgerRef, legacyDoc(q.client, "", ledgerDocID))
+	snap, err := tx.Get(ledgerRef)
 	if status.Code(err) == codes.NotFound {
 		return ledgerDoc{Reservations: map[string]reservationEntry{}}, nil
 	}
@@ -1500,7 +1487,7 @@ func (d ledgerDoc) reservation(runID string, attempt int) (key string, entry res
 func (q *Queue) Release(ctx context.Context, runID string, at time.Time) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1556,7 +1543,7 @@ func (q *Queue) Release(ctx context.Context, runID string, at time.Time) error {
 func (q *Queue) Stop(ctx context.Context, runID string, reason runner.StopReason, detail string, at time.Time) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
@@ -1820,7 +1807,7 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
 	var result RequeueResult
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
 			return runner.ErrRecordNotFound
@@ -2065,7 +2052,7 @@ func (q *Queue) settle(ctx context.Context, runID string, attempt *int, stage st
 	if attempt != nil {
 		key = reservationKey(runID, *attempt, stage)
 	}
-	err := q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err

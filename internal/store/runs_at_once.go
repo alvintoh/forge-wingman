@@ -66,7 +66,7 @@ func (q *Queue) RecommendedRunsAtOnce(ctx context.Context) (RecommendedRunsAtOnc
 // Lowering N stops no run in flight: admission holds only new claims.
 func (q *Queue) AdoptRunsAtOnce(ctx context.Context, n int) error {
 	ref := q.ledgerRef()
-	err := q.ledgerTx(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+	err := q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, ref)
 		if err != nil {
 			return err
