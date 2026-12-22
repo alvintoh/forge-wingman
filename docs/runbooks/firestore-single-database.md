@@ -134,3 +134,21 @@ on the source database and stop. To retry, run the live command again; it
 overwrites the same documents and changes nothing already copied. To discard
 the destination's data, delete it in the console yourself; the command never
 does.
+
+## Retired databases (2026-12-22)
+
+`(default)` and `owner` were exported before they were deleted, and the databases and their four
+indexes are gone from `infra/firestore.tf`. The exports hold 702 and 5 documents.
+
+| Database | Export |
+|---|---|
+| `(default)` | `gs://forge-wingman-firestore-exports/2026-12-22/default` |
+| `owner` | `gs://forge-wingman-firestore-exports/2026-12-22/owner` |
+
+To restore one, create a database of that name, then import it:
+
+```
+gcloud firestore import gs://forge-wingman-firestore-exports/2026-12-22/default --database=<name> --project=forge-wingman
+```
+
+Restoring is a new decision, not an undo: every identity's binding now names only `forge-wingman`.
