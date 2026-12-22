@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/firestore"
-
 	"github.com/alvintoh/forge-wingman/internal/runner"
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
@@ -325,7 +323,7 @@ func TestRecordFixRoundsWritesTheStopAndMergesTheRoundsAgainstTheEmulator(t *tes
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}

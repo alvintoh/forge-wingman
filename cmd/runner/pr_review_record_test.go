@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/firestore"
-
 	"github.com/alvintoh/forge-wingman/internal/runner"
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
@@ -247,7 +245,7 @@ func TestStoredReviewRecorderWritesTheDocument(t *testing.T) {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "forge-wingman-test")
+	client, err := store.OpenFirestore(ctx, "forge-wingman-test")
 	if err != nil {
 		t.Fatal(err)
 	}

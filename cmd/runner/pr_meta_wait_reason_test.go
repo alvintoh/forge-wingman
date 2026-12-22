@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/firestore"
-
 	"github.com/alvintoh/forge-wingman/internal/runner"
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
@@ -22,7 +20,7 @@ func TestPRMetaRecordsWhyThePRWaitsForTheOwner(t *testing.T) {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +68,7 @@ func TestPRMetaBodyCountsTheFindingsTheRunLeftOpen(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			client, err := firestore.NewClient(ctx, "p")
+			client, err := store.OpenFirestore(ctx, "p")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +133,7 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			client, err := firestore.NewClient(ctx, "p")
+			client, err := store.OpenFirestore(ctx, "p")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +174,7 @@ func TestPRMetaFailsWhenTheStepOutputsCannotBeWritten(t *testing.T) {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +209,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	}
 	const workflow = ".github/workflows/ci.yml"
 	ctx := context.Background()
-	client, err := firestore.NewClient(ctx, "p")
+	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
