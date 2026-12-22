@@ -477,6 +477,19 @@ describe("saveForm's onDone", () => {
     }
   });
 
+  it("runs for a setting that is not a model, whose save clears the price marks too", async () => {
+    answering(400, "no");
+    const form = withStaged(EMPTY_FORM, "pollMinutes", 15, 5);
+    const done = mock(() => {});
+    await saveForm(
+      form.staged,
+      () => {},
+      () => {},
+      done,
+    );
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
   it("runs after the answers arrive, not before", async () => {
     answering(200, CHOICE);
     const order: string[] = [];

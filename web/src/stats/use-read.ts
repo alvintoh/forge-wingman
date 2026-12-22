@@ -9,11 +9,17 @@ export type Read<T> =
 
 const LOADING = { status: "loading" } as const;
 
+// afterFailure is what a read holds once reading url failed: the answer it already has for that
+// url, else the failure.
+export function afterFailure<T>(was: Read<T>, url: string): Read<T> {
+  return was.status === "ready" && was.url === url ? was : { status: "error", url };
+}
+
 // useRead reads url and returns the answer once guard has checked it, so a
 // read that fails, or answers something else, shows as an error and never as
 // an empty answer. token names the failure in the console. reload reads it
-// again and keeps the answer it holds until the new one arrives, as a changed
-// url does; a null url reads nothing and drops the answer, so the url read next
+// again and keeps the answer it holds until a new one arrives, even when that
+// read fails; a changed url keeps it only until its own read ends. A null url reads nothing and drops the answer, so the url read next
 // is read afresh.
 export function useRead<T>(
   url: string | null,
@@ -57,7 +63,7 @@ export function useRead<T>(
         return;
       }
       console.error(token, err);
-      setState({ status: "error", url });
+      setState((was) => afterFailure(was, url));
     });
 
     return () => controller.abort();

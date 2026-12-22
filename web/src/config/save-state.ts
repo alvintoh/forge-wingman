@@ -525,7 +525,8 @@ export async function saveForm(
  * useConfigSave holds the switches, the runs-at-once N, the Review WIP and the poll interval the
  * owner staged and saves only what differs from the saved value, one endpoint after the other in
  * page order. A success adopts the endpoint's answer and clears that value; a failure keeps it
- * staged and the words name it. onAutoMergeSaved re-reads the auto-merge state, and onSaveDone the configuration, whose markers a save clears.
+ * staged and the words name it. onAutoMergeSaved re-reads the auto-merge state. onSaveDone runs
+ * after every save, refused or not, and re-reads the configuration, whose markers a save clears.
  */
 export function useConfigSave(
   saved: Saved,

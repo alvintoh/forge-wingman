@@ -200,6 +200,17 @@ describe("a model select's marks", () => {
     expect(html).toMatch(/data-model="muse-spark-1\.3"[^>]*>.*?New<\/span><\/li>/);
   });
 
+  it("finds a mark by the whole id the settings response names, provider included", () => {
+    const html = renderToStaticMarkup(
+      select({
+        open: true,
+        markers: { "opencode-go/glm-5.3": "new" },
+        options: ["opencode-go/glm-5.3", "opencode-go/muse-spark-1.3"],
+      }),
+    );
+    expect(pills(html)).toEqual(["New"]);
+  });
+
   it("keeps the pills inside the list, which is hidden while shut, and out of the combobox", () => {
     const html = renderToStaticMarkup(select({ markers: marked }));
     expect(html).toMatch(/<ul[^>]*hidden=""/);
@@ -227,7 +238,7 @@ describe("a model select's marks", () => {
     expect(html).toMatch(/<li[^>]*class="[^"]*\bh-11\b[^"]*\bpx-3\b/);
   });
 
-  it("puts the pill's words in the option's accessible name, which is its content", () => {
+  it("keeps the pill's words in the option's content, which names it, and hides none of them", () => {
     const html = renderToStaticMarkup(select({ open: true, markers: marked }));
     const option = html.match(/<li[^>]*data-model="glm-5\.3"[^>]*>(.*?)<\/li>/)?.[1] ?? "";
     expect(option.replace(/<[^>]*>/g, "")).toBe("GLM 5.3Price changed");

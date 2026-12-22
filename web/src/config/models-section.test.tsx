@@ -107,6 +107,8 @@ describe("the Models section", () => {
   it("says the models are being read and keeps the dropdowns inactive while they are", () => {
     const html = draw({ choice: { status: "loading" }, models: null });
     expect(html).toContain("Reading the models…");
+    expect(html).toContain("Models come from OpenCode Go.");
+    expect(html).toContain("New models arrive weekly, never as a default.");
     expect(html.match(/<button[^>]*role="combobox"[^>]*disabled=""/g)).toHaveLength(3);
   });
 
