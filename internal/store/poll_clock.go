@@ -57,9 +57,6 @@ func (p *PollClock) stamp(ctx context.Context, doing string, fields ...string) e
 	for _, f := range fields {
 		data[f] = firestore.ServerTimestamp
 	}
-	if err := adoptLegacy(ctx, p.doc(), legacyDoc(p.client, "", pollClockDocID)); err != nil {
-		return fmt.Errorf("%s: %w", doing, err)
-	}
 	if _, err := p.doc().Set(ctx, data, firestore.MergeAll); err != nil {
 		return fmt.Errorf("%s: %w", doing, err)
 	}
@@ -69,7 +66,7 @@ func (p *PollClock) stamp(ctx context.Context, doing string, fields ...string) e
 // Times returns the last poll's start, the last scheduled poll's and the last
 // wake request, each zero while never recorded.
 func (p *PollClock) Times(ctx context.Context) (dispatcher.PollTimes, error) {
-	snap, err := getOrLegacy(ctx, p.doc(), legacyDoc(p.client, "", pollClockDocID))
+	snap, err := p.doc().Get(ctx)
 	if status.Code(err) == codes.NotFound {
 		return dispatcher.PollTimes{}, nil
 	}
