@@ -152,3 +152,4 @@ gcloud firestore import gs://forge-wingman-firestore-exports/2026-12-22/default 
 ```
 
 Restoring is a new decision, not an undo: every identity's binding now names only `forge-wingman`.
+An export carries documents, not index definitions: recreate the four `runs` indexes from `infra/firestore.tf` on the restored database before any query runs.
