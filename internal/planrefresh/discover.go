@@ -16,17 +16,11 @@ import (
 )
 
 const (
-	// maxDiscoveredOutputUSD is the most a model may charge per million output
-	// tokens and still be added to the catalogue.
-	maxDiscoveredOutputUSD = 5.0
 	// discoveredOutputModality is the only output a discovered model may have.
 	discoveredOutputModality = "text"
 	// discoveredType is the only model type a discovered model may have.
 	discoveredType = "chat"
 )
-
-// discoveredFamilies are the vendor's family prefixes a model must start with.
-var discoveredFamilies = []string{"deepseek", "claude", "glm", "muse"}
 
 // RateStore is what discovery reads and writes of the model catalogue.
 type RateStore interface {
@@ -147,8 +141,8 @@ func (v Vendor) Listing(ctx context.Context, provider string) ([]listedModel, er
 	return reply.Data, nil
 }
 
-// Discover adds each listed model that passes the family, type, modality and
-// price filters and is not in the catalogue yet, and stores the listed rates of
+// Discover adds each listed text chat model that has a price, whatever its family
+// or price, and is not in the catalogue yet, and stores the listed rates of
 // a catalogued model whose price moved. A listing that cannot be read adds and
 // marks nothing and is not an error; the error is a catalogue that cannot be
 // read or written.
@@ -191,7 +185,7 @@ func (d Discoverer) Discover(ctx context.Context, provider string) error {
 
 // add adds a model that passes the filters, never as free.
 func (d Discoverer) add(ctx context.Context, model string, m listedModel) error {
-	if !wanted(m) || !affordable(m) {
+	if !wanted(m) {
 		return nil
 	}
 	rates, reason := checkedRates(model, m, providers.Rates{})
@@ -249,16 +243,10 @@ func (d Discoverer) skip(model, reason string) {
 	d.Logger.Warn("modelDiscoverySkipped", "reason", reason, "model", model)
 }
 
-// wanted reports whether a listed model passes the family, type and modality filters.
+// wanted reports whether a listed model is a chat model that answers in text alone.
 func wanted(m listedModel) bool {
-	return slices.ContainsFunc(discoveredFamilies, func(f string) bool { return strings.HasPrefix(m.Family, f) }) &&
-		m.Type == discoveredType &&
-		slices.Equal(m.Modalities.Output, []string{discoveredOutputModality})
+	return m.Type == discoveredType && slices.Equal(m.Modalities.Output, []string{discoveredOutputModality})
 }
-
-// affordable reports whether a listed model's output price is within the cap that
-// admits a new model. A catalogued model is followed past it, so its price is never stale.
-func affordable(m listedModel) bool { return m.Cost.Text.Output.Price.value <= maxDiscoveredOutputUSD }
 
 // listedRates is a listed model's rate card, or the reason it has none: an input
 // or output price that is missing (read as zero) or zero, long-context overrides

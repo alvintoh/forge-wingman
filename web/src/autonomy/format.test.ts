@@ -40,6 +40,11 @@ describe("modelName", () => {
     ["opencode-go/glm-5.3-flash", "GLM 5.3 Flash"],
     ["opencode-go/glm-5.4", "GLM 5.4"],
     ["gemini/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"],
+    ["opencode-go/gpt-6-luna", "GPT 6 Luna"],
+    ["opencode-go/longcat-2.5", "LongCat 2.5"],
+    ["opencode-go/mimo-v2.6-pro", "MiMo V2.6 Pro"],
+    ["opencode-go/minimax-m4", "MiniMax M4"],
+    ["opencode-go/qwen3.8-max", "Qwen3.8 Max"],
     ["vendor/new-model", "New Model"],
   ])("builds the name of %s from its id", (id, name) => {
     expect(modelName(id)).toBe(name);
