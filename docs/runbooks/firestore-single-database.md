@@ -78,9 +78,13 @@ g. Resume the scheduler:
 
    Wait one poll and read the dispatcher log for a clean poll; delegate
    nothing yet. Then compare counts: run the dry run with
-   `-from '(default)' -to forge-wingman`, and again with
-   `-from forge-wingman -to '(default)'`, which lists the new database's
-   counts; each collection's count must match.
+   `-from '(default)' -to forge-wingman` (the source counts), and again with
+   `-from forge-wingman -to '(default)'` (the destination's own counts, which
+   is the check, since the command only counts what it reads); each
+   collection's count must match. Counts do not show values, so also read
+   back the allowlist and phase state on the surface, the runs-per-repo cap
+   and the review WIP, and compare them with what they were before the
+   window.
 h. Leave `(default)` and `owner` untouched for the retire ticket.
 
 ## Commands

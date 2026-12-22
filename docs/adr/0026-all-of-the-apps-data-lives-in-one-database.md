@@ -11,7 +11,7 @@
 ## Decision
 
 - **One Firestore database, `forge-wingman`, holds every collection the app uses**, including `projects` and `settings`, which were in `owner`. The data is copied with `runner firestore-copy`, counts and contents verified, before the services move.
-- **The runner, webhook and plans-refresh identities can then write the owner's controls** (`projects` and `settings`), and the pr-review identity can read them: each binding names the whole database, and Firestore draws no narrower boundary. The owner accepts this: the repository is single-owner, and the boundary protected against a bug or a prompt-injected agent changing the allowlist, which is now guarded by review of the code that writes it rather than by IAM.
+- **The runner, webhook, plans-refresh, dispatcher and surface identities can then write the owner's controls** (`projects` and `settings`; the dispatcher and surface already did), and the pr-review identity can read them: each binding names the whole database, and Firestore draws no narrower boundary. The owner accepts this: the repository is single-owner, and the boundary protected against a bug or a prompt-injected agent changing the allowlist, which is now guarded by review of the code that writes it rather than by IAM.
 - **IAM names the databases each identity may use**, replacing the "not the owner database" conditions, so a database created later is denied to every identity until a binding names it.
 - **Collections are reshaped to one kind of record each** in a following ticket (one `settings` collection, one document per switch), inside the one database.
 

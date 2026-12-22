@@ -110,7 +110,7 @@ func projectResume(ctx context.Context, logger *slog.Logger, e env, args []strin
 	return setProjectPause(ctx, logger, e, args, "project-resume", false)
 }
 
-// openPhases opens the owner database's pause store and the function that closes
+// openPhases opens the app database's pause store and the function that closes
 // it; a test replaces it to fail the open.
 var openPhases = func(ctx context.Context, project string) (phaseStore, func() error, error) {
 	fsc, err := store.OpenFirestore(ctx, project)
