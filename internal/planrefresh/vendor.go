@@ -58,15 +58,7 @@ func (v Vendor) Page(ctx context.Context, loc providers.Locator) (string, error)
 // key_secret names as a bearer credential, and none when that variable is unset
 // or empty.
 func (v Vendor) Models(ctx context.Context, provider string) ([]string, error) {
-	base := providers.BaseURL(provider)
-	if v.Base != nil {
-		base = v.Base(provider)
-	}
-	if base == "" {
-		return nil, fmt.Errorf("provider %s %w", provider, ErrNoModelList)
-	}
-	key := os.Getenv(providers.KeySecret(provider))
-	body, err := readBody(ctx, v.HTTP, strings.TrimSuffix(base, "/")+"/models", maxModelsBytes, key)
+	body, err := v.modelsBody(ctx, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +75,20 @@ func (v Vendor) Models(ctx context.Context, provider string) ([]string, error) {
 		models = append(models, strings.TrimPrefix(m.ID, "models/"))
 	}
 	return models, nil
+}
+
+// modelsBody reads provider's models endpoint, bounded by the client's timeout
+// and maxModelsBytes.
+func (v Vendor) modelsBody(ctx context.Context, provider string) ([]byte, error) {
+	base := providers.BaseURL(provider)
+	if v.Base != nil {
+		base = v.Base(provider)
+	}
+	if base == "" {
+		return nil, fmt.Errorf("provider %s %w", provider, ErrNoModelList)
+	}
+	key := os.Getenv(providers.KeySecret(provider))
+	return readBody(ctx, v.HTTP, strings.TrimSuffix(base, "/")+"/models", maxModelsBytes, key)
 }
 
 // selectText returns the words of the region selector names, with runs of

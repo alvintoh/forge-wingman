@@ -132,8 +132,8 @@ type rateTierDoc struct {
 // because an id like opencode-go/glm-5.3 carries a slash a document id cannot.
 func RateDocID(model string) string { return url.PathEscape(model) }
 
-// rateDocOf is the document that stores model's rate card.
-func rateDocOf(model string, r Rates) RateDoc {
+// RateDocOf is the document that stores model's rate card.
+func RateDocOf(model string, r Rates) RateDoc {
 	d := RateDoc{DocID: RateDocID(model), Model: model, Input: &r.Input, Output: &r.Output, CacheRead: &r.CacheRead, CacheWrite: &r.CacheWrite}
 	if r.Peak != nil {
 		d.Peak = &ratePeakDoc{Multiplier: r.Peak.Multiplier}
@@ -174,7 +174,7 @@ func DefaultRateDocs() []RateDoc {
 	var docs []RateDoc
 	for _, plan := range Plans() {
 		for _, model := range slices.Sorted(maps.Keys(embeddedConfig.Providers[plan].Rates)) {
-			docs = append(docs, rateDocOf(model, embeddedConfig.Providers[plan].Rates[model]))
+			docs = append(docs, RateDocOf(model, embeddedConfig.Providers[plan].Rates[model]))
 		}
 	}
 	return docs

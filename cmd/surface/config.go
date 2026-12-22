@@ -19,6 +19,8 @@ type configResponse struct {
 	Concurrency configConcurrency `json:"concurrency"`
 	// PeakWindows has the shape of the models GET /api/peak serves.
 	PeakWindows []peakModel `json:"peak_windows"`
+	// Markers is each marked model's mark by model id: "new" or "price_changed".
+	Markers map[string]string `json:"markers"`
 }
 
 type configPhase struct {
@@ -70,6 +72,7 @@ func (d Deps) config(w http.ResponseWriter, r *http.Request) {
 			PollMinutes: d.pollMinutes(r.Context()),
 		},
 		PeakWindows: peakModels(providers.RunModels()),
+		Markers:     d.markers(r.Context()),
 	})
 }
 
@@ -85,4 +88,58 @@ func (d Deps) pollMinutes(ctx context.Context) int {
 		return dispatcher.DefaultPollMinutes
 	}
 	return n
+}
+
+// markers is the models' marks, empty while there is no store or none can be read.
+func (d Deps) markers(ctx context.Context) map[string]string {
+	if d.ModelMarkers == nil {
+		return map[string]string{}
+	}
+	marks, err := d.ModelMarkers.Read(ctx)
+	if err != nil {
+		d.Logger.Warn("modelMarkersNotRead", "err", err.Error())
+		return map[string]string{}
+	}
+	return marks
+}
+
+// ModelMarkerStore reads the models' marks and clears them as a save does.
+type ModelMarkerStore interface {
+	Read(ctx context.Context) (map[string]string, error)
+	ClearOnSave(ctx context.Context, chosen []string) error
+}
+
+// clearMarkers clears the price_changed marks and the new mark of each chosen
+// model after a save that succeeded. A mark that cannot be cleared is logged and
+// stays, since the save itself stands.
+func (d Deps) clearMarkers(ctx context.Context, chosen []string) {
+	if d.ModelMarkers == nil {
+		return
+	}
+	if err := d.ModelMarkers.ClearOnSave(ctx, chosen); err != nil {
+		d.Logger.Error("modelMarkersNotCleared", "err", err.Error())
+	}
+}
+
+// clearsMarkers is h, clearing the price_changed marks when it answers with a
+// success, for the Configuration saves that choose no model.
+func (d Deps) clearsMarkers(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		h(rec, r)
+		if rec.status >= 200 && rec.status < 300 {
+			d.clearMarkers(r.Context(), nil)
+		}
+	}
+}
+
+// statusRecorder remembers the status a handler wrote.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
 }

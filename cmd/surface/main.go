@@ -72,6 +72,7 @@ func run(logger *slog.Logger) error {
 	var reviewWIP ReviewWIPStore
 	var pollInterval PollIntervalStore
 	var modelChoice ModelChoiceStore
+	var modelMarkers ModelMarkerStore
 	var runsAtOnce RunsAtOnceStore
 	var recommender RunsAtOnceRecommender
 	var concurrency ConcurrencyReader
@@ -109,6 +110,7 @@ func run(logger *slog.Logger) error {
 		reviewWIP = store.NewReviewWIP(fsc)
 		pollInterval = store.NewPollInterval(fsc)
 		modelChoice = store.NewModelChoice(fsc)
+		modelMarkers = store.NewModelMarkers(fsc)
 		runsAtOnce = store.NewRunsAtOnce(fsc)
 		gcs, err := storage.NewClient(context.Background())
 		if err != nil {
@@ -160,6 +162,7 @@ func run(logger *slog.Logger) error {
 		ReviewWIP:    reviewWIP,
 		PollInterval: pollInterval,
 		ModelChoice:  modelChoice,
+		ModelMarkers: modelMarkers,
 		RunsAtOnce:   runsAtOnce,
 		Recommend:    recommender,
 		Concurrency:  concurrency,
@@ -236,8 +239,10 @@ type Deps struct {
 	PollInterval PollIntervalStore
 	// ModelChoice is the owner's model for each phase.
 	ModelChoice ModelChoiceStore
-	RunsAtOnce  RunsAtOnceStore
-	Recommend   RunsAtOnceRecommender
+	// ModelMarkers is which models carry a new or price_changed mark.
+	ModelMarkers ModelMarkerStore
+	RunsAtOnce   RunsAtOnceStore
+	Recommend    RunsAtOnceRecommender
 	// Concurrency reads the peak in flight and the held runs; the concurrency
 	// endpoint needs RepoCap beside it.
 	Concurrency ConcurrencyReader
@@ -266,18 +271,18 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("GET /api/config", d.config)
 	mux.HandleFunc("GET /api/concurrency", d.concurrency)
 	mux.HandleFunc("GET /api/peak", d.peak)
-	mux.HandleFunc("POST /api/peak", d.setPeak)
-	mux.HandleFunc("POST /api/auto-merge", d.setAutoMerge)
+	mux.HandleFunc("POST /api/peak", d.clearsMarkers(d.setPeak))
+	mux.HandleFunc("POST /api/auto-merge", d.clearsMarkers(d.setAutoMerge))
 	mux.HandleFunc("GET /api/runs-per-repo", d.runsPerRepo)
-	mux.HandleFunc("POST /api/runs-per-repo", d.setRunsPerRepo)
+	mux.HandleFunc("POST /api/runs-per-repo", d.clearsMarkers(d.setRunsPerRepo))
 	mux.HandleFunc("GET /api/review-wip", d.reviewWIP)
-	mux.HandleFunc("POST /api/review-wip", d.setReviewWIP)
+	mux.HandleFunc("POST /api/review-wip", d.clearsMarkers(d.setReviewWIP))
 	mux.HandleFunc("GET /api/poll-interval", d.pollInterval)
-	mux.HandleFunc("POST /api/poll-interval", d.setPollInterval)
+	mux.HandleFunc("POST /api/poll-interval", d.clearsMarkers(d.setPollInterval))
 	mux.HandleFunc("GET /api/model-choice", d.modelChoice)
 	mux.HandleFunc("POST /api/model-choice", d.setModelChoice)
 	mux.HandleFunc("GET /api/runs-at-once", d.runsAtOnce)
-	mux.HandleFunc("POST /api/runs-at-once", d.setRunsAtOnce)
+	mux.HandleFunc("POST /api/runs-at-once", d.clearsMarkers(d.setRunsAtOnce))
 	mux.HandleFunc("GET /api/projects", d.projects)
 	mux.HandleFunc("POST /api/projects/start", d.startProject)
 	mux.HandleFunc("POST /api/projects/stop", d.stopProject)

@@ -64,7 +64,26 @@ func plansRefresh(ctx context.Context, logger *slog.Logger, e env, args []string
 	client := planrefresh.NewClient()
 	refresher := newRefresher(client, store.NewRecords(fsc).WithLogger(logger), logger)
 	refresher.Board, refresher.BoardErr = readLeaderboard(ctx, logger, planrefresh.Board{Endpoint: *leaderboard, HTTP: client})
-	return refreshPlans(ctx, logger, plans, refresher, *provider)
+	refreshErr := refreshPlans(ctx, logger, plans, refresher, *provider)
+	discoverErr := discoverModels(ctx, logger, planrefresh.Discoverer{Vendor: refresher.Vendor, Rates: store.NewModelRates(fsc), Logger: logger}, *provider)
+	return errors.Join(refreshErr, discoverErr)
+}
+
+// discoverModels adds the models each plan's vendor lists to the catalogue, for
+// the plan named or every plan. A listing that cannot be read is logged by the
+// discoverer and is not a failure, so the plans' facts stand either way.
+func discoverModels(ctx context.Context, logger *slog.Logger, d planrefresh.Discoverer, named string) error {
+	var failed []error
+	for _, plan := range providers.Plans() {
+		if named != "" && plan != named {
+			continue
+		}
+		if err := d.Discover(ctx, plan); err != nil {
+			logger.Error("modelDiscoveryFailed", "provider", plan, "err", err.Error())
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // readLeaderboard reads the leaderboard. One that cannot be read is logged under
