@@ -753,23 +753,31 @@ func (q *Queue) Decisions(ctx context.Context, runID string) ([]runner.Answer, e
 // before it asks a decision in a run's session.
 func (q *Queue) Session(ctx context.Context, ticketID string) (string, error) {
 	// A webhook still on the old image binds at the old path after a copy, so
-	// the later of the two bindings wins; the old one on a tie.
+	// the later of the two bindings wins, the old one on a tie; both are read
+	// in one transaction so a binding written between the reads cannot split them.
 	var best map[string]any
-	for _, ref := range []*firestore.DocumentRef{
-		legacyDoc(q.client, sessionBindingPrefix, ticketID),
-		q.client.Collection(sessionBindingsCollection).Doc(ticketID),
-	} {
-		snap, err := ref.Get(ctx)
-		if status.Code(err) == codes.NotFound {
-			continue
+	err := q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		best = nil
+		for _, ref := range []*firestore.DocumentRef{
+			legacyDoc(q.client, sessionBindingPrefix, ticketID),
+			q.client.Collection(sessionBindingsCollection).Doc(ticketID),
+		} {
+			snap, err := tx.Get(ref)
+			if status.Code(err) == codes.NotFound {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			at, _ := snap.Data()[receivedAtField].(time.Time)
+			if prev, _ := best[receivedAtField].(time.Time); best == nil || at.After(prev) {
+				best = snap.Data()
+			}
 		}
-		if err != nil {
-			return "", fmt.Errorf("reading the session for %s: %w", ticketID, err)
-		}
-		at, _ := snap.Data()[receivedAtField].(time.Time)
-		if prev, _ := best[receivedAtField].(time.Time); best == nil || at.After(prev) {
-			best = snap.Data()
-		}
+		return nil
+	}, firestore.ReadOnly)
+	if err != nil {
+		return "", fmt.Errorf("reading the session for %s: %w", ticketID, err)
 	}
 	session, _ := best[sessionIDField].(string)
 	return session, nil
