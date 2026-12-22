@@ -460,7 +460,7 @@ func TestReleaseToPlannedKeepsTheRecordedChange(t *testing.T) {
 		ledger.Reservations = map[string]reservationEntry{}
 	}
 	ledger.Reservations[reservationKey(id, 0, dispatcher.StageBuild)] = reservationEntry{Stage: dispatcher.StageBuild}
-	if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Set(context.Background(), ledger); err != nil {
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Set(context.Background(), ledger); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Release(context.Background(), id, queueAt.Add(time.Minute)); err != nil {

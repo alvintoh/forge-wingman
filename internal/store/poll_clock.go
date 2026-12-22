@@ -19,7 +19,7 @@ const (
 	wakeRequestedField = "wake_requested_at"
 )
 
-// PollClock keeps the dispatch/poll document: when the last poll started, when
+// PollClock keeps the settings/poll document: when the last poll started, when
 // the last scheduled one did, and when a waker last asked for one, which a
 // dispatcher execution compares to tell a wake from a scheduled tick. Both times are Firestore's own, so a waker's
 // clock and the dispatcher's never disagree on which came first.
@@ -33,7 +33,7 @@ func NewPollClock(client *firestore.Client) *PollClock {
 }
 
 func (p *PollClock) doc() *firestore.DocumentRef {
-	return p.client.Collection(dispatchCollection).Doc(pollClockDocID)
+	return p.client.Collection(settingsCollection).Doc(pollClockDocID)
 }
 
 // RequestWake records that a waker asked for a poll, before it starts one.
@@ -57,6 +57,9 @@ func (p *PollClock) stamp(ctx context.Context, doing string, fields ...string) e
 	for _, f := range fields {
 		data[f] = firestore.ServerTimestamp
 	}
+	if err := adoptLegacy(ctx, p.doc(), legacyDoc(p.client, "", pollClockDocID)); err != nil {
+		return fmt.Errorf("%s: %w", doing, err)
+	}
 	if _, err := p.doc().Set(ctx, data, firestore.MergeAll); err != nil {
 		return fmt.Errorf("%s: %w", doing, err)
 	}
@@ -66,7 +69,7 @@ func (p *PollClock) stamp(ctx context.Context, doing string, fields ...string) e
 // Times returns the last poll's start, the last scheduled poll's and the last
 // wake request, each zero while never recorded.
 func (p *PollClock) Times(ctx context.Context) (dispatcher.PollTimes, error) {
-	snap, err := p.doc().Get(ctx)
+	snap, err := getOrLegacy(ctx, p.doc(), legacyDoc(p.client, "", pollClockDocID))
 	if status.Code(err) == codes.NotFound {
 		return dispatcher.PollTimes{}, nil
 	}

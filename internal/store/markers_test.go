@@ -16,7 +16,7 @@ func TestTwoSessionsAndTwoPollsQueueOneRun(t *testing.T) {
 	forget(t, client, id)
 	t.Cleanup(func() {
 		for _, s := range []string{first, second} {
-			_, _ = client.Collection(dispatchCollection).Doc(webhookPrefix + s).Delete(context.Background())
+			_, _ = client.Collection(webhookSessionsCollection).Doc(s).Delete(context.Background())
 		}
 	})
 	markers := NewMarkers(client)
@@ -49,7 +49,7 @@ func TestUnmarkLetsTheNextDeliveryMarkAgain(t *testing.T) {
 	ctx := context.Background()
 	session := fresh("session")
 	t.Cleanup(func() {
-		_, _ = client.Collection(dispatchCollection).Doc(webhookPrefix + session).Delete(context.Background())
+		_, _ = client.Collection(webhookSessionsCollection).Doc(session).Delete(context.Background())
 	})
 	markers := NewMarkers(client)
 

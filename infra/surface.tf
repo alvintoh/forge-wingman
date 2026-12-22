@@ -1,7 +1,7 @@
 # The identity the surface runs under: the Cloud Run service serving the SPA and
 # the JSON views. It reads the store for those views and writes only what its
-# pages act on — `dispatch/auto-merge`, `dispatch/peak-mode` beside it, the wake
-# request on `dispatch/poll` when Refresh wakes the dispatcher, a run's merge
+# pages act on — `settings/auto-merge`, `settings/peak-mode` beside it, the wake
+# request on `settings/poll` when Refresh wakes the dispatcher, a run's merge
 # mark and, on a retry, the run row, its archived attempt and the ledger
 # reservations; and in the owner database a project's pause and start request and
 # the project it adds.

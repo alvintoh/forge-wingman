@@ -379,7 +379,7 @@ func TestRequeueClearsTheAbandonedMarkersButRequeueAfterConflictRefusesTheRun(t 
 func noticeOf(t *testing.T, client *firestore.Client, runID string) (*firestore.DocumentRef, string) {
 	t.Helper()
 	nid := dispatcher.Abandoned{RunID: runID}.Notice().ID
-	ref := client.Collection(dispatchCollection).Doc(noticePrefix + nid)
+	ref := client.Collection(noticesCollection).Doc(nid)
 	t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
 	return ref, nid
 }

@@ -171,7 +171,7 @@ func TestEveryReservationOperationUsesTheClaimsAttemptKey(t *testing.T) {
 					Value:     reservationEntry{Stage: otherStage, ClaimedAt: sweepClaimedAt},
 				})
 			}
-			if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Update(ctx, updates); err != nil {
+			if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Update(ctx, updates); err != nil {
 				t.Fatal(err)
 			}
 			if tt.prep != nil {

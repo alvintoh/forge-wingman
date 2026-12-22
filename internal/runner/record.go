@@ -275,7 +275,7 @@ type Record struct {
 	CostDriftUnread bool `firestore:"cost_drift_unread"`
 	// SettledAt, SettledProviderCostMicros and SettledRunnerMinutes are
 	// written once, by Finalize: the run's actual cost, settled against the
-	// dispatch/ledger reservation the claim booked (adr/0003). Zero until
+	// settings/ledger reservation the claim booked (adr/0003). Zero until
 	// then; runner minutes are zero for a public target.
 	SettledAt                 time.Time        `firestore:"settled_at"`
 	SettledProviderCostMicros money.Micros     `firestore:"settled_provider_cost_micros"`
@@ -415,7 +415,7 @@ type ObjectCreator interface {
 	CreateObject(ctx context.Context, name string, r io.Reader) error
 }
 
-// Ledger settles a run's dispatch/ledger reservation once its actual cost is
+// Ledger settles a run's settings/ledger reservation once its actual cost is
 // known, dropping its entry from the in-flight total FR-22 admission reads
 // (adr/0003). Settle is idempotent: a run holding no reservation settles as a
 // no-op, so a record job that runs more than once for the same run settles it

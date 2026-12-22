@@ -13,7 +13,7 @@ import (
 func phaseWakeClient(t *testing.T) *firestore.Client {
 	t.Helper()
 	_, client := queue(t)
-	reset := func() { _, _ = client.Collection(dispatchCollection).Doc(phaseWakeDocID).Delete(context.Background()) }
+	reset := func() { _, _ = client.Collection(settingsCollection).Doc(phaseWakeDocID).Delete(context.Background()) }
 	reset()
 	t.Cleanup(reset)
 	return client

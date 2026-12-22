@@ -52,7 +52,7 @@ ticket a size label sized says so on a further line, since the label overrides
 the sizer, and the file need not carry a size at all.
 
 Without a repo label the ticket is refused rather than queued, and the reason is
-recorded against it in the store as `dispatch/rejected-<identifier>`:
+recorded against it in the store as `rejected_tickets/<identifier>`:
 `size-unknown` for a size label that is not `S`, `M` or `L`,
 `size-above-ceiling` for an `XL` label or a ticket the sizer puts above `L`,
 with its signals in the detail, `no-repository` for no repo label,
