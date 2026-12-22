@@ -38,7 +38,7 @@ a. Quiesce the writers. A Linear delivery the webhook refuses in the window
    ```
 
 b. Confirm quiet: no dispatcher execution running, no reservation in
-   `dispatch/ledger`, and no workflow run in progress.
+   `settings/ledger` (`dispatch/ledger` before the dispatch reshape), and no workflow run in progress.
 
    ```
    gcloud run jobs executions list --job=forge-wingman-dispatcher --region=us-central1 --project=forge-wingman --limit=5

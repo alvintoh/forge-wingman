@@ -15,7 +15,7 @@ import (
 func autoMergeSwitchesOver(t *testing.T) (*AutoMergeSwitches, *firestore.Client) {
 	t.Helper()
 	_, client := queue(t)
-	doc := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID)
+	doc := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID)
 	_, _ = doc.Delete(context.Background())
 	t.Cleanup(func() { _, _ = doc.Delete(context.Background()) })
 	return NewAutoMergeSwitches(client), client
@@ -38,7 +38,7 @@ func TestAutoMergeSwitchSetIsReadBackAndRecordsWhen(t *testing.T) {
 	if setting, err := a.Read(ctx); err != nil || setting.Enabled {
 		t.Fatalf("Read = %+v, %v, want off", setting, err)
 	}
-	snap, err := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID).Get(ctx)
+	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestAutoMergeSwitchSetIsReadBackAndRecordsWhen(t *testing.T) {
 func TestAutoMergeSettingReadsOnFromAnEmptyDocument(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
-	if _, err := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{}); err != nil {
+	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	if setting, err := a.Read(ctx); err != nil || !setting.Enabled {
@@ -72,7 +72,7 @@ func TestAutoMergeSettingReadsOnFromAnEmptyDocument(t *testing.T) {
 func TestAutoMergeSettingIgnoresAStoredBar(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
-	if _, err := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
+	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
 		enabledField: false, "bar": int64(1), setAtField: noticeAt,
 	}); err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestAutoMergeSettingRefusesValuesItCannotRead(t *testing.T) {
 		"a renamed switch":          {"enable": true, setAtField: noticeAt},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID).Set(ctx, doc); err != nil {
+			if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, doc); err != nil {
 				t.Fatal(err)
 			}
 			if setting, err := a.Read(ctx); err == nil {
@@ -117,7 +117,7 @@ func TestAutoMergeSettingReadsOnFromTheEscapeAlone(t *testing.T) {
 	if err != nil || !setting.Enabled || setting.Escaped != escape {
 		t.Fatalf("Read = %+v, %v, want on with the escape", setting, err)
 	}
-	if _, err := client.Collection(dispatchCollection).Doc(autoMergeSwitchDocID).Get(ctx); err != nil {
+	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx); err != nil {
 		t.Fatal(err)
 	}
 }

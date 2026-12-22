@@ -12,7 +12,7 @@ import (
 
 const (
 	// providersCollection holds one providers/<name> document per provider
-	// (AC4), mirroring dispatchCollection's rejected-<ticket> pattern.
+	// (AC4).
 	providersCollection = "providers"
 	// haltThreshold is AC4's "3 consecutive infra stops" — the count at which
 	// a provider's document gains a halted_at, withholding dispatch to it.

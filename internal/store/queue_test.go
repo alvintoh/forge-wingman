@@ -65,9 +65,9 @@ func forget(t *testing.T, client *firestore.Client, ids ...string) {
 		ctx := context.Background()
 		for _, id := range ids {
 			_, _ = client.Collection(runsCollection).Doc(id).Delete(ctx)
-			_, _ = client.Collection(dispatchCollection).Doc(rejectedPrefix + id).Delete(ctx)
+			_, _ = client.Collection(rejectedTicketsCollection).Doc(id).Delete(ctx)
 			for _, key := range []string{reservationKey(id, 0, dispatcher.StageBuild), reservationKey(id, 0, dispatcher.StagePlan), legacyReservationKey(id, dispatcher.StageBuild)} {
-				_, _ = client.Collection(dispatchCollection).Doc(ledgerDocID).Update(ctx,
+				_, _ = client.Collection(settingsCollection).Doc(ledgerDocID).Update(ctx,
 					[]firestore.Update{{FieldPath: firestore.FieldPath{"reservations", key}, Value: firestore.Delete}})
 			}
 		}
@@ -101,7 +101,7 @@ var openFacts = dispatcher.Facts{Limits: dispatcher.DefaultLimits, OpenPRsKnown:
 // test's admission starts from a known state, and drops it afterwards.
 func resetLedger(t *testing.T, client *firestore.Client, n int) {
 	t.Helper()
-	ref := client.Collection(dispatchCollection).Doc(ledgerDocID)
+	ref := client.Collection(settingsCollection).Doc(ledgerDocID)
 	if _, err := ref.Set(context.Background(), ledgerDoc{Reservations: map[string]reservationEntry{}, N: n}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func attemptOf(n int) *int { return &n }
 // readLedgerDoc reads the shared ledger as the store keeps it.
 func readLedgerDoc(t *testing.T, client *firestore.Client) ledgerDoc {
 	t.Helper()
-	snap, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Get(context.Background())
+	snap, err := client.Collection(settingsCollection).Doc(ledgerDocID).Get(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestRejectRecordsTheRefusalAndEnqueueClearsIt(t *testing.T) {
 	if err := q.Reject(ctx, r); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := client.Collection("dispatch").Doc("rejected-" + run.RunID).Get(ctx)
+	snap, err := client.Collection(rejectedTicketsCollection).Doc(run.RunID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,13 +223,13 @@ func TestRejectRecordsTheRefusalAndEnqueueClearsIt(t *testing.T) {
 		snap.Data()["at"] != queueAt {
 		t.Fatalf("refusal = %v", snap.Data())
 	}
-	if _, err := client.Collection("dispatch").Doc("rejected-" + fresh("never-refused")).Get(ctx); status.Code(err) != codes.NotFound {
+	if _, err := client.Collection(rejectedTicketsCollection).Doc(fresh("never-refused")).Get(ctx); status.Code(err) != codes.NotFound {
 		t.Fatalf("err = %v, want no refusal to be found", err)
 	}
 	if err := q.Enqueue(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Collection("dispatch").Doc("rejected-" + run.RunID).Get(ctx); status.Code(err) != codes.NotFound {
+	if _, err := client.Collection(rejectedTicketsCollection).Doc(run.RunID).Get(ctx); status.Code(err) != codes.NotFound {
 		t.Fatalf("a refusal outlived the run that superseded it: %v", err)
 	}
 }
@@ -1036,7 +1036,7 @@ func TestTryClaimAdmitsARunThatFitsAndBooksItsReservation(t *testing.T) {
 	if snap.Data()[stateField] != stateClaimed {
 		t.Fatalf("%s is %v after being claimed", run.RunID, snap.Data()[stateField])
 	}
-	ledgerSnap, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Get(ctx)
+	ledgerSnap, err := client.Collection(settingsCollection).Doc(ledgerDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1428,7 +1428,7 @@ func TestReleaseReturnsAClaimedRunToTheQueueAndDropsItsReservation(t *testing.T)
 	if _, ok := snap.Data()[claimedAtField]; ok {
 		t.Fatalf("released run still holds %s", claimedAtField)
 	}
-	ledgerSnap, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Get(ctx)
+	ledgerSnap, err := client.Collection(settingsCollection).Doc(ledgerDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1462,7 +1462,7 @@ func TestSettleDropsTheReservationAndIsIdempotent(t *testing.T) {
 	if err := q.Settle(ctx, run.RunID, attemptOf(0)); err != nil {
 		t.Fatal(err)
 	}
-	ledgerSnap, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Get(ctx)
+	ledgerSnap, err := client.Collection(settingsCollection).Doc(ledgerDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1840,7 +1840,7 @@ func holdReservation(t *testing.T, client *firestore.Client, ledger ledgerDoc, c
 	for id, at := range claimedAt {
 		ledger.Reservations[reservationKey(id, 0, dispatcher.StageBuild)] = reservationEntry{ClaimedAt: at}
 	}
-	if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Set(context.Background(), ledger); err != nil {
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Set(context.Background(), ledger); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2304,7 +2304,7 @@ func TestReleaseReturnsARunThatHoldsNoReservation(t *testing.T) {
 	if err := q.Enqueue(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Delete(ctx); err != nil {
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Delete(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Release(ctx, run.RunID, queueAt.Add(time.Minute)); err != nil {
@@ -3428,7 +3428,7 @@ func TestRequeueDropsBothOfTheRunsLedgerReservations(t *testing.T) {
 	ctx := context.Background()
 	id := fresh("queue-requeue-res")
 	forget(t, client, id)
-	ledgerRef := client.Collection(dispatchCollection).Doc(ledgerDocID)
+	ledgerRef := client.Collection(settingsCollection).Doc(ledgerDocID)
 	if _, err := ledgerRef.Set(ctx, ledgerDoc{Reservations: map[string]reservationEntry{
 		reservationKey(id, 0, dispatcher.StageBuild): {TicketID: id, Stage: dispatcher.StageBuild},
 		reservationKey(id, 0, dispatcher.StagePlan):  {TicketID: id, Stage: dispatcher.StagePlan},
@@ -3613,7 +3613,7 @@ func TestRequeueAfterConflictDropsBothOfTheRunsLedgerReservations(t *testing.T) 
 	ctx := context.Background()
 	id := fresh("queue-conflict-res")
 	forget(t, client, id)
-	ledgerRef := client.Collection(dispatchCollection).Doc(ledgerDocID)
+	ledgerRef := client.Collection(settingsCollection).Doc(ledgerDocID)
 	if _, err := ledgerRef.Set(ctx, ledgerDoc{Reservations: map[string]reservationEntry{
 		reservationKey(id, 0, dispatcher.StageBuild): {TicketID: id, Stage: dispatcher.StageBuild},
 		reservationKey(id, 0, dispatcher.StagePlan):  {TicketID: id, Stage: dispatcher.StagePlan},

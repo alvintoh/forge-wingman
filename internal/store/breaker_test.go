@@ -21,7 +21,7 @@ func noticesOver(t *testing.T, ids ...string) (*Notices, *firestore.Client) {
 	_, client := queue(t)
 	t.Cleanup(func() {
 		for _, id := range ids {
-			_, _ = client.Collection(dispatchCollection).Doc(noticePrefix + id).Delete(context.Background())
+			_, _ = client.Collection(noticesCollection).Doc(id).Delete(context.Background())
 		}
 	})
 	return NewNotices(client), client
@@ -61,7 +61,7 @@ func TestBreakerTripsOnceAndResets(t *testing.T) {
 	if err := b.Trip(ctx, "ABC-2", "credential-absent", noticeAt.Add(time.Minute)); err != nil {
 		t.Fatalf("a second trip = %v, want it absorbed", err)
 	}
-	snap, err := client.Collection(dispatchCollection).Doc(breakerDocID).Get(ctx)
+	snap, err := client.Collection(settingsCollection).Doc(breakerDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestSpendReadsTheReservedAndTheSettledAtTheMomentAsked(t *testing.T) {
 	}, firestore.MergeAll); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Set(ctx, ledgerDoc{
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Set(ctx, ledgerDoc{
 		Reservations: map[string]reservationEntry{"in-flight": {ProviderCostMicros: 3 * money.Dollar}}, N: 1,
 	}); err != nil {
 		t.Fatal(err)
@@ -288,7 +288,7 @@ func TestFreshClaimsNeverCrowdOutAPendingNotice(t *testing.T) {
 	n, client := noticesOver(t, append(held, pending)...)
 	ctx := context.Background()
 	for _, id := range held {
-		if _, err := client.Collection(dispatchCollection).Doc(noticePrefix+id).Set(ctx, map[string]any{
+		if _, err := client.Collection(noticesCollection).Doc(id).Set(ctx, map[string]any{
 			classField: "identity-mismatch", noticeStateField: noticeClaimed, claimedAtField: noticeAt,
 		}); err != nil {
 			t.Fatal(err)

@@ -147,7 +147,7 @@ Auto-merge is off until both are set:
 | Setting | Value |
 |---|---|
 | Repository "Allow auto-merge" (`allow_auto_merge`) | on |
-| The owner's switch (`runner auto-merge -mode on`) | on, stored at `dispatch/auto-merge`; no document counts as on, one that cannot be read as off |
+| The owner's switch (`runner auto-merge -mode on`) | on, stored at `settings/auto-merge`; no document counts as on, one that cannot be read as off |
 
 The switch alone decides auto-merge: it is on exactly while the switch is on, and a settings
 read that fails holds it off. The trailing rewrite rate is a guideline beside it, shown
@@ -187,7 +187,7 @@ label and its head is still the commit it reviewed, requests a squash auto-merge
 pinned to that commit, and only on a run's `wingman/` branch, unless the review grades a finding
 high: then `pr-review-post` adds `wingman:needs-owner` and the post job withdraws a request
 already made (updated 2026-12-03). `pr-review-post` first reads
-`dispatch/auto-merge` again and declines the request while the switch is off, an escaped PR holds
+`settings/auto-merge` again and declines the request while the switch is off, an escaped PR holds
 it, or the document cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch
 removes the label and withdraws any request (`automerge-withdraw.yml`). The request is made only while `main` requires `go`
@@ -496,7 +496,7 @@ every apply must pass it.
 ### A ticket
 
 A delegated issue is queued only with a repo label and a size within the ceiling,
-and is recorded as refused otherwise, in `dispatch/rejected-<identifier>`:
+and is recorded as refused otherwise, in `rejected_tickets/<identifier>`:
 
 | Label | Values | Without it |
 |---|---|---|
@@ -651,8 +651,8 @@ sha: two shas are two prefixes, and nothing here says they warm each other.
 
 `surface.tf` holds the identity the surface runs under — the Cloud Run service
 that serves the SPA and the JSON views. Its views read the store, and it writes
-the two settings an owner switches from a page: `dispatch/auto-merge` for the
-auto-merge switch and `dispatch/peak-mode` for the peak mode, which
+the two settings an owner switches from a page: `settings/auto-merge` for the
+auto-merge switch and `settings/peak-mode` for the peak mode, which
 `cmd/surface`'s own handlers write and nothing else.
 
 **A Firestore grant is made at the project, and no role narrows one to a
@@ -722,7 +722,7 @@ rotate by adding a version and applying the service once more.
 
 `POST /api/projects/recheck` wakes the dispatcher job while a listed project is not reachable
 and no wake is pending, so the dispatcher reads the repository again with its own token; the
-surface's merge token never reads reach (`adr/0024`). It records the wake on `dispatch/poll`
+surface's merge token never reads reach (`adr/0024`). It records the wake on `settings/poll`
 and calls the job's run endpoint, which the service reads from `DISPATCHER_RUN_URI` (the
 `dispatcher_run_uri` local in `dispatcher.tf`). Without that variable the route answers 503
 and nothing else changes. The call needs `dispatcher_surface_invoker`, `roles/run.invoker` for
@@ -1143,7 +1143,7 @@ tofu apply -target=google_artifact_registry_repository.images \
 public (`invoker_iam_disabled`), because Linear calls without a Google
 identity: the `Linear-Signature` HMAC over the body is the gate, and a delivery
 older than 60 seconds is refused. A verified `AgentSessionEvent` with action
-`created` writes `dispatch/webhook-<agent session id>`, posts a `thought` on the
+`created` writes `webhook_sessions/<agent session id>`, posts a `thought` on the
 session and starts one execution of the dispatcher job; anything else verified
 is answered 200 and ignored. A redelivery of a marked session does neither
 again, while a new session on the same issue does both. The poll creates
@@ -1225,7 +1225,7 @@ mid-apply still writes its marker. Then read it back:
    rerun a `200` on `owner` or `(default)` before treating it as a failure. Delete the `probe/check` documents
    after.
 2. Delegate a test ticket and confirm the webhook still records it in `forge-wingman`: the log shows
-   `webhookWoke` and a `dispatch/webhook-<session id>` document appears.
+   `webhookWoke` and a `webhook_sessions/<session id>` document appears.
 
 ```sh
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="forge-wingman-webhook" AND "webhookWoke"' \

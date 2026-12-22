@@ -56,10 +56,10 @@ admission  =  state == "queued"  ORDER BY linear_priority, queued_at
 
 *Updated (2026-09-25):* this read `the next run = … LIMIT 1`. FR-27 made parallel
 runs the default, so the query is walked rather than truncated; `adr/0003` records
-the claim transaction and the `dispatch/ledger` document that makes reservations
+the claim transaction and the `settings/ledger` document that makes reservations
 exact.
 
-*Updated (2026-12-22):* the data moves from two Firestore databases, `(default)` and `owner`, into one named `forge-wingman`, so every collection of the app sits in one place (`adr/0026`, which supersedes `adr/0019`). The collections are then reshaped to one kind of record each: the dispatcher's one-off documents in `dispatch` (`ledger`, `auto-merge` and the other singleton switches) and the notice, webhook, session, rejected and unfound records told apart by an id prefix become `settings` documents and their own collections. Rules: `base/CLAUDE.md`, `stacks/databases.md`.
+*Updated (2026-12-22):* the data moves from two Firestore databases, `(default)` and `owner`, into one named `forge-wingman`, so every collection of the app sits in one place (`adr/0026`, which supersedes `adr/0019`). The collections are then reshaped to one kind of record each: the dispatcher's one-off documents in `dispatch` (`ledger`, `breaker`, `poll`, `peak-mode`, `auto-merge`, `open-rewrites`, `phase-wake`) become `settings` documents, and the notice, webhook, session, rejected, unfound and ruleset records told apart by an id prefix become `notices`, `webhook_sessions`, `session_bindings`, `rejected_tickets`, `unfound_prs` and `ruleset_marks`. Reads accept both paths while `runner firestore-reshape` copies the old documents, and writes use the new ones; the old paths are removed in a later release. Rules: `base/CLAUDE.md`, `stacks/databases.md`.
 
 *Updated (2026-10-13), forge-wingman #116:* the order gains a tie-break, `queued_at`
 (oldest first; stamped at enqueue and requeue, kept when a run is answered or
@@ -204,7 +204,7 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
    requeue in the poll, and an operator's `runner requeue` — so a ticket is In
    Progress only while a run holds it.
 7. **Claim** each admitted run with a Firestore transaction over the run row and
-   `dispatch/ledger`: claim only if still `queued` and the reservation still fits,
+   `settings/ledger`: claim only if still `queued` and the reservation still fits,
    so no two polls dispatch the same run or overbook a window. "No document
    returned" means another poll won. The claim then moves the run's ticket In
    Progress, under the state id its own team's workflow names — a ticket already
@@ -350,7 +350,7 @@ a `ticket:` finding and the other cases above still request it.
 
 **Auto-merge — *Updated (2026-10-19)*, `adr/0018`.** Whether an eligible PR may merge at
 all is ~~one metric-gated rule and~~ the owner's switch: the switch is stored at
-`dispatch/auto-merge`, set with `runner auto-merge` and by the surface's own handler, and
+`settings/auto-merge`, set with `runner auto-merge` and by the surface's own handler, and
 ~~auto-merge is on when the trailing rewrite rate is 10% or less over the ten newest measured
 merged PRs and none of them is an auto-merged PR a later merged revert names. pr-meta marks
 a PR eligible only when the rule is on and the switch is on.~~ **Updated (2026-10-31):**

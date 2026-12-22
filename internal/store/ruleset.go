@@ -11,11 +11,10 @@ import (
 )
 
 const (
-	rulesetMarkPrefix = "ruleset-required-"
-	markedAtField     = "marked_at"
+	markedAtField = "marked_at"
 )
 
-// RulesetMarks keeps one dispatch/ruleset-required-<repository> document per
+// RulesetMarks keeps one ruleset_marks/<repository> document per
 // repository whose branch rules a poll has seen require the merge checks. A mark
 // is never removed, so a repository that drops them stays in scope.
 type RulesetMarks struct {
@@ -28,7 +27,7 @@ func NewRulesetMarks(client *firestore.Client) *RulesetMarks {
 }
 
 func (m *RulesetMarks) doc(repo string) *firestore.DocumentRef {
-	return m.client.Collection(dispatchCollection).Doc(rulesetMarkPrefix + projectDocID(repo))
+	return m.client.Collection(rulesetMarksCollection).Doc(projectDocID(repo))
 }
 
 // MarkRequired creates repo's mark; one that exists keeps its first time.
@@ -42,7 +41,7 @@ func (m *RulesetMarks) MarkRequired(ctx context.Context, repo string, at time.Ti
 
 // SeenRequired reports whether repo has a mark.
 func (m *RulesetMarks) SeenRequired(ctx context.Context, repo string) (bool, error) {
-	_, err := m.doc(repo).Get(ctx)
+	_, err := getOrLegacy(ctx, m.doc(repo), legacyDoc(m.client, rulesetMarkPrefix, projectDocID(repo)))
 	if status.Code(err) == codes.NotFound {
 		return false, nil
 	}

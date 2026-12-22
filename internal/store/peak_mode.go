@@ -18,7 +18,7 @@ const (
 	setAtField    = "set_at"
 )
 
-// PeakModes keeps the dispatch/peak-mode document the owner sets and every poll reads.
+// PeakModes keeps the settings/peak-mode document the owner sets and every poll reads.
 type PeakModes struct {
 	client *firestore.Client
 }
@@ -29,13 +29,13 @@ func NewPeakModes(client *firestore.Client) *PeakModes {
 }
 
 func (p *PeakModes) doc() *firestore.DocumentRef {
-	return p.client.Collection(dispatchCollection).Doc(peakModeDocID)
+	return p.client.Collection(settingsCollection).Doc(peakModeDocID)
 }
 
 // Mode returns the stored mode, off-peak-only while none is set. A stored value
 // naming no mode is an error, so a caller does not guess what it meant.
 func (p *PeakModes) Mode(ctx context.Context) (dispatcher.PeakMode, error) {
-	snap, err := p.doc().Get(ctx)
+	snap, err := getOrLegacy(ctx, p.doc(), legacyDoc(p.client, "", peakModeDocID))
 	if status.Code(err) == codes.NotFound {
 		return dispatcher.PeakOffPeakOnly, nil
 	}

@@ -30,7 +30,7 @@ const (
 	openRewriteUnmeasuredField = "unmeasured_commits"
 )
 
-// OpenRewrites keeps the dispatch/open-rewrites document: every open runner
+// OpenRewrites keeps the settings/open-rewrites document: every open runner
 // PR's lines so far, keyed by the repository it lives in. Only a listed
 // repository's field is replaced, and one a poll no longer lists is pruned.
 type OpenRewrites struct {
@@ -50,7 +50,7 @@ type openRewriteOps struct {
 func NewOpenRewrites(client *firestore.Client) *OpenRewrites {
 	o := &OpenRewrites{client: client}
 	o.ops.get = func(ctx context.Context) (map[string]any, error) {
-		snap, err := o.doc().Get(ctx)
+		snap, err := getOrLegacy(ctx, o.doc(), legacyDoc(client, "", openRewritesDocID))
 		if status.Code(err) == codes.NotFound {
 			return nil, nil
 		}
@@ -62,7 +62,7 @@ func NewOpenRewrites(client *firestore.Client) *OpenRewrites {
 	o.ops.write = func(ctx context.Context, mutate func(row map[string]any) map[string]any) error {
 		return client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 			row := map[string]any{}
-			snap, err := tx.Get(o.doc())
+			snap, err := txGetOrLegacy(tx, o.doc(), legacyDoc(client, "", openRewritesDocID))
 			if err == nil {
 				if data := snap.Data(); data != nil {
 					row = data
@@ -77,7 +77,7 @@ func NewOpenRewrites(client *firestore.Client) *OpenRewrites {
 }
 
 func (o *OpenRewrites) doc() *firestore.DocumentRef {
-	return o.client.Collection(dispatchCollection).Doc(openRewritesDocID)
+	return o.client.Collection(settingsCollection).Doc(openRewritesDocID)
 }
 
 // Read returns every kept PR, oldest opened first, each naming its repository.

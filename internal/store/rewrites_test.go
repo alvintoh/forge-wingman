@@ -200,7 +200,7 @@ func TestMarkUnfoundReportsTheFirstPollAlone(t *testing.T) {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		for _, name := range []string{repo, other} {
-			_, _ = client.Collection(dispatchCollection).Doc(unfoundDocID(name, unclaimedPR)).Delete(ctx)
+			_, _ = client.Collection(unfoundPRsCollection).Doc(unfoundDocID(name, unclaimedPR)).Delete(ctx)
 		}
 	})
 	r := NewRewrites(client)

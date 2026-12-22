@@ -450,7 +450,7 @@ func TestRecordStageRunURLReportsALedgerItCannotRead(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
 	resetLedger(t, client, 1)
-	if _, err := client.Collection(dispatchCollection).Doc(ledgerDocID).Update(ctx,
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Update(ctx,
 		[]firestore.Update{{Path: "reservations", Value: "not a reservation map"}}); err != nil {
 		t.Fatal(err)
 	}

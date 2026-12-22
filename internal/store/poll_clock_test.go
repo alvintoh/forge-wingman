@@ -11,7 +11,7 @@ import (
 func pollClockOver(t *testing.T) *PollClock {
 	t.Helper()
 	_, client := queue(t)
-	doc := client.Collection(dispatchCollection).Doc(pollClockDocID)
+	doc := client.Collection(settingsCollection).Doc(pollClockDocID)
 	_, _ = doc.Delete(context.Background())
 	t.Cleanup(func() { _, _ = doc.Delete(context.Background()) })
 	return NewPollClock(client)

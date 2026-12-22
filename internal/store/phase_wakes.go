@@ -15,7 +15,7 @@ const (
 	wokeAtField    = "woke_at"
 )
 
-// PhaseWakes keeps the dispatch/phase-wake document: when the webhook last woke
+// PhaseWakes keeps the settings/phase-wake document: when the webhook last woke
 // the dispatcher to refresh the phase snapshots, shared by every instance so a
 // burst of Linear edits starts one poll.
 type PhaseWakes struct {
@@ -28,7 +28,11 @@ func NewPhaseWakes(client *firestore.Client) *PhaseWakes {
 }
 
 func (p *PhaseWakes) doc() *firestore.DocumentRef {
-	return p.client.Collection(dispatchCollection).Doc(phaseWakeDocID)
+	return p.client.Collection(settingsCollection).Doc(phaseWakeDocID)
+}
+
+func (p *PhaseWakes) legacyDoc() *firestore.DocumentRef {
+	return legacyDoc(p.client, "", phaseWakeDocID)
 }
 
 // Claim records a wake at at and reports true, unless one was recorded within
@@ -39,7 +43,7 @@ func (p *PhaseWakes) Claim(ctx context.Context, at time.Time, window time.Durati
 	var claimed bool
 	err := p.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		claimed = false
-		snap, err := tx.Get(p.doc())
+		snap, err := txGetOrLegacy(tx, p.doc(), p.legacyDoc())
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
@@ -65,7 +69,7 @@ func (p *PhaseWakes) Claim(ctx context.Context, at time.Time, window time.Durati
 func (p *PhaseWakes) Release(ctx context.Context, at time.Time) error {
 	at = at.Truncate(time.Microsecond)
 	err := p.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		snap, err := tx.Get(p.doc())
+		snap, err := txGetOrLegacy(tx, p.doc(), p.legacyDoc())
 		if status.Code(err) == codes.NotFound {
 			return nil
 		}
@@ -75,7 +79,10 @@ func (p *PhaseWakes) Release(ctx context.Context, at time.Time) error {
 		if last, ok := snap.Data()[wokeAtField].(time.Time); !ok || !last.Equal(at) {
 			return nil
 		}
-		return tx.Delete(p.doc())
+		if err := tx.Delete(p.doc()); err != nil {
+			return err
+		}
+		return tx.Delete(p.legacyDoc())
 	})
 	if err != nil {
 		return fmt.Errorf("releasing a phase wake: %w", err)

@@ -19,10 +19,6 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
-// sessionBindingPrefix keys the issue → agent-session binding beside the
-// webhook markers: dispatch/session-<ticket id>.
-const sessionBindingPrefix = "session-"
-
 // waitingScanLimit bounds how many waiting runs one poll considers, the way
 // candidateScanLimit bounds the queue scan.
 const waitingScanLimit = 25
@@ -150,7 +146,7 @@ func (q *Queue) TakeRecommendation(ctx context.Context, runID string, d runner.D
 func (q *Queue) settleDecision(ctx context.Context, runID, runURL string, at time.Time, apply func(*decisionsRow) []firestore.Update) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
-	return q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	return q.ledgerTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if err != nil {
 			return err
@@ -756,13 +752,25 @@ func (q *Queue) Decisions(ctx context.Context, runID string) ([]runner.Answer, e
 // when the webhook recorded none. It is the binding the dispatcher resolves
 // before it asks a decision in a run's session.
 func (q *Queue) Session(ctx context.Context, ticketID string) (string, error) {
-	snap, err := q.client.Collection(dispatchCollection).Doc(sessionBindingPrefix + ticketID).Get(ctx)
-	if status.Code(err) == codes.NotFound {
-		return "", nil
+	// A webhook still on the old image binds at the old path after a copy, so
+	// the later of the two bindings wins; the old one on a tie.
+	var best map[string]any
+	for _, ref := range []*firestore.DocumentRef{
+		legacyDoc(q.client, sessionBindingPrefix, ticketID),
+		q.client.Collection(sessionBindingsCollection).Doc(ticketID),
+	} {
+		snap, err := ref.Get(ctx)
+		if status.Code(err) == codes.NotFound {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading the session for %s: %w", ticketID, err)
+		}
+		at, _ := snap.Data()[receivedAtField].(time.Time)
+		if prev, _ := best[receivedAtField].(time.Time); best == nil || at.After(prev) {
+			best = snap.Data()
+		}
 	}
-	if err != nil {
-		return "", fmt.Errorf("reading the session for %s: %w", ticketID, err)
-	}
-	session, _ := snap.Data()[sessionIDField].(string)
+	session, _ := best[sessionIDField].(string)
 	return session, nil
 }

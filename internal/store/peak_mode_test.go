@@ -17,7 +17,7 @@ import (
 func peakModesOver(t *testing.T) (*PeakModes, *firestore.Client) {
 	t.Helper()
 	_, client := queue(t)
-	doc := client.Collection(dispatchCollection).Doc(peakModeDocID)
+	doc := client.Collection(settingsCollection).Doc(peakModeDocID)
 	_, _ = doc.Delete(context.Background())
 	t.Cleanup(func() { _, _ = doc.Delete(context.Background()) })
 	return NewPeakModes(client), client
@@ -40,7 +40,7 @@ func TestPeakModeSetIsReadBackOnTheNextRead(t *testing.T) {
 	if mode, err := p.Mode(ctx); err != nil || mode != "always" {
 		t.Fatalf("mode = %q, %v, want always", mode, err)
 	}
-	snap, err := client.Collection(dispatchCollection).Doc(peakModeDocID).Get(ctx)
+	snap, err := client.Collection(settingsCollection).Doc(peakModeDocID).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestPeakModeRefusesAValueNamingNoMode(t *testing.T) {
 	if err := p.Set(ctx, "sometimes", noticeAt); !errors.Is(err, dispatcher.ErrUnknownPeakMode) {
 		t.Fatalf("Set err = %v, want ErrUnknownPeakMode", err)
 	}
-	if _, err := client.Collection(dispatchCollection).Doc(peakModeDocID).Get(ctx); err == nil {
+	if _, err := client.Collection(settingsCollection).Doc(peakModeDocID).Get(ctx); err == nil {
 		t.Fatal("a refused Set wrote the document")
 	}
 	for name, doc := range map[string]map[string]any{
@@ -69,7 +69,7 @@ func TestPeakModeRefusesAValueNamingNoMode(t *testing.T) {
 		"no mode field":   {setAtField: noticeAt},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := client.Collection(dispatchCollection).Doc(peakModeDocID).Set(ctx, doc); err != nil {
+			if _, err := client.Collection(settingsCollection).Doc(peakModeDocID).Set(ctx, doc); err != nil {
 				t.Fatal(err)
 			}
 			if mode, err := p.Mode(ctx); !errors.Is(err, dispatcher.ErrUnknownPeakMode) || mode != "" {
