@@ -500,14 +500,17 @@ export async function saveStaged(
 /**
  * saveForm saves staged through saveStaged, hands each answer to onSaved, drops a refused setting
  * from the staged values by applying the change to the form, and answers the words for a failure,
- * null when everything saved.
+ * null when everything saved. onDone runs once the saves have all ended, whether or not they
+ * succeeded, for what a save changes outside the form.
  */
 export async function saveForm(
   staged: Staged,
   onSaved: (answer: SavedAnswer) => void,
   apply: (change: (was: Form) => Form) => void,
+  onDone: () => void,
 ): Promise<string | null> {
   const { failed, done, refused } = await saveStaged(staged, onSaved);
+  onDone();
   // A refused model is no longer staged, so the phase shows the model it had.
   apply((was) =>
     withoutStaged(
@@ -522,9 +525,14 @@ export async function saveForm(
  * useConfigSave holds the switches, the runs-at-once N, the Review WIP and the poll interval the
  * owner staged and saves only what differs from the saved value, one endpoint after the other in
  * page order. A success adopts the endpoint's answer and clears that value; a failure keeps it
- * staged and the words name it. onAutoMergeSaved re-reads the auto-merge state.
+ * staged and the words name it. onAutoMergeSaved re-reads the auto-merge state. onSaveDone runs
+ * after every save, refused or not, and re-reads the configuration, whose markers a save clears.
  */
-export function useConfigSave(saved: Saved, onAutoMergeSaved: () => void): ConfigForm {
+export function useConfigSave(
+  saved: Saved,
+  onAutoMergeSaved: () => void,
+  onSaveDone: () => void,
+): ConfigForm {
   const [form, setForm] = useState<Form>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -576,7 +584,7 @@ export function useConfigSave(saved: Saved, onAutoMergeSaved: () => void): Confi
     await saveWhenAllowed({ changed: view.changed, valid: view.valid, saving }, async () => {
       setSaving(true);
       setFailure(null);
-      const failure = await saveForm(form.staged, onSaved, setForm);
+      const failure = await saveForm(form.staged, onSaved, setForm, onSaveDone);
       setSaving(false);
       setFailure(failure);
     });

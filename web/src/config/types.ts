@@ -37,12 +37,34 @@ type Concurrency = {
   platform_cap: number;
 };
 
+/** Markers is each marked model's mark by model id, as the configuration endpoint serves it. */
+export type Markers = Record<string, string>;
+
 /** ConfigView is the configuration endpoint's answer. */
 export type ConfigView = {
   phases: ConfigPhase[];
   concurrency: Concurrency;
   peak_windows: PeakModel[];
+  markers: Markers;
 };
+
+const isMarkers = (value: unknown): value is Markers =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.values(value).every(isString);
+
+/** markText is the pill words for a model's mark, null for no mark or one this page does not know. */
+export function markText(mark: string | undefined): string | null {
+  switch (mark) {
+    case "new":
+      return "New";
+    case "price_changed":
+      return "Price changed";
+    default:
+      return null;
+  }
+}
 
 /**
  * The two modes a run waits out its model's peak-price hours under, as the endpoint names them
@@ -80,6 +102,7 @@ export const isConfigView = shape<ConfigView>({
     platform_cap: isNumber,
   }),
   peak_windows: listOf(isPeakModel),
+  markers: isMarkers,
 });
 
 /**

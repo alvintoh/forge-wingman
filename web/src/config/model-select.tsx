@@ -2,12 +2,16 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { modelName } from "../autonomy/format";
 import type { ModelPhase } from "./model-choice";
 import { optionId } from "./model-list";
+import { markText } from "./types";
+import type { Markers } from "./types";
 
 type ModelSelectProps = {
   phase: ModelPhase;
   // The phase's model, null until the models are read.
   model: string | null;
   options: readonly string[];
+  // Each marked model's mark, drawn as a pill on its row of the list, which is hidden while shut.
+  markers: Markers;
   open: boolean;
   // The option the arrow keys are on while the list is open.
   active: number;
@@ -45,6 +49,7 @@ export function ModelSelect({
   phase,
   model,
   options,
+  markers,
   open,
   active,
   disabled,
@@ -124,6 +129,7 @@ export function ModelSelect({
       >
         {options.map((option, k) => {
           const chosen = !stale && option === model;
+          const mark = markText(markers[option]);
           return (
             <li
               key={option}
@@ -136,7 +142,12 @@ export function ModelSelect({
               className={`flex h-11 cursor-pointer items-center gap-2.5 rounded-control px-3 text-label text-ink ${chosen ? "bg-track font-semibold" : "hover:bg-track/60"} ${open && k === active ? "outline-3 -outline-offset-3 outline-accent" : ""}`}
             >
               <span className="grid w-2 shrink-0 place-items-center">{chosen && <Tick />}</span>
-              <span className="min-w-0 truncate">{modelName(option)}</span>
+              <span className="min-w-0 flex-1 truncate">{modelName(option)}</span>
+              {mark !== null && (
+                <span className="ml-2 inline-flex h-5 shrink-0 items-center rounded-full border border-ink2 bg-card px-1.25 text-micro font-semibold text-ink2">
+                  {mark}
+                </span>
+              )}
             </li>
           );
         })}

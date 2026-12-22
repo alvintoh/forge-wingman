@@ -434,6 +434,7 @@ describe("saveForm", () => {
       (change) => {
         form = change(form);
       },
+      () => {},
     );
     expect(failure).toBe("Plan model could not be saved. not offered");
     expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("muse-spark-1.3");
@@ -450,9 +451,56 @@ describe("saveForm", () => {
       (change) => {
         form = change(form);
       },
+      () => {},
     );
     expect(failure).toBeNull();
     expect(formView(WITH_MODELS, form, false).shown.models?.plan).toBe("unlisted-model-9");
+  });
+});
+
+describe("saveForm's onDone", () => {
+  it("runs once after the saves, on a refusal as on success, so the marks they cleared are read again", async () => {
+    for (const status of [200, 400]) {
+      globalThis.fetch = (() =>
+        Promise.resolve(
+          new Response(status === 200 ? JSON.stringify(CHOICE) : "no\n", { status }),
+        )) as unknown as typeof fetch;
+      const form = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
+      const done = mock(() => {});
+      await saveForm(
+        form.staged,
+        () => {},
+        () => {},
+        done,
+      );
+      expect(done).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("runs for a setting that is not a model, whose save clears the price marks too", async () => {
+    answering(400, "no");
+    const form = withStaged(EMPTY_FORM, "pollMinutes", 15, 5);
+    const done = mock(() => {});
+    await saveForm(
+      form.staged,
+      () => {},
+      () => {},
+      done,
+    );
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs after the answers arrive, not before", async () => {
+    answering(200, CHOICE);
+    const order: string[] = [];
+    const form = withStaged(EMPTY_FORM, "planModel", "unlisted-model-9", "muse-spark-1.3");
+    await saveForm(
+      form.staged,
+      () => order.push("saved"),
+      () => {},
+      () => order.push("done"),
+    );
+    expect(order).toEqual(["saved", "done"]);
   });
 });
 
@@ -476,6 +524,7 @@ describe("saving several models together", () => {
       (change) => {
         form = change(form);
       },
+      () => {},
     ).then((failure) => ({ failure, form }));
   }
 

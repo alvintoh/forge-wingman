@@ -7,7 +7,12 @@ import type { ConfigView, PollIntervalView, RunsPerRepoView } from "./types";
 const CONFIG: Read<ConfigView> = {
   status: "ready",
   url: "/api/config",
-  body: { phases: [], concurrency: { review_wip: 3, platform_cap: 20 }, peak_windows: [] },
+  body: {
+    phases: [],
+    concurrency: { review_wip: 3, platform_cap: 20 },
+    peak_windows: [],
+    markers: {},
+  },
 };
 const RUNS_PER_REPO: Read<RunsPerRepoView> = {
   status: "ready",

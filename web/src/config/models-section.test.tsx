@@ -13,6 +13,7 @@ const CONFIG: Read<ConfigView> = {
   body: {
     phases: [],
     concurrency: { review_wip: 3, platform_cap: 20 },
+    markers: {},
     peak_windows: [
       { model: "muse-spark-1.3", peak: null, priced: true },
       { model: "glm-5.3", peak: null, priced: false },
@@ -63,6 +64,7 @@ describe("the Models section", () => {
   it("says where the models come from and draws a dropdown for each phase in run order", () => {
     const html = draw();
     expect(html).toContain("Models come from OpenCode Go.");
+    expect(html).toContain("New models arrive weekly, never as a default.");
     const names = [...html.matchAll(/aria-label="(\w+) model"/g)].map(([, name]) => name);
     expect(names).toEqual(["Plan", "Build", "Review"]);
   });
@@ -77,6 +79,15 @@ describe("the Models section", () => {
       "No peak window is known",
       "Not priced by the plan",
     ]);
+  });
+
+  it("hands each phase's list the markers the configuration read holds", () => {
+    const config: Read<ConfigView> = {
+      ...CONFIG,
+      body: { ...CONFIG.body, markers: { "glm-5.3": "price_changed" } },
+    };
+    expect(draw({ config }).match(/>Price changed<\/span>/g)).toHaveLength(3);
+    expect(draw()).not.toContain("Price changed");
   });
 
   it("draws every list shut", () => {
@@ -96,6 +107,8 @@ describe("the Models section", () => {
   it("says the models are being read and keeps the dropdowns inactive while they are", () => {
     const html = draw({ choice: { status: "loading" }, models: null });
     expect(html).toContain("Reading the models…");
+    expect(html).toContain("Models come from OpenCode Go.");
+    expect(html).toContain("New models arrive weekly, never as a default.");
     expect(html.match(/<button[^>]*role="combobox"[^>]*disabled=""/g)).toHaveLength(3);
   });
 
@@ -113,14 +126,15 @@ describe("the Models section", () => {
     expect(draw()).not.toContain("Reading the models…");
   });
 
-  it("says only that the models could not be read when either read fails", () => {
+  it("keeps the two provenance lines and says the models could not be read when either read fails", () => {
     for (const over of [
       { choice: { status: "error", url: "/api/model-choice" } as const, models: null },
       { config: { status: "error", url: "/api/config" } as const },
     ]) {
       const html = draw(over);
       expect(html).toContain("The models could not be read.");
-      expect(html).not.toContain("Models come from OpenCode Go.");
+      expect(html).toContain("Models come from OpenCode Go.");
+      expect(html).toContain("New models arrive weekly, never as a default.");
       expect(html).not.toContain('role="combobox"');
     }
   });
