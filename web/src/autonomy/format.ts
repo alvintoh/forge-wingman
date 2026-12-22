@@ -11,15 +11,11 @@ const NO_MODEL_WORD: Record<Phase, string> = {
   review: "no review",
 };
 
-// The names the page gives the models it knows; any other id reads as it is, so
-// a new version never shows blank.
-const MODEL_NAMES: Record<string, string> = {
-  "claude-haiku-5-5": "Claude Haiku 5.5",
-  "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
-  "glm-5.3": "GLM 5.3",
-  "muse-ember-1.1": "Muse Ember 1.1",
-  "muse-spark-1.3": "Muse Spark 1.3",
-};
+// The words of a model id that are not written with one capital first.
+const MODEL_WORDS = new Map([
+  ["deepseek", "DeepSeek"],
+  ["glm", "GLM"],
+]);
 
 // modelKey is a model id without its provider and vendor path and without the "-contributor"
 // suffix, as the endpoint names a model: the same model through two providers is one.
@@ -114,8 +110,14 @@ export function utcDay(timestamp: string | number): string {
   return new Date(timestamp).toISOString().slice(5, 10);
 }
 
+// modelName is a model's name built from its id, so a model the catalogue gains needs no entry
+// here: "opencode-go/glm-5.4" reads GLM 5.4, and a version written "5-5" reads 5.5.
 export function modelName(id: string): string {
-  return MODEL_NAMES[modelKey(id)] ?? id;
+  return modelKey(id)
+    .replace(/(?<=-\d{1,2})-(?=\d{1,2}(-|$))/g, ".")
+    .split("-")
+    .map((word) => MODEL_WORDS.get(word) ?? word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
 }
 
 // phaseWord is what a phase's group is called: the model, or the words for a phase that has none.

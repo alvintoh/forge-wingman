@@ -364,7 +364,7 @@ describe("saving a model", () => {
     expect(view.changed).toBe(false);
     expect(view.saved.models?.build).toBe("unlisted-model-9");
     expect(view.shown.models?.build).toBe("unlisted-model-9");
-    expect(view.status).toBe("Saved. Build model is now unlisted-model-9.");
+    expect(view.status).toBe("Saved. Build model is now Unlisted Model 9.");
   });
 
   it("keeps a refused model failed with the endpoint's reason and saves no answer", async () => {
@@ -547,7 +547,7 @@ describe("saving several models together", () => {
     });
     expect(view.changed).toBe(false);
     expect(view.status).toBe(
-      "Saved. Build model is now unlisted-model-9 and Review model is now DeepSeek V4.1 Flash.",
+      "Saved. Build model is now Unlisted Model 9 and Review model is now DeepSeek V4.1 Flash.",
     );
   });
 
@@ -599,7 +599,7 @@ describe("saving several models together", () => {
     form = withStaged(form, "buildModel", "muse-spark-1.3", "deepseek-v4.1-flash");
     const { form: after } = await run(form);
     expect(formView(WITH_MODELS, after, false).status).toBe(
-      "Saved. Plan model is now unlisted-model-9 and Build model is now Muse Spark 1.3 and Review model is now DeepSeek V4.1 Flash.",
+      "Saved. Plan model is now Unlisted Model 9 and Build model is now Muse Spark 1.3 and Review model is now DeepSeek V4.1 Flash.",
     );
   });
 
