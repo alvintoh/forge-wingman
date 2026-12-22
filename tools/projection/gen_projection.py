@@ -62,7 +62,7 @@ STACK_PACKS = (
 # removes or rewrites a pack fails the generation instead of shipping a silently
 # different prompt. The assertion prints the size it measured, so a stack edit
 # that moves it pins the new figure in one line.
-STACK_PACK_BYTES = 112264         # measured 2026-10-15 against the rule stack at 7cbdab8
+STACK_PACK_BYTES = 131078         # measured 2026-12-22 against the rule stack at 771f379
 STACK_PACK_TOLERANCE = 17000      # 15%, the proportion BUILD_DROP_TOLERANCE uses
 
 # ---- the projection must not send the agent OUT of its sandbox --------------
