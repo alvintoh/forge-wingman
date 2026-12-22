@@ -1,7 +1,7 @@
 # 0026 — All of the app's data lives in one database
 
 - **Date:** 2026-12-22
-- **Status:** proposed — lands through the single-database tickets (FRG-489 adds the database and the copy tool, FRG-491 moves the services and the IAM bindings, FRG-492 retires the old two)
+- **Status:** accepted (owner, 2026-12-22) — lands through the single-database tickets (FRG-489 adds the database and the copy tool, FRG-491 moves the services and the IAM bindings, FRG-492 retires the old two)
 - **Supersedes:** `0019`
 
 ## Context
