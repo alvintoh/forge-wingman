@@ -309,6 +309,7 @@ resource "google_project_iam_custom_role" "surface_deploy_reader" {
   title   = "Surface deploy reader"
   permissions = [
     "resourcemanager.projects.get",
+    "datastore.databases.getMetadata",
     "resourcemanager.projects.getIamPolicy",
     "run.operations.get",
     "serviceusage.services.get",
@@ -406,6 +407,7 @@ resource "google_project_iam_custom_role" "dispatcher_deploy_reader" {
   role_id = "dispatcherDeployReader"
   title   = "Dispatcher deploy reader"
   permissions = [
+    "datastore.databases.getMetadata",
     "resourcemanager.projects.get",
     "resourcemanager.projects.getIamPolicy",
     "run.operations.get",
