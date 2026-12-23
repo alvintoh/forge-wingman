@@ -36,6 +36,9 @@ type Vendor struct {
 	// Base resolves a provider's OpenAI-compatible API base; nil means the
 	// embedded provider configuration's own.
 	Base func(provider string) string
+	// LimitsPage resolves the page that publishes a provider's monthly limit per
+	// model, empty for a provider with none; nil means the built-in pages.
+	LimitsPage func(provider string) string
 }
 
 // Page reads the region of one vendor page the locator names and returns the

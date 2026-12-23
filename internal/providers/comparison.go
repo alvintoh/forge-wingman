@@ -15,6 +15,10 @@ import (
 const (
 	fiveHourPeriod = 5 * time.Hour
 	weeklyPeriod   = 7 * 24 * time.Hour
+	// fiveHourPercent and weeklyPercent are the shares of a model's monthly limit
+	// OpenCode Go, the one plan with published per-model limits, allows in each window.
+	fiveHourPercent = 20
+	weeklyPercent   = 50
 	// picoPerUSD is the scale a request's cost is compared with a ceiling at: a
 	// rate with up to six decimals times a whole token count is a whole number
 	// of picodollars, so the division below is exact where a float quotient is
@@ -163,6 +167,8 @@ type ModelPrice struct {
 	CacheRead float64       `json:"cache_read_usd_per_mtok"`
 	Peak      *PeakPrice    `json:"peak"`
 	Above     *ContextPrice `json:"above"`
+	// MonthlyLimit is the model's own published monthly limit, nil when it has none.
+	MonthlyLimit *money.Micros `json:"monthly_limit_micros"`
 }
 
 // PlanComparison is one plan's comparison fields, every value either confirmed
@@ -189,6 +195,9 @@ type PlanComparison struct {
 	Harnesses      []HarnessComparison `json:"harnesses"`
 	Verdict        Field[Verdict]      `json:"verdict"`
 	Models         []ModelPrice        `json:"models"`
+	// LimitsReadOn is the yyyy-mm-dd date the models' monthly limits were last
+	// read, unconfirmed for a plan with none read.
+	LimitsReadOn Field[string] `json:"limits_read_on"`
 }
 
 // ComparePlans builds every configured plan's comparison fields: paid plans in
@@ -220,7 +229,7 @@ func comparePlan(plan string, p Provider, in ComparisonInput) PlanComparison {
 			c.Verdict = Known(v)
 		}
 	}
-	card := p.Rates[in.Request.Model]
+	card, priced := p.Rates[in.Request.Model]
 	c.RequestsPerDollar = requestsPerDollar(card, in.Request)
 	for _, w := range p.Windows {
 		field := c.ceilingFor(w.Period)
@@ -229,6 +238,16 @@ func comparePlan(plan string, p Provider, in ComparisonInput) PlanComparison {
 			continue
 		}
 		*field = Known(Ceiling{Name: w.Name, Limit: w.Limit, Requests: requestCounts(w.Limit, card, in.Request)})
+	}
+	limits := make(map[string]money.Micros, len(facts.ModelLimits.Limits))
+	for _, l := range facts.ModelLimits.Limits {
+		limits[plan+"/"+l.Model] = l.Monthly
+	}
+	if priced && len(limits) > 0 {
+		c.limitCeilings(limits[in.Request.Model], card, in.Request)
+	}
+	if on := facts.ModelLimits.Source.LastGoodReadOn; on != "" {
+		c.LimitsReadOn = Known(on)
 	}
 	if facts.Leaderboard.ReadOK() {
 		c.Strongest = strongest(facts.Models.Models)
@@ -247,7 +266,11 @@ func comparePlan(plan string, p Provider, in ComparisonInput) PlanComparison {
 		c.Harnesses = append(c.Harnesses, pair)
 	}
 	for _, model := range slices.Sorted(maps.Keys(p.Rates)) {
-		c.Models = append(c.Models, modelPrice(model, p.Rates[model]))
+		price := modelPrice(model, p.Rates[model])
+		if limit, ok := limits[model]; ok {
+			price.MonthlyLimit = &limit
+		}
+		c.Models = append(c.Models, price)
 	}
 	c.Features, c.UnshownWindows, c.Models = nonNil(c.Features), nonNil(c.UnshownWindows), nonNil(c.Models)
 	return c
@@ -260,6 +283,23 @@ func nonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// limitCeilings replaces the plan's ceilings with the shares of a model's own
+// monthly limit each window allows, or with none for a model whose limit is zero,
+// which is one the plan publishes no limit for.
+func (c *PlanComparison) limitCeilings(monthly money.Micros, card Rates, req Request) {
+	for _, w := range []struct {
+		ceiling *Field[Ceiling]
+		percent money.Micros
+	}{{&c.FiveHour, fiveHourPercent}, {&c.Weekly, weeklyPercent}, {&c.Monthly, 100}} {
+		if monthly == 0 {
+			*w.ceiling = Field[Ceiling]{}
+			continue
+		}
+		limit := monthly * w.percent / 100
+		*w.ceiling = Known(Ceiling{Name: w.ceiling.Value.Name, Limit: limit, Requests: requestCounts(limit, card, req)})
+	}
 }
 
 // ceilingFor is the field a window of period fills, nil for a period the

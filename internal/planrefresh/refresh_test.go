@@ -96,7 +96,7 @@ func (s *sources) of(path string) *reply {
 func (s *sources) refresher(t *testing.T, base string, on time.Time) Refresher {
 	t.Helper()
 	r := Refresher{
-		Vendor: Vendor{HTTP: http.DefaultClient, Base: func(string) string { return base }},
+		Vendor: Vendor{HTTP: http.DefaultClient, Base: func(string) string { return base }, LimitsPage: noLimitsPage},
 		Now:    func() time.Time { return on },
 	}
 	r.Board, r.BoardErr = Board{Endpoint: base + "/leaderboard", HTTP: http.DefaultClient}.Read(context.Background())

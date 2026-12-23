@@ -33,9 +33,9 @@ type planFactsStore interface {
 	PutFacts(ctx context.Context, provider, date string, facts providers.Facts) error
 }
 
-// plansRefresh reads each configured plan's own pages and model list, the Coding
-// leaderboard's scores, and the settled runs it ranks the
-// plan's models from, diffs them against the facts last recorded for the plan
+// plansRefresh reads each configured plan's own pages, model list and per-model
+// monthly limits, the Coding leaderboard's scores, and the settled runs it ranks
+// the plan's models from, diffs them against the facts last recorded for the plan
 // and writes a new dated facts document. The ranking is a proposal for the owner
 // to apply: it informs the owner and changes nothing about which provider or
 // model runs.
@@ -177,6 +177,9 @@ func refreshPlans(ctx context.Context, logger *slog.Logger, plans planFactsStore
 				failed = append(failed, fmt.Errorf("plan %s: %w", row.Provider, staleError(u)))
 			}
 		}
+		for _, model := range planrefresh.UnpricedLimits(row.Provider, facts) {
+			logger.Info("planLimitUnpriced", "provider", row.Provider, "model", model)
+		}
 		shared.note(facts)
 		logger.Info("planFactsWritten", "provider", row.Provider, "read_on", facts.ReadOn, "flags", fmt.Sprint(facts.Flags))
 	}
@@ -196,6 +199,9 @@ func logUnread(logger *slog.Logger, provider string, u planrefresh.Unread) {
 	attrs := []any{"provider", provider, "source", u.Name, "unread_since", u.Since, "days_unread", u.Days}
 	if u.Host != "" {
 		attrs = append(attrs, "host", u.Host)
+	}
+	if u.Reason != "" {
+		attrs = append(attrs, "err", u.Reason)
 	}
 	logger.Warn("plansRefreshSourceUnread", attrs...)
 }

@@ -55,6 +55,7 @@ func (r Refresher) Refresh(ctx context.Context, provider string, def providers.D
 	facts.Pages = r.pages(ctx, def, last, on)
 	var refused error
 	facts.Models, facts.Leaderboard, refused = r.models(ctx, provider, last, on)
+	facts.ModelLimits = r.modelLimits(ctx, provider, last.ModelLimits, on)
 	facts.Ranking = r.ranking(ctx, provider, last, on, refused)
 	return facts, refused
 }

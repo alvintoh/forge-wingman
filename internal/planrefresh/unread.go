@@ -11,8 +11,9 @@ import (
 // The names a plan-owned source that could not be read is logged and reported
 // under.
 const (
-	SourceVendorPage = "vendor-page"
-	SourceModelList  = "model-list"
+	SourceVendorPage  = "vendor-page"
+	SourceModelList   = "model-list"
+	SourceModelLimits = "model-limits"
 )
 
 // DefaultMaxUnreadDays is how many whole days a source may stay unread before a
@@ -34,10 +35,13 @@ type Unread struct {
 	// A date that cannot be read, or that is after the read date, is stale, so a
 	// corrupt record fails the run rather than hiding an unread source.
 	Stale bool
+	// Reason is why the source could not be read, set only for the model limits,
+	// whose address is built in and carries no credentials.
+	Reason string
 }
 
 // PlanUnread lists the sources one plan owns that facts records as unreadable:
-// each vendor page and the model list. A model list that answered and was refused
+// each vendor page, the model list and the model limits. A model list that answered and was refused
 // is left out, since the refusal already fails the run under its own event.
 func PlanUnread(facts providers.Facts, listRefused bool) []Unread {
 	var found []Unread
@@ -48,6 +52,11 @@ func PlanUnread(facts providers.Facts, listRefused bool) []Unread {
 	}
 	if !listRefused && facts.Models.Source.State == providers.ReadCouldNotRead {
 		found = append(found, unread(SourceModelList, "", facts.Models.Source, facts.ReadOn))
+	}
+	if limits := facts.ModelLimits.Source; limits.State == providers.ReadCouldNotRead {
+		u := unread(SourceModelLimits, "", limits, facts.ReadOn)
+		u.Reason = limits.Note
+		found = append(found, u)
 	}
 	return found
 }

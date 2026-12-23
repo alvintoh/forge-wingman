@@ -113,7 +113,25 @@ type ModelsFacts struct {
 	Refused RefusedList `firestore:"refused"`
 }
 
-// RefusedList is a model list a refresh refused for dropping too many models,
+// ModelLimit is one model's own monthly limit. Model is the id the vendor states,
+// as ModelFacts states it.
+type ModelLimit struct {
+	Model   string       `firestore:"model"`
+	Monthly money.Micros `firestore:"monthly_limit_micros"`
+}
+
+// ModelLimitsFacts is the monthly limit the vendor publishes for each model of
+// the plan, dated by Source.LastGoodReadOn; empty for a plan that publishes none.
+// It is for the owner to read: the budget guard reads Config.ModelCaps instead.
+type ModelLimitsFacts struct {
+	Source Source       `firestore:"source"`
+	Limits []ModelLimit `firestore:"limits"`
+	// Refused is the models of the limits last refused for dropping too many of
+	// Limits, which stays the last good read while a refusal stands.
+	Refused RefusedList `firestore:"refused"`
+}
+
+// RefusedList is a list of models a refresh refused for dropping too many models,
 // and the date it was first refused. Empty when the last read was not such a
 // refusal.
 type RefusedList struct {
@@ -149,8 +167,8 @@ type RankingFacts struct {
 }
 
 // Facts is one dated read of a plan's sources: the vendor's own pages, quoted,
-// the vendor's own model list, the Coding leaderboard's reading of each model
-// and the plan's models ranked from its settled runs. It is written to
+// the vendor's own model list and per-model limits, the Coding leaderboard's
+// reading of each model and the plan's models ranked from its settled runs. It is written to
 // provider_plans/<provider>/facts/<date>, one document per read date.
 //
 // Price and Limits are the figures in the recorded plan, which the owner took from
@@ -173,6 +191,8 @@ type Facts struct {
 	// Models is the vendor's own model list, each model with the leaderboard's
 	// reading of it.
 	Models ModelsFacts `firestore:"models"`
+	// ModelLimits is the monthly limit the vendor publishes for each model.
+	ModelLimits ModelLimitsFacts `firestore:"model_limits"`
 	// Leaderboard is the leaderboard's own read: whether it answered at all, and
 	// when it last did.
 	Leaderboard Source `firestore:"leaderboard"`
