@@ -948,7 +948,7 @@ func breakMutant(src []byte, m mutant) []byte {
 // mutant, the web tests for a TypeScript guard.
 func runMutantTests(ctx context.Context, d BuildDeps, dir string, m mutant) (failed bool, output string, err error) {
 	if !m.web {
-		return d.PackageTests(ctx, dir, m.pkg)
+		return d.PackageTests(withChecksConfig(ctx, d.ChecksConfig), dir, m.pkg)
 	}
 	stdout, stderr, failed, err := d.WebBun(ctx, dir, "test")
 	return failed, stdout + stderr, err
