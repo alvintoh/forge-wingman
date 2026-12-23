@@ -263,7 +263,7 @@ func TestReadFixStateRefusesWhatItCannotTrust(t *testing.T) {
 
 func recordFixEnv(output string, extra map[string]string) func(string) string {
 	base := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": output}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": output}
 	return func(k string) string {
 		if v, ok := extra[k]; ok {
 			return v
@@ -338,6 +338,7 @@ func TestRecordFixRoundsWritesTheStopAndMergesTheRoundsAgainstTheEmulator(t *tes
 	if err := records.PutRecord(ctx, runID, seed); err != nil {
 		t.Fatal(err)
 	}
+	queueRunForScratch(t, client, runID)
 	round := loopRound(1, time.Now())
 	round.Step.Tokens = runner.Usage{Input: 10, Steps: 1}
 	round.Findings, round.Reviewed, round.Resolved = []string{"a finding", "another finding"}, false, 0

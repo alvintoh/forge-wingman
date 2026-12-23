@@ -8,8 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/firestore"
+
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
+
+// queueRunForScratch names octo/scratch as the repository run runID was queued for.
+func queueRunForScratch(t *testing.T, client *firestore.Client, runID string) {
+	t.Helper()
+	_, err := client.Collection("runs").Doc(runID).Set(context.Background(), map[string]any{"repo": "octo/scratch"}, firestore.MergeAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 type recordReader map[string]runner.Record
 

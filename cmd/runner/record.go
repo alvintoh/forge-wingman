@@ -64,7 +64,7 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 		logger.Warn("rebaseRepairOutcomeInvalid", "run", *runID, "length", len(*rebaseRepair))
 	}
 
-	fsc, err := recordsClient(ctx, e.project, *runID)
+	fsc, err := ownRunClient(ctx, logger, e, *runID)
 	if err != nil {
 		return err
 	}
