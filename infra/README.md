@@ -863,9 +863,9 @@ the newer run. The surface and the webhook are never planned or applied.
 
 `deploy-dispatcher.yml` has its own `deploy-dispatcher` concurrency group, so a later surface
 deploy cannot replace a queued dispatcher deploy (GitHub keeps one pending run per group). It
-shares `infra/`'s state with `deploy-surface.yml`, so the two can overlap: the dispatcher's plan
-and apply pass `-lock-timeout=5m`, which waits for the state lock, and a wait that runs out
-fails the run visibly; re-run it with `gh workflow run deploy-dispatcher.yml --ref main`.
+shares `infra/`'s state with `deploy-surface.yml`, so the two can overlap: the plan and apply
+of each pass `-lock-timeout=5m`, which waits for the state lock, and a wait that runs out
+fails the run visibly; re-run it with `gh workflow run <workflow> --ref main`.
 
 The plan carries the live `LINEAR_DELEGATE` read from the job, so an image-only plan passes;
 `dispatcher_settings` comes from `settings.auto.tfvars`. The other image and owner variables

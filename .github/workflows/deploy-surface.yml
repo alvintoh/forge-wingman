@@ -123,7 +123,7 @@ jobs:
           OWNER: ${{ vars.WINGMAN_OWNER_EMAIL }}
         run: |
           tofu init -input=false -lockfile=readonly
-          tofu plan -input=false -target=google_cloud_run_v2_service.surface -out=plan \
+          tofu plan -input=false -lock-timeout=5m -target=google_cloud_run_v2_service.surface -out=plan \
             -var="surface_image=${IMAGE}" -var="surface_owner_email=${OWNER}" \
             -var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x
 
@@ -162,7 +162,7 @@ jobs:
       - name: Apply
         if: steps.latest.outputs.superseded == 'false' && steps.check.outputs.apply == 'true'
         working-directory: infra
-        run: tofu apply -input=false plan
+        run: tofu apply -input=false -lock-timeout=5m plan
 
       - if: steps.latest.outputs.superseded == 'false'
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
