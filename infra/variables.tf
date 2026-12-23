@@ -32,6 +32,28 @@ variable "github_repository" {
   default = "alvintoh/forge-wingman"
 }
 
+# Numeric ids of other repositories of the same owner whose main may call run.yml and get
+# the identities a run here gets. Never write one in a tracked file: sensitive keeps it out
+# of a plan's output. Left out (null) means "unchanged" and fails the plan when a caller is
+# admitted; [] means "none" and removes it (README, A second repository).
+variable "caller_repository_ids" {
+  type      = set(string)
+  default   = null
+  sensitive = true
+
+  validation {
+    condition     = var.caller_repository_ids == null ? true : alltrue([for id in var.caller_repository_ids : can(regex("^[1-9][0-9]*$", id))])
+    error_message = "caller_repository_ids takes numeric repository ids, not names."
+  }
+
+  # The publisher's binding matches the rule stack's id across the whole pool, so that
+  # repository keeps to its own provider.
+  validation {
+    condition     = var.caller_repository_ids == null ? true : !contains(var.caller_repository_ids, var.rule_stack_repository_id) && !contains(var.caller_repository_ids, var.github_repository_id)
+    error_message = "caller_repository_ids must not name this repository or the rule stack."
+  }
+}
+
 # The dispatcher's image; deploy-dispatcher.yml pushes it by digest and applies
 # the job with it. Built from the Dockerfile with CMD=dispatcher.
 variable "dispatcher_image" {
