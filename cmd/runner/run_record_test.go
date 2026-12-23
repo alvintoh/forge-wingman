@@ -60,3 +60,17 @@ func TestRecordsClientNeedsAProject(t *testing.T) {
 		t.Fatalf("err = %v, want GOOGLE_CLOUD_PROJECT is not set", err)
 	}
 }
+
+type failingRunRepository struct{ err error }
+
+func (f failingRunRepository) RunRepository(context.Context, string) (string, error) {
+	return "", f.err
+}
+
+func TestCheckRunRepositoryFailsWhenTheRowCannotBeRead(t *testing.T) {
+	unavailable := errors.New("store unavailable")
+	err := checkRunRepository(context.Background(), quietLogger(), failingRunRepository{unavailable}, "run-1", "octo/scratch")
+	if !errors.Is(err, unavailable) || errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+		t.Fatalf("err = %v, exit %d; want the read's own failure, left for main to log, and exit 1", err, exitCode(err))
+	}
+}

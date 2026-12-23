@@ -35,7 +35,7 @@ func ticket(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err := e.identity.CheckAccount(); err != nil {
 		return err
 	}
-	fsc, err := recordsClient(ctx, e.project, *runID)
+	fsc, err := ownRunClient(ctx, logger, e, *runID)
 	if err != nil {
 		return err
 	}

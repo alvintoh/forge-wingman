@@ -3,6 +3,7 @@ import { Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { elementsOf } from "../element-tree";
 import { compareColumns } from "./compare";
+import { texts } from "./html-text";
 import { ModelPricesCard } from "./model-prices-card";
 import { peakOf, planOf, pricedModel, viewOf } from "./sample";
 import type { Plan } from "./view";
@@ -41,12 +42,6 @@ function columns(plans: Plan[]) {
 
 function markup(plans: Plan[] = [GO, FREE]): string {
   return renderToStaticMarkup(<ModelPricesCard columns={columns(plans)} />);
-}
-
-function texts(html: string, tag: string, attrs = ""): string[] {
-  return [...html.matchAll(new RegExp(`<${tag}${attrs}[^>]*>(.*?)</${tag}>`, "g"))].map((m) =>
-    (m[1] ?? "").replace(/<[^>]*>/g, ""),
-  );
 }
 
 describe("the model prices card", () => {

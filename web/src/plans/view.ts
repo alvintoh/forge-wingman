@@ -41,6 +41,8 @@ export type PricedModel = Rates & {
   model: string;
   peak: PeakPrice | null;
   above: ContextPrice | null;
+  // The model's own monthly limit, null when it publishes none; absent from an older answer.
+  monthly_limit_micros?: number | null;
 };
 
 // How many requests a figure buys at off-peak rates and, where the model prices by the hour, at peak.
@@ -73,6 +75,8 @@ export type Plan = {
   features: string[];
   harnesses: Harness[];
   verdict: Field<Verdict>;
+  // The yyyy-mm-dd date the model limits were read, unconfirmed or absent when none were.
+  limits_read_on?: Field<string>;
 };
 
 /** What GET /api/plans answers that the screen reads: the plans, each stage's request, and the figure's model and stage. */
@@ -100,7 +104,7 @@ const rateChecks = {
 
 const isHourRange = shape<HourRange>({ from: isNumber, to: isNumber });
 
-const isPricedModel = shape<PricedModel>({
+const isPricedModelFields = shape<Omit<PricedModel, "monthly_limit_micros">>({
   model: isString,
   ...rateChecks,
   peak: nullable(
@@ -108,6 +112,11 @@ const isPricedModel = shape<PricedModel>({
   ),
   above: nullable(shape<ContextPrice>({ ...rateChecks, context_tokens: isNumber })),
 });
+
+const isPricedModel = (value: unknown): value is PricedModel =>
+  isPricedModelFields(value) &&
+  (!("monthly_limit_micros" in value) ||
+    nullable(isMicros)(Reflect.get(value, "monthly_limit_micros")));
 
 const isCounts = shape<RequestCounts>({
   off_peak: isNumber,
@@ -139,7 +148,7 @@ const isHarness = shape<Harness>({
   denies_planning_edits: field(isBoolean),
 });
 
-const isPlan = shape<Plan>({
+const isPlanFields = shape<Omit<Plan, "limits_read_on">>({
   plan: isString,
   models: listOf(isPricedModel),
   monthly_price_micros: field(isMicros),
@@ -153,6 +162,10 @@ const isPlan = shape<Plan>({
   harnesses: listOf(isHarness),
   verdict: field((value) => value === "allowed" || value === "restricted"),
 });
+
+// limits_read_on feeds only the card's optional Read line, so an unreadable value omits the line
+// instead of failing the whole plans answer for the price and comparison cards.
+const isPlan = (value: unknown): value is Plan => isPlanFields(value);
 
 const isTokens = shape<Tokens>({ fresh: isNumber, cached: isNumber, output: isNumber });
 

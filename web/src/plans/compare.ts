@@ -36,6 +36,9 @@ export type Column = { id: string; name: string; sections: Section[]; prices: Pr
 
 const MICROS_PER_DOLLAR = 1_000_000;
 
+/** The word a figure or requests cell shows where no whole count can be computed. */
+export const NO_FIGURE = "No figure";
+
 /**
  * dollars writes an amount in micros as the drawing writes money: whole dollars as they are, else
  * to the cent or as many places as it holds (up to six). It is exact, since it never divides a
@@ -78,7 +81,8 @@ function bareModel(model: string): string {
   return model.slice(model.indexOf("/") + 1);
 }
 
-function peakWords(multiplier: number | undefined): string {
+/** peakWords names a peak line: "at peak", with its multiplier where the price carries one. */
+export function peakWords(multiplier: number | undefined): string {
   return multiplier === undefined ? "at peak" : `at peak, price ×${multiplier}`;
 }
 
@@ -104,12 +108,12 @@ function requestsPerDollar(plan: Plan, choice: Choice | null): Piece[] {
     return pieces;
   }
   if (choice === null) {
-    return [{ kind: "label", text: "No figure" }];
+    return [{ kind: "label", text: NO_FIGURE }];
   }
   const card = plan.models.find((priced) => priced.model === choice.model);
   if (card === undefined) {
     return [
-      { kind: "label", text: "No figure" },
+      { kind: "label", text: NO_FIGURE },
       note(`No rate card for ${bareModel(choice.model)} on this plan.`),
     ];
   }
@@ -120,7 +124,7 @@ function requestsPerDollar(plan: Plan, choice: Choice | null): Piece[] {
   ) {
     return [{ kind: "headline", text: "Free" }, note("Its rate card prices every token at $0.")];
   }
-  return [{ kind: "label", text: "No figure" }];
+  return [{ kind: "label", text: NO_FIGURE }];
 }
 
 // A ceiling's dollar limit as published, then what it buys at the figure's rates; a limit with no

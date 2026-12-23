@@ -1,5 +1,6 @@
 import { captionClass } from "../caption";
 import { RadioChoice } from "../filter-radio";
+import { NativeSelect } from "./native-select";
 import type { Choice, ListedShape, ModelGroup } from "./view";
 import { stageLabel, tokensLine } from "./view";
 
@@ -95,38 +96,21 @@ export function PriceCard({ groups, shapes, choice, busy, onModel, onStage }: Pr
           <label htmlFor={MODEL_ID} className={`${captionClass} mb-1.5 block leading-4 text-ink2`}>
             model
           </label>
-          <div className="relative">
-            <select
-              id={MODEL_ID}
-              value={choice?.model ?? groups[0]?.models[0]?.id ?? ""}
-              onChange={changeModel}
-              className="block h-12 w-full cursor-pointer appearance-none truncate rounded-tile border border-ink2 bg-ground pr-12 pl-3.5 font-mono text-head text-ink"
-            >
-              {groups.map((group) => (
-                <optgroup key={group.plan} label={group.plan}>
-                  {group.models.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-            <svg
-              aria-hidden="true"
-              width="10"
-              height="5"
-              viewBox="0 0 10 5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="pointer-events-none absolute top-[21px] right-4 overflow-visible text-ink2"
-            >
-              <path d="M0 0l5 5l5 -5" />
-            </svg>
-          </div>
+          <NativeSelect
+            id={MODEL_ID}
+            value={choice?.model ?? groups[0]?.models[0]?.id ?? ""}
+            onChange={changeModel}
+          >
+            {groups.map((group) => (
+              <optgroup key={group.plan} label={group.plan}>
+                {group.models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </NativeSelect>
         </div>
         <div
           className={`mt-5 min-w-0 @[49rem]:col-start-2 @[49rem]:row-span-2 @[49rem]:row-start-1 @[49rem]:mt-0`}

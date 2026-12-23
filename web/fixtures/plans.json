@@ -69,6 +69,7 @@
         }
       ],
       "verdict": "allowed",
+      "limits_read_on": "2026-12-23",
       "models": [
         {
           "model": "opencode-go/claude-haiku-5-5",
@@ -81,7 +82,8 @@
             "input_usd_per_mtok": 0.5,
             "output_usd_per_mtok": 2.5,
             "cache_read_usd_per_mtok": 0.05
-          }
+          },
+          "monthly_limit_micros": 60000000
         },
         {
           "model": "opencode-go/deepseek-v4.1-flash",
@@ -104,7 +106,8 @@
             "output_usd_per_mtok": 1.2,
             "cache_read_usd_per_mtok": 0.006
           },
-          "above": null
+          "above": null,
+          "monthly_limit_micros": 100000000
         },
         {
           "model": "opencode-go/muse-spark-1.3-contributor",
@@ -112,7 +115,91 @@
           "output_usd_per_mtok": 0.2,
           "cache_read_usd_per_mtok": 0.002,
           "peak": null,
-          "above": null
+          "above": null,
+          "monthly_limit_micros": 40000000
+        },
+        {
+          "model": "opencode-go/deepseek-v4-flash",
+          "input_usd_per_mtok": 0.1,
+          "output_usd_per_mtok": 0.4,
+          "cache_read_usd_per_mtok": 0.01,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": 30000000
+        },
+        {
+          "model": "opencode-go/glm-5.3",
+          "input_usd_per_mtok": 0.2,
+          "output_usd_per_mtok": 0.8,
+          "cache_read_usd_per_mtok": 0.02,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": null
+        },
+        {
+          "model": "opencode-go/kimi-k2.5",
+          "input_usd_per_mtok": 0.15,
+          "output_usd_per_mtok": 0.6,
+          "cache_read_usd_per_mtok": 0.015,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": 20000000
+        },
+        {
+          "model": "opencode-go/minimax-m2.5",
+          "input_usd_per_mtok": 0.12,
+          "output_usd_per_mtok": 0.5,
+          "cache_read_usd_per_mtok": 0.012,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": 15000000
+        },
+        {
+          "model": "opencode-go/qwen3.5-coder",
+          "input_usd_per_mtok": 0.08,
+          "output_usd_per_mtok": 0.3,
+          "cache_read_usd_per_mtok": 0.008,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": 10000000
+        },
+        {
+          "model": "opencode-go/grok-code-fast",
+          "input_usd_per_mtok": 0.2,
+          "output_usd_per_mtok": 1,
+          "cache_read_usd_per_mtok": 0.02,
+          "peak": {
+            "multiplier": 2,
+            "hours": [
+              {
+                "from": 0,
+                "to": 8
+              }
+            ],
+            "input_usd_per_mtok": 0.4,
+            "output_usd_per_mtok": 2,
+            "cache_read_usd_per_mtok": 0.04
+          },
+          "above": null,
+          "monthly_limit_micros": 25000000
+        },
+        {
+          "model": "opencode-go/gemini-3.5-flash",
+          "input_usd_per_mtok": 0.05,
+          "output_usd_per_mtok": 0.2,
+          "cache_read_usd_per_mtok": 0.005,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": 5000000
+        },
+        {
+          "model": "opencode-go/llama-4.1-maverick",
+          "input_usd_per_mtok": 0.1,
+          "output_usd_per_mtok": 0.3,
+          "cache_read_usd_per_mtok": 0.01,
+          "peak": null,
+          "above": null,
+          "monthly_limit_micros": null
         }
       ]
     },
@@ -136,6 +223,7 @@
         }
       ],
       "verdict": "unconfirmed",
+      "limits_read_on": "unconfirmed",
       "models": [
         {
           "model": "gemini/gemini-3.5-flash-lite",
@@ -143,7 +231,8 @@
           "output_usd_per_mtok": 0,
           "cache_read_usd_per_mtok": 0,
           "peak": null,
-          "above": null
+          "above": null,
+          "monthly_limit_micros": null
         },
         {
           "model": "gemini/gemini-3.8-flash",
@@ -151,7 +240,8 @@
           "output_usd_per_mtok": 0,
           "cache_read_usd_per_mtok": 0,
           "peak": null,
-          "above": null
+          "above": null,
+          "monthly_limit_micros": null
         }
       ]
     }

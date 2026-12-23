@@ -117,6 +117,7 @@ func TestTicketHandsTheBuildTheNamedModelsOfARowAnOldFreeTierClaimWrote(t *testi
 		t.Fatal(err)
 	}
 	if _, err := client.Collection("runs").Doc(runID).Update(ctx, []firestore.Update{
+		{Path: "repo", Value: "octo/scratch"},
 		{Path: "last_resort", Value: true},
 		{Path: "last_resort_models", Value: map[string]any{"build": "p/free-a", "plan": []string{"p/free-a"}}},
 	}); err != nil {
@@ -124,7 +125,7 @@ func TestTicketHandsTheBuildTheNamedModelsOfARowAnOldFreeTierClaimWrote(t *testi
 	}
 	dir := t.TempDir()
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err := run(ctx, logger, []string{"ticket", "-run-id", runID, "-out", filepath.Join(dir, "ticket.json")}, func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)

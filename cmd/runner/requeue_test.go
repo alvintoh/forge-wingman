@@ -68,7 +68,7 @@ func TestRequeueCommandReturnsAnAbandonedRunToTheQueue(t *testing.T) {
 		_, _ = ref.Delete(context.Background())
 		_ = client.Close()
 	})
-	if _, err := ref.Set(ctx, map[string]any{"state": "abandoned", "claimed_at": time.Now()}); err != nil {
+	if _, err := ref.Set(ctx, map[string]any{"state": "abandoned", "claimed_at": time.Now(), "repo": "octo/scratch"}); err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo"}

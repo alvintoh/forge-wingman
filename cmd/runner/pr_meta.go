@@ -68,7 +68,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err != nil {
 		return fmt.Errorf("reading the PR template: %w", err)
 	}
-	fsc, err := recordsClient(ctx, e.project, *runID)
+	fsc, err := ownRunClient(ctx, logger, e, *runID)
 	if err != nil {
 		return err
 	}

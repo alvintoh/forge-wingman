@@ -175,7 +175,7 @@ func recordPlanStage(ctx context.Context, logger *slog.Logger, e env, args []str
 	if *planStageResult == jobSuccess && *dispatcherURI == "" {
 		return errors.New("no -dispatcher-uri to wake the dispatcher")
 	}
-	fsc, err := recordsClient(ctx, e.project, *runID)
+	fsc, err := ownRunClient(ctx, logger, e, *runID)
 	if err != nil {
 		return err
 	}

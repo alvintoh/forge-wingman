@@ -58,6 +58,12 @@ Set from the outputs after `apply`:
 owner. When it does not, run.yml's ticket, model and pr-meta jobs refuse to run and
 the record job records identity-mismatch.
 
+The ticket, pr-meta, record, record-plan-stage and record-fix-rounds jobs also refuse a run
+queued for another repository than the one they run in (`GITHUB_REPOSITORY`, which GitHub sets):
+the job fails, logs `runRefused` with `repository-mismatch` or `repository-unknown`, and writes
+nothing to the run. Rename a repository only once its runs have ended: rows keep the old name,
+so a run queued before the rename cannot be requeued or retried after it.
+
 The keys below are secrets of the `wingman` environment, not of the repository
 ([Workflow keys](#workflow-keys)).
 
