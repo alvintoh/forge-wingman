@@ -184,6 +184,9 @@ func (r PlanStageResult) Check() error {
 		if strings.TrimSpace(r.StopDetail) == "" {
 			return fmt.Errorf("%w: stop reason %q carries no detail", errPlanModel, r.StopReason)
 		}
+		if len(r.StopDetail) > stopDetailLimit {
+			return fmt.Errorf("%w: the stop detail is %d bytes, over %d", errPlanModel, len(r.StopDetail), stopDetailLimit)
+		}
 		if len(r.Files) > 0 || r.Decision != nil || r.BaseSHA != "" || r.Model != "" {
 			return fmt.Errorf("%w: a stopped plan also carries a plan", errPlanFiles)
 		}
@@ -217,8 +220,14 @@ func (r PlanStageResult) Check() error {
 	return nil
 }
 
-// EncodePlanStage renders r as the plan artifact's one-line JSON content.
+// EncodePlanStage renders r as the plan artifact's one-line JSON content, with
+// its stop detail cut to the stopDetailLimit bytes Check admits.
 func EncodePlanStage(r PlanStageResult) ([]byte, error) {
+	// Encoding widens each invalid byte, so the length is judged after that.
+	r.StopDetail = strings.ToValidUTF8(r.StopDetail, "\uFFFD")
+	if len(r.StopDetail) > stopDetailLimit {
+		r.StopDetail = truncate(r.StopDetail, stopDetailLimit-len("…"))
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return nil, err

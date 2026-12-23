@@ -360,8 +360,13 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 	wantMount := "type=bind,src=" + linter + ",dst=/usr/local/bin/golangci-lint,readonly"
 	var commands []string
+	fetches := 0
 	for line := range strings.Lines(string(raw)) {
 		args := strings.Split(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\x1f"), "\x1f")
+		if strings.HasSuffix(strings.Join(args, " "), testChecksImage+" go mod download") {
+			fetches++
+			continue
+		}
 		network := slices.Index(args, "--network")
 		if args[0] != "run" || network < 0 || args[network+1] != "none" {
 			t.Fatalf("docker %v, want docker run --network none", args)
@@ -377,6 +382,9 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 	if want := []string{"gofmt -l .", "go vet ./...", "go build ./...", "go test ./..."}; !slices.Equal(commands, want) {
 		t.Fatalf("gates ran %q, want %q in the checks image", commands, want)
+	}
+	if fetches != 1 {
+		t.Fatalf("%d module fetches ran in the checks image, want one ahead of the gates", fetches)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -83,6 +84,19 @@ func LoadChecksConfig(ctx context.Context, repo string) (*ChecksConfig, error) {
 	bin, err := exec.LookPath("git")
 	if err != nil {
 		return nil, fmt.Errorf("finding git: %w", err)
+	}
+	parent := path.Dir(ChecksConfigPath)
+	entry, err := runGit(ctx, bin, repo, nil, "ls-tree", "HEAD", "--", parent)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", parent, detail(err))
+	}
+	fields := strings.Fields(string(entry))
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	// Git lists nothing below a symlink, so the file would read as absent.
+	if len(fields) < 2 || fields[1] != "tree" {
+		return nil, checksConfigErr("%s is not a directory in the starting commit", parent)
 	}
 	present, err := runGit(ctx, bin, repo, nil, "ls-tree", "--name-only", "HEAD", "--", ChecksConfigPath)
 	if err != nil {
@@ -194,6 +208,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			if n := utf8.RuneCountInString(a); n < 1 || n > maxGateArgChars {
 				return nil, checksConfigErr("gate %q argv[%d] is %d characters, want 1 to %d", name, j, n, maxGateArgChars)
 			}
+			if strings.ContainsRune(a, 0) {
+				return nil, checksConfigErr("gate %q argv[%d] holds a NUL character", name, j)
+			}
 		}
 		dir := "."
 		if v, ok := fields["dir"]; ok {
@@ -231,29 +248,53 @@ func checkGateDir(dir string) (string, error) {
 	return clean, nil
 }
 
-// safeGateDir resolves gateDir under root and refuses one whose resolved path
-// leaves root, so a symlink inside the worktree cannot point a gate at a host
-// directory. It returns the resolved path to run in.
+// runnable reports a config a runner cannot use: no gate, or a gate with no
+// argv. The parser refuses both.
+func (c *ChecksConfig) runnable() error {
+	if len(c.Gates) == 0 {
+		return errors.New("the checks file names no gate")
+	}
+	for _, g := range c.Gates {
+		if len(g.Argv) == 0 {
+			return fmt.Errorf("gate %s has no argv", g.Name)
+		}
+	}
+	return nil
+}
+
+// safeGateDir is gateDir's path under root, or an error the build agent can act
+// on when any part of it is missing, a symlink or not a directory. A symlink is
+// refused wherever it points: outside, it would run the gate on a directory the
+// branch chose; inside, it would run it on other code than the file names.
 func safeGateDir(root, gateDir string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
+	clean, err := checkGateDir(gateDir)
+	if err != nil {
+		return "", fmt.Errorf("the gate's dir %w", err)
+	}
+	work, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		return "", err
+	if clean == "." {
+		return work, nil
 	}
-	work := filepath.Join(rootAbs, filepath.FromSlash(gateDir))
-	resolved, err := filepath.EvalSymlinks(work)
-	if err != nil {
-		return "", err
+	for part := range strings.SplitSeq(clean, "/") {
+		work = filepath.Join(work, part)
+		info, err := os.Lstat(work)
+		problem := ""
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			problem = "is missing"
+		case err != nil:
+			problem = "cannot be read"
+		case info.Mode()&os.ModeSymlink != 0:
+			problem = "is or passes through a symlink"
+		case !info.IsDir():
+			problem = "is not a directory"
+		default:
+			continue
+		}
+		return "", fmt.Errorf("the gate's dir %q %s on this branch: restore it as a real directory", gateDir, problem)
 	}
-	rel, err := filepath.Rel(resolvedRoot, resolved)
-	if err != nil {
-		return "", err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("dir %q resolves outside the repository", gateDir)
-	}
-	return resolved, nil
+	return work, nil
 }

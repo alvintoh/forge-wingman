@@ -218,8 +218,18 @@ func TestRecordPlanStageStopsWithAChecksConfigStopReason(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	e := env{identity: runner.Identity{Account: "octo", Owner: "octo"}, project: "forge-wingman-test"}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "forge-wingman-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	runID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	ref := client.Collection("runs").Doc(runID)
+	if _, err := ref.Set(ctx, map[string]any{"state": "planning"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
 	raw, err := runner.EncodePlanStage(runner.PlanStageResult{StopReason: runner.StopChecksConfigInvalid, StopDetail: "gate 0 name"})
 	if err != nil {
 		t.Fatal(err)
@@ -228,12 +238,21 @@ func TestRecordPlanStageStopsWithAChecksConfigStopReason(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = recordPlanStage(context.Background(), logger, e, []string{
-		"-run-id", "10000000004", "-plan-file", path,
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e := env{identity: runner.Identity{Account: "octo", Owner: "octo"}, project: "forge-wingman-test"}
+	err = recordPlanStage(ctx, logger, e, []string{
+		"-run-id", runID, "-plan-file", path,
 		"-dispatcher-uri", "https://example.test", "-plan-stage-result", jobSuccess,
 	})
-	if err == nil || !strings.Contains(err.Error(), "stopping run 10000000004") {
+	if !errors.Is(err, errRunFailed) {
 		t.Fatalf("err = %v, want the checks-config stop to end the run", err)
+	}
+	snap, err := ref.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snap.Data(); got["stop_reason"] != string(runner.StopChecksConfigInvalid) || got["stop_detail"] != "gate 0 name" {
+		t.Fatalf("recorded stop = %v: %v, want checks-config-invalid with its rule", got["stop_reason"], got["stop_detail"])
 	}
 }
 

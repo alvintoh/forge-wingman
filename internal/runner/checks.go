@@ -201,17 +201,21 @@ func RunChecks(ctx context.Context, dir string, changed []string) (string, strin
 }
 
 // runConfiguredGates runs a checks file's gates against dir in its order,
-// stopping at the first failure.
+// stopping at the first failure. A gate directory the branch removed or
+// replaced, and a gate ctx's deadline stopped, are that gate failing.
 func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (string, string, error) {
+	if err := cfg.runnable(); err != nil {
+		return "", "", err
+	}
 	for _, g := range cfg.Gates {
-		if len(g.Argv) == 0 {
-			return "", "", fmt.Errorf("gate %s has no argv", g.Name)
-		}
 		workDir, err := safeGateDir(dir, g.Dir)
 		if err != nil {
-			return "", "", fmt.Errorf("gate %s: %w", g.Name, err)
+			return g.Name, err.Error(), nil
 		}
 		output, failed, err := runGate(ctx, workDir, g.Argv[0], g.Argv[1:]...)
+		if ctx.Err() != nil {
+			return g.Name, output + fmt.Sprintf("\n%s stopped: %v\n", g.Name, ctx.Err()), nil
+		}
 		if err != nil {
 			return "", "", fmt.Errorf("running %s: %w", g.Name, err)
 		}

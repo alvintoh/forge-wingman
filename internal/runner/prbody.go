@@ -102,7 +102,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			out = append(out, line, summary)
 			filled[templateSummary] = true
 		case line == templateTableRule:
-			out = append(out, line, gateRow(failedGate, loopDetail, findingsOpen))
+			out = append(out, line, gateRow(failedGate, findingsOpen))
 			filled[templateTableRule] = true
 		case strings.HasPrefix(line, "| ") && filled[templateTableRule] && section == templateVerification:
 		case line == templateNotes:
@@ -475,34 +475,17 @@ func fence(s string) string {
 	return strings.Repeat("`", max(3, longest+1))
 }
 
-func gateRow(failedGate, loopDetail string, findingsOpen OpenFindings) string {
+func gateRow(failedGate string, findingsOpen OpenFindings) string {
 	open := ""
 	if findingsOpen > 0 {
 		open = fmt.Sprintf("; review findings still open: %d", findingsOpen)
 	}
-	loopGate := loopFailingGate(loopDetail)
 	switch {
 	case failedGate != "":
 		return "| `make check` · " + failedGate + " | the check job reports the " + failedGate +
 			" gate failing, by the branch's own config: not proof" + open + " | ❌ |"
-	case loopGate != "":
-		return "| `make check` · " + loopGate + " | the pre-PR gate " + loopGate +
-			" failed, by the branch's own config: not proof" + open + " | ❌ |"
 	case findingsOpen > 0:
 		return fmt.Sprintf("| `make check` | the check job reports every gate passing, by the branch's own config: not proof%s | ⏳ %d |", open, findingsOpen)
 	}
 	return "| `make check` | the check job reports every gate passing, by the branch's own config: not proof | ✅ |"
-}
-
-// loopFailingGate is the gate a pre-PR loop detail names as still failing, empty
-// when the detail names none.
-func loopFailingGate(detail string) string {
-	const marker = "checks: "
-	i := strings.Index(detail, marker)
-	if i < 0 {
-		return ""
-	}
-	rest := detail[i+len(marker):]
-	gate, _, _ := strings.Cut(rest, " ")
-	return strings.TrimSpace(gate)
 }

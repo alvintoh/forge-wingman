@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseChecksConfigDefaultsDirAndAcceptsAFile(t *testing.T) {
@@ -94,6 +95,7 @@ func TestParseChecksConfigRejectsInvalidFiles(t *testing.T) {
 		{"too many argv", `{"gates":[{"name":"a","argv":[` + strings.Join(manyArgv, ",") + `]}]}`, "argv"},
 		{"empty argv item", `{"gates":[{"name":"a","argv":[""]}]}`, "argv"},
 		{"long argv item", `{"gates":[{"name":"a","argv":["` + strings.Repeat("a", maxGateArgChars+1) + `"]}]}`, "argv"},
+		{"argv item with a NUL", `{"gates":[{"name":"a","argv":["true","x\u0000y"]}]}`, "NUL"},
 		{"absolute dir", `{"gates":[{"name":"a","argv":["true"],"dir":"/tmp"}]}`, "dir"},
 		{"escaping dir", `{"gates":[{"name":"a","argv":["true"],"dir":"../x"}]}`, "dir"},
 		{"empty dir", `{"gates":[{"name":"a","argv":["true"],"dir":""}]}`, "dir"},
@@ -120,6 +122,101 @@ func TestLoadChecksConfigReadsTheStartingCommitNotTheWorktree(t *testing.T) {
 	cfg, err = LoadChecksConfig(context.Background(), repo)
 	if err != nil || cfg == nil || len(cfg.Gates) != 1 || cfg.Gates[0].Name != "main-gate" {
 		t.Fatalf("loaded %+v, %v; want the starting commit's main-gate", cfg, err)
+	}
+}
+
+// TestLoadChecksConfigRefusesAParentThatIsNotADirectory covers a .wingman git
+// lists nothing below, which would otherwise read as a repository with no file.
+func TestLoadChecksConfigRefusesAParentThatIsNotADirectory(t *testing.T) {
+	tests := []struct {
+		name   string
+		create func(repo string) error
+	}{
+		{"a symlinked directory", func(repo string) error {
+			if err := os.Mkdir(filepath.Join(repo, "real"), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(repo, "real", "checks.json"), []byte(`{"gates":[{"name":"a","argv":["true"]}]}`), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink("real", filepath.Join(repo, ".wingman"))
+		}},
+		{"a file", func(repo string) error { return os.WriteFile(filepath.Join(repo, ".wingman"), nil, 0o600) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := initRepo(t)
+			if err := tt.create(repo); err != nil {
+				t.Fatal(err)
+			}
+			mustGit(t, repo, "add", "-A")
+			mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "wingman")
+			cfg, err := LoadChecksConfig(context.Background(), repo)
+			if !errors.Is(err, ErrChecksConfigInvalid) || !strings.Contains(err.Error(), "not a directory") {
+				t.Fatalf("LoadChecksConfig = %+v, %v; want checks-config-invalid", cfg, err)
+			}
+		})
+	}
+}
+
+func TestSafeGateDirRefusesADirTheBranchChanged(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "apps", "web"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"inside": "apps", "outside": t.TempDir()} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, want := range map[string]string{
+		".": "", "apps/web": "",
+		"gone": "is missing", "apps/gone": "is missing", "file": "not a directory", "file/x": "not a directory",
+		"inside": "symlink", "inside/web": "symlink", "outside": "symlink", "../x": "outside the repository", "": "non-empty",
+	} {
+		got, err := safeGateDir(root, dir)
+		if want == "" {
+			if err != nil || got != filepath.Join(root, dir) {
+				t.Errorf("safeGateDir(%q) = %q, %v; want it accepted", dir, got, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("safeGateDir(%q) = %q, %v; want an error naming %q", dir, got, err, want)
+		}
+	}
+}
+
+// TestOnlyAConfiguredRoundGetsTheRoundBudget reads the deadline the check runner
+// is given: a checks file's round is bounded as a whole, today's gates are not.
+func TestOnlyAConfiguredRoundGetsTheRoundBudget(t *testing.T) {
+	if worst := nfr1BuildBudget + configuredRoundBudget + nfr1CommitReserve; configuredRoundBudget <= 0 || worst > nfr1RunCap {
+		t.Fatalf("a round started at the build budget's end leaves the run at %s, over its %s cap", worst, nfr1RunCap)
+	}
+	for _, configured := range []bool{true, false} {
+		repo := initRepo(t)
+		if configured {
+			commitChecksFile(t, repo, `{"gates":[{"name":"a","argv":["true"]}]}`)
+		}
+		deps, _, _ := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
+		ran := false
+		deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+			ran = true
+			deadline, ok := ctx.Deadline()
+			if left := time.Until(deadline); ok != configured || configured && (left > configuredRoundBudget || left < configuredRoundBudget-time.Minute) {
+				t.Errorf("configured %v: deadline in %s (set %v), want %s only for a configured round", configured, left, ok, configuredRoundBudget)
+			}
+			return "", "", nil
+		}
+		if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
+			t.Fatal(err)
+		}
+		if !ran {
+			t.Fatal("the checks never ran")
+		}
 	}
 }
 
@@ -280,8 +377,31 @@ func TestRunChecksConfiguredGateErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := &ChecksConfig{Gates: []CheckGate{{Name: "escape", Argv: []string{"true"}, Dir: "escape"}}}
-		if _, _, err := RunChecks(withChecksConfig(context.Background(), cfg), root, nil); err == nil || !strings.Contains(err.Error(), "outside the repository") {
-			t.Fatalf("RunChecks = %v, want a symlink outside the repository refused", err)
+		gate, output, err := RunChecks(withChecksConfig(context.Background(), cfg), root, nil)
+		if err != nil || gate != "escape" || !strings.Contains(output, "symlink") {
+			t.Fatalf("RunChecks = %q, %q, %v; want the symlinked gate failing with why", gate, output, err)
+		}
+	})
+	t.Run("the round's deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		cfg := &ChecksConfig{Gates: []CheckGate{{Name: "slow", Argv: []string{"sleep", "30"}, Dir: "."}}}
+		gate, output, err := RunChecks(withChecksConfig(ctx, cfg), dir, nil)
+		if err != nil || gate != "slow" || !strings.Contains(output, "slow stopped") {
+			t.Fatalf("RunChecks = %q, %q, %v; want the slow gate failing", gate, output, err)
+		}
+	})
+	t.Run("a deadline already spent", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 0)
+		defer cancel()
+		cfg := &ChecksConfig{Gates: []CheckGate{{Name: "late", Argv: []string{"true"}, Dir: "."}}}
+		if gate, _, err := RunChecks(withChecksConfig(ctx, cfg), dir, nil); err != nil || gate != "late" {
+			t.Fatalf("RunChecks = %q, %v; want the gate that could not start failing", gate, err)
+		}
+	})
+	t.Run("no gates", func(t *testing.T) {
+		if _, _, err := RunChecks(withChecksConfig(context.Background(), &ChecksConfig{}), dir, nil); err == nil {
+			t.Fatal("RunChecks passed a config naming no gate")
 		}
 	})
 }
@@ -318,27 +438,27 @@ func TestLoadChecksConfigClassifiesGitFailures(t *testing.T) {
 			return t.TempDir()
 		}, false, "reading the starting commit", ""},
 		{"cat-file type fails", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, false, "reading the starting commit", ""},
 		{"not a blob", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *\"cat-file -t\"*) echo tree;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *\"cat-file -t\"*) echo tree;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, true, "not a file", ""},
 		{"cat-file size fails", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *\"cat-file -t\"*) echo blob;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *\"cat-file -t\"*) echo blob;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, false, "exit status", " size:"},
 		{"size is not a number", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo nope;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo nope;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, false, "size", ""},
 		{"over the size limit", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo 16385;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo 16385;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, true, "16384", ""},
 		{"blob read fails", func(t *testing.T) string {
-			fakeChecksGit(t, "case \"$*\" in *ls-tree*) echo .wingman/checks.json;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo 10;; *) exit 1;; esac\n")
+			fakeChecksGit(t, "case \"$*\" in *ls-tree*checks.json) echo .wingman/checks.json;; *ls-tree*) echo 040000 tree 1 .wingman;; *\"cat-file -t\"*) echo blob;; *\"cat-file -s\"*) echo 10;; *) exit 1;; esac\n")
 			return t.TempDir()
 		}, false, "reading the starting commit", ""},
 	}

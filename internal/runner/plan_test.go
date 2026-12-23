@@ -231,6 +231,27 @@ func TestParsePlanStageCarriesAChecksConfigStop(t *testing.T) {
 	}
 }
 
+func TestPlanStageStopDetailIsCutWhenWrittenAndRefusedOverTheLimitWhenRead(t *testing.T) {
+	for name, detail := range map[string]string{
+		"at the limit":       strings.Repeat("a", stopDetailLimit),
+		"one byte over":      strings.Repeat("a", stopDetailLimit+1),
+		"wide characters":    strings.Repeat("é", 2*stopDetailLimit),
+		"bytes not in UTF-8": strings.Repeat("a\xff", stopDetailLimit/2),
+	} {
+		raw, err := EncodePlanStage(PlanStageResult{StopReason: StopChecksConfigInvalid, StopDetail: detail})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ParsePlanStage(raw); err != nil || len(got.StopDetail) > stopDetailLimit || len(got.StopDetail) < stopDetailLimit-4 {
+			t.Errorf("%s: parsed %d bytes, %v; want the writer's detail admitted and nearly whole", name, len(got.StopDetail), err)
+		}
+	}
+	raw := `{"files":null,"base_sha":"","stop_reason":"checks-config-invalid","stop_detail":"` + strings.Repeat("a", stopDetailLimit+1) + `"}`
+	if _, err := ParsePlanStage([]byte(raw)); err == nil || !strings.Contains(err.Error(), "stop detail") {
+		t.Fatalf("ParsePlanStage = %v, want a detail one byte over the limit refused", err)
+	}
+}
+
 // TestParsePlanStageRejectsUnknownFieldsAndTrailingData covers the artifact's
 // strict decode and the plan result's own bounds.
 func TestParsePlanStageRejectsUnknownFieldsAndTrailingData(t *testing.T) {

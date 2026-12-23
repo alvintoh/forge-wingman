@@ -111,8 +111,8 @@ func TestPRBodyNamesTheLoopDetailInTheNotes(t *testing.T) {
 	}
 }
 
-func TestPRBodyRendersTheGatesFileChangeAndLoopGateRow(t *testing.T) {
-	loop := "checks: custom-gate still failing after 3 round(s)"
+func TestPRBodyRendersTheGatesFileChangeAndLeavesTheLoopGateToTheNotes(t *testing.T) {
+	loop := "review: checks: `x`|[a](b)"
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, loop, false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +120,11 @@ func TestPRBodyRendersTheGatesFileChangeAndLoopGateRow(t *testing.T) {
 	if !strings.Contains(body, "Gates file changed") || !strings.Contains(body, ChecksConfigPath) {
 		t.Fatalf("body lacks the gates file change note:\n%s", body)
 	}
-	if want := "| `make check` · custom-gate | the pre-PR gate custom-gate failed, by the branch's own config: not proof | ❌ |"; !strings.Contains(body, want) {
-		t.Fatalf("body lacks the failing pre-PR gate row %q:\n%s", want, body)
+	if want := "| `make check` | the check job reports every gate passing, by the branch's own config: not proof | ✅ |"; !strings.Contains(body, want) {
+		t.Fatalf("body lacks the check job's own row %q:\n%s", want, body)
+	}
+	if strings.Contains(body, "[a](b)") {
+		t.Fatalf("body carries the loop detail unescaped:\n%s", body)
 	}
 }
 
