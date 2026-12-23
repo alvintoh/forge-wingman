@@ -464,6 +464,9 @@ func TestFixRoundsStopsWhenTheWorktreeIsTamperedWith(t *testing.T) {
 		{"HEAD moves to another branch", func(t *testing.T, _, dir string) {
 			mustGit(t, dir, "checkout", "-q", "-b", "other")
 		}, StopHeadMoved},
+		{"a nested repository appears", func(t *testing.T, _, dir string) {
+			mustGit(t, dir, "init", "-q", "nested")
+		}, StopGitTampered},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

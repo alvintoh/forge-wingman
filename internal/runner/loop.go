@@ -73,11 +73,15 @@ const repairCheckRoom = 2 * time.Minute
 // build, which is the one failure a fix round can leave that a round on the
 // gate's own output repairs: vet and web-build compile it, and a format gate
 // still failing is one a formatter could not fix — for gofmt, a file it cannot
-// parse. A test or lint failure is deliberately not one: the repair round does
-// not address those.
+// parse. A nested repository counts too, since it stops the commit. A test or
+// lint failure is deliberately not one: the repair round does not address those.
 func compileLevelGate(gate string) bool {
-	return gate == checkVet || gate == checkWebBuild || isFormatGate(gate)
+	return gate == checkVet || gate == checkWebBuild || gate == checkNestedRepository || isFormatGate(gate)
 }
+
+// checkNestedRepository names the gate a change holding a nested git repository
+// fails, so the agent gets a round to remove it before the commit refuses it.
+const checkNestedRepository = "nested-repository"
 
 // The stage words a run in flight is shown with.
 const (
@@ -307,6 +311,11 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 // repository — the web job's steps — knows whether it applies to this run.
 func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	changed, err := wt.PendingFiles(ctx)
+	var nested *NestedRepositoryError
+	if errors.As(err, &nested) {
+		d.Logger.Info("checkRound", "round", round, "failedGate", checkNestedRepository, "durationMS", 0, "ran", true)
+		return checkNestedRepository, nested.Error(), nil
+	}
 	if err != nil {
 		return "", "", err
 	}

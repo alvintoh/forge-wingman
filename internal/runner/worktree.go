@@ -165,7 +165,8 @@ func (w Worktree) configHash() ([sha256.Size]byte, error) {
 }
 
 // Verify fails if the git configuration changed since the worktree was created,
-// or if HEAD no longer names the run's branch.
+// if HEAD no longer names the run's branch, or if the change holds a nested
+// repository.
 func (w Worktree) Verify(ctx context.Context) error {
 	sum, err := w.configHash()
 	if err != nil {
@@ -181,7 +182,7 @@ func (w Worktree) Verify(ctx context.Context) error {
 	if strings.TrimSpace(string(head)) != "refs/heads/"+w.Branch {
 		return ErrHeadMoved
 	}
-	return nil
+	return w.refuseNested(ctx)
 }
 
 func (w Worktree) git(ctx context.Context, args ...string) ([]byte, error) {
