@@ -1,5 +1,6 @@
 import { modelPrices } from "./prices";
 import type { PriceModel } from "./prices";
+import { publishesLimit, readOnText } from "./requests";
 import { count, modelName, stageLabel, tokensLine, UNCONFIRMED } from "./view";
 import type { Ceiling, Choice, Field, Mark, Plan, PlansView } from "./view";
 
@@ -38,6 +39,9 @@ const MICROS_PER_DOLLAR = 1_000_000;
 
 /** The word a figure or requests cell shows where no whole count can be computed. */
 export const NO_FIGURE = "No figure";
+
+/** The word a ceiling or monthly-limit cell shows for a model the plan publishes no limit for. */
+export const NO_LIMIT = "No limit published";
 
 /**
  * dollars writes an amount in micros as the drawing writes money: whole dollars as they are, else
@@ -79,6 +83,34 @@ function note(value: string): Piece {
 
 function bareModel(model: string): string {
   return model.slice(model.indexOf("/") + 1);
+}
+
+type CeilingPeriod = "5-hour" | "weekly" | "monthly";
+
+// The shares are the server's own, limitPercents in internal/providers/comparison.go.
+const MODEL_LIMIT_WORDS: Record<CeilingPeriod, string> = {
+  "5-hour": "20% of this model's monthly limit",
+  weekly: "50% of this model's monthly limit",
+  monthly: "This model's own limit",
+};
+
+type ModelLimit = { kind: "own" } | { kind: "none"; model: string } | { kind: "plan" };
+
+// The ceilings are the chosen model's own limit, no limit when the plan's limits were read
+// and list none for it, sold there or not, or the plan's own windows.
+function chosenModelLimit(plan: Plan, choice: Choice | null): ModelLimit {
+  if (choice === null) {
+    return { kind: "plan" };
+  }
+  const priced = plan.models.find((model) => model.model === choice.model);
+  if (priced !== undefined && publishesLimit(priced)) {
+    return { kind: "own" };
+  }
+  const noLimit = priced === undefined || priced.monthly_limit_micros === null;
+  if (noLimit && readOnText(plan.limits_read_on) !== null) {
+    return { kind: "none", model: bareModel(choice.model) };
+  }
+  return { kind: "plan" };
 }
 
 /** peakWords names a peak line: "at peak", with its multiplier where the price carries one. */
@@ -129,11 +161,17 @@ function requestsPerDollar(plan: Plan, choice: Choice | null): Piece[] {
 
 // A ceiling's dollar limit as published, then what it buys at the figure's rates; a limit with no
 // conversion shows alone. The counts carry no mark of their own.
-function ceiling(field: Field<Ceiling>): Piece[] {
+function ceiling(field: Field<Ceiling>, period: CeilingPeriod, limit: ModelLimit): Piece[] {
+  if (limit.kind === "none") {
+    return [text(NO_LIMIT), note(`For ${limit.model} on this plan.`)];
+  }
   if (!isKnown(field)) {
     return [unconfirmed];
   }
   const pieces: Piece[] = [{ kind: "limit", text: dollars(field.limit_micros) }];
+  if (limit.kind === "own") {
+    pieces.push(note(MODEL_LIMIT_WORDS[period]));
+  }
   const { requests } = field;
   if (requests !== null) {
     pieces.push({ kind: "requests", text: `${count(requests.off_peak)} requests off-peak` });
@@ -175,6 +213,7 @@ function sectionsOf(plan: Plan, choice: Choice | null): Section[] {
   const price = plan.monthly_price_micros;
   const strongest = plan.strongest;
   const cap = plan.strongest_cap_micros;
+  const limit = chosenModelLimit(plan, choice);
   return [
     {
       title: "Cost",
@@ -189,9 +228,9 @@ function sectionsOf(plan: Plan, choice: Choice | null): Section[] {
     {
       title: "Ceilings",
       rows: [
-        { label: "5-hour ceiling", pieces: ceiling(plan.five_hour) },
-        { label: "Weekly ceiling", pieces: ceiling(plan.weekly) },
-        { label: "Monthly ceiling", pieces: ceiling(plan.monthly) },
+        { label: "5-hour ceiling", pieces: ceiling(plan.five_hour, "5-hour", limit) },
+        { label: "Weekly ceiling", pieces: ceiling(plan.weekly, "weekly", limit) },
+        { label: "Monthly ceiling", pieces: ceiling(plan.monthly, "monthly", limit) },
       ],
     },
     {
