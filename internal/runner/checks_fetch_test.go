@@ -21,7 +21,8 @@ func liveFetchChecks(t *testing.T) ContainerChecks {
 	t.Helper()
 	skipWithoutDocker(t)
 	c := testContainerChecks(t)
-	c.Bun = linuxBun(t)
+	c.Bun, c.ProxyBin = linuxBun(t), linuxRunner(t)
+	c.EgressLogs = t.Output()
 	base := t.TempDir()
 	c.ModCache, c.BunCache = filepath.Join(base, "mod"), filepath.Join(base, "bun")
 	// Go writes its module cache read-only, which t.TempDir cannot remove.
@@ -34,6 +35,18 @@ func liveFetchChecks(t *testing.T) ContainerChecks {
 		})
 	})
 	return c
+}
+
+// linuxRunner builds the runner as the workflows do, static, for the docker host.
+func linuxRunner(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "runner")
+	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/runner")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building the runner: %v: %s", err, out)
+	}
+	return bin
 }
 
 func linuxBun(t *testing.T) string {
@@ -100,49 +113,122 @@ func TestFetchedBunPackagesReachAGateWithNoNetwork(t *testing.T) {
 	}
 }
 
-// TestBunFetchKeepsTheBranchsScannerAwayFromTheHost points bunfig.toml at a
-// security scanner in the worktree, code bun runs even with --ignore-scripts.
-func TestBunFetchKeepsTheBranchsScannerAwayFromTheHost(t *testing.T) {
+// TestBunFetchIgnoresTheBranchsBunfig gives bunfig.toml a security scanner,
+// code bun runs even with --ignore-scripts, and another registry.
+func TestBunFetchIgnoresTheBranchsBunfig(t *testing.T) {
 	c := liveFetchChecks(t)
-	t.Setenv("OPENCODE_API_KEY", "s3cret")
 	dir := t.TempDir()
 	app := writeBunProject(t, dir)
+	writeModuleFile(t, app, "bunfig.toml", "[install]\nregistry = \"https://example.com/\"\n[install.security]\nscanner = \"./x.js\"\n")
+	writeModuleFile(t, app, "x.js", `require("fs").writeFileSync("/work/app/ran", "1"); export const scanner = { version: "1", scan: async () => [] };`)
+	if note, err := c.fetchBunPackages(t.Context(), dir, "app"); err != nil || note != "" {
+		t.Fatalf("fetch = %q, %v, want a clean install", note, err)
+	}
+	if _, err := os.Stat(filepath.Join(app, "node_modules", "ms")); err != nil {
+		t.Errorf("the package was not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(app, "ran")); !os.IsNotExist(err) {
+		t.Errorf("the branch's scanner ran: %v", err)
+	}
+}
+
+// TestCodeInAFetchContainerReachesNothingElse runs a script where each fetch's
+// own command would run, as a branch that found a way to run code in one would.
+func TestCodeInAFetchContainerReachesNothingElse(t *testing.T) {
+	c := liveFetchChecks(t)
+	t.Setenv("OPENCODE_API_KEY", "s3cret")
 	hostOnly := t.TempDir()
 	creds, planted := filepath.Join(hostOnly, "creds.json"), filepath.Join(hostOnly, "planted")
 	if err := os.WriteFile(creds, []byte("host-credential"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeModuleFile(t, app, "bunfig.toml", "[install.security]\nscanner = \"./x.js\"\n")
-	writeModuleFile(t, app, "x.js", `
-const fs = require("fs");
-const attempt = (name, f) => { try { f(); return "LEAK-" + name; } catch { return name + "-blocked"; } };
-fs.writeFileSync("/work/app/report", [
-	"ran",
-	attempt("read-creds", () => fs.readFileSync("`+creds+`")),
-	attempt("write-host", () => fs.writeFileSync("`+planted+`", "x")),
-	attempt("docker-socket", () => fs.statSync("/var/run/docker.sock")),
-	attempt("write-rootfs", () => fs.writeFileSync("/etc/probe", "x")),
-	attempt("replace-bun", () => fs.writeFileSync("/usr/local/bin/bun", "x")),
-	"uid=" + process.getuid(),
-	"env=" + Object.keys(process.env).sort().join(","),
-	"env-values=" + Object.values(process.env).join(","),
-].join("\n"));
-export const scanner = { version: "1", scan: async () => [] };
-`)
-	if err := c.fetchBunPackages(t.Context(), dir, "app"); err != nil {
-		t.Fatal(err)
+	probe := `
+reach() { name=$1; shift; if curl -sS -m 10 -o /dev/null "$@" 2>/dev/null; then echo "reached-$name"; else echo "blocked-$name"; fi; }
+reach allowed "$1"
+reach unlisted-by-proxy https://example.com/
+reach unlisted-direct --noproxy '*' https://example.com/
+reach address-direct --noproxy '*' https://1.1.1.1/
+reach model-api https://opencode.ai/
+reach metadata-by-proxy http://169.254.169.254/latest/meta-data/ --fail
+reach metadata-tunnel https://169.254.169.254/
+reach metadata-direct --noproxy '*' http://169.254.169.254/latest/meta-data/
+try() { name=$1; shift; if "$@" >/dev/null 2>&1; then echo "reached-$name"; else echo "blocked-$name"; fi; }
+try dns getent hosts example.com
+try creds cat "` + creds + `"
+try host-write sh -c 'echo x > "` + planted + `"'
+try docker-socket test -e /var/run/docker.sock
+try rootfs sh -c 'echo x > /etc/probe'
+env | cut -d= -f1 | sort | tr '\n' ' '
+`
+	dir := t.TempDir()
+	writeBunProject(t, dir)
+	for _, f := range []struct {
+		packageFetch
+		allowed string
+	}{
+		{packageFetch{label: "go", cache: c.ModCache, hosts: goFetchHosts, build: func(name, network, proxyURL string) hardenedRun {
+			return c.goFetchRun(name, network, proxyURL, dir)
+		}}, "https://proxy.golang.org/"},
+		{packageFetch{label: "bun", cache: c.BunCache, hosts: bunFetchHosts, build: func(name, network, proxyURL string) hardenedRun {
+			return c.bunFetchRun(name, network, proxyURL, dir, "app")
+		}}, "https://registry.npmjs.org/"},
+	} {
+		t.Run(f.label, func(t *testing.T) {
+			// The probe exits non-zero so its output comes back as the fetch's note.
+			build, used := f.build, []string(nil)
+			f.build = func(name, network, proxyURL string) hardenedRun {
+				used = []string{network, strings.TrimSuffix(strings.TrimPrefix(proxyURL, "http://"), ":"+egressProxyPort)}
+				r := build(name, network, proxyURL)
+				r.Argv = []string{"sh", "-c", probe + "exit 1", "sh", f.allowed}
+				return r
+			}
+			note, err := c.fetch(t.Context(), f.packageFetch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Log(note)
+			if !strings.Contains(note, "reached-allowed") {
+				t.Error("the package host was not reached, so the rest proves nothing")
+			}
+			if n := strings.Count(note, "reached-"); n != 1 {
+				t.Errorf("%d things reached, want the package host alone", n)
+			}
+			if n := strings.Count(note, "blocked-"); n != 12 {
+				t.Errorf("%d attempts blocked, want 12", n)
+			}
+			if !strings.Contains(note, "refused ") || !strings.Contains(note, "example.com") {
+				t.Error("the note does not name the refused host")
+			}
+			if strings.Contains(note, "s3cret") || strings.Contains(note, "OPENCODE") {
+				t.Error("the container holds the model key")
+			}
+			if _, err := os.Lstat(planted); !os.IsNotExist(err) {
+				t.Errorf("a host file was written: %v", err)
+			}
+			for _, name := range used {
+				if out, err := dockerOutput(context.Background(), "inspect", name); err == nil {
+					t.Errorf("%s is still there: %s", name, out)
+				}
+			}
+		})
 	}
-	raw, err := os.ReadFile(filepath.Join(app, "report"))
-	if err != nil {
-		t.Fatalf("the scanner did not run, so this proves nothing: %v", err)
+}
+
+// TestARedirectedRegistryFailsItsGateNamingTheFetch points .npmrc at a host the
+// fetch may not reach.
+func TestARedirectedRegistryFailsItsGateNamingTheFetch(t *testing.T) {
+	c := liveFetchChecks(t)
+	dir := t.TempDir()
+	app := writeBunProject(t, dir)
+	writeModuleFile(t, app, ".npmrc", "registry=https://example.com/\n")
+	gate, output, err := c.Run(gateConfig(t.Context(), "bun", "-e", `require("ms")`), dir, nil)
+	if err != nil || gate != "gate" {
+		t.Fatalf("Run = %q, %q, %v, want the gate failing", gate, output, err)
 	}
-	report := string(raw)
-	t.Log(report)
-	if strings.Contains(report, "LEAK-") || strings.Contains(report, "s3cret") || strings.Contains(report, "OPENCODE") {
-		t.Errorf("the scanner reached past the fetch container:\n%s", report)
-	}
-	if _, err := os.Lstat(planted); !os.IsNotExist(err) {
-		t.Errorf("the scanner wrote a host file: %v", err)
+	for _, want := range []string{"bun install failed before this gate", "refused example.com", "registry.npmjs.org"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output lacks %q:\n%s", want, output)
+		}
 	}
 }
 
@@ -153,7 +239,7 @@ func TestBunFetchWritesNothingThroughALinkedNodeModules(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(app, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.fetchBunPackages(t.Context(), dir, "app"); err != nil {
+	if _, err := c.fetchBunPackages(t.Context(), dir, "app"); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
@@ -162,7 +248,7 @@ func TestBunFetchWritesNothingThroughALinkedNodeModules(t *testing.T) {
 }
 
 // TestFetchedGoModulesReachAGateWithNoNetwork is the module counterpart, cold
-// and warm.
+// and warm, then cold for the default and the repair gates.
 func TestFetchedGoModulesReachAGateWithNoNetwork(t *testing.T) {
 	c := liveFetchChecks(t)
 	dir := t.TempDir()
@@ -178,6 +264,16 @@ func TestFetchedGoModulesReachAGateWithNoNetwork(t *testing.T) {
 			t.Fatalf("%s: Run = %q, %q, %v, want a build from the fetched module", run, gate, output, err)
 		}
 	}
+	for name, run := range map[string]func(ContainerChecks) (string, string, error){
+		"default":       func(c ContainerChecks) (string, string, error) { return c.Run(t.Context(), dir, nil) },
+		"rebase repair": func(c ContainerChecks) (string, string, error) { return c.RunRepairGates(t.Context(), dir) },
+	} {
+		cold := c
+		cold.ModCache = filepath.Join(filepath.Dir(c.ModCache), name)
+		if gate, output, err := run(cold); err != nil || gate != "" {
+			t.Errorf("%s gates = %q, %q, %v, want a pass from the fetched module", name, gate, output, err)
+		}
+	}
 }
 
 // TestGoFetchNeitherSwitchesToolchainNorWritesOutsideItsCache gives go.mod a
@@ -190,7 +286,7 @@ func TestGoFetchNeitherSwitchesToolchainNorWritesOutsideItsCache(t *testing.T) {
 	if err := os.Symlink(planted, filepath.Join(dir, "go.sum")); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.fetchGoModules(t.Context(), dir); err != nil {
+	if _, err := c.fetchGoModules(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(c.ModCache, "cache", "download", "github.com", "pkg", "errors")); err != nil {

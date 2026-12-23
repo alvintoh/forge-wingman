@@ -51,8 +51,13 @@ const (
 // in all: the file may name ten, each allowed defaultGateTimeout alone. It is
 // what nfr1RunCap keeps past the build budget and the commit reserve, so a round
 // that starts as the build budget ends, and is stopped, still leaves the commit
-// steps their time.
+// steps their time. A round that starts that late and passes does not: the
+// review still gets nfr1ReviewFloor after it, so the job can reach nfr1RunCap
+// and be killed.
 const configuredRoundBudget = nfr1RunCap - nfr1BuildBudget - nfr1CommitReserve
+
+// errRoundLimit is why a context stopped at configuredRoundBudget ended.
+var errRoundLimit = fmt.Errorf("the round's limit of %s for all its gates ran out", configuredRoundBudget)
 
 // reviewStartRoom is the least the review stage must have left for another
 // pass, fix round or re-check to start. A call started with less would run out
@@ -322,7 +327,7 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 	cctx := withChecksConfig(ctx, d.ChecksConfig)
 	if d.ChecksConfig != nil {
 		var cancel context.CancelFunc
-		cctx, cancel = context.WithTimeout(cctx, configuredRoundBudget)
+		cctx, cancel = context.WithTimeoutCause(cctx, configuredRoundBudget, errRoundLimit)
 		defer cancel()
 	}
 	start := d.Now()

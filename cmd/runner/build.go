@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -202,8 +203,13 @@ func containerChecks(ctx context.Context, image, tempDir, repo string) (runner.C
 	if err != nil {
 		return runner.ContainerChecks{}, fmt.Errorf("checks git common dir: %w", err)
 	}
+	self, err := proxyBinary()
+	if err != nil {
+		return runner.ContainerChecks{}, err
+	}
 	c := runner.ContainerChecks{Image: image, ModCache: filepath.Join(tempDir, "checks-modcache"), Linter: linter,
-		Bun: bun, BunCache: filepath.Join(tempDir, "checks-bun-cache"), GitCommonDir: gitDir}
+		Bun: bun, BunCache: filepath.Join(tempDir, "checks-bun-cache"), GitCommonDir: gitDir,
+		ProxyBin: self, EgressLogs: os.Stderr}
 	if err := c.Validate(); err != nil {
 		return runner.ContainerChecks{}, err
 	}

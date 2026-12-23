@@ -115,7 +115,7 @@ func TestContainerChecksKillAGateWhenTheParentContextIsCancelled(t *testing.T) {
 	dir := initModule(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for dockerCallsIfAny(logFile) < 2 { // the module fetch, then the gate
+		for !strings.Contains(readIfAny(logFile), "gofmt") {
 			select {
 			case <-t.Context().Done():
 				return
@@ -139,13 +139,10 @@ func TestContainerChecksKillAGateWhenTheParentContextIsCancelled(t *testing.T) {
 	}
 }
 
-// dockerCallsIfAny counts the complete lines fakeDocker has logged so far, 0 before its first call.
-func dockerCallsIfAny(logFile string) int {
-	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		return 0
-	}
-	return strings.Count(string(raw), "\n")
+// readIfAny is what fakeDocker has logged so far, empty before its first call.
+func readIfAny(logFile string) string {
+	raw, _ := os.ReadFile(logFile)
+	return string(raw)
 }
 
 func TestCheckPinnedImage(t *testing.T) {

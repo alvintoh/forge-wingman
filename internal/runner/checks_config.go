@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -19,6 +20,16 @@ import (
 
 // ChecksConfigPath is the repository-relative path of the pre-PR gates file.
 const ChecksConfigPath = ".wingman/checks.json"
+
+// ChangesChecksConfig reports whether changed, a list of repository-relative
+// paths, holds the checks file or its directory's own path. Git names that path
+// only when a symlink, file or submodule stands there, and LoadChecksConfig
+// refuses such a commit.
+func ChangesChecksConfig(changed []string) bool {
+	return slices.ContainsFunc(changed, func(p string) bool {
+		return p == ChecksConfigPath || p == path.Dir(ChecksConfigPath)
+	})
+}
 
 // maxChecksConfigBytes is the largest checks file the parser accepts.
 const maxChecksConfigBytes = 16 << 10

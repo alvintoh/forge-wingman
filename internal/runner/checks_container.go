@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -75,9 +76,9 @@ var dockerEnvNames = slices.Concat(checkEnvNames, []string{"DOCKER_"})
 // in that same container with the linter and bun mounted, after bun packages
 // are fetched for every directory whose gate runs bun.
 //
-// Packages are fetched in containers too, the only ones with a network: the
-// branch's go.mod, package.json and bunfig.toml steer a fetch, and the host
-// holds a credentials file and API keys.
+// Packages are fetched in containers too, since the branch's go.mod, lockfile
+// and .npmrc steer a fetch and the host holds a credentials file and API keys.
+// They alone have a way out, narrowed to the package hosts by an egress proxy.
 type ContainerChecks struct {
 	// Image is the Go toolchain image, pinned by digest.
 	Image string
@@ -101,6 +102,11 @@ type ContainerChecks struct {
 	GateTimeout time.Duration
 	// postgres is unset outside tests.
 	postgres postgresOptions
+	// ProxyBin is the runner binary a fetch's egress proxy runs in Image, so it
+	// must be static there.
+	ProxyBin string
+	// EgressLogs receives what that proxy refused or failed; nil drops it.
+	EgressLogs io.Writer
 }
 
 // Validate reports a configuration Run cannot use safely: an image not pinned
@@ -111,7 +117,7 @@ func (c ContainerChecks) Validate() error {
 	}
 	paths := map[string]string{
 		"module cache": c.ModCache, "linter": c.Linter, "bun": c.Bun,
-		"bun cache": c.BunCache, "git common dir": c.GitCommonDir,
+		"bun cache": c.BunCache, "git common dir": c.GitCommonDir, "egress proxy binary": c.ProxyBin,
 	}
 	for name, p := range paths {
 		if err := checkMountPath("checks "+name, p); err != nil {
@@ -130,7 +136,7 @@ func (c ContainerChecks) ValidateRepair() error {
 		return err
 	}
 	for name, p := range map[string]string{
-		"module cache": c.ModCache, "linter": c.Linter, "git common dir": c.GitCommonDir,
+		"module cache": c.ModCache, "linter": c.Linter, "git common dir": c.GitCommonDir, "egress proxy binary": c.ProxyBin,
 	} {
 		if err := checkMountPath("checks "+name, p); err != nil {
 			return err
@@ -147,7 +153,7 @@ func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string
 	if err := c.ValidateRepair(); err != nil {
 		return "", "", err
 	}
-	dir, err := c.gateDir(ctx, dir)
+	dir, fetchNote, err := c.gateDir(ctx, dir)
 	if err != nil {
 		return "", "", err
 	}
@@ -170,7 +176,7 @@ func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string
 			return "", "", err
 		}
 		if failed {
-			return g.gate, stdout + stderr, nil
+			return g.gate, fetchNote + stdout + stderr, nil
 		}
 	}
 	return "", "", nil
@@ -189,17 +195,17 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 	if cfg != nil {
 		return c.runConfigured(ctx, dir, cfg)
 	}
-	dir, err := c.gateDir(ctx, dir)
+	dir, fetchNote, err := c.gateDir(ctx, dir)
 	if err != nil {
 		return "", "", err
 	}
-	web := touchesWeb(changed)
+	web, webNote := touchesWeb(changed), ""
 	if web {
 		// Docker creates a missing workdir, as root, in the mounted worktree.
 		if _, err := safeGateDir(dir, webDir); err != nil {
 			return checkWebInstall, err.Error(), nil
 		}
-		if err := c.fetchBunPackages(ctx, dir, webDir); err != nil {
+		if webNote, err = c.fetchBunPackages(ctx, dir, webDir); err != nil {
 			return "", "", err
 		}
 	}
@@ -222,19 +228,23 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 			return "", "", err
 		}
 		if failed {
-			return g.gate, stdout + stderr, nil
+			return g.gate, fetchNote + stdout + stderr, nil
 		}
 	}
 	if !web {
 		return "", "", nil
 	}
 	for _, s := range webSteps(true) {
+		// Again before each step: a test or the step before may have removed it.
+		if _, err := safeGateDir(dir, webDir); err != nil {
+			return s.gate, err.Error(), nil
+		}
 		stdout, stderr, failed, err := c.runWebGate(ctx, dir, s.gate, append([]string{containerBun}, s.args...)...)
 		if err != nil {
 			return "", "", err
 		}
 		if failed {
-			return s.gate, stdout + stderr, nil
+			return s.gate, webNote + stdout + stderr, nil
 		}
 	}
 	return "", "", nil
@@ -244,7 +254,8 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 // at the first failure. Bun packages are fetched for every directory whose gate
 // runs bun before any gate runs, since an earlier gate may read them. A fetch
 // that times out, or a gate directory the branch removed or replaced, is that
-// gate failing: the branch caused it, so its next round can fix it.
+// gate failing: the branch caused it, so its next round can fix it. A fetch that
+// failed is named ahead of a failing gate's own output.
 //
 // A listed Postgres starts ahead of the fetches, so a slow one of those cannot
 // make the server look unable to start, and serves this round alone.
@@ -265,25 +276,27 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 			gate, output, err = "", "", serr
 		}
 	}()
-	if err := c.fetchGoModules(ctx, dir); errors.Is(err, errFetchTimeout) {
+	goNote, err := c.fetchGoModules(ctx, dir)
+	if errors.Is(err, errFetchTimeout) {
 		return cfg.Gates[0].Name, err.Error(), nil
 	} else if err != nil {
 		return "", "", err
 	}
-	fetched := make(map[string]bool)
+	bunNotes := make(map[string]string)
 	for _, g := range cfg.Gates {
-		if !gateRunsBun(g) || fetched[g.Dir] {
+		if _, fetched := bunNotes[g.Dir]; fetched || !gateRunsBun(g) {
 			continue
 		}
 		if _, err := safeGateDir(dir, g.Dir); err != nil {
 			continue // reported when g's turn comes
 		}
-		fetched[g.Dir] = true
-		if err := c.fetchBunPackages(ctx, dir, g.Dir); errors.Is(err, errFetchTimeout) {
+		note, err := c.fetchBunPackages(ctx, dir, g.Dir)
+		if errors.Is(err, errFetchTimeout) {
 			return g.Name, err.Error(), nil
 		} else if err != nil {
 			return "", "", err
 		}
+		bunNotes[g.Dir] = note
 	}
 	cache, cleanup, err := c.gateCache()
 	if err != nil {
@@ -304,7 +317,7 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 			return "", "", err
 		}
 		if failed {
-			return g.Name, output, nil
+			return g.Name, goNote + bunNotes[g.Dir] + output, nil
 		}
 	}
 	return "", "", nil
@@ -402,16 +415,14 @@ func (c ContainerChecks) Format(ctx context.Context, dir, gate string) error {
 }
 
 // gateDir prepares dir for one gate run: absolute, with the module cache
-// filled.
-func (c ContainerChecks) gateDir(ctx context.Context, dir string) (string, error) {
-	dir, err := filepath.Abs(dir)
+// filled, and what a failed fetch said.
+func (c ContainerChecks) gateDir(ctx context.Context, dir string) (abs, fetchNote string, err error) {
+	abs, err = filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if err := c.fetchGoModules(ctx, dir); err != nil {
-		return "", err
-	}
-	return dir, nil
+	fetchNote, err = c.fetchGoModules(ctx, abs)
+	return abs, fetchNote, err
 }
 
 // gateCache makes the throwaway cache one gate run writes to — its compiled
@@ -468,14 +479,14 @@ func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv 
 
 // runConfigGate runs one checks file gate in a fresh container against dir. A
 // command the container cannot find or start is that gate failing, since the
-// branch can delete a script or package its argv names; docker itself failing
-// is still an error.
+// branch can delete a script or package its argv names, and so is its own exit
+// of dockerFailed; docker itself failing is still an error.
 func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, pg *postgres, g CheckGate) (output string, failed bool, err error) {
 	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
 		return pg.join(c.configGateRun(name, dir, cache, g))
 	})
 	var start *containerStartError
-	if errors.As(err, &start) && start.code != dockerFailed {
+	if errors.As(err, &start) && (start.code != dockerFailed || !dockerReported(start.stderr)) {
 		return start.stdout + start.stderr, true, nil
 	}
 	return stdout + stderr, failed, err
@@ -485,6 +496,16 @@ func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, p
 // failed. dockerCannotRun's other two codes are the command's: not executable
 // or not found.
 const dockerFailed = 125
+
+// dockerReported reports whether stderr carries docker run's own error: a line
+// it prefixes with its name, or the pointer to its help that ends each one. A
+// gate can print either and exit dockerFailed too; that reads as docker's, which
+// ends the branch's own run, where the other reading would spend its rounds on
+// a failure no edit can fix. Neither reading passes the gate.
+func dockerReported(stderr string) bool {
+	return strings.HasPrefix(stderr, "docker: ") || strings.Contains(stderr, "\ndocker: ") ||
+		strings.Contains(stderr, "'docker run --help'")
+}
 
 // containerStartError reports a container whose command never ran properly: an
 // exit code dockerCannotRun names, with what the run printed.
@@ -508,10 +529,11 @@ func boundedTimeout(ctx context.Context, limit time.Duration) time.Duration {
 
 // runContainer runs one hardened gate container to completion, reporting a
 // non-zero exit or a timeout as a failure of gate and docker or the container
-// failing to start as an error.
+// failing to start as an error. A timeout is said ahead of the output, whose end
+// a prompt cuts off, and names whichever limit ran out.
 func (c ContainerChecks) runContainer(ctx context.Context, gate string, build func(name string) hardenedRun) (stdout, stderr string, failed bool, err error) {
 	timeout := boundedTimeout(ctx, c.gateTimeout())
-	gctx, cancel := context.WithTimeout(ctx, timeout)
+	gctx, cancel := context.WithTimeoutCause(ctx, c.gateTimeout(), fmt.Errorf("its own limit of %s ran out", c.gateTimeout()))
 	defer cancel()
 
 	name, err := containerName(checksContainerPrefix)
@@ -527,7 +549,7 @@ func (c ContainerChecks) runContainer(ctx context.Context, gate string, build fu
 	var exitErr *exec.ExitError
 	switch {
 	case gctx.Err() != nil:
-		return stdout, stderr + fmt.Sprintf("\n%s stopped after %s: %v\n", gate, timeout.Round(time.Second), gctx.Err()), true, nil
+		return fmt.Sprintf("%s stopped after %s: %v\n", gate, timeout.Round(time.Second), context.Cause(gctx)) + stdout, stderr, true, nil
 	case runErr == nil:
 		return stdout, stderr, false, nil
 	case errors.As(runErr, &exitErr) && dockerCannotRun(exitErr.ExitCode()):

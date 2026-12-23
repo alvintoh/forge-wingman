@@ -226,8 +226,8 @@ func TestPostgresImageIsPinned(t *testing.T) {
 	if _, _, err := c.Run(postgresCtx("one"), initModule(t), nil); err == nil || !strings.Contains(err.Error(), "not pinned") {
 		t.Fatalf("Run = %v, want an unpinned image refused", err)
 	}
-	if got := dockerCallsIfAny(logFile); got != 0 {
-		t.Fatalf("docker ran %d times for an unpinned image", got)
+	if raw, err := os.ReadFile(logFile); err == nil && len(raw) != 0 {
+		t.Fatalf("docker ran for an unpinned image: %q", raw)
 	}
 }
 
@@ -685,7 +685,7 @@ func TestLivePostgresServesEachPackageTestItsOwnDatabase(t *testing.T) {
 	}
 	head, _, _ := strings.Cut(string(src), "func TestStillThere")
 	writeModuleFile(t, dir, "db_test.go", head)
-	if err := c.fetchGoModules(context.Background(), dir); err != nil {
+	if _, err := c.fetchGoModules(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 {
