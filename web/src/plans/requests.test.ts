@@ -9,6 +9,7 @@ import {
   directionWords,
   hasPublishedLimit,
   nextSort,
+  publishesLimit,
   readOnText,
   requestCostPico,
   requestModels,
@@ -292,6 +293,9 @@ describe("the card's words and guard", () => {
     expect(hasPublishedLimit(planOf("a", { models: [pricedModel("a/m")] }))).toBe(false);
     const nullLimit = { ...pricedModel("a/m"), monthly_limit_micros: null };
     expect(hasPublishedLimit(planOf("a", { models: [nullLimit] }))).toBe(false);
+    const zeroLimit = { ...pricedModel("a/m"), monthly_limit_micros: 0 };
+    expect(publishesLimit(zeroLimit)).toBe(false);
+    expect(hasPublishedLimit(planOf("a", { models: [zeroLimit] }))).toBe(false);
     const limited = { ...pricedModel("a/m"), monthly_limit_micros: 10_000_000 };
     expect(hasPublishedLimit(planOf("a", { models: [nullLimit, limited] }))).toBe(true);
   });

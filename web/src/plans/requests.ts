@@ -102,11 +102,14 @@ export function requestModels(plan: Plan, tokens: Tokens): RequestModel[] {
   });
 }
 
+/** publishesLimit is whether a model has a published monthly limit. */
+export function publishesLimit(model: PricedModel): boolean {
+  return (model.monthly_limit_micros ?? 0) > 0;
+}
+
 /** hasPublishedLimit is whether a plan publishes a monthly limit for any of its models. */
 export function hasPublishedLimit(plan: Plan): boolean {
-  return plan.models.some(
-    (model) => model.monthly_limit_micros !== null && model.monthly_limit_micros !== undefined,
-  );
+  return plan.models.some(publishesLimit);
 }
 
 /** nextSort gives a column's first direction, or reverses the direction already set. */
