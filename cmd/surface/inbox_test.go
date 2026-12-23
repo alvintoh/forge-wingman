@@ -91,7 +91,8 @@ func TestInboxCarriesGitHubsViewOfEachPRFromOneRead(t *testing.T) {
 		{Repo: "octo/scratch", Number: 7}: {Title: "feat: a", State: dispatcher.PullStateOpen, HeadSHA: "abc123", Checks: dispatcher.CheckGreen, ChecksSummary: "go and web"},
 		{Repo: "octo/scratch", Number: 8}: {Title: "fix: b", State: dispatcher.PullStateOpen, Draft: true, HeadSHA: "def456", Checks: dispatcher.CheckFailing, ChecksSummary: "web"},
 	}}
-	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: &stubAutoMerge{enabled: true}}))
+	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls,
+		AutoMerge: &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}}}))
 	var got struct {
 		Runs []map[string]any `json:"runs"`
 	}
@@ -165,15 +166,18 @@ func TestInboxStillListsWhenGitHubCannotBeRead(t *testing.T) {
 }
 
 func TestInboxShowsAutoMergeOffOnlyWhereNoNamedReasonHoldsThePR(t *testing.T) {
-	runs := []store.InboxRun{{Run: "named", WaitReason: runner.WaitFrontEnd}, {Run: "unnamed"}}
+	runs := []store.InboxRun{{Run: "named", Repo: "octo/scratch", WaitReason: runner.WaitFrontEnd}, {Run: "unnamed", Repo: "octo/scratch"}}
 	for name, tt := range map[string]struct {
 		switches   AutoMergeStore
 		wantNamed  string
 		wantUnname string
 	}{
-		"switch off":        {&stubAutoMerge{}, "front-end", "auto-merge-off"},
-		"switch unreadable": {&stubAutoMerge{readErr: errors.New("unreachable")}, "front-end", "auto-merge-off"},
-		"switch on":         {&stubAutoMerge{enabled: true}, "front-end", ""},
+		"switch off":                    {&stubAutoMerge{}, "front-end", "auto-merge-off"},
+		"switch unreadable":             {&stubAutoMerge{readErr: errors.New("unreachable")}, "front-end", "auto-merge-off"},
+		"malformed saved choice":        {&stubAutoMerge{readErr: errors.New(`reading the auto-merge settings: "repositories" for "octo/scratch" is not a boolean`)}, "front-end", "auto-merge-off"},
+		"switch on and repository on":   {&stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}}, "front-end", ""},
+		"repository choice off":         {&stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}, "front-end", "auto-merge-off"},
+		"repository choice never saved": {&stubAutoMerge{enabled: true}, "front-end", "auto-merge-off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: &stubInbox{runs: runs}, AutoMerge: tt.switches}))
@@ -212,8 +216,8 @@ func TestInboxNamesWhatHoldsAutoMerge(t *testing.T) {
 func TestInboxNamesTheEscapedPRWhileTheLatchHolds(t *testing.T) {
 	words := "auto-merge is off until you switch it on again: octo/scratch#341 was reverted within 7 days of merging"
 	inbox := &stubInbox{runs: []store.InboxRun{
-		{Run: "named", Ticket: "ABC-1", WaitReason: runner.WaitDraft, UpdatedAt: measuredAt()},
-		{Run: "written", Ticket: "ABC-2", WaitReason: runner.WaitEscapedPR, WaitDetail: words, UpdatedAt: measuredAt()},
+		{Run: "named", Ticket: "ABC-1", Repo: "octo/scratch", WaitReason: runner.WaitDraft, UpdatedAt: measuredAt()},
+		{Run: "written", Ticket: "ABC-2", Repo: "octo/scratch", WaitReason: runner.WaitEscapedPR, WaitDetail: words, UpdatedAt: measuredAt()},
 	}}
 	switches := &stubAutoMerge{enabled: true,
 		escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}
@@ -239,21 +243,85 @@ func TestInboxNamesTheEscapedPRWhileTheLatchHolds(t *testing.T) {
 	}
 }
 
+func TestInboxHidesAnEscapedPRsRepositoryAndNumberFromAnotherRepository(t *testing.T) {
+	stale := "auto-merge is off until you switch it on again: octo/scratch#341 was reverted within 7 days of merging"
+	inbox := &stubInbox{runs: []store.InboxRun{
+		{Run: "escape", Ticket: "ABC-1", Repo: "octo/other", WaitReason: runner.WaitEscapedPR, WaitDetail: stale, UpdatedAt: measuredAt()},
+		{Run: "draft", Ticket: "ABC-2", Repo: "octo/other", WaitReason: runner.WaitDraft, WaitDetail: stale, UpdatedAt: measuredAt()},
+	}}
+	switches := &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/other": true},
+		escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}
+	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, AutoMerge: switches}))
+	var raw struct {
+		Runs []map[string]any `json:"runs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Runs) != 2 {
+		t.Fatalf("body = %s, %v", rec.Body.String(), err)
+	}
+	for _, row := range raw.Runs {
+		detail, _ := row["wait_detail"].(string)
+		if !strings.Contains(detail, "another repository's pull request") ||
+			strings.Contains(detail, "octo/scratch") || strings.Contains(detail, "#341") {
+			t.Fatalf("wait_detail = %q, want another repository's escaped PR named without its repository or number", detail)
+		}
+	}
+}
+
+func TestStoredDetailNamesEscapeOnlyWhenAnEscapeIsLatched(t *testing.T) {
+	for name, tt := range map[string]struct {
+		detail string
+		escape dispatcher.MergeEscape
+		want   bool
+	}{
+		"empty detail":   {"", dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341}, false},
+		"no latched PR":  {"octo/scratch", dispatcher.MergeEscape{Repo: "octo/scratch", PR: 0}, false},
+		"names the repo": {"octo/scratch was reverted", dispatcher.MergeEscape{Repo: "Octo/Scratch", PR: 341}, true},
+		"names the PR":   {"#341 was reverted", dispatcher.MergeEscape{Repo: "octo/other", PR: 341}, true},
+		"other detail":   {"checks: test failing", dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := storedDetailNamesEscape(tt.detail, tt.escape); got != tt.want {
+				t.Fatalf("storedDetailNamesEscape(%q, %+v) = %v, want %v", tt.detail, tt.escape, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInboxListsAnEligiblePRWithRepoOffAsAutoMergeOffEvenWhenChecksFail(t *testing.T) {
+	const pr = "https://github.com/octo/scratch/pull/7"
+	ref := dispatcher.PullRef{Repo: "octo/scratch", Number: 7}
+	inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", Repo: "octo/scratch", PRURL: pr, AutoMerged: true, UpdatedAt: measuredAt()}}}
+	pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{ref: {State: dispatcher.PullStateOpen, Checks: dispatcher.CheckFailing}}}
+	switches := &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}
+	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: switches}))
+	var raw struct {
+		Runs []map[string]any `json:"runs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Runs) != 1 {
+		t.Fatalf("body = %s, %v", rec.Body.String(), err)
+	}
+	if raw.Runs[0]["wait_reason"] != "auto-merge-off" {
+		t.Fatalf("wait_reason = %v, want auto-merge-off", raw.Runs[0]["wait_reason"])
+	}
+}
+
 func TestInboxListsAnAutoMergingPROnlyOnceAutoMergeStopsStanding(t *testing.T) {
 	tests := []struct {
 		name     string
 		switches *stubAutoMerge
 		want     []string
 	}{
-		{"switch on, no latch", &stubAutoMerge{enabled: true}, nil},
+		{"switch on and repository on, no latch", &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}}, nil},
 		{"switch off", &stubAutoMerge{}, []string{"auto-merge-off"}},
-		{"latch holds", &stubAutoMerge{enabled: true,
+		{"repository choice off", &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}, []string{"auto-merge-off"}},
+		{"repository choice never saved", &stubAutoMerge{enabled: true}, []string{"auto-merge-off"}},
+		{"latch holds", &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true},
 			escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}, []string{"escaped-pr"}},
 		{"settings unread", &stubAutoMerge{enabled: true, readErr: errors.New("down")}, []string{"auto-merge-off"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", AutoMerged: true, UpdatedAt: measuredAt()}}}
+			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", Repo: "octo/scratch", AutoMerged: true, UpdatedAt: measuredAt()}}}
 			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, AutoMerge: tt.switches}))
 			var raw struct {
 				Runs []map[string]any `json:"runs"`
@@ -353,8 +421,12 @@ func TestInboxShowsChecksNotGreenAboveTheReasonsThatNeverBlock(t *testing.T) {
 			if tt.unread {
 				pulls.summaries = nil
 			}
-			inbox := &stubInbox{runs: []store.InboxRun{{Run: "r1", PRURL: pr, WaitReason: tt.stored}}}
-			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: &stubAutoMerge{enabled: tt.enabled}}))
+			inbox := &stubInbox{runs: []store.InboxRun{{Run: "r1", Repo: "octo/scratch", PRURL: pr, WaitReason: tt.stored}}}
+			switches := &stubAutoMerge{enabled: tt.enabled}
+			if tt.enabled {
+				switches.repositories = map[string]bool{"octo/scratch": true}
+			}
+			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: switches}))
 			var got struct {
 				Runs []map[string]any `json:"runs"`
 			}

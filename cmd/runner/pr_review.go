@@ -344,17 +344,19 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 
 // settingsGate is what the owner's auto-merge settings hold a merge on, in the
 // shape the review comment and the decline log both read: the zero note when the
-// switch is on and no escaped PR holds it. Settings that cannot be read hold:
-// eligibility was decided at pr-meta, and this is the last look before the
-// request.
-func settingsGate(setting store.AutoMergeSetting, err error) mergeNote {
+// switch and repository's choice are on and no escaped PR holds it. Settings
+// that cannot be read hold: eligibility was decided at pr-meta, and this is the
+// last look before the request.
+func settingsGate(setting store.AutoMergeSetting, err error, repository string) mergeNote {
 	switch {
 	case err != nil:
 		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: err.Error()}
 	case !setting.Enabled:
 		return mergeNote{Reason: dispatcher.AutoMergeReasonSwitchOff, Words: "the owner's auto-merge switch is off"}
 	case setting.Escaped.PR > 0:
-		return mergeNote{Reason: dispatcher.AutoMergeReasonEscaped, Words: setting.Escaped.Words()}
+		return mergeNote{Reason: dispatcher.AutoMergeReasonEscaped, Words: setting.Escaped.Words(repository)}
+	case !setting.RepositoryOn(repository):
+		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: "the owner's auto-merge choice for this repository is off"}
 	}
 	return mergeNote{}
 }
@@ -397,18 +399,18 @@ type mergeNote struct {
 }
 
 // mergeDecision decides whether a review requests the merge of p at the
-// reviewed head: the owner's switch is on with no escaped PR, and p is a run's,
-// open, labelled eligible and still at the reviewed head. Neither the go and web
-// checks nor a finding below high take part in it: the review often posts before
-// the checks finish, and main's rules hold the requested merge until both pass.
-// Every refusal names the gate that held it, in the words the review comment
-// carries.
+// reviewed head: the owner's switch and the repository's choice are on with no
+// escaped PR, and p is a run's, open, labelled eligible and still at the
+// reviewed head. Neither the go and web checks nor a finding below high take
+// part in it: the review often posts before the checks finish, and main's rules
+// hold the requested merge until both pass. Every refusal names the gate that
+// held it, in the words the review comment carries.
 //
 // The settings are read before the label, so a switch turned off or an escape
 // latched before the PR opened still names its own cause.
-func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings) mergeNote {
+func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings, repository string) mergeNote {
 	setting, err := read(ctx)
-	if hold := settingsGate(setting, err); hold.Reason != "" {
+	if hold := settingsGate(setting, err, repository); hold.Reason != "" {
 		return hold
 	}
 	if !mergeReady(p, reviewedSHA) {
@@ -487,11 +489,13 @@ func applyNeedsOwner(ctx context.Context, gh pullRequests, number int, action la
 // at the reviewed head adds the label, requests no merge and withdraws one
 // already requested. A review that graded nothing requests no merge of a pull
 // request carrying the label, which it leaves in place. Any other review decides
-// the merge by mergeDecision. A label request that fails requests no merge. One prReviewRequestTimeout window
-// covers the two reads, the pull request and the settings, and the label request
-// has its own; a step that cannot finish inside its window fails, which is a
-// refusal, never a merge. A pull request that cannot be read requests nothing and
-// changes no label, so the review still posts.
+// the merge by mergeDecision, which gates it on the owner's switch, the
+// repository's choice and the escape latch. A label request that fails requests
+// no merge. One prReviewRequestTimeout window covers the two reads, the pull
+// request and the settings, and the label request has its own; a step that
+// cannot finish inside its window fails, which is a refusal, never a merge. A
+// pull request that cannot be read requests nothing and changes no label, so
+// the review still posts.
 func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings) mergeNote {
 	readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
 	defer cancel()
@@ -507,7 +511,7 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	case !g.graded && p.hasLabel(needsOwnerLabel):
 		note = mergeNote{Reason: needsOwnerHeldReason, Words: "it carries `" + needsOwnerLabel + "` and this review graded no findings"}
 	default:
-		note = mergeDecision(readCtx, p, reviewedSHA, read)
+		note = mergeDecision(readCtx, p, reviewedSHA, read, gh.Repo)
 	}
 	if action == labelKeep {
 		return note
@@ -523,8 +527,9 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 // the wingman-review status on the reviewed sha. It writes merge=true for a
 // review that read a ticket and a diff at the reviewed head, once the pull
 // request is a run's, labelled eligible, open, not a draft and still at the
-// reviewed sha, and the owner's switch is on with no escaped PR holding it; main's
-// rules then hold the merge until its go and web checks pass. Of what the review
+// reviewed sha, and the owner's switch and repository's choice are on with no
+// escaped PR holding it; main's rules then hold the merge until its go and web
+// checks pass. Of what the review
 // reports, only a finding graded high holds the merge: it adds the needs-owner
 // label to a run's pull request at the reviewed head and writes
 // disable_auto_merge=true when auto-merge is already requested there. Findings

@@ -36,8 +36,9 @@ type InboxRun struct {
 	// WaitDetail names what holds auto-merge, in the run record's own words.
 	WaitDetail string
 	// AutoMerged is set for an open PR marked for auto-merge that names no wait reason:
-	// nothing waits on the owner unless the switch has since gone off or a latch holds,
-	// which the store cannot see, so the reader decides whether to list it.
+	// nothing waits on the owner unless the switch or its repository's choice has
+	// since gone off or a latch holds, which the store cannot see, so the reader
+	// decides whether to list it.
 	AutoMerged bool
 	Attempt    int
 	Outcome    string

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,24 @@ func (s *fakeAutoMergeSwitchStore) SetEnabled(_ context.Context, enabled bool, a
 	return nil
 }
 
+func (s *fakeAutoMergeSwitchStore) SetRepositoryEnabled(_ context.Context, repository string, enabled bool, at time.Time) error {
+	if s.setErr != nil {
+		return s.setErr
+	}
+	if s.setting.Repositories == nil {
+		s.setting.Repositories = map[string]bool{}
+	}
+	key := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(repository, "#", "/"), "/", "~"))
+	for stored := range s.setting.Repositories {
+		if strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(stored, "#", "/"), "/", "~")) == key {
+			delete(s.setting.Repositories, stored)
+		}
+	}
+	s.setting.Repositories[key] = enabled
+	s.setAt = at
+	return nil
+}
+
 func TestAutoMergeSwitchPrintsTheCurrentSettingsWhenNothingIsNamed(t *testing.T) {
 	for name, tt := range map[string]struct {
 		setting store.AutoMergeSetting
@@ -52,6 +71,12 @@ func TestAutoMergeSwitchPrintsTheCurrentSettingsWhenNothingIsNamed(t *testing.T)
 			store.AutoMergeSetting{Enabled: true,
 				Escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341}},
 			"on, escaped octo/scratch#341 until switched on again\n",
+		},
+		"saved repository choices": {
+			store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{
+				"octo/scratch": true, "octo~other": false,
+			}},
+			"on, octo/other off, octo/scratch on\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -86,7 +111,7 @@ func TestAutoMergeSwitchSetsTheNamedModeAndPrintsNothing(t *testing.T) {
 			if err := runAutoMergeSwitch(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), &out, s, tt.mode, tt.modeGiven, at); err != nil {
 				t.Fatal(err)
 			}
-			if s.setting != tt.want || !s.setAt.Equal(at) || out.Len() != 0 {
+			if !reflect.DeepEqual(s.setting, tt.want) || !s.setAt.Equal(at) || out.Len() != 0 {
 				t.Fatalf("stored %+v at %v, printed %q, want %+v set at %v and nothing printed", s.setting, s.setAt, out.String(), tt.want, at)
 			}
 			for _, want := range tt.logs {
@@ -98,6 +123,26 @@ func TestAutoMergeSwitchSetsTheNamedModeAndPrintsNothing(t *testing.T) {
 	}
 }
 
+func TestAutoMergeSwitchSetsOneRepositorysChoiceAlone(t *testing.T) {
+	at := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	escaped := dispatcher.MergeEscape{Repo: "octo/other", PR: 3}
+	s := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{
+		Enabled: false, Escaped: escaped,
+		Repositories: map[string]bool{"octo~other": true},
+	}}
+	var out, logs bytes.Buffer
+	if err := runAutoMergeSwitch(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), &out, s, modeOn, true, at, "Octo/Scratch"); err != nil {
+		t.Fatal(err)
+	}
+	if s.setting.Enabled || s.setting.Escaped != escaped || !s.setting.Repositories["octo~other"] ||
+		!s.setting.Repositories["octo~scratch"] || len(s.setting.Repositories) != 2 {
+		t.Fatalf("stored %+v, want only the canonical octo~scratch choice added", s.setting)
+	}
+	if !s.setAt.Equal(at) || out.Len() != 0 || !strings.Contains(logs.String(), "msg=autoMergeSwitchSet") {
+		t.Fatalf("setAt %v, output %q, logs %q", s.setAt, out.String(), logs.String())
+	}
+}
+
 func TestAutoMergeSwitchReturnsTheStoreErrors(t *testing.T) {
 	boom := errors.New("firestore is unreachable")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -106,6 +151,9 @@ func TestAutoMergeSwitchReturnsTheStoreErrors(t *testing.T) {
 	}
 	if err := runAutoMergeSwitch(context.Background(), logger, io.Discard, &fakeAutoMergeSwitchStore{setErr: boom}, "off", true, time.Time{}); !errors.Is(err, boom) {
 		t.Errorf("set err = %v, want the store's", err)
+	}
+	if err := runAutoMergeSwitch(context.Background(), logger, io.Discard, &fakeAutoMergeSwitchStore{setErr: boom}, "on", true, time.Time{}, "octo/scratch"); !errors.Is(err, boom) {
+		t.Errorf("repository set err = %v, want the store's", err)
 	}
 }
 
@@ -125,6 +173,8 @@ func TestAutoMergeSwitchRefusesAWrongIdentityABadModeAndStrayArguments(t *testin
 		"a bare word, not a flag":           {base, []string{"auto-merge", "off"}, `unexpected argument "off"`},
 		"an argument after a mode":          {base, []string{"auto-merge", "-mode", "off", "extra"}, `unexpected argument "extra"`},
 		"an empty mode":                     {base, []string{"auto-merge", "-mode="}, `-mode "" is not`},
+		"a repository without a mode":       {base, []string{"auto-merge", "-repo", "octo/scratch"}, `-repo needs -mode on or off`},
+		"a repository not owner/name":       {base, []string{"auto-merge", "-repo", "octo", "-mode", "on"}, `-repo "octo" is not owner/name`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := run(context.Background(), logger, tt.args, func(k string) string { return tt.env[k] })

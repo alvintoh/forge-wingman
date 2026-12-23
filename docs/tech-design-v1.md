@@ -327,8 +327,9 @@ model can fix a full disk.
 code. Three jobs each hold one credential: `context` a read token, `review` the model
 key alone, `post` the comment and status writes plus the App token for the merge
 request. It posts one marked comment and the `wingman-review` status, and requests
-auto-merge for an eligible PR at the reviewed head once the owner's switch is on with no
-escaped PR, pinned to that head (`FR-16`), unless the review graded a finding high,
+auto-merge for an eligible PR at the reviewed head once the owner's switch and that
+repository's choice are on with no escaped PR, pinned to that head (`FR-16`), unless
+the review graded a finding high,
 which adds `wingman:needs-owner` and holds the merge; med and low findings merge. Branch
 protection requires the `go` and `web` checks and no approval.
 
@@ -403,6 +404,21 @@ short of 30 shows no rate on the trailing tile, the status line, the per-PR colu
 chart, and every merged PR counts in the window. A point on the Autonomy trend opens its own
 card on hover, tap or the arrow keys.
 
+**Updated (2026-12-23):** auto-merge's owner switch is global and each repository has its
+own choice in the same `settings/auto-merge` document, defaulting off until saved.
+`runner auto-merge -repo <owner/name> -mode on|off` changes only that repository's choice,
+leaving the switch, other choices and the escape latch untouched; `runner auto-merge` alone
+prints the switch and every saved choice, and saving a choice when no document exists creates
+it with the switch on. The switch still turns every repository off at once, and switching it
+on turns on no repository whose choice is off. A PR in a repository whose choice is off or
+unsaved is not marked eligible and reports `repository-off`; a settings read failure or a
+saved choice that is not true or false reports the unread reason. The escape latch stays
+global, while another repository's escaped PR is named only as another repository's pull
+request without its repository or PR number; one of the same repository is named as before.
+The inbox lists an auto-merging PR whose repository choice is off with `auto-merge-off`.
+After the merge the owner enables this repository with the new command; until then its pull
+requests wait.
+
 **Front-end hold — *Updated (2026-10-13)*, forge-wingman #115.** Eligibility for auto-merge
 (`FR-5`) excludes a PR that touches the front end, which stays ready, not a draft. *Updated
 (2026-12-01):* any size is held, and size no longer takes part in the decision at all
@@ -424,7 +440,7 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 |---|---|---|
 | clean | auto-merge requested | unchanged |
 | findings | waits for the owner | requests auto-merge on the same gates as a clean review (FRG-387). *Updated (2026-12-01):* open findings alone no longer make the PR a draft either: it opens ready with each finding listed (FRG-386) |
-| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch is on with no escaped PR; branch protection holds it until `go` and `web` pass |
+| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch and its repository's choice are on with no escaped PR; branch protection holds it until `go` and `web` pass |
 | no verdict — **failed or timed out** | waits for the owner | requests auto-merge on the same gates as an exhausted allowance (FRG-387) |
 
 An allowance runs out on a schedule and refills, so it is not a fault of the

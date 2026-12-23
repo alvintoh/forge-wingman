@@ -14,6 +14,9 @@ const (
 	AutoMergeReasonOn = "on"
 	// AutoMergeReasonSwitchOff is the owner's switch being off.
 	AutoMergeReasonSwitchOff = "switch-off"
+	// AutoMergeReasonRepositoryOff is the owner's choice for the repository
+	// being off or never saved, while the switch is on.
+	AutoMergeReasonRepositoryOff = "repository-off"
 	// AutoMergeReasonSwitchUnread is the owner's switch being unreadable. pr-meta
 	// takes the switch as a boolean and reports a failed read as a warning before
 	// it reads the rate; the surface, which reads the switch itself, reports it

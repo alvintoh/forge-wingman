@@ -382,9 +382,14 @@ Auto-merge is off until both are set:
 |---|---|
 | Repository "Allow auto-merge" (`allow_auto_merge`) | on |
 | The owner's switch (`runner auto-merge -mode on`) | on, stored at `settings/auto-merge`; no document counts as on, one that cannot be read as off |
+| The repository's choice (`runner auto-merge -repo <owner/name> -mode on`) | on, stored in `settings/auto-merge`; a repository never saved counts as off |
 
-The switch alone decides auto-merge: it is on exactly while the switch is on, and a settings
-read that fails holds it off. The trailing rewrite rate is a guideline beside it, shown
+The switch and each repository's choice decide auto-merge: it is on for a PR exactly while
+the switch is on, that repository's choice is on and no escaped PR holds it, and a settings
+read that fails holds it off. Turning the switch off turns every repository off at once, and
+turning it on changes no repository whose choice is off or was unsaved; `runner auto-merge`
+alone prints the switch and every saved choice. The trailing rewrite rate is a guideline
+beside it, shown
 against a fixed 20% and holding nothing. It is taken over the thirty newest merged runner PRs,
 whoever merged them: a PR that merged itself counts with its owner lines, usually 0, and so
 does a row measured before the merge account was kept. The Autonomy page, the inbox's wait
@@ -404,7 +409,8 @@ commands, were removed (`adr/0018`); eligibility now follows the switch above. N
 those documents or that field — they are left where they are, so a run row that carries an
 old `autonomy` field is read exactly as one that does not.
 
-With the switch on, a run's PR of any size that edits nothing outside its recorded plan
+With the switch and the repository's choice on, a run's PR of any size that edits
+nothing outside its recorded plan
 (an S run needs none), fails no check gate and is not a front-end change gets the
 `wingman:auto-merge-eligible` label, which must exist in the repository. Neither the
 size nor the review sample takes part any more (updated 2026-12-01). A size-M or L run
@@ -421,8 +427,9 @@ label and its head is still the commit it reviewed, requests a squash auto-merge
 pinned to that commit, and only on a run's `wingman/` branch, unless the review grades a finding
 high: then `pr-review-post` adds `wingman:needs-owner` and the post job withdraws a request
 already made (updated 2026-12-03). `pr-review-post` first reads
-`settings/auto-merge` again and declines the request while the switch is off, an escaped PR holds
-it, or the document cannot be read, so its job needs the pr-review identity's credentials, the
+`settings/auto-merge` again and declines the request while the switch is off, the
+repository's choice is off or was never saved, an escaped PR holds it, or the document
+cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch
 removes the label and withdraws any request (`automerge-withdraw.yml`). The request is made only while `main` requires `go`
 and `web`.
