@@ -19,7 +19,7 @@ func dockerRunsOfBothContainers(t *testing.T) (checks, agent []string) {
 	if gate, out, err := testContainerChecks(t).Run(context.Background(), initModule(t), nil); err != nil || gate != "" {
 		t.Fatalf("checks Run = %q, %q, %v", gate, out, err)
 	}
-	checks = dockerCalls(t, logFile)[0]
+	checks = gateCalls(t, logFile)[0]
 
 	agentLog := fakeDocker(t)
 	err := OmpAgent{Bin: "omp", Key: conformanceKey, Home: t.TempDir(), Model: ompTestModel, Container: testAgentContainer(t)}.
@@ -110,12 +110,12 @@ func TestHardenedRunCommandKillsTheContainerOnCancelAndKeepsSecretsOffTheClient(
 
 func TestContainerChecksKillAGateWhenTheParentContextIsCancelled(t *testing.T) {
 	logFile := fakeDocker(t)
-	t.Setenv("DOCKER_FAKE_HANG", "1")
+	t.Setenv("DOCKER_FAKE_HANG", "gofmt")
 	c := testContainerChecks(t)
 	dir := initModule(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		for dockerCallsIfAny(logFile) == 0 {
+		for !strings.Contains(readIfAny(logFile), "gofmt") {
 			select {
 			case <-t.Context().Done():
 				return
@@ -130,7 +130,7 @@ func TestContainerChecksKillAGateWhenTheParentContextIsCancelled(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("Run took %s, want the hung gate killed", elapsed)
 	}
-	calls := dockerCalls(t, logFile)
+	calls := gateCalls(t, logFile)
 	if len(calls) != 2 {
 		t.Fatalf("docker ran %v, want the gate then a kill", calls)
 	}
@@ -139,13 +139,10 @@ func TestContainerChecksKillAGateWhenTheParentContextIsCancelled(t *testing.T) {
 	}
 }
 
-// dockerCallsIfAny counts the complete lines fakeDocker has logged so far, 0 before its first call.
-func dockerCallsIfAny(logFile string) int {
-	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		return 0
-	}
-	return strings.Count(string(raw), "\n")
+// readIfAny is what fakeDocker has logged so far, empty before its first call.
+func readIfAny(logFile string) string {
+	raw, _ := os.ReadFile(logFile)
+	return string(raw)
 }
 
 func TestCheckPinnedImage(t *testing.T) {

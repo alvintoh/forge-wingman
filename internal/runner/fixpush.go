@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -40,6 +41,8 @@ const (
 	// FixPushWorkflowRefused: GitHub refused the commit's change to a workflow
 	// file, which the pushing App holds no permission to make.
 	FixPushWorkflowRefused FixPushReason = "workflow-push-refused"
+	// FixPushProtectedPath: the commit adds, edits or deletes a protected path.
+	FixPushProtectedPath FixPushReason = "protected-path"
 )
 
 // githubWorkflowRefusal opens the reason GitHub gives for refusing a GitHub
@@ -218,6 +221,13 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	}
 	if parents := strings.Fields(commits[0])[1:]; len(parents) != 1 || parents[0] != in.Expected {
 		return refuse(FixPushWrongParent, "the commit's parent is not %s", in.Expected)
+	}
+	touched, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--name-only", "-z", in.Expected, incomingRef, "--", path.Dir(ChecksConfigPath))
+	if err != nil {
+		return fmt.Errorf("listing the commit's protected paths: %s", detail(err))
+	}
+	if ChangesChecksConfig(splitNUL(touched)) {
+		return refuse(FixPushProtectedPath, "the commit changes %s or the directory holding it", ChecksConfigPath)
 	}
 	who, err := runGit(ctx, bin, in.Repo, nil, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", incomingRef)
 	if err != nil {

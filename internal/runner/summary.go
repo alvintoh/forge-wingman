@@ -330,6 +330,8 @@ var buildEndings = func() map[ending]bool {
 		{OutcomeInfraFailure, StopAgentContainer, PhaseAgentStart}: true,
 		{OutcomeStopped, StopProjectionMissing, PhasePlan}:         true,
 		{OutcomeStopped, StopProjectionInvalid, PhasePlan}:         true,
+		{OutcomeStopped, StopChecksConfigInvalid, PhaseProjection}: true,
+		{OutcomeInfraFailure, StopWorktree, PhaseProjection}:       true,
 		{OutcomeInfraFailure, StopProjectionRead, PhasePlan}:       true,
 		{OutcomeInfraFailure, StopCompletions, PhasePlan}:          true,
 		{OutcomeInfraFailure, StopAgentContainer, PhasePlan}:       true,
