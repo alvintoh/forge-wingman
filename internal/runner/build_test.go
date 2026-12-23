@@ -235,7 +235,7 @@ func TestBuildFailsClosedWithoutAProjection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			agent := &fakeAgent{}
 			deps, completions, reported := testDeps(tt.objects, agent)
-			c := testConfig(t, t.TempDir())
+			c := testConfig(t, initRepo(t))
 
 			_, err := Build(context.Background(), deps, c)
 			if err == nil {

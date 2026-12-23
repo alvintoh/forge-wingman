@@ -430,3 +430,69 @@ func TestFixPushChecksItsInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestFixPushRefusesACommitThatChangesTheChecksFile(t *testing.T) {
+	const original = `{"gates":[{"name":"main-gate","argv":["true"]}]}`
+	tests := []struct {
+		name    string
+		initial bool
+		change  func(t *testing.T, f pushFixture)
+	}{
+		{"adds the file", false, func(t *testing.T, f pushFixture) {
+			writeRepoFile(t, f.work, ChecksConfigPath, original)
+		}},
+		{"edits the file", true, func(t *testing.T, f pushFixture) {
+			writeRepoFile(t, f.work, ChecksConfigPath, `{"gates":[{"name":"other","argv":["false"]}]}`)
+		}},
+		{"deletes the file", true, func(t *testing.T, f pushFixture) {
+			if err := os.Remove(filepath.Join(f.work, ChecksConfigPath)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"adds a symlink for the directory", false, func(t *testing.T, f pushFixture) {
+			if err := os.Symlink("elsewhere", filepath.Join(f.work, ".wingman")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"adds a file for the directory", false, func(t *testing.T, f pushFixture) {
+			writeRepoFile(t, f.work, ".wingman", "x")
+		}},
+		{"adds a submodule for the directory", false, func(t *testing.T, f pushFixture) {
+			sub := filepath.Join(f.work, ".wingman")
+			mustGit(t, f.work, "init", "-q", sub)
+			mustGit(t, sub, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "sub")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPushFixture(t)
+			if tt.initial {
+				writeRepoFile(t, f.work, ChecksConfigPath, original)
+				mustGit(t, f.work, "add", ChecksConfigPath)
+				mustGit(t, f.work, "-c", "user.name=the owner", "-c", "user.email=owner@example.com", "commit", "-qm", "checks")
+				f.expected = rev(t, f.work, "HEAD")
+			}
+			bundle := f.round(t, f.expected, pushBranch, func() {
+				tt.change(t, f)
+				runnerCommit(t, f.work, "fix")
+			})
+			before := f.originHead(t)
+			_, err := FixPush(context.Background(), f.input(bundle))
+			wantRefusal(t, err, FixPushProtectedPath)
+			if got := f.originHead(t); got != before {
+				t.Fatalf("origin moved to %s, want %s: a refused commit must not push", got, before)
+			}
+		})
+	}
+}
+
+func TestFixPushPushesAnotherFileBesideTheChecksFile(t *testing.T) {
+	f := newPushFixture(t)
+	bundle := f.round(t, f.expected, pushBranch, func() {
+		writeRepoFile(t, f.work, ".wingman/notes.md", "x")
+		runnerCommit(t, f.work, "fix")
+	})
+	if _, err := FixPush(context.Background(), f.input(bundle)); err != nil {
+		t.Fatalf("FixPush = %v, want a file the gates never read pushed", err)
+	}
+}

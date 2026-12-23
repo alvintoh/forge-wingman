@@ -103,6 +103,29 @@ func TestFinishPlanStageLogsEachFailureShapeUnmodified(t *testing.T) {
 	}
 }
 
+func TestFinishPlanStageWritesAChecksConfigStopArtifact(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	out := filepath.Join(t.TempDir(), "plan.json")
+	cause := errors.New("gate 0 name \"Bad\" must match")
+	stop := &runner.StopError{Outcome: runner.OutcomeStopped, Reason: runner.StopChecksConfigInvalid, Err: cause}
+	if err := finishPlanStage(logger, runner.PlanStageResult{}, stop, out); err != nil {
+		t.Fatalf("finishPlanStage = %v, want the stop artifact written for a successful job", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading the stop artifact: %v", err)
+	}
+	res, err := runner.ParsePlanStage(raw)
+	if err != nil || res.StopReason != runner.StopChecksConfigInvalid || !strings.Contains(res.StopDetail, "gate 0 name") {
+		t.Fatalf("stop artifact = %+v, %v; want checks-config-invalid with its rule", res, err)
+	}
+	lines := jsonLogLines(t, &buf)
+	if len(lines) != 1 || lines[0]["msg"] != "planStageFailed" {
+		t.Fatalf("lines = %v, want one planStageFailed log", lines)
+	}
+}
+
 func TestFinishPlanStageLogsNothingOnSuccess(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
@@ -188,6 +211,48 @@ func TestRecordPlanStageStopsARunWhenTheStageFailed(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "stopping run 10000000001") {
 		t.Fatalf("err = %v, want the failed stage to reach the stop", err)
+	}
+}
+
+func TestRecordPlanStageStopsWithAChecksConfigStopReason(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "forge-wingman-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	runID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	ref := client.Collection("runs").Doc(runID)
+	if _, err := ref.Set(ctx, map[string]any{"state": "planning", "repo": "octo/widget"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
+	raw, err := runner.EncodePlanStage(runner.PlanStageResult{StopReason: runner.StopChecksConfigInvalid, StopDetail: "gate 0 name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e := env{identity: runner.Identity{Account: "octo", Owner: "octo"}, project: "forge-wingman-test", repository: "octo/widget"}
+	err = recordPlanStage(ctx, logger, e, []string{
+		"-run-id", runID, "-plan-file", path,
+		"-dispatcher-uri", "https://example.test", "-plan-stage-result", jobSuccess,
+	})
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want the checks-config stop to end the run", err)
+	}
+	snap, err := ref.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snap.Data(); got["stop_reason"] != string(runner.StopChecksConfigInvalid) || got["stop_detail"] != "gate 0 name" {
+		t.Fatalf("recorded stop = %v: %v, want checks-config-invalid with its rule", got["stop_reason"], got["stop_detail"])
 	}
 }
 

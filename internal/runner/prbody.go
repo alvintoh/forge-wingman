@@ -76,8 +76,9 @@ type OpenFindings int
 // rewrite rate's standing against the fixed guideline, which the body shows and
 // which holds nothing. drift is the
 // ticket change the run found after it read its ticket, nil when the ticket did
-// not change.
-func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift) (string, error) {
+// not change. checksConfigChanged notes that the branch changes the checks file,
+// which holds the PR for the owner.
+func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift, checksConfigChanged bool) (string, error) {
 	summary := plainText(prSummary)
 	if summary == "" {
 		summary = "`" + t.ID + "`: " + t.Title
@@ -150,6 +151,10 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 					spans[i] = codeSpan(m)
 				}
 				notes = append(notes, "", "**Front-end change:** waits for the owner — matched "+strings.Join(spans, ", ")+"; run /fe-sweep before reading the diff")
+			}
+			if checksConfigChanged {
+				notes = append(notes, "", "**Gates file changed:** the branch's gates file changed at "+codeSpan(ChecksConfigPath)+
+					", so this waits for the owner — the pre-PR gates come from the starting commit's copy")
 			}
 			if noPlan {
 				notes = append(notes, "", "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run, so nothing it changed could be checked against one")

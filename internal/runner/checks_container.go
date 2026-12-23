@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -69,11 +71,18 @@ var dockerEnvNames = slices.Concat(checkEnvNames, []string{"DOCKER_"})
 // linter binary and the read-only git common directory; its temporary
 // directory is the container's own memory. When the run's diff touches webDir
 // it runs the web job's steps too, in containers of the same image that hold
-// the worktree, the host's bun and a bun cache warmed beforehand.
+// the worktree, the host's bun and a bun cache warmed beforehand. A checks file
+// on the starting commit replaces the default gates: each configured gate runs
+// in that same container with the linter and bun mounted, after bun packages
+// are fetched for every directory whose gate runs bun.
+//
+// Packages are fetched in containers too, since the branch's go.mod, lockfile
+// and .npmrc steer a fetch and the host holds a credentials file and API keys.
+// They alone have a way out, narrowed to the package hosts by an egress proxy.
 type ContainerChecks struct {
 	// Image is the Go toolchain image, pinned by digest.
 	Image string
-	// ModCache is the host module cache the runner fills before each round.
+	// ModCache is the host module cache a fetch container fills before each round.
 	ModCache string
 	// Linter is the host golangci-lint binary; it must run in Image.
 	Linter string
@@ -83,7 +92,7 @@ type ContainerChecks struct {
 	// steps' interpreter is mounted as the linter is. bun needs nothing beyond
 	// glibc to run.
 	Bun string
-	// BunCache is the host bun cache the runner fills before each round, which
+	// BunCache is the host bun cache a fetch container fills before each round, which
 	// the web gates' install resolves from: their containers have no network.
 	BunCache string
 	// GitCommonDir is the worktree's git common directory, mounted at its own
@@ -91,6 +100,11 @@ type ContainerChecks struct {
 	GitCommonDir string
 	// GateTimeout bounds one gate; zero means defaultGateTimeout.
 	GateTimeout time.Duration
+	// ProxyBin is the runner binary a fetch's egress proxy runs in Image, so it
+	// must be static there.
+	ProxyBin string
+	// EgressLogs receives what that proxy refused or failed; nil drops it.
+	EgressLogs io.Writer
 }
 
 // Validate reports a configuration Run cannot use safely: an image not pinned
@@ -101,7 +115,7 @@ func (c ContainerChecks) Validate() error {
 	}
 	paths := map[string]string{
 		"module cache": c.ModCache, "linter": c.Linter, "bun": c.Bun,
-		"bun cache": c.BunCache, "git common dir": c.GitCommonDir,
+		"bun cache": c.BunCache, "git common dir": c.GitCommonDir, "egress proxy binary": c.ProxyBin,
 	}
 	for name, p := range paths {
 		if err := checkMountPath("checks "+name, p); err != nil {
@@ -120,7 +134,7 @@ func (c ContainerChecks) ValidateRepair() error {
 		return err
 	}
 	for name, p := range map[string]string{
-		"module cache": c.ModCache, "linter": c.Linter, "git common dir": c.GitCommonDir,
+		"module cache": c.ModCache, "linter": c.Linter, "git common dir": c.GitCommonDir, "egress proxy binary": c.ProxyBin,
 	} {
 		if err := checkMountPath("checks "+name, p); err != nil {
 			return err
@@ -137,11 +151,11 @@ func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string
 	if err := c.ValidateRepair(); err != nil {
 		return "", "", err
 	}
-	dir, err := c.gateDir(ctx, dir)
+	dir, fetchNote, err := c.gateDir(ctx, dir)
 	if err != nil {
 		return "", "", err
 	}
-	cache, cleanup, err := gateCache()
+	cache, cleanup, err := c.gateCache()
 	if err != nil {
 		return "", "", err
 	}
@@ -160,31 +174,40 @@ func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string
 			return "", "", err
 		}
 		if failed {
-			return g.gate, stdout + stderr, nil
+			return g.gate, fetchNote + stdout + stderr, nil
 		}
 	}
 	return "", "", nil
 }
 
-// Run is a CheckRunner with RunChecks's contract. Before the gates it
-// downloads the module's dependencies into ModCache on the host, and — when
-// changed touches webDir — web's dependencies into BunCache, running no
-// repository code either way; inside, the module proxy is off and the web
-// install resolves from that cache, so a dependency neither download fetched
-// fails a gate rather than reaching the network. A gate that times out is
-// killed and reported as failed; docker failing to start one is an error.
+// Run is a CheckRunner with RunChecks's contract. Before the gates it fetches
+// the module's dependencies into ModCache and — when changed touches webDir and
+// no checks file configures the gates — web's packages into BunCache, each in a
+// container of its own; inside a gate the module proxy is off and an install
+// resolves from that cache, so a dependency no fetch brought fails a gate rather
+// than reaching the network. A gate that times out is killed and reported as
+// failed; docker failing to start one is an error, and so is a fetch that times
+// out ahead of the default gates.
 func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) (string, string, error) {
-	dir, err := c.gateDir(ctx, dir)
+	cfg := checksConfigFrom(ctx)
+	if cfg != nil {
+		return c.runConfigured(ctx, dir, cfg)
+	}
+	dir, fetchNote, err := c.gateDir(ctx, dir)
 	if err != nil {
 		return "", "", err
 	}
-	web := touchesWeb(changed)
+	web, webNote := touchesWeb(changed), ""
 	if web {
-		if err := c.downloadWebModules(ctx, dir); err != nil {
+		// Docker creates a missing workdir, as root, in the mounted worktree.
+		if _, err := safeGateDir(dir, webDir); err != nil {
+			return checkWebInstall, err.Error(), nil
+		}
+		if webNote, err = c.fetchBunPackages(ctx, dir, webDir); err != nil {
 			return "", "", err
 		}
 	}
-	cache, cleanup, err := gateCache()
+	cache, cleanup, err := c.gateCache()
 	if err != nil {
 		return "", "", err
 	}
@@ -203,19 +226,79 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 			return "", "", err
 		}
 		if failed {
-			return g.gate, stdout + stderr, nil
+			return g.gate, fetchNote + stdout + stderr, nil
 		}
 	}
 	if !web {
 		return "", "", nil
 	}
 	for _, s := range webSteps(true) {
+		// Again before each step: a test or the step before may have removed it.
+		if _, err := safeGateDir(dir, webDir); err != nil {
+			return s.gate, err.Error(), nil
+		}
 		stdout, stderr, failed, err := c.runWebGate(ctx, dir, s.gate, append([]string{containerBun}, s.args...)...)
 		if err != nil {
 			return "", "", err
 		}
 		if failed {
-			return s.gate, stdout + stderr, nil
+			return s.gate, webNote + stdout + stderr, nil
+		}
+	}
+	return "", "", nil
+}
+
+// runConfigured runs a checks file's gates against dir in its order, stopping
+// at the first failure. Bun packages are fetched for every directory whose gate
+// runs bun before any gate runs, since an earlier gate may read them. A fetch
+// that times out, or a gate directory the branch removed or replaced, is that
+// gate failing: the branch caused it, so its next round can fix it. A fetch that
+// failed is named ahead of a failing gate's own output.
+func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *ChecksConfig) (string, string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	if err := cfg.runnable(); err != nil {
+		return "", "", err
+	}
+	goNote, err := c.fetchGoModules(ctx, dir)
+	if errors.Is(err, errFetchTimeout) {
+		return cfg.Gates[0].Name, err.Error(), nil
+	} else if err != nil {
+		return "", "", err
+	}
+	bunNotes := make(map[string]string)
+	for _, g := range cfg.Gates {
+		if _, fetched := bunNotes[g.Dir]; fetched || !gateRunsBun(g) {
+			continue
+		}
+		if _, err := safeGateDir(dir, g.Dir); err != nil {
+			continue // reported when g's turn comes
+		}
+		note, err := c.fetchBunPackages(ctx, dir, g.Dir)
+		if errors.Is(err, errFetchTimeout) {
+			return g.Name, err.Error(), nil
+		} else if err != nil {
+			return "", "", err
+		}
+		bunNotes[g.Dir] = note
+	}
+	cache, cleanup, err := c.gateCache()
+	if err != nil {
+		return "", "", err
+	}
+	defer cleanup()
+	for _, g := range cfg.Gates {
+		if _, err := safeGateDir(dir, g.Dir); err != nil {
+			return g.Name, err.Error(), nil
+		}
+		output, failed, err := c.runConfigGate(ctx, dir, cache, g)
+		if err != nil {
+			return "", "", err
+		}
+		if failed {
+			return g.Name, goNote + bunNotes[g.Dir] + output, nil
 		}
 	}
 	return "", "", nil
@@ -224,18 +307,19 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 // RunPackageTest runs one package's tests in a fresh container of the checks
 // image: Run's counterpart for the single-package probe the pre-PR loop's
 // guard scan makes. It is the same image, the same mounts and no network, so
-// the branch's tests run where the gates run them and not on the host; the
-// module cache is the one Run fills, and a container of its own means a probe
-// never answers from, or leaves anything in, another gate's build.
+// the branch's tests run where the gates run them and not on the host; it reads
+// the module cache Run filled and fetches nothing itself, and a container of its
+// own means a probe never answers from, or leaves anything in, another gate's
+// build.
 //
 // Its caller bounds it: the probe's own context deadline is what stops one, so
 // a package whose tests do not finish never spends the run's whole budget.
 func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (bool, string, error) {
-	dir, err := c.gateDir(ctx, dir)
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return false, "", err
 	}
-	cache, cleanup, err := gateCache()
+	cache, cleanup, err := c.gateCache()
 	if err != nil {
 		return false, "", err
 	}
@@ -274,7 +358,7 @@ func (c ContainerChecks) Format(ctx context.Context, dir, gate string) error {
 	}
 	switch gate {
 	case checkGofmt:
-		cache, cleanup, cerr := gateCache()
+		cache, cleanup, cerr := c.gateCache()
 		if cerr != nil {
 			return fmt.Errorf("formatting %s: %w", gate, cerr)
 		}
@@ -294,23 +378,30 @@ func (c ContainerChecks) Format(ctx context.Context, dir, gate string) error {
 }
 
 // gateDir prepares dir for one gate run: absolute, with the module cache
-// filled. A download that runs and fails is not an error there — the gate then
-// fails on the same missing module, with output the next round can act on.
-func (c ContainerChecks) gateDir(ctx context.Context, dir string) (string, error) {
-	dir, err := filepath.Abs(dir)
+// filled, and what a failed fetch said.
+func (c ContainerChecks) gateDir(ctx context.Context, dir string) (abs, fetchNote string, err error) {
+	abs, err = filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if err := c.downloadModules(ctx, dir); err != nil {
-		return "", err
-	}
-	return dir, nil
+	fetchNote, err = c.fetchGoModules(ctx, abs)
+	return abs, fetchNote, err
 }
 
 // gateCache makes the throwaway cache one gate run writes to — its compiled
 // packages, its lint cache and its home — and returns it with the function
-// that removes it.
-func gateCache() (string, func(), error) {
+// that removes it. It creates the package caches a gate mounts too: docker
+// refuses a mount whose source is missing, and a repository with no
+// dependencies fills neither.
+func (c ContainerChecks) gateCache() (string, func(), error) {
+	for _, dir := range []string{c.ModCache, c.BunCache} {
+		if dir == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", nil, err
+		}
+	}
 	cache, err := os.MkdirTemp("", "wingman-checks-")
 	if err != nil {
 		return "", nil, err
@@ -324,56 +415,12 @@ func gateCache() (string, func(), error) {
 	return cache, func() { _ = os.RemoveAll(cache) }, nil
 }
 
-// gateTimeout is the bound on one gate, and on the web dependency download.
+// gateTimeout is the bound on one gate, and on one package fetch.
 func (c ContainerChecks) gateTimeout() time.Duration {
 	if c.GateTimeout <= 0 {
 		return defaultGateTimeout
 	}
 	return c.GateTimeout
-}
-
-// downloadModules fills ModCache with dir's dependencies. A download that runs
-// and fails is not an error: the gates then fail on the same missing module,
-// with output the next round can act on.
-func (c ContainerChecks) downloadModules(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "go", "mod", "download")
-	cmd.Dir = dir
-	cmd.Env = append(checkCmdEnv(), "GOMODCACHE="+c.ModCache)
-	err := cmd.Run()
-	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
-		return fmt.Errorf("go mod download: %w", err)
-	}
-	return nil
-}
-
-// downloadWebModules fills BunCache with web's dependencies before the web
-// gates, installing where the web job's install does but with --ignore-scripts:
-// an install runs the project's lifecycle scripts, which are the branch's code
-// and would otherwise run on the host rather than in the container every gate
-// runs in. A download that runs and fails is not an error: the web-install gate
-// then fails on the same problem, with output the next round can act on. The
-// host install has network, so it is bounded like a gate; a hung one is an
-// error, since killing it leaves nothing for a gate to fail on.
-func (c ContainerChecks) downloadWebModules(ctx context.Context, dir string) error {
-	if err := os.MkdirAll(c.BunCache, 0o700); err != nil {
-		return err
-	}
-	timeout := c.gateTimeout()
-	ictx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ictx, c.Bun, "install", "--frozen-lockfile", "--ignore-scripts", "--cache-dir", c.BunCache)
-	cmd.Dir = filepath.Join(dir, webDir)
-	cmd.Env = checkCmdEnv()
-	var exitErr *exec.ExitError
-	err := cmd.Run()
-	switch {
-	case ictx.Err() != nil && ctx.Err() == nil:
-		return fmt.Errorf("bun install: stopped after %s: %w", timeout, ictx.Err())
-	case err != nil && !errors.As(err, &exitErr):
-		return fmt.Errorf("bun install: %w", err)
-	}
-	return nil
 }
 
 // runGate runs argv in a fresh container against dir, reporting whether it
@@ -393,12 +440,65 @@ func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv 
 	})
 }
 
+// runConfigGate runs one checks file gate in a fresh container against dir. A
+// command the container cannot find or start is that gate failing, since the
+// branch can delete a script or package its argv names, and so is its own exit
+// of dockerFailed; docker itself failing is still an error.
+func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, g CheckGate) (output string, failed bool, err error) {
+	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
+		return c.configGateRun(name, dir, cache, g)
+	})
+	var start *containerStartError
+	if errors.As(err, &start) && (start.code != dockerFailed || !dockerReported(start.stderr)) {
+		return start.stdout + start.stderr, true, nil
+	}
+	return stdout + stderr, failed, err
+}
+
+// dockerFailed is docker run's own exit code when docker, not the command,
+// failed. dockerCannotRun's other two codes are the command's: not executable
+// or not found.
+const dockerFailed = 125
+
+// dockerReported reports whether stderr carries docker run's own error: a line
+// it prefixes with its name, the pointer to its help, or the log line it leaves
+// when it loses the daemon mid-run. A gate can print one of them and exit
+// dockerFailed too; that reads as docker's, which
+// ends the branch's own run, where the other reading would spend its rounds on
+// a failure no edit can fix. Neither reading passes the gate.
+func dockerReported(stderr string) bool {
+	return strings.HasPrefix(stderr, "docker: ") || strings.Contains(stderr, "\ndocker: ") ||
+		strings.Contains(stderr, "'docker run --help'") ||
+		strings.Contains(stderr, `level=error msg="error waiting for container`)
+}
+
+// containerStartError reports a container whose command never ran properly: an
+// exit code dockerCannotRun names, with what the run printed.
+type containerStartError struct {
+	gate           string
+	code           int
+	stdout, stderr string
+}
+
+func (e *containerStartError) Error() string {
+	return fmt.Sprintf("docker run %s: exit %d: %s", e.gate, e.code, truncate(e.stderr, logErrorLimit))
+}
+
+// boundedTimeout is limit, or what ctx's own deadline leaves when that is less.
+func boundedTimeout(ctx context.Context, limit time.Duration) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, max(0, time.Until(deadline)))
+	}
+	return limit
+}
+
 // runContainer runs one hardened gate container to completion, reporting a
 // non-zero exit or a timeout as a failure of gate and docker or the container
-// failing to start as an error.
+// failing to start as an error. A timeout is said ahead of the output, whose end
+// a prompt cuts off, and names whichever limit ran out.
 func (c ContainerChecks) runContainer(ctx context.Context, gate string, build func(name string) hardenedRun) (stdout, stderr string, failed bool, err error) {
-	timeout := c.gateTimeout()
-	gctx, cancel := context.WithTimeout(ctx, timeout)
+	timeout := boundedTimeout(ctx, c.gateTimeout())
+	gctx, cancel := context.WithTimeoutCause(ctx, c.gateTimeout(), fmt.Errorf("its own limit of %s ran out", c.gateTimeout()))
 	defer cancel()
 
 	name, err := containerName(checksContainerPrefix)
@@ -414,11 +514,11 @@ func (c ContainerChecks) runContainer(ctx context.Context, gate string, build fu
 	var exitErr *exec.ExitError
 	switch {
 	case gctx.Err() != nil:
-		return stdout, stderr + fmt.Sprintf("\n%s stopped after %s: %v\n", gate, timeout, gctx.Err()), true, nil
+		return fmt.Sprintf("%s stopped after %s: %v\n", gate, timeout.Round(time.Second), context.Cause(gctx)) + stdout, stderr, true, nil
 	case runErr == nil:
 		return stdout, stderr, false, nil
 	case errors.As(runErr, &exitErr) && dockerCannotRun(exitErr.ExitCode()):
-		return "", "", false, fmt.Errorf("docker run %s: exit %d: %s", gate, exitErr.ExitCode(), truncate(stderr, logErrorLimit))
+		return "", "", false, &containerStartError{gate: gate, code: exitErr.ExitCode(), stdout: stdout, stderr: stderr}
 	case errors.As(runErr, &exitErr):
 		return stdout, stderr, true, nil
 	default:
@@ -457,6 +557,46 @@ func (c ContainerChecks) gateRun(name, dir, cache string, argv []string) hardene
 		run.Mounts = slices.Insert(run.Mounts, 3, bindMount(c.Linter, containerLinter, true))
 	}
 	return run
+}
+
+// configGateRun is the hardened container for one checks file gate: the same
+// image, mounts and no network as a Go gate, with bun and its cache mounted too
+// and the gate's own dir as the working directory.
+func (c ContainerChecks) configGateRun(name, dir, cache string, g CheckGate) hardenedRun {
+	mounts := []string{
+		bindMount(dir, containerWorkDir, false),
+		bindMount(c.ModCache, containerModCache, true),
+		bindMount(cache, containerCache, false),
+		bindMount(c.GitCommonDir, c.GitCommonDir, true),
+	}
+	if c.Linter != "" {
+		mounts = append(mounts, bindMount(c.Linter, containerLinter, true))
+	}
+	if c.Bun != "" {
+		mounts = append(mounts, bindMount(c.Bun, containerBun, true))
+	}
+	if c.BunCache != "" {
+		mounts = append(mounts, bindMount(c.BunCache, containerBunCache, false))
+	}
+	return hardenedRun{
+		Name:    name,
+		Network: "none",
+		Mounts:  mounts,
+		Workdir: path.Join(containerWorkDir, g.Dir),
+		Env: []string{
+			"GOMODCACHE=" + containerModCache,
+			"GOCACHE=" + containerCache + "/go-build",
+			"GOLANGCI_LINT_CACHE=" + containerCache + "/lint",
+			"TMPDIR=/tmp",
+			"HOME=" + containerCache + "/home",
+			"GOPROXY=off",
+			"GOFLAGS=-mod=readonly -buildvcs=false",
+			"GOTOOLCHAIN=local",
+			"BUN_INSTALL_CACHE_DIR=" + containerBunCache,
+		},
+		Image: c.Image,
+		Argv:  g.Argv,
+	}
 }
 
 // webGateRun is the hardened container for one of the web job's steps: the

@@ -229,13 +229,38 @@ its own check:
 cd web && bun run lint && bun run fmt:check && bun run build
 ```
 
-A run's own pre-PR check gate runs those Go gates in the checks image and, when the
-run's diff touches `web/`, the frontend check after them, so a run's verdict fails
-wherever CI's `web` job would. The checks image is the image `go.mod`'s toolchain
-pins, and the workflow naming it is not one a run's App may change, so it carries no
-bun: the model job's bun — installed for its harnesses — is mounted into the web steps'
-containers, and the frozen-lockfile install resolves from the bun cache the runner
-fills beforehand, those containers having no network.
+A run checks its own work before its pull request opens. By default it runs those Go
+gates and, when its diff touches `web/`, the frontend check after them, so it fails
+wherever CI's `web` job would.
+
+A repository names its own gates in `.wingman/checks.json`, which replace those defaults:
+
+- The file is read from the starting commit, never from the run's branch. An invalid file
+  stops the plan or build before any model runs, and the log names `checks-config-invalid`
+  and the rule it broke.
+- The gates run in the file's order and stop at the first failure. Each command is a list,
+  run without a shell. One round of them may take 22 minutes in all; a gate still running
+  then has failed.
+- A gate's `dir` must be a real directory. If the branch deletes it or puts a symlink in its
+  place, that gate fails.
+- A configured gate gets no formatter pass and no repair round, and a branch that changes the
+  file waits for the owner.
+
+Every gate runs in a container with no network. The checks image is the one `go.mod`'s
+toolchain pins, and the workflow that names it is not one a run's App may change. It carries
+no bun, so the model job's bun, installed for its harnesses, is mounted into it.
+
+Packages are fetched before the gates, in containers of the same image: Go modules when the
+repository root has a `go.mod` or `go.work`, and bun packages for `web/` or for each
+configured directory whose gate runs bun, from the frozen lockfile, without lifecycle scripts
+and without the branch's `bunfig.toml`. A fetch container sees only the worktree, the cache it
+fills and the bun binary, and gets no credentials, because the branch's own files steer what
+it fetches. Its only way out is an egress proxy of its own to the public package hosts:
+`registry.npmjs.org` for bun; `proxy.golang.org`, `sum.golang.org` and
+`storage.googleapis.com`, where the Go proxy keeps large modules, for Go. A package from
+anywhere else is not fetched, and the gate that needs it fails naming the fetch. This narrows
+where a fetch can send data but does not close it: those hosts see every package name the
+branch asks for, and the Go proxy contacts whatever host a module path names.
 
 Once those gates pass, the pre-PR loop probes the guards the diff adds before it
 reviews anything: it replaces each added guard's condition with `false` and runs the
