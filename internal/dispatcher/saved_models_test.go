@@ -90,6 +90,9 @@ func TestDispatchSendsNoModelsWhenTheReadFailsOrThereIsNoReader(t *testing.T) {
 	if _, got := dispatchInputs(t, &stubSavedModels{err: errors.New("no document")}, claim); !reflect.DeepEqual(got, want) {
 		t.Errorf("failed read: inputs = %v, want %v", got, want)
 	}
+	if got := (GitHub{Models: &stubSavedModels{saved: runner.ModelChoice{Build: "p/b"}, err: errors.New("no document")}}).SavedChoice(context.Background()); got != (runner.ModelChoice{}) {
+		t.Errorf("failed read: saved choice = %v, want none, as the dispatch sends", got)
+	}
 	if _, got := dispatchInputs(t, nil, claim); !reflect.DeepEqual(got, want) {
 		t.Errorf("no reader: inputs = %v, want %v", got, want)
 	}

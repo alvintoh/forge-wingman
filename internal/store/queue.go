@@ -80,6 +80,7 @@ const (
 	// kept outside the record Finalize rebuilds whole.
 	planSettledAtField    = "plan_settled_at"
 	planSpendMicrosField  = "plan_spend_micros"
+	planSpendsField       = "plan_spends"
 	planSpendMinutesField = "plan_spend_minutes"
 
 	// decisionModeField is how the run's plan decisions are settled, recorded
@@ -746,14 +747,32 @@ type ledgerDoc struct {
 	TuneHalveBeyond float64 `firestore:"tune_halve_beyond"`
 }
 
+// reservedSpend is one dispatcher.ModelSpend as the ledger stores it.
+type reservedSpend struct {
+	Models []string     `firestore:"models"`
+	Cost   money.Micros `firestore:"cost_micros"`
+}
+
+// reservedSpends is spends as the ledger stores them.
+func reservedSpends(spends []dispatcher.ModelSpend) []reservedSpend {
+	out := make([]reservedSpend, 0, len(spends))
+	for _, s := range spends {
+		out = append(out, reservedSpend(s))
+	}
+	return out
+}
+
 type reservationEntry struct {
 	ProviderCostMicros money.Micros `firestore:"provider_cost_micros"`
 	RunnerMinutes      int64        `firestore:"runner_minutes"`
-	TicketID           string       `firestore:"ticket_id"`
-	Repo               string       `firestore:"repo"`
-	Size               string       `firestore:"size"`
-	ClaimedAt          time.Time    `firestore:"claimed_at"`
-	Attempt            int          `firestore:"attempt"`
+	// Spends is ProviderCostMicros by the models the claim will run; empty on an
+	// entry written before they were recorded.
+	Spends    []reservedSpend `firestore:"spends"`
+	TicketID  string          `firestore:"ticket_id"`
+	Repo      string          `firestore:"repo"`
+	Size      string          `firestore:"size"`
+	ClaimedAt time.Time       `firestore:"claimed_at"`
+	Attempt   int             `firestore:"attempt"`
 	// Stage is the stage this reserve claimed — plan or build; empty for a
 	// single-stage claim, which plans and builds in one job.
 	Stage string `firestore:"stage"`
@@ -1036,6 +1055,15 @@ func reservedTotals(doc ledgerDoc) dispatcher.Totals {
 	var t dispatcher.Totals
 	for _, r := range doc.Reservations {
 		t.ProviderCost += r.ProviderCostMicros
+		rest := r.ProviderCostMicros
+		for _, s := range r.Spends {
+			t.Spends = append(t.Spends, dispatcher.ModelSpend(s))
+			rest -= s.Cost
+		}
+		// Kept as its own spend, so no other entry's split can stand in for it.
+		if rest > 0 {
+			t.Spends = append(t.Spends, dispatcher.ModelSpend{Cost: rest})
+		}
 		t.RunnerMinutes += r.RunnerMinutes
 	}
 	return t
@@ -1146,6 +1174,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 		ledger.Reservations[reservationKey(runID, attempt, res.Stage)] = reservationEntry{
 			ProviderCostMicros: res.ProviderCost,
 			RunnerMinutes:      res.RunnerMinutes,
+			Spends:             reservedSpends(res.Spends),
 			TicketID:           cand.Ticket,
 			Repo:               cand.Repo,
 			Size:               cand.Size,
@@ -1240,95 +1269,15 @@ func (q *Queue) Spend(ctx context.Context, cfg dispatcher.BudgetConfig, model st
 // carries none.
 func (q *Queue) settledFor(tx *firestore.Transaction, cfg dispatcher.BudgetConfig, model string, at time.Time, history dispatcher.HistoryLoader) (dispatcher.Settled, error) {
 	if history == nil {
-		return q.settled(tx, cfg, model, at)
+		history = func() (dispatcher.SettledHistory, error) {
+			return q.settledHistory(cfg.Since(at), func(query firestore.Query) *firestore.DocumentIterator { return tx.Documents(query) })
+		}
 	}
 	rows, err := history()
 	if err != nil {
 		return dispatcher.Settled{}, err
 	}
 	return rows.Sums(cfg, model, at), nil
-}
-
-// settled sums, within tx, the settled cost inside each of cfg's windows
-// ending at at, the run model's own cap among them. A window and a model cap
-// count only the runs of the model's own plan; the cash ceiling counts every
-// plan's. Each window holds both halves of a two-stage run's spend: what its own
-// settlement cost, from settledSince, and what its plan stage's reserved estimate
-// cost it, from planSince — so a plan is never left outside the ceiling it was
-// checked against, and never counted twice either.
-func (q *Queue) settled(tx *firestore.Transaction, cfg dispatcher.BudgetConfig, model string, at time.Time) (dispatcher.Settled, error) {
-	settled := dispatcher.Settled{Windows: make([]money.Micros, len(cfg.ProviderWindows))}
-	plan := runner.Provider(model)
-	for i, w := range cfg.ProviderWindows {
-		spent, err := q.windowSpend(tx, w, plan, at)
-		if err != nil {
-			return dispatcher.Settled{}, err
-		}
-		settled.Windows[i] = spent
-	}
-	if modelCap, ok := cfg.ModelCaps[model]; ok {
-		spent, err := q.windowSpend(tx, modelCap, plan, at)
-		if err != nil {
-			return dispatcher.Settled{}, err
-		}
-		settled.ModelCap = spent
-	}
-	var err error
-	settled.CashCost, settled.CashMinutes, err = q.settledSince(tx, cfg.Cash.Since(at), "")
-	if err != nil {
-		return dispatcher.Settled{}, err
-	}
-	planCost, planMinutes, err := q.planSince(tx, cfg.Cash.Since(at), "")
-	if err != nil {
-		return dispatcher.Settled{}, err
-	}
-	settled.CashCost += planCost
-	settled.CashMinutes += planMinutes
-	return settled, nil
-}
-
-// windowSpend is what window holds at at for plan's own runs, within tx: what
-// they settled for plus the reserved estimate of their plan stages, so a plan
-// is counted against the ceiling it was checked against and never twice.
-func (q *Queue) windowSpend(tx *firestore.Transaction, window dispatcher.Window, plan string, at time.Time) (money.Micros, error) {
-	sum, _, err := q.settledSince(tx, window.Since(at), plan)
-	if err != nil {
-		return 0, err
-	}
-	planCost, _, err := q.planSince(tx, window.Since(at), plan)
-	if err != nil {
-		return 0, err
-	}
-	return sum + planCost, nil
-}
-
-// planSince sums the plan stage's reserved estimate over every run whose plan
-// settled at or after since, within tx — the cost scan's plan-stage half, read
-// by the plan's own settlement stamp rather than the run's, so a run that
-// plans and never builds is still counted. It re-scans the window the way
-// settledSince does, for the reason recorded there. A plan other than "" limits
-// the sum to that plan's runs.
-func (q *Queue) planSince(tx *firestore.Transaction, since time.Time, plan string) (cost money.Micros, minutes int64, err error) {
-	iter := tx.Documents(q.client.Collection(runsCollection).Where(planSettledAtField, ">=", since))
-	defer iter.Stop()
-	for {
-		snap, err := iter.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return 0, 0, fmt.Errorf("summing plan stages since %s: %w", since, err)
-		}
-		data := snap.Data()
-		if !onPlan(data, plan) {
-			continue
-		}
-		c, _ := data[planSpendMicrosField].(int64)
-		m, _ := data[planSpendMinutesField].(int64)
-		cost += money.Micros(c)
-		minutes += m
-	}
-	return cost, minutes, nil
 }
 
 // readLedger reads the ledger document within tx, reporting an empty ledger
@@ -1362,9 +1311,15 @@ func (q *Queue) readLedger(tx *firestore.Transaction, ledgerRef *firestore.Docum
 // contains the other. A run inside both is read once, under whichever scan
 // reached it first, since the rows are keyed by their path.
 func (q *Queue) SettledHistory(ctx context.Context, since time.Time) (dispatcher.SettledHistory, error) {
+	return q.settledHistory(since, func(query firestore.Query) *firestore.DocumentIterator { return query.Documents(ctx) })
+}
+
+// settledHistory is SettledHistory with its scans run by documents, so a caller
+// inside a transaction reads the same rows within it.
+func (q *Queue) settledHistory(since time.Time, documents func(firestore.Query) *firestore.DocumentIterator) (dispatcher.SettledHistory, error) {
 	rows := map[string]dispatcher.Settlement{}
 	for _, field := range []string{settledAtField, planSettledAtField} {
-		if err := q.settledRows(ctx, field, since, rows); err != nil {
+		if err := q.settledRows(documents, field, since, rows); err != nil {
 			return nil, err
 		}
 	}
@@ -1377,12 +1332,11 @@ func (q *Queue) SettledHistory(ctx context.Context, since time.Time) (dispatcher
 
 // settledRows adds every run whose field falls at or after since to rows, keyed
 // by its document path, reading only the fields the budget ceilings sum.
-func (q *Queue) settledRows(ctx context.Context, field string, since time.Time, rows map[string]dispatcher.Settlement) error {
-	iter := q.client.Collection(runsCollection).
+func (q *Queue) settledRows(documents func(firestore.Query) *firestore.DocumentIterator, field string, since time.Time, rows map[string]dispatcher.Settlement) error {
+	iter := documents(q.client.Collection(runsCollection).
 		Where(field, ">=", since).
-		Select(settledAtField, planSettledAtField, planField,
-			settledProviderCostField, settledRunnerMinutesField, planSpendMicrosField, planSpendMinutesField).
-		Documents(ctx)
+		Select(settledAtField, planSettledAtField, planField, stepsField, planModelField,
+			settledProviderCostField, settledRunnerMinutesField, planSpendMicrosField, planSpendsField, planSpendMinutesField))
 	defer iter.Stop()
 	for {
 		snap, err := iter.Next()
@@ -1401,57 +1355,39 @@ func (q *Queue) settledRows(ctx context.Context, field string, since time.Time, 
 		planMinutes, _ := row[planSpendMinutesField].(int64)
 		rows[snap.Ref.Path] = dispatcher.Settlement{
 			SettledAt: settledAt, PlanSettledAt: planSettledAt, Plan: str(row, planField),
-			Cost: money.Micros(cost), Minutes: minutes,
-			PlanCost: money.Micros(planCost), PlanMinutes: planMinutes,
+			Cost: money.Micros(cost), Spends: stepSpends(row), Minutes: minutes,
+			PlanCost: money.Micros(planCost), PlanSpends: planSpends(row), PlanMinutes: planMinutes, PlanModel: str(row, planModelField),
 		}
 	}
 }
 
-// settledSince sums settled_provider_cost_micros and settled_runner_minutes
-// over every run whose settlement fell at or after since, within tx — one
-// scan shared by every window's admission check, so the provider-window and
-// cash queries cannot silently diverge from each other.
-//
-// A poll's claims no longer call it: they sum a window from the poll's own
-// snapshot of the history in memory (SettledHistory), one read for the whole
-// poll. This in-transaction scan serves a caller holding no snapshot.
-//
-// A plan other than "" limits the sum to that plan's runs, filtered here rather
-// than in the query so a run settled before its plan was written still counts.
-func (q *Queue) settledSince(tx *firestore.Transaction, since time.Time, plan string) (cost money.Micros, minutes int64, err error) {
-	iter := tx.Documents(q.client.Collection(runsCollection).Where(settledAtField, ">=", since))
-	defer iter.Stop()
-	var costSum, minutesSum int64
-	for {
-		snap, err := iter.Next()
-		if errors.Is(err, iterator.Done) {
-			break
+// stepSpends is what each of the row's steps cost and the model it ran. A step
+// whose cost does not read is left out, which leaves its cost unaccounted for.
+func stepSpends(row map[string]any) []dispatcher.ModelSpend {
+	raw, _ := row[stepsField].([]any)
+	spends := make([]dispatcher.ModelSpend, 0, len(raw))
+	for _, item := range raw {
+		step, _ := item.(map[string]any)
+		tokens, _ := step["tokens"].(map[string]any)
+		if usd, ok := tokens["cost"].(float64); ok {
+			spends = append(spends, dispatcher.ModelSpend{Models: []string{str(step, "model")}, Cost: money.FromUSD(usd)})
 		}
-		if err != nil {
-			return 0, 0, fmt.Errorf("summing settled totals since %s: %w", since, err)
-		}
-		data := snap.Data()
-		if !onPlan(data, plan) {
-			continue
-		}
-		c, _ := data[settledProviderCostField].(int64)
-		m, _ := data[settledRunnerMinutesField].(int64)
-		costSum += c
-		minutesSum += m
 	}
-	return money.Micros(costSum), minutesSum, nil
+	return spends
 }
 
-// onPlan reports whether row's run is on plan, every run being on plan "". A run
-// settled before plans were recorded is on the default model's plan.
-func onPlan(row map[string]any, plan string) bool {
-	if plan == "" {
-		return true
+// planSpends is what the row's plan stages booked, by model. A part whose cost
+// does not read is left out, as a step's is.
+func planSpends(row map[string]any) []dispatcher.ModelSpend {
+	raw, _ := row[planSpendsField].([]any)
+	spends := make([]dispatcher.ModelSpend, 0, len(raw))
+	for _, item := range raw {
+		part, _ := item.(map[string]any)
+		if cost, ok := part["cost_micros"].(int64); ok {
+			spends = append(spends, dispatcher.ModelSpend{Models: stringList(part, "models"), Cost: money.Micros(cost)})
+		}
 	}
-	if rowPlan := str(row, planField); rowPlan != "" {
-		return rowPlan == plan
-	}
-	return plan == runner.Provider(runner.DefaultModel())
+	return spends
 }
 
 // reservedKeys lists the ledger keys holding runID's reservation at attempt,
@@ -2100,17 +2036,22 @@ func (q *Queue) settle(ctx context.Context, runID string, attempt *int, stage st
 // spend it accumulates, which a run that plans more than once (suspended, then
 // resumed) sums rather than overwrites.
 type planRow struct {
-	PlanSpendMicros  int64 `firestore:"plan_spend_micros"`
-	PlanSpendMinutes int64 `firestore:"plan_spend_minutes"`
+	PlanSpendMicros  int64           `firestore:"plan_spend_micros"`
+	PlanSpends       []reservedSpend `firestore:"plan_spends"`
+	PlanSpendMinutes int64           `firestore:"plan_spend_minutes"`
 }
 
 // planSettle books a plan-stage reservation as settled: its reserved estimate
-// accumulates onto the row's plan spend, and the ledger key is dropped. Settle
+// accumulates onto the row's plan spend, each plan's kept by its own models so a
+// replan on another re-prices none of it, and the ledger key is dropped. Settle
 // and Suspend share it so the two cannot drift on what a settled plan costs.
 func planSettle(key string, entry reservationEntry, row planRow) ([]firestore.Update, []firestore.Update) {
 	rowUpdates := []firestore.Update{
 		{Path: planSpendMicrosField, Value: row.PlanSpendMicros + int64(entry.ProviderCostMicros)},
 		{Path: planSpendMinutesField, Value: row.PlanSpendMinutes + entry.RunnerMinutes},
+	}
+	if len(entry.Spends) > 0 {
+		rowUpdates = append(rowUpdates, firestore.Update{Path: planSpendsField, Value: slices.Concat(row.PlanSpends, entry.Spends)})
 	}
 	ledgerUpdates := []firestore.Update{
 		{FieldPath: firestore.FieldPath{"reservations", key}, Value: firestore.Delete},

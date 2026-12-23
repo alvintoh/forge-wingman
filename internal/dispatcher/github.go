@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 const (
@@ -75,6 +77,19 @@ type GitHub struct {
 	Models SavedModels
 }
 
+// SavedChoice is the owner's saved models as Dispatch sends them: none where
+// there is no reader or the read failed. The reader logs its own failure.
+func (g GitHub) SavedChoice(ctx context.Context) runner.ModelChoice {
+	if g.Models == nil {
+		return runner.ModelChoice{}
+	}
+	saved, _, err := g.Models.Saved(ctx)
+	if err != nil {
+		return runner.ModelChoice{}
+	}
+	return saved
+}
+
 // Dispatch starts the run workflow for the claimed run in the repository the
 // ticket's repo: label was allowlisted to, and returns the address of the
 // Actions run it started, empty when the reply names none.
@@ -102,11 +117,7 @@ func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
 	if c.Stage == StagePlan {
 		inputs["stage"] = StagePlan
 	}
-	if g.Models != nil {
-		if saved, _, err := g.Models.Saved(ctx); err == nil {
-			maps.Copy(inputs, modelInputs(saved))
-		}
-	}
+	maps.Copy(inputs, modelInputs(g.SavedChoice(ctx)))
 	body, err := json.Marshal(map[string]any{
 		"ref":                g.Branch,
 		"inputs":             inputs,

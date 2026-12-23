@@ -177,7 +177,7 @@ func TestPollAdmitsATicketNamingOnlyFreeModelsWhileThePaidCeilingBinds(t *testin
 		t.Fatalf("dispatched %q, deferred %+v, want the named free model admitted", res.Dispatched, res.Deferrals)
 	}
 	got := q.tryClaims[0]
-	if len(q.tryClaims) != 1 || !got.cfg.ProviderFree || got.res.ProviderCost != 0 || got.facts.Model != "p/free-b" {
+	if len(q.tryClaims) != 1 || !got.cfg.ProviderFree || got.res.ProviderCost != 0 || len(got.res.Spends) != 0 || got.facts.Model != "p/free-b" {
 		t.Fatalf("tryClaims = %+v, want one free-tier claim on the named model at no provider cost", q.tryClaims)
 	}
 }

@@ -56,14 +56,19 @@ func modelInputs(c runner.ModelChoice) map[string]string {
 		in["plan_models"] = c.Plan
 	}
 	if c.Review != "" {
-		build := c.WithDefaults().Build
-		list := []string{c.Review}
-		for _, m := range runner.DefaultReviewModels() {
-			if m != c.Review && runner.ValidateReviewModels([]string{m}, build) == nil {
-				list = append(list, m)
-			}
-		}
-		in["review_models"] = strings.Join(list, ",")
+		in["review_models"] = strings.Join(savedReviewModels(c), ",")
 	}
 	return in
+}
+
+// savedReviewModels is the review list a dispatch sends for the review c chose.
+func savedReviewModels(c runner.ModelChoice) []string {
+	build := c.WithDefaults().Build
+	list := []string{c.Review}
+	for _, m := range runner.DefaultReviewModels() {
+		if m != c.Review && runner.ValidateReviewModels([]string{m}, build) == nil {
+			list = append(list, m)
+		}
+	}
+	return list
 }

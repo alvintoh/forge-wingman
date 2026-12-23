@@ -500,7 +500,10 @@ type fakeWorkflow struct {
 	claims []Claim
 	url    string
 	err    error
+	saved  runner.ModelChoice
 }
+
+func (w *fakeWorkflow) SavedChoice(context.Context) runner.ModelChoice { return w.saved }
 
 func (w *fakeWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {
 	if w.err != nil {
@@ -2316,6 +2319,10 @@ func TestPollStartsTheRunWhenTheDispatchNamesNoAddress(t *testing.T) {
 type failingWorkflow struct {
 	failing string
 	err     error
+}
+
+func (w *failingWorkflow) SavedChoice(context.Context) runner.ModelChoice {
+	return runner.ModelChoice{}
 }
 
 func (w *failingWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {

@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/linear"
+	"github.com/alvintoh/forge-wingman/internal/money"
 	"github.com/alvintoh/forge-wingman/internal/providers"
 	"github.com/alvintoh/forge-wingman/internal/runner"
 	"github.com/alvintoh/forge-wingman/internal/store"
@@ -96,6 +98,111 @@ func capWindows(caps map[string]providers.Window) map[string]dispatcher.Window {
 		windows[model] = dispatcher.Window{Name: w.Name, Period: w.Period, Limit: w.Limit}
 	}
 	return windows
+}
+
+const (
+	// maxFactsTried is how many of a plan's dated facts one poll tries, newest
+	// first, before metering the plan by its own windows.
+	maxFactsTried = 3
+	// factsReadTimeout bounds one read of a plan's facts, so one that hangs leaves
+	// the poll time to try the next.
+	factsReadTimeout = 5 * time.Second
+)
+
+// factsReader reads the dated facts the weekly refresh stored for a plan.
+type factsReader interface {
+	// FactsDates is the date of each stored document, newest first.
+	FactsDates(ctx context.Context, provider string) ([]string, error)
+	FactsOn(ctx context.Context, provider, date string) (facts providers.Facts, ok bool, err error)
+}
+
+// planModelLimits is one plan's published monthly limit per model, by the full
+// model id a run names.
+type planModelLimits map[string]money.Micros
+
+// readModelLimits reads each plan's per-model limits once, for the whole poll. A
+// refresh that could not read the vendor's page keeps the last good limits in the
+// facts, so those stand; a plan whose facts cannot be read, or hold no limits, has
+// none here and is metered by its own windows. A plan with no windows is skipped,
+// since limits only meter windows.
+func readModelLimits(ctx context.Context, logger *slog.Logger, reader factsReader, plans []string) map[string]planModelLimits {
+	limits := map[string]planModelLimits{}
+	for _, plan := range plans {
+		if len(providers.Windows(plan)) == 0 {
+			continue
+		}
+		dates, err := factsDates(ctx, reader, plan)
+		if err != nil {
+			logger.Warn("modelLimitsNotRead", "plan", plan, "err", err.Error())
+			continue
+		}
+		if len(dates) == 0 {
+			logger.Warn("modelLimitsNeverStored", "plan", plan)
+			continue
+		}
+		facts, date, ok := newestReadableFacts(ctx, logger, reader, plan, dates)
+		if !ok {
+			logger.Warn("modelLimitsNotRead", "plan", plan, "tried", min(len(dates), maxFactsTried))
+			continue
+		}
+		limits[plan] = facts.ModelLimits.ByModel(plan)
+		attrs := []any{"plan", plan, "facts", date, "last_good_read_on", facts.ModelLimits.Source.LastGoodReadOn, "models", len(limits[plan])}
+		switch {
+		case date != dates[0]:
+			logger.Warn("modelLimitsReadFromEarlierFacts", attrs...)
+		case facts.ModelLimits.Source.State == providers.ReadCouldNotRead:
+			logger.Warn("modelLimitsCarriedForward", attrs...)
+		default:
+			logger.Info("modelLimitsRead", attrs...)
+		}
+	}
+	return limits
+}
+
+func factsDates(ctx context.Context, reader factsReader, plan string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, factsReadTimeout)
+	defer cancel()
+	return reader.FactsDates(ctx, plan)
+}
+
+// newestReadableFacts is the newest of plan's facts at dates that reads, and its
+// date, trying at most maxFactsTried and logging each that does not.
+func newestReadableFacts(ctx context.Context, logger *slog.Logger, reader factsReader, plan string, dates []string) (facts providers.Facts, date string, ok bool) {
+	read := func(date string) (providers.Facts, bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, factsReadTimeout)
+		defer cancel()
+		return reader.FactsOn(ctx, plan, date)
+	}
+	for _, date := range dates[:min(len(dates), maxFactsTried)] {
+		facts, ok, err := read(date)
+		if err != nil {
+			logger.Warn("planFactsNotRead", "plan", plan, "facts", date, "err", err.Error())
+			continue
+		}
+		if ok {
+			return facts, date, true
+		}
+	}
+	return providers.Facts{}, "", false
+}
+
+// withModelLimits is c with every plan's budget counting its models against
+// limits, the one set the whole poll is judged by. A plan with no limits keeps
+// its budget as it was.
+func withModelLimits(logger *slog.Logger, c dispatcher.Config, limits map[string]planModelLimits) dispatcher.Config {
+	apply := func(plan string, budget dispatcher.BudgetConfig) dispatcher.BudgetConfig {
+		limited, ok := budget.WithModelLimits(limits[plan])
+		if !ok && len(limits[plan]) > 0 {
+			logger.Warn("modelLimitsNotApplied", "plan", plan, "reason", "windows-without-a-share")
+		}
+		return limited
+	}
+	c.Budget = apply(runner.Provider(c.Model), c.Budget)
+	c.PlanBudgets = slices.Clone(c.PlanBudgets)
+	for i, p := range c.PlanBudgets {
+		c.PlanBudgets[i].Budget = apply(p.Plan, p.Budget)
+	}
+	return c
 }
 
 func main() {
@@ -478,6 +585,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		if err != nil {
 			return nil, err
 		}
+		pollWith := pollConfig(ctx, logger, plans, c, repos, reposErr, model, others)
 		tickets := dispatcher.Linear{Tokens: tokens, Delegate: c.delegate, Client: client}
 		return func(ctx context.Context) error {
 			_, err := dispatcher.Poll(ctx, dispatcher.Deps{
@@ -539,7 +647,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				Teller:       webhook.Linear{Tokens: tokens},
 				Logger:       logger,
 				Now:          time.Now,
-			}, pollConfig(c, repos, reposErr, model, others))
+			}, pollWith)
 			return err
 		}, nil
 	})
@@ -553,13 +661,14 @@ func installRates(ctx context.Context, logger *slog.Logger, src providers.RateSo
 }
 
 // pollConfig is the boundary one poll admits inside: the owner's repositories,
-// the default model's budget and plans, and the models an unlabelled run may be
-// given at claim.
-func pollConfig(c config, repos []string, reposErr error, model string, others []dispatcher.PaidPlan) dispatcher.Config {
-	return dispatcher.Config{Repos: repos, ReposErr: reposErr, Budget: budgetConfig(runner.Provider(model)), Model: model,
+// the default model's budget and plans, each metered by the model limits facts
+// holds, and the models an unlabelled run may be given at claim.
+func pollConfig(ctx context.Context, logger *slog.Logger, facts factsReader, c config, repos []string, reposErr error, model string, others []dispatcher.PaidPlan) dispatcher.Config {
+	limits := readModelLimits(ctx, logger, facts, providers.PaidPlans())
+	return withModelLimits(logger, dispatcher.Config{Repos: repos, ReposErr: reposErr, Budget: budgetConfig(runner.Provider(model)), Model: model,
 		Plans: providers.Plans(), BuildCandidates: providers.BuildCandidates(), PlanBudgets: others, Limits: c.limits,
 		Tuning: c.tuning, LastResortPlans: lastResortPlans(), TwoStage: c.twoStage, DecisionTimeout: c.decisionTimeout,
-		DecisionMode: c.decisionMode}
+		DecisionMode: c.decisionMode}, limits)
 }
 
 // planBudgets is every paid plan after the default model's in order, each with

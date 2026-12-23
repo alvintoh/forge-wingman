@@ -4,7 +4,10 @@
 // never round-trips through float64.
 package money
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // Micros is a USD amount in millionths of a dollar — the fixed-point
 // convention billing APIs use for sub-cent costs (a single model call can
@@ -31,6 +34,37 @@ func FromUSD(usd float64) Micros {
 		return Micros(math.MaxInt64)
 	}
 	return Micros(math.Round(micros))
+}
+
+// Plus is m and n together, held at math.MaxInt64 rather than wrapping. A
+// negative amount counts as zero, so a corrupt figure is never a credit.
+func (m Micros) Plus(n Micros) Micros {
+	m, n = max(m, 0), max(n, 0)
+	if m > math.MaxInt64-n {
+		return math.MaxInt64
+	}
+	return m + n
+}
+
+// ScaleUp is m times num over den, rounded up to the next micro-dollar and held
+// at math.MaxInt64. The product is taken in 128 bits, so it never wraps. A den
+// that is not positive cannot be divided by and is the maximum, and an m or num
+// that is not positive is zero.
+func (m Micros) ScaleUp(num, den Micros) Micros {
+	if m <= 0 || num <= 0 {
+		return 0
+	}
+	if den <= 0 {
+		return math.MaxInt64
+	}
+	hi, lo := bits.Mul64(uint64(m), uint64(num))
+	lo, carry := bits.Add64(lo, uint64(den)-1, 0)
+	hi += carry
+	if hi >= uint64(den) {
+		return math.MaxInt64
+	}
+	scaled, _ := bits.Div64(hi, lo, uint64(den))
+	return Micros(min(scaled, math.MaxInt64))
 }
 
 // USD renders m back to a float64 dollar amount, for logging and display

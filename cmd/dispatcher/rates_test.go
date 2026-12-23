@@ -38,7 +38,7 @@ func TestInstalledRatesReachThePollConfigsBuildCandidates(t *testing.T) {
 	file := providers.NewCatalogue(rates)
 	t.Cleanup(func() { providers.SetCatalogue(file) })
 	installRates(context.Background(), slog.New(slog.DiscardHandler), oneModelAdded{})
-	c := pollConfig(config{}, nil, nil, runner.DefaultModel(), nil)
+	c := pollConfig(context.Background(), slog.New(slog.DiscardHandler), &stubFacts{}, config{}, nil, nil, runner.DefaultModel(), nil)
 	if !slices.Contains(c.BuildCandidates, "opencode-go/new-model-9") {
 		t.Fatalf("BuildCandidates = %v, want the model the collection added", c.BuildCandidates)
 	}

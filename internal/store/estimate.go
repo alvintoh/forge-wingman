@@ -78,20 +78,54 @@ func soundRecords(recs []runner.Record) []runner.Record {
 	return out
 }
 
-// meanEstimate is the mean cost and duration over recs; a mean over nothing is
-// zero.
+// meanEstimate is the mean cost, in all and by role, and duration over recs; a
+// mean over nothing is zero.
 func meanEstimate(recs []runner.Record) dispatcher.Estimate {
 	if len(recs) == 0 {
 		return dispatcher.Estimate{}
 	}
 	var costSum money.Micros
 	var minutesSum int64
+	var roles dispatcher.RoleCosts
 	for _, r := range recs {
 		costSum += r.SettledProviderCostMicros
+		addRoles(&roles, r.Steps)
 		minutesSum += runner.BillableMinutes(r.DurationsMS)
 	}
 	n := int64(len(recs))
-	return dispatcher.Estimate{ProviderCost: costSum / money.Micros(n), Minutes: minutesSum / n}
+	count := money.Micros(n)
+	return dispatcher.Estimate{
+		ProviderCost: costSum / count,
+		Roles: dispatcher.RoleCosts{
+			Plan: roles.Plan / count, Build: roles.Build / count,
+			Review: roles.Review / count, FixReview: roles.FixReview / count,
+		},
+		Minutes: minutesSum / n,
+	}
+}
+
+// addRoles adds each step's cost to the role its phase ran in: the build model
+// also makes the fix and rebase rounds. A step of another phase, or one whose
+// amount is not a sound dollar figure, is left out of every role.
+func addRoles(roles *dispatcher.RoleCosts, steps []runner.Step) {
+	for _, s := range steps {
+		if !runner.ValidCost(s.Tokens.Cost) {
+			continue
+		}
+		cost := money.FromUSD(s.Tokens.Cost)
+		switch s.Phase {
+		case runner.PhasePlan:
+			roles.Plan = roles.Plan.Plus(cost)
+		case runner.PhaseBuild, runner.PhaseFix, runner.PhaseRebase:
+			roles.Build = roles.Build.Plus(cost)
+		case runner.PhaseReview:
+			roles.Review = roles.Review.Plus(cost)
+		case runner.PhaseFixReview:
+			roles.FixReview = roles.FixReview.Plus(cost)
+		case runner.PhaseProjection, runner.PhaseWorktree, runner.PhaseAgentStart,
+			runner.PhaseCommit, runner.PhasePR, runner.PhaseHandoff:
+		}
+	}
 }
 
 // settledBySize is the latest estimateScanLimit settled runs of size, newest
