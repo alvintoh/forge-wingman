@@ -64,7 +64,8 @@ describe("the requests card, narrow", () => {
   });
 
   it("gives the select labelled Sort by and the direction button", () => {
-    expect(html).toContain(">Sort by</label>");
+    const [, id = ""] = /<label for="([^"]+)"[^>]*>Sort by<\/label>/.exec(html) ?? [];
+    expect(html).toContain(`<select id="${id}"`);
     expect(html).toContain('aria-label="Sort direction, highest first"');
     expect([...html.matchAll(/<option value="([^"]*)"/g)].map((m) => m[1])).toEqual([
       "model",
@@ -81,12 +82,12 @@ describe("the requests card, narrow", () => {
     expect(texts(second, "dt")).toHaveLength(3);
   });
 
-  it("leaves the peak line out where the model has no published limit", () => {
+  it("gives the peak line no figure where the model has no published limit", () => {
     const small = renderToStaticMarkup(
       <RequestsCard plan={UNLIMITED_PEAK} stage="plan" tokens={TOKENS} />,
     );
-    expect(small).toContain("No figure");
-    expect(small).not.toContain("at peak");
+    expect(texts(small, "dt")).toContain("at peak, price ×2");
+    expect(small.match(/No figure/g)).toHaveLength(2);
   });
 
   it("shows a null limit and no figure, and no pager when the models fit one page", () => {
@@ -110,6 +111,7 @@ describe("the requests card, wide", () => {
     expect(html).toContain("<table");
     expect(html).not.toContain(">Sort by</label>");
     expect(html.match(/<th scope="col"/g)).toHaveLength(4);
+    expect(html.match(/<th scope="row"/g)).toHaveLength(10);
     expect(texts(html, "th", ' scope="col"')).toEqual([
       "Model",
       "Monthly limit",
@@ -173,7 +175,7 @@ describe("the requests card, wide", () => {
     expect(second).not.toContain("at peak");
   });
 
-  it("keeps the peak words but no peak count where the model has no published limit", () => {
+  it("gives the peak line no figure where the model has no published limit", () => {
     wide = true;
     const html = renderToStaticMarkup(
       <RequestsCard plan={UNLIMITED_PEAK} stage="plan" tokens={TOKENS} />,
@@ -181,7 +183,7 @@ describe("the requests card, wide", () => {
     expect(texts(html, "td")).toEqual([
       "No limit published",
       "$0.00871at peak, price ×2",
-      "No figure",
+      "No figureNo figure",
     ]);
   });
 
@@ -297,6 +299,19 @@ describe("the requests card's state", () => {
       <RequestsCard plan={PLAN} stage={stage} tokens={tokens} initial={SECOND_PAGE} />,
     );
   }
+
+  it("applies the changes its view reports", () => {
+    let reported = false;
+    function Reporting() {
+      const card = RequestsCard({ plan: PLAN, stage: "plan", tokens: TOKENS });
+      if (!reported) {
+        reported = true;
+        card.props.onChange({ kind: "page", page: 1 });
+      }
+      return card;
+    }
+    expect(renderToStaticMarkup(<Reporting />)).toContain("Models 6-10 of 11");
+  });
 
   it("stays on its page while the request shape is the same", () => {
     expect(draw("plan", TOKENS)).toContain("Models 6-10 of 11");

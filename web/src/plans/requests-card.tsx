@@ -129,9 +129,9 @@ function TableRow({ row }: { row: RequestModel }) {
       </td>
       <td className={`${cell} font-semibold`}>
         <Requests requests={row.requests} />
-        {row.peak !== null && row.peak.requests !== null && (
+        {row.peak !== null && (
           <span className="block text-cap leading-4 font-normal text-ink2">
-            {count(row.peak.requests)}
+            <Requests requests={row.peak.requests} />
           </span>
         )}
       </td>
@@ -164,9 +164,11 @@ function BlockRow({ row }: { row: RequestModel }) {
         <BlockLine label="Requests a month">
           <Requests requests={row.requests} />
         </BlockLine>
-        {row.peak !== null && row.peak.requests !== null && (
+        {row.peak !== null && (
           <BlockLine label={peakWords(row.peak.multiplier)}>
-            <span className="text-ink2">{count(row.peak.requests)}</span>
+            <span className="text-ink2">
+              <Requests requests={row.peak.requests} />
+            </span>
           </BlockLine>
         )}
       </dl>
