@@ -40,7 +40,7 @@ const MICROS_PER_DOLLAR = 1_000_000;
 /** The word a figure or requests cell shows where no whole count can be computed. */
 export const NO_FIGURE = "No figure";
 
-/** The word a ceiling cell shows for a model the plan publishes no limit for. */
+/** The word a ceiling or monthly-limit cell shows for a model the plan publishes no limit for. */
 export const NO_LIMIT = "No limit published";
 
 /**
