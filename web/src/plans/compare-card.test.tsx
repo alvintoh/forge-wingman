@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { compareColumns } from "./compare";
 import { CompareCard, WideTable } from "./compare-card";
+import { texts } from "./html-text";
 import { ScrollRegion } from "./scroll-region";
 import { peakOf, planOf, pricedModel, viewOf } from "./sample";
 import { UNCONFIRMED } from "./view";
@@ -45,12 +46,6 @@ const TABLE_CARD = '<section aria-labelledby="compare-card-title"';
 function parts(html: string): { phone: string; wide: string } {
   const at = html.indexOf(TABLE_CARD);
   return { phone: html.slice(0, at), wide: html.slice(at) };
-}
-
-function texts(html: string, tag: string, attrs = ""): string[] {
-  return [...html.matchAll(new RegExp(`<${tag}${attrs}[^>]*>(.*?)</${tag}>`, "g"))].map((m) =>
-    (m[1] ?? "").replace(/<[^>]*>/g, ""),
-  );
 }
 
 describe("the plans side by side, wide", () => {
