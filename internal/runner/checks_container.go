@@ -461,13 +461,15 @@ func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, g
 const dockerFailed = 125
 
 // dockerReported reports whether stderr carries docker run's own error: a line
-// it prefixes with its name, or the pointer to its help that ends each one. A
-// gate can print either and exit dockerFailed too; that reads as docker's, which
+// it prefixes with its name, the pointer to its help, or the log line it leaves
+// when it loses the daemon mid-run. A gate can print one of them and exit
+// dockerFailed too; that reads as docker's, which
 // ends the branch's own run, where the other reading would spend its rounds on
 // a failure no edit can fix. Neither reading passes the gate.
 func dockerReported(stderr string) bool {
 	return strings.HasPrefix(stderr, "docker: ") || strings.Contains(stderr, "\ndocker: ") ||
-		strings.Contains(stderr, "'docker run --help'")
+		strings.Contains(stderr, "'docker run --help'") ||
+		strings.Contains(stderr, `level=error msg="error waiting for container`)
 }
 
 // containerStartError reports a container whose command never ran properly: an

@@ -1288,6 +1288,12 @@ func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
 			wantError: "docker run one",
 		},
 		{
+			name:      "docker losing its daemon",
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "time=\"x\" level=error msg=\"error waiting for container: unexpected EOF\"\n"},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker run one",
+		},
+		{
 			name:       "a gate's own 125",
 			env:        map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "bisect: skip, see docker: notes\n"},
 			gates:      []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
