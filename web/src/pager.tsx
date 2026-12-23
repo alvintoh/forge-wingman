@@ -7,6 +7,8 @@ import { useMedia } from "./use-media";
 type PagerProps = {
   // What the range counts, as the page names it: "PRs" gives "PRs 1-10 of 34".
   noun: string;
+  // The nav's accessible name, defaulting to "<noun> pages".
+  label?: string;
   total: number;
   // The page on screen, counted from 0.
   page: number;
@@ -18,6 +20,7 @@ type PagerProps = {
 
 type PagerViewProps = {
   noun: string;
+  label?: string;
   total: number;
   onPage: (page: number) => void;
   announce?: boolean;
@@ -84,7 +87,7 @@ function Chevron({ direction }: { direction: "previous" | "next" }) {
  * below it. The range line is a polite live region, and a press that disables its own chevron
  * moves focus to the other. It draws nothing when every row fits on one page.
  */
-export function Pager({ noun, total, page, pageSize, onPage, announce = true }: PagerProps) {
+export function Pager({ noun, label, total, page, pageSize, onPage, announce = true }: PagerProps) {
   const range = pageWindow(total, page, pageSize);
   const wide = useMedia(PAGER_WIDE_QUERY);
   const previous = useRef<HTMLButtonElement>(null);
@@ -100,6 +103,7 @@ export function Pager({ noun, total, page, pageSize, onPage, announce = true }: 
   return (
     <PagerView
       noun={noun}
+      label={label}
       total={total}
       onPage={onPage}
       announce={announce}
@@ -132,6 +136,7 @@ export function Pager({ noun, total, page, pageSize, onPage, announce = true }: 
 /** PagerView draws the pager for a given range and width, without reading media or holding hooks. */
 export function PagerView({
   noun,
+  label,
   total,
   onPage,
   announce = true,
@@ -193,7 +198,7 @@ export function PagerView({
   );
   if (!wide) {
     return (
-      <nav aria-label={`${noun} pages`} className="flex flex-col gap-y-2">
+      <nav aria-label={label ?? `${noun} pages`} className="flex flex-col gap-y-2">
         {rangeLine}
         <div className="flex items-center justify-between gap-x-4">
           {previousButton}
@@ -206,7 +211,10 @@ export function PagerView({
     );
   }
   return (
-    <nav aria-label={`${noun} pages`} className="flex items-center justify-between gap-x-4">
+    <nav
+      aria-label={label ?? `${noun} pages`}
+      className="flex items-center justify-between gap-x-4"
+    >
       {rangeLine}
       <div className="flex items-center gap-2">
         {previousButton}

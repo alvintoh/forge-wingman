@@ -15,6 +15,7 @@ export function pricedModel(
     cache_read_usd_per_mtok: cacheRead,
     peak: null,
     above: null,
+    monthly_limit_micros: null,
   };
 }
 
@@ -50,6 +51,7 @@ export function planOf(id: string, overrides: Partial<Plan> = {}): Plan {
     features: [],
     harnesses: [],
     verdict: UNCONFIRMED,
+    limits_read_on: UNCONFIRMED,
     ...overrides,
   };
 }

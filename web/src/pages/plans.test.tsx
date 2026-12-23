@@ -190,6 +190,81 @@ describe("the Plans page", () => {
   });
 });
 
+describe("the Plans page's requests cards", () => {
+  const LIMITED: PlansView = viewOf([
+    planOf("opencode-go", {
+      limits_read_on: "2026-12-23",
+      models: [
+        {
+          ...pricedModel("opencode-go/haiku", 0.1, 0.5, 0.01),
+          monthly_limit_micros: 60_000_000,
+        },
+      ],
+    }),
+  ]);
+  const CHOICE = { model: "opencode-go/haiku", stage: "plan" };
+
+  it("sits between the price card and the comparison, drawn from the catalogue", () => {
+    const html = markup({
+      catalogue: { status: "ready", body: LIMITED, url: CATALOGUE },
+      choice: CHOICE,
+      compared: LIMITED,
+      figures: "ready",
+    });
+    const price = html.indexOf('id="price-card-title"');
+    const requests = html.indexOf('id="requests-card-0"');
+    const compare = html.indexOf('id="compare-card-title"');
+    expect(price).toBeGreaterThan(-1);
+    expect(requests).toBeGreaterThan(price);
+    expect(compare).toBeGreaterThan(requests);
+  });
+
+  it("stays while the figures load or fail", () => {
+    for (const figures of ["loading", "error"] as const) {
+      const html = markup({
+        catalogue: { status: "ready", body: LIMITED, url: CATALOGUE },
+        choice: CHOICE,
+        compared: null,
+        figures,
+      });
+      expect(html).toContain('id="requests-card-0"');
+      expect(html).toContain("Read 23 Dec 2026.");
+    }
+  });
+
+  it("loads the page and omits the read line when limits_read_on is unreadable", () => {
+    for (const value of ["2026-02-30", 20261223]) {
+      const body = JSON.parse(JSON.stringify(LIMITED)) as PlansView;
+      Object.assign(body.plans[0], { limits_read_on: value });
+      const html = markup({
+        catalogue: { status: "ready", body, url: CATALOGUE },
+        choice: CHOICE,
+        compared: body,
+        figures: "ready",
+      });
+      expect(html).toContain('id="price-card-title"');
+      expect(html).toContain('id="requests-card-0"');
+      expect(html).toContain('id="compare-card-title"');
+      expect(html).not.toContain("Read ");
+    }
+  });
+
+  it("shows no requests card when either limits key is absent", () => {
+    const body = JSON.parse(JSON.stringify(LIMITED)) as PlansView;
+    delete body.plans[0]!.limits_read_on;
+    delete body.plans[0]!.models[0]!.monthly_limit_micros;
+    const html = markup({
+      catalogue: { status: "ready", body, url: CATALOGUE },
+      choice: CHOICE,
+      compared: body,
+      figures: "ready",
+    });
+    expect(html).toContain('id="price-card-title"');
+    expect(html).toContain('id="compare-card-title"');
+    expect(html).not.toContain('id="requests-card-0"');
+  });
+});
+
 describe("the Plans page's plans side by side", () => {
   it("sits under the price-a-request card, one column per plan", () => {
     const html = markup();
