@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -613,4 +614,23 @@ func TestConfiguredGatesGetNoCompileRepairRound(t *testing.T) {
 	if !strings.Contains(rec.LoopDetail, "checks: vet failing after 2 fix rounds") {
 		t.Fatalf("loop detail = %q, want the failing gate named after the fix rounds", rec.LoopDetail)
 	}
+}
+
+// TestAConfiguredRoundThatRunsOutSaysSo runs the round's clock out in fake time.
+func TestAConfiguredRoundThatRunsOutSaysSo(t *testing.T) {
+	wt, err := AddWorktree(t.Context(), initRepo(t), filepath.Join(t.TempDir(), "wt"), "wingman/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		deps := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), ChecksConfig: &ChecksConfig{}}
+		deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+			<-ctx.Done()
+			return "g", context.Cause(ctx).Error(), nil
+		}
+		_, output, err := timedChecks(t.Context(), deps, &Summary{DurationsMS: map[string]int64{}}, wt, 1)
+		if err != nil || output != "the round's limit of 22m0s for all its gates ran out" {
+			t.Fatalf("round = %q, %v, want its own limit named", output, err)
+		}
+	})
 }

@@ -226,7 +226,7 @@ func TestRecordPlanStageStopsWithAChecksConfigStopReason(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	runID := strconv.FormatInt(time.Now().UnixNano(), 10)
 	ref := client.Collection("runs").Doc(runID)
-	if _, err := ref.Set(ctx, map[string]any{"state": "planning"}); err != nil {
+	if _, err := ref.Set(ctx, map[string]any{"state": "planning", "repo": "octo/widget"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
@@ -239,7 +239,7 @@ func TestRecordPlanStageStopsWithAChecksConfigStopReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	e := env{identity: runner.Identity{Account: "octo", Owner: "octo"}, project: "forge-wingman-test"}
+	e := env{identity: runner.Identity{Account: "octo", Owner: "octo"}, project: "forge-wingman-test", repository: "octo/widget"}
 	err = recordPlanStage(ctx, logger, e, []string{
 		"-run-id", runID, "-plan-file", path,
 		"-dispatcher-uri", "https://example.test", "-plan-stage-result", jobSuccess,

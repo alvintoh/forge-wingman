@@ -250,11 +250,17 @@ Every gate runs in a container with no network. The checks image is the one `go.
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries
 no bun, so the model job's bun, installed for its harnesses, is mounted into it.
 
-Packages are fetched before the gates, in containers of the same image that do have a
-network: Go modules for the repository root, and bun packages for `web/` or for each
-configured directory whose gate runs bun, from the frozen lockfile and without lifecycle
-scripts. A fetch container sees only the worktree, the cache it fills and the bun binary. It
-gets no credentials, because the branch's own files steer what it fetches.
+Packages are fetched before the gates, in containers of the same image: Go modules when the
+repository root has a `go.mod` or `go.work`, and bun packages for `web/` or for each
+configured directory whose gate runs bun, from the frozen lockfile, without lifecycle scripts
+and without the branch's `bunfig.toml`. A fetch container sees only the worktree, the cache it
+fills and the bun binary, and gets no credentials, because the branch's own files steer what
+it fetches. Its only way out is an egress proxy of its own to the public package hosts:
+`registry.npmjs.org` for bun; `proxy.golang.org`, `sum.golang.org` and
+`storage.googleapis.com`, where the Go proxy keeps large modules, for Go. A package from
+anywhere else is not fetched, and the gate that needs it fails naming the fetch. This narrows
+where a fetch can send data but does not close it: those hosts see every package name the
+branch asks for, and the Go proxy contacts whatever host a module path names.
 
 Once those gates pass, the pre-PR loop probes the guards the diff adds before it
 reviews anything: it replaces each added guard's condition with `false` and runs the

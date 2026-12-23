@@ -30,11 +30,15 @@ func pinnedChecksImage(t *testing.T) string {
 
 // fakeDocker puts a docker script first on PATH that logs each invocation's
 // arguments, one invocation per line, to the returned file. DOCKER_FAKE_FAIL
-// names an argument whose run prints "boom" and exits DOCKER_FAKE_CODE (1 by
-// default); DOCKER_FAKE_LIST makes gofmt list a file; DOCKER_FAKE_HANG names an
-// argument whose run hangs, or is 1 to hang every run; DOCKER_FAKE_FLOOD prints that many bytes to stdout and to
-// stderr. Each
-// invocation's environment is appended to logFile+".env".
+// names an argument whose run prints "boom", and DOCKER_FAKE_STDERR to stderr,
+// and exits DOCKER_FAKE_CODE (1 by default); DOCKER_FAKE_LIST makes gofmt list a file; DOCKER_FAKE_HANG names an
+// argument whose run hangs, or is 1 to hang every run; DOCKER_FAKE_FLOOD prints
+// that many bytes to stdout and to stderr; DOCKER_FAKE_LOG is what docker logs
+// prints; DOCKER_FAKE_FAIL_FETCH fails every package fetch;
+// DOCKER_FAKE_SLOW_RM is how many seconds a removal takes; DOCKER_FAKE_NOISE is
+// how many bytes a hanging run prints first; DOCKER_FAKE_REMOVE is a path the go
+// test gate deletes. Each invocation's
+// environment is appended to logFile+".env".
 func fakeDocker(t *testing.T) (logFile string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -43,10 +47,17 @@ func fakeDocker(t *testing.T) (logFile string) {
 { printf '%s\037' "$@"; printf '\n'; } >> "` + logFile + `"
 env >> "` + logFile + `.env"
 [ "$1" = kill ] && exit 0
+[ -n "$DOCKER_FAKE_REMOVE" ] && case "$*" in *"go test"*) rm -rf "$DOCKER_FAKE_REMOVE";; esac
+[ "$1" = rm ] && [ -n "$DOCKER_FAKE_SLOW_RM" ] && sleep "$DOCKER_FAKE_SLOW_RM"
+[ "$1" = logs ] && { printf '%s\n' "$DOCKER_FAKE_LOG"; exit 0; }
+case "$DOCKER_FAKE_FAIL_FETCH $*" in 1*"--network wingman-egress-net-"*) echo boom; exit 1;; esac
 for a in "$@"; do
-	if [ -n "$DOCKER_FAKE_FAIL" ] && [ "$a" = "$DOCKER_FAKE_FAIL" ]; then echo boom; exit "${DOCKER_FAKE_CODE:-1}"; fi
+	if [ -n "$DOCKER_FAKE_FAIL" ] && [ "$a" = "$DOCKER_FAKE_FAIL" ]; then echo boom; printf '%s' "$DOCKER_FAKE_STDERR" >&2; exit "${DOCKER_FAKE_CODE:-1}"; fi
 	if [ -n "$DOCKER_FAKE_LIST" ] && [ "$a" = gofmt ]; then echo x.go; exit 0; fi
-	if [ -n "$DOCKER_FAKE_HANG" ] && [ "$a" = "$DOCKER_FAKE_HANG" ]; then exec sleep 30; fi
+	if [ -n "$DOCKER_FAKE_HANG" ] && [ "$a" = "$DOCKER_FAKE_HANG" ]; then
+		[ -n "$DOCKER_FAKE_NOISE" ] && head -c "$DOCKER_FAKE_NOISE" /dev/zero | tr '\0' x
+		exec sleep 30
+	fi
 done
 [ "$DOCKER_FAKE_HANG" = 1 ] && exec sleep 30
 [ -n "$DOCKER_FAKE_FLOOD" ] && { head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' x; head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' y >&2; exit 0; }
@@ -73,15 +84,29 @@ func dockerCalls(t *testing.T, logFile string) [][]string {
 	return calls
 }
 
-// isFetch reports whether args is a package fetch: a docker run given a network.
+// isFetch reports whether args is a package fetch: a docker run on an egress
+// proxy's internal network.
 func isFetch(args []string) bool {
-	return args[0] == "run" && !slices.Equal(flagValues(args, "--network"), []string{"none"})
+	network := flagValues(args, "--network")
+	return args[0] == "run" && len(network) == 1 && strings.HasPrefix(network[0], egressNetworkPrefix)
 }
 
-// gateCalls is dockerCalls without the package fetches that precede the gates.
+// isGate reports whether args is a gate's run: one given no network.
+func isGate(args []string) bool {
+	return args[0] == "run" && slices.Equal(flagValues(args, "--network"), []string{"none"})
+}
+
+// gateCalls is dockerCalls's gate runs, and the kill that stops one, without the
+// package fetches that precede them or a proxy's own calls.
 func gateCalls(t *testing.T, logFile string) [][]string {
 	t.Helper()
-	return slices.DeleteFunc(dockerCalls(t, logFile), isFetch)
+	return slices.DeleteFunc(dockerCalls(t, logFile), func(args []string) bool { return !isGate(args) && args[0] != "kill" })
+}
+
+// packageCalls is dockerCalls's gate and fetch runs in the order they started.
+func packageCalls(t *testing.T, logFile string) [][]string {
+	t.Helper()
+	return slices.DeleteFunc(dockerCalls(t, logFile), func(args []string) bool { return !isGate(args) && !isFetch(args) })
 }
 
 // fetchCalls is dockerCalls's package fetches alone.
@@ -104,7 +129,7 @@ func testLinter(t *testing.T) string {
 func testContainerChecks(t *testing.T) ContainerChecks {
 	t.Helper()
 	return ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(),
-		Bun: fakeBun(t, filepath.Join(t.TempDir(), "bun")), BunCache: t.TempDir()}
+		Bun: fakeBun(t, filepath.Join(t.TempDir(), "bun")), BunCache: t.TempDir(), ProxyBin: "/bin/wingman-runner"}
 }
 
 // fakeBun writes a bun script at path that logs each invocation — the path it
@@ -353,7 +378,7 @@ func TestContainerChecksRunTheWebStepsInFreshContainersOnlyWhenTheDiffTouchesWeb
 			t.Fatalf("the web steps ran %q, want %q", commands, want)
 		}
 
-		if calls := dockerCalls(t, logFile); !isFetch(calls[0]) || !isFetch(calls[1]) {
+		if calls := packageCalls(t, logFile); !isFetch(calls[0]) || !isFetch(calls[1]) {
 			t.Errorf("the first two containers were %v, want the Go and bun fetches ahead of every gate", calls[:2])
 		}
 	})
@@ -542,11 +567,12 @@ func TestContainerChecksValidate(t *testing.T) {
 		{"no bun", func(c *ContainerChecks) { c.Bun = "" }, false},
 		{"no bun cache", func(c *ContainerChecks) { c.BunCache = "" }, false},
 		{"no git common dir", func(c *ContainerChecks) { c.GitCommonDir = "" }, false},
+		{"no egress proxy binary", func(c *ContainerChecks) { c.ProxyBin = "" }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: "/modcache", Linter: "/bin/golangci-lint",
-				Bun: "/bin/bun", BunCache: "/buncache", GitCommonDir: "/repo/.git"}
+				Bun: "/bin/bun", BunCache: "/buncache", GitCommonDir: "/repo/.git", ProxyBin: "/bin/runner"}
 			tt.mutate(&c)
 			if err := c.Validate(); (err == nil) != tt.ok {
 				t.Fatalf("Validate() = %v, want ok = %v", err, tt.ok)
@@ -571,11 +597,12 @@ func TestContainerChecksValidateRepair(t *testing.T) {
 		{"no linter", func(c *ContainerChecks) { c.Linter = "" }, false},
 		{"a linter path a mount cannot carry", func(c *ContainerChecks) { c.Linter = "/bin/a,b" }, false},
 		{"no git common dir", func(c *ContainerChecks) { c.GitCommonDir = "" }, false},
+		{"no egress proxy binary", func(c *ContainerChecks) { c.ProxyBin = "" }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: "/modcache", Linter: "/bin/golangci-lint",
-				GitCommonDir: "/repo/.git"}
+				GitCommonDir: "/repo/.git", ProxyBin: "/bin/runner"}
 			tt.mutate(&c)
 			if err := c.ValidateRepair(); (err == nil) != tt.ok {
 				t.Fatalf("ValidateRepair() = %v, want ok = %v", err, tt.ok)
@@ -625,7 +652,9 @@ func TestProbe(t *testing.T) {
 	t.Fatal("probe done")
 }
 `)
-	gate, output, err := testContainerChecks(t).Run(context.Background(), dir, nil)
+	c := testContainerChecks(t)
+	c.ProxyBin = linuxRunner(t)
+	gate, output, err := c.Run(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +700,7 @@ func TestGit(t *testing.T) {
 }
 `)
 	c := testContainerChecks(t)
-	c.GitCommonDir = wt.CommonDir
+	c.GitCommonDir, c.ProxyBin = wt.CommonDir, linuxRunner(t)
 	gate, output, err := c.Run(context.Background(), wt.Dir, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -742,6 +771,7 @@ func TestContainerChecksFetchPackagesInHardenedContainersThatHoldNothingElse(t *
 		t.Fatalf("%d fetches ran, want the Go modules and the bun packages: %v", len(calls), calls)
 	}
 	user := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	networks := map[string]bool{}
 	for i, want := range []struct {
 		mounts, env []string
 		workdir     string
@@ -757,24 +787,28 @@ func TestContainerChecksFetchPackagesInHardenedContainersThatHoldNothingElse(t *
 			mounts:  []string{bindMount(dir, "/work", false), bindMount(c.Bun, "/usr/local/bin/bun", true), bindMount(c.BunCache, "/cache/bun", false)},
 			env:     []string{"TMPDIR=/tmp", "HOME=/tmp"},
 			workdir: "/work/web",
-			command: "/usr/local/bin/bun install --frozen-lockfile --ignore-scripts --cache-dir /cache/bun",
+			command: "/usr/local/bin/bun install --config=/dev/null --frozen-lockfile --ignore-scripts --cache-dir /cache/bun",
 		},
 	} {
 		args := calls[i]
 		if got := flagValues(args, "--mount"); !slices.Equal(got, want.mounts) {
 			t.Errorf("mounts = %v, want only %v", got, want.mounts)
 		}
-		if got := flagValues(args, "--env"); !slices.Equal(got, want.env) {
-			t.Errorf("env = %v, want only %v", got, want.env)
+		network := flagValues(args, "--network")
+		if len(network) != 1 || !strings.HasPrefix(network[0], egressNetworkPrefix) || networks[network[0]] {
+			t.Errorf("--network %v, want one internal network no other fetch shares", network)
+		}
+		networks[network[0]] = true
+		env := flagValues(args, "--env")
+		proxy, ok := strings.CutPrefix(env[len(want.env)], "HTTPS_PROXY=")
+		if !ok || !strings.HasPrefix(proxy, "http://"+egressProxyPrefix) || !slices.Equal(env, append(want.env, proxyEnv(proxy)...)) {
+			t.Errorf("env = %v, want only %v and the proxy's", env, want.env)
 		}
 		if got := flagValues(args, "--workdir"); !slices.Equal(got, []string{want.workdir}) {
 			t.Errorf("--workdir %v, want %s", got, want.workdir)
 		}
 		if got := flagValues(args, "--user"); !slices.Equal(got, []string{user}) {
 			t.Errorf("--user %v, want %s", got, user)
-		}
-		if got := flagValues(args, "--network"); len(got) != 0 {
-			t.Errorf("--network %v, want docker's default network", got)
 		}
 		if flags := strings.Join(args, " "); !strings.Contains(flags, strings.Join(hardeningFlags, " ")) {
 			t.Errorf("docker %s, want every hardening flag", flags)
@@ -786,7 +820,7 @@ func TestContainerChecksFetchPackagesInHardenedContainersThatHoldNothingElse(t *
 		}
 	}
 	if got := imageCommands(t, calls, c.Image); got[0] != "go mod download" ||
-		got[1] != "/usr/local/bin/bun install --frozen-lockfile --ignore-scripts --cache-dir /cache/bun" {
+		got[1] != "/usr/local/bin/bun install --config=/dev/null --frozen-lockfile --ignore-scripts --cache-dir /cache/bun" {
 		t.Errorf("fetches ran %q", got)
 	}
 	if env, err := os.ReadFile(logFile + ".env"); err != nil || strings.Contains(string(env), "OPENCODE_API_KEY") || strings.Contains(string(env), "GOOGLE_") {
@@ -949,7 +983,7 @@ func TestContainerChecksKeepOnlyTheFirstBytesOfAContainersOutput(t *testing.T) {
 // mounting the host's linter, in the repair's order.
 func TestContainerChecksRunRepairGatesInContainersWithNoNetwork(t *testing.T) {
 	logFile := fakeDocker(t)
-	c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
+	c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(), ProxyBin: "/bin/wingman-runner"}
 
 	gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
 	if err != nil || gate != "" {
@@ -995,7 +1029,7 @@ func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}
-			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
+			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(), ProxyBin: "/bin/wingman-runner"}
 			gate, output, err := c.RunRepairGates(context.Background(), initModule(t))
 			if err != nil || gate != tt.want || output == "" {
 				t.Fatalf("gate = %q, output = %q, err = %v, want %q with its output", gate, output, err, tt.want)
@@ -1004,7 +1038,7 @@ func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage
 	}
 	t.Run("an image not pinned", func(t *testing.T) {
 		logFile := fakeDocker(t)
-		c := ContainerChecks{Image: "golang:1", ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir()}
+		c := ContainerChecks{Image: "golang:1", ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(), ProxyBin: "/bin/wingman-runner"}
 		if _, _, err := c.RunRepairGates(context.Background(), initModule(t)); err == nil {
 			t.Fatal("RunRepairGates ran with an image not pinned by digest")
 		}
@@ -1054,7 +1088,7 @@ func TestContainerChecksFetchesBunPackagesOncePerConfiguredBunDir(t *testing.T) 
 	if len(fetches) != 2 || !slices.Equal(flagValues(fetches[1], "--workdir"), []string{"/work/web"}) {
 		t.Fatalf("fetches = %v, want the Go modules, then bun's once in web", fetches)
 	}
-	if first := dockerCalls(t, logFile)[:2]; !isFetch(first[0]) || !isFetch(first[1]) {
+	if first := packageCalls(t, logFile)[:2]; !isFetch(first[0]) || !isFetch(first[1]) {
 		t.Fatalf("the first two containers were %v, want both fetches ahead of every gate", first)
 	}
 }
@@ -1121,8 +1155,56 @@ func TestDefaultWebGateFailsWhenTheBranchDeletedWeb(t *testing.T) {
 	if err != nil || gate != checkWebInstall || !strings.Contains(output, `"web" is missing`) {
 		t.Fatalf("Run = %q, %q, %v; want the web install failing for the missing directory", gate, output, err)
 	}
-	if got := imageCommands(t, dockerCalls(t, logFile), pinnedChecksImage(t)); !slices.Equal(got, []string{"go mod download"}) {
+	if got := imageCommands(t, packageCalls(t, logFile), pinnedChecksImage(t)); !slices.Equal(got, []string{"go mod download"}) {
 		t.Errorf("containers ran %q, want none in the missing directory", got)
+	}
+}
+
+// TestWebRemovedByAnEarlierGateFailsTheWebStep has the fake docker's go test
+// delete web/, as a branch's own test could.
+func TestWebRemovedByAnEarlierGateFailsTheWebStep(t *testing.T) {
+	logFile := fakeDocker(t)
+	dir := initWebModule(t)
+	t.Setenv("DOCKER_FAKE_REMOVE", filepath.Join(dir, webDir))
+	gate, output, err := testContainerChecks(t).Run(context.Background(), dir, webTouched)
+	if err != nil || gate != checkWebInstall || !strings.Contains(output, `"web" is missing`) {
+		t.Fatalf("Run = %q, %q, %v; want the web install failing for the removed directory", gate, output, err)
+	}
+	if got := imageCommands(t, gateCalls(t, logFile), pinnedChecksImage(t)); slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "bun") }) {
+		t.Errorf("gates ran %q, want no web step in the removed directory", got)
+	}
+}
+
+// TestAStoppedGatesNoticeSurvivesThePromptsCut has a gate print past what a
+// rebuild prompt keeps, then hang.
+func TestAStoppedGatesNoticeSurvivesThePromptsCut(t *testing.T) {
+	fakeDocker(t)
+	t.Setenv("DOCKER_FAKE_NOISE", strconv.Itoa(2*checkFeedbackLimit))
+	t.Setenv("DOCKER_FAKE_HANG", "slow-cmd")
+	cfg := &ChecksConfig{Gates: []CheckGate{{Name: "slow", Argv: []string{"slow-cmd"}, Dir: "."}}}
+	for name, tt := range map[string]struct {
+		gate, round time.Duration
+		want        string
+	}{
+		"the gate's own limit": {time.Second, time.Minute, "slow stopped after 1s: its own limit of 1s ran out"},
+		"the round's limit":    {time.Minute, 2 * time.Second, errRoundLimit.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeoutCause(withChecksConfig(t.Context(), cfg), tt.round, errRoundLimit)
+			defer cancel()
+			c := testContainerChecks(t)
+			c.GateTimeout = tt.gate
+			gate, output, err := c.Run(ctx, t.TempDir(), nil)
+			if err != nil || gate != "slow" {
+				t.Fatalf("Run = %q, %v, want the hung gate failing", gate, err)
+			}
+			if len(output) <= checkFeedbackLimit {
+				t.Fatalf("the gate printed %d bytes, too few for the prompt to cut", len(output))
+			}
+			if prompt := checkFeedbackPrompt(gate, output); !strings.Contains(prompt, "slow stopped after") || !strings.Contains(prompt, tt.want) {
+				t.Errorf("the prompt does not say %q: %.300s", tt.want, prompt)
+			}
+		})
 	}
 }
 
@@ -1189,9 +1271,29 @@ func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
 		},
 		{
 			name:      "docker start failure",
-			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125"},
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "docker: Error response from daemon: no such network\n"},
 			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
 			wantError: "docker run one",
+		},
+		{
+			name:      "docker refusing after a pull's progress",
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "Unable to find image locally\ndocker: denied\n"},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker run one",
+		},
+		{
+			name:      "docker refusing a flag",
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "unknown flag: --x\n\nRun 'docker run --help' for more information\n"},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker run one",
+		},
+		{
+			name:       "a gate's own 125",
+			env:        map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "bisect: skip, see docker: notes\n"},
+			gates:      []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantGate:   "one",
+			wantOutput: "boom",
+			wantCmds:   []string{"one-cmd"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

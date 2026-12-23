@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -221,12 +222,12 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	if parents := strings.Fields(commits[0])[1:]; len(parents) != 1 || parents[0] != in.Expected {
 		return refuse(FixPushWrongParent, "the commit's parent is not %s", in.Expected)
 	}
-	touched, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--name-only", "-z", in.Expected, incomingRef, "--", ChecksConfigPath)
+	touched, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--name-only", "-z", in.Expected, incomingRef, "--", path.Dir(ChecksConfigPath))
 	if err != nil {
 		return fmt.Errorf("listing the commit's protected paths: %s", detail(err))
 	}
-	if len(bytes.TrimSpace(touched)) > 0 {
-		return refuse(FixPushProtectedPath, "the commit changes %s", ChecksConfigPath)
+	if ChangesChecksConfig(splitNUL(touched)) {
+		return refuse(FixPushProtectedPath, "the commit changes %s or the directory holding it", ChecksConfigPath)
 	}
 	who, err := runGit(ctx, bin, in.Repo, nil, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", incomingRef)
 	if err != nil {

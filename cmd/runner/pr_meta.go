@@ -267,10 +267,11 @@ func (c prCheck) frontEnd() bool {
 	return len(c.FrontEnd) > 0
 }
 
-// checksConfigChanged reports whether the branch changes the checks file, which
+// checksConfigChanged reports whether the branch changes the checks file, or puts
+// something else at its directory's path, which
 // waits for the owner whatever the run's own gates did.
 func (c prCheck) checksConfigChanged() bool {
-	return slices.Contains(c.Changed, runner.ChecksConfigPath)
+	return runner.ChangesChecksConfig(c.Changed)
 }
 
 // clear reports whether nothing about the run's write set holds the PR back.
