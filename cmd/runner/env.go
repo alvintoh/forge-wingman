@@ -20,6 +20,8 @@ type env struct {
 	secrets   []string
 	harnesses []runner.Harness
 	identity  runner.Identity
+	// repository is the one the job runs in, as owner/name.
+	repository string
 }
 
 // requiredEnv names the variables a subcommand cannot run without, as its
@@ -56,6 +58,7 @@ func loadEnv(getenv func(string) string, required ...string) (env, error) {
 		e.attempt = n
 	}
 	e.runID = getenv("GITHUB_RUN_ID")
+	e.repository = getenv("GITHUB_REPOSITORY")
 	e.attemptID = e.runID + "-" + attempt
 	return e, nil
 }

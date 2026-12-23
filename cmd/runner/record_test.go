@@ -147,7 +147,7 @@ func recordPRFailure(t *testing.T, prior map[string]any, prFlags ...string) (map
 	if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, ticket, time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	row := map[string]any{"state": "claimed", "claimed_at": time.Now()}
+	row := map[string]any{"state": "claimed", "claimed_at": time.Now(), "repo": "octo/scratch"}
 	maps.Copy(row, prior)
 	if _, err := client.Collection("runs").Doc(runID).Set(ctx, row, firestore.MergeAll); err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func recordPRFailure(t *testing.T, prior map[string]any, prFlags ...string) (map
 		t.Fatal(err)
 	}
 	getenv := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo"}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch"}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	args := append([]string{"record", "-run-id", runID, "-summary", summary,
 		"-run-result", jobSuccess, "-pr-result", "failure"}, prFlags...)

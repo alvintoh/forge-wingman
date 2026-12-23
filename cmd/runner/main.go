@@ -53,8 +53,8 @@ func printUsage(w io.Writer, err error) bool {
 }
 
 // errRunFailed is the result of ticket, plan-stage, record-plan-stage, pr-meta,
-// record, fix-round, rebase-repair or fix-push for a run that cannot or did not
-// succeed.
+// record, record-fix-rounds, fix-round, rebase-repair or fix-push for a run that
+// cannot or did not succeed.
 var errRunFailed = errors.New("run did not succeed")
 
 // exitCode is 0 for a build stop whose summary was reported, which the record
