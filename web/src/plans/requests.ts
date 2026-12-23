@@ -1,4 +1,4 @@
-import { NO_FIGURE, peakWords } from "./compare";
+import { MONTHS } from "../sydney-date-time";
 import { count, modelName, UNCONFIRMED } from "./view";
 import type { Plan, PricedModel, Rates, Tokens } from "./view";
 
@@ -22,39 +22,30 @@ export const SORT_COLUMNS: { column: SortColumn; label: string }[] = [
 /** The card opens sorted by requests a month, most first. */
 export const INITIAL_SORT: Sort = { column: "requests", direction: "desc" };
 
-/** One priced model as the card lists it, with its exact off-peak cost and request counts. */
+/** One priced model as the card lists it, with its off-peak cost and its request counts. */
 export type RequestModel = {
   id: string;
   name: string;
   monthlyLimit: number | null;
   costPico: number;
   requests: number | null;
-  peakMultiplier: number | null;
-  peakRequests: number | null;
+  peak: { multiplier: number; requests: number | null } | null;
 };
 
+/** What the card holds between renders: its sort, its page from 0 and the request shape drawn. */
+export type CardState = { sort: Sort; page: number; shape: string };
+
+/** What the owner, or a new request shape, changes on the card. */
+export type CardChange =
+  | { kind: "column"; column: SortColumn }
+  | { kind: "flip" }
+  | { kind: "page"; page: number }
+  | { kind: "shape"; shape: string };
+
+const PICO_PER_USD = 1_000_000_000_000;
 const PICO_PER_MICRO = 1_000_000;
 const PICO_PER_FIVE_DECIMALS = 10_000_000;
 const FIVE_PLACES = 100_000;
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-type Decimal = { digits: bigint; scale: number };
-
-// decimalOf reads a rate's decimal string as an exact integer and decimal place count.
-function decimalOf(value: number): Decimal {
-  const [mantissa = "0", power = "0"] = String(value).toLowerCase().split("e");
-  const negative = mantissa.startsWith("-");
-  const unsigned = negative ? mantissa.slice(1) : mantissa;
-  const [whole = "0", fraction = ""] = unsigned.split(".");
-  let digits = BigInt(`${whole}${fraction}`);
-  let scale = fraction.length - Number(power);
-  if (scale < 0) {
-    digits *= 10n ** BigInt(-scale);
-    scale = 0;
-  }
-  return { digits: negative ? -digits : digits, scale };
-}
 
 function contextRates(model: PricedModel, tokens: Tokens): Rates {
   const context = tokens.fresh + tokens.cached;
@@ -66,24 +57,17 @@ function contextRates(model: PricedModel, tokens: Tokens): Rates {
 }
 
 /**
- * requestCostPico is one request's cost in whole picodollars at the model's chosen tier,
- * rounding only the exact total as the server does.
+ * requestCostPico is one request's cost in whole picodollars, rounded once on the total. It repeats
+ * the server's operations in the server's order, so both floor a limit to the same count.
  */
 export function requestCostPico(model: PricedModel, tokens: Tokens, multiplier = 1): number {
   const rates = contextRates(model, tokens);
-  const input = decimalOf(rates.input_usd_per_mtok);
-  const output = decimalOf(rates.output_usd_per_mtok);
-  const cacheRead = decimalOf(rates.cache_read_usd_per_mtok);
-  const scale = Math.max(input.scale, output.scale, cacheRead.scale);
-  const scaled = (rate: Decimal) => rate.digits * 10n ** BigInt(scale - rate.scale);
-  const tokenCost =
-    BigInt(tokens.fresh) * scaled(input) +
-    BigInt(tokens.cached) * scaled(cacheRead) +
-    BigInt(tokens.output) * scaled(output);
-  const peak = decimalOf(multiplier);
-  const numerator = tokenCost * peak.digits * 1_000_000n;
-  const denominator = 10n ** BigInt(scale + peak.scale);
-  return Number((numerator * 2n + denominator) / (2n * denominator));
+  const input = rates.input_usd_per_mtok * multiplier;
+  const output = rates.output_usd_per_mtok * multiplier;
+  const cacheRead = rates.cache_read_usd_per_mtok * multiplier;
+  const usd =
+    (tokens.fresh * input + tokens.output * output + tokens.cached * cacheRead) / 1_000_000;
+  return Math.round(usd * PICO_PER_USD);
 }
 
 /** requestsWithin is how many whole requests a monthly limit buys at a cost. */
@@ -100,18 +84,20 @@ export function requestModels(plan: Plan, tokens: Tokens): RequestModel[] {
   return plan.models.map((model) => {
     const monthlyLimit = model.monthly_limit_micros ?? null;
     const costPico = requestCostPico(model, tokens);
-    const peakMultiplier = model.peak?.multiplier ?? null;
+    const multiplier = model.peak?.multiplier;
     return {
       id: model.model,
       name: modelName(plan.plan, model.model),
       monthlyLimit,
       costPico,
       requests: requestsWithin(monthlyLimit, costPico),
-      peakMultiplier,
-      peakRequests:
-        peakMultiplier === null
+      peak:
+        multiplier === undefined
           ? null
-          : requestsWithin(monthlyLimit, requestCostPico(model, tokens, peakMultiplier)),
+          : {
+              multiplier,
+              requests: requestsWithin(monthlyLimit, requestCostPico(model, tokens, multiplier)),
+            },
     };
   });
 }
@@ -131,6 +117,20 @@ export function nextSort(now: Sort, column: SortColumn): Sort {
   const direction: SortDirection =
     column === "monthly_limit" || column === "requests" ? "desc" : "asc";
   return { column, direction };
+}
+
+/** changeCard is the card after a change: a sort or a new shape returns to the first page. */
+export function changeCard(now: CardState, change: CardChange): CardState {
+  switch (change.kind) {
+    case "column":
+      return { ...now, sort: nextSort(now.sort, change.column), page: 0 };
+    case "flip":
+      return { ...now, sort: nextSort(now.sort, now.sort.column), page: 0 };
+    case "page":
+      return { ...now, page: change.page };
+    case "shape":
+      return { ...now, page: 0, shape: change.shape };
+  }
 }
 
 function compareNames(a: RequestModel, b: RequestModel): number {
@@ -214,13 +214,4 @@ export function readOnText(value: unknown): string | null {
     return null;
   }
   return `Read ${day} ${MONTHS[month - 1]} ${match[1]}.`;
-}
-
-/** peakLine is the second requests line a peak-priced model carries. */
-export function peakLine(row: RequestModel): string | null {
-  if (row.peakMultiplier === null) {
-    return null;
-  }
-  const value = row.peakRequests === null ? NO_FIGURE : count(row.peakRequests);
-  return `${value} ${peakWords(row.peakMultiplier)}`;
 }

@@ -5,6 +5,8 @@ type NativeSelectProps = {
   value: string;
   onChange: (event: ChangeEvent<HTMLSelectElement>) => void;
   className?: string;
+  // The face of the value, mono unless the options are words.
+  fontClass?: string;
   children: ReactNode;
 };
 
@@ -14,6 +16,7 @@ export function NativeSelect({
   value,
   onChange,
   className = "relative",
+  fontClass = "font-mono",
   children,
 }: NativeSelectProps) {
   return (
@@ -22,7 +25,7 @@ export function NativeSelect({
         id={id}
         value={value}
         onChange={onChange}
-        className="block h-12 w-full cursor-pointer appearance-none truncate rounded-tile border border-ink2 bg-ground pr-12 pl-3.5 font-mono text-head text-ink"
+        className={`block h-12 w-full cursor-pointer appearance-none truncate rounded-tile border border-ink2 bg-ground pr-12 pl-3.5 text-head text-ink ${fontClass}`}
       >
         {children}
       </select>
