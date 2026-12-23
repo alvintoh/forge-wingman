@@ -87,6 +87,7 @@ function bareModel(model: string): string {
 
 type CeilingPeriod = "5-hour" | "weekly" | "monthly";
 
+// The shares are the server's own, limitPercents in internal/providers/comparison.go.
 const MODEL_LIMIT_WORDS: Record<CeilingPeriod, string> = {
   "5-hour": "20% of this model's monthly limit",
   weekly: "50% of this model's monthly limit",
@@ -95,21 +96,19 @@ const MODEL_LIMIT_WORDS: Record<CeilingPeriod, string> = {
 
 type ModelLimit = { kind: "own" } | { kind: "none"; model: string } | { kind: "plan" };
 
-// The ceilings are the chosen model's own limit, a published no-limit on a plan whose limits
-// were read, or the plan's own windows as they were before.
+// The ceilings are the chosen model's own limit, no limit when the plan's limits were read
+// and list none for it, sold there or not, or the plan's own windows.
 function chosenModelLimit(plan: Plan, choice: Choice | null): ModelLimit {
   if (choice === null) {
     return { kind: "plan" };
   }
   const priced = plan.models.find((model) => model.model === choice.model);
-  if (priced === undefined) {
-    return { kind: "plan" };
-  }
-  if (publishesLimit(priced)) {
+  if (priced !== undefined && publishesLimit(priced)) {
     return { kind: "own" };
   }
-  if (priced.monthly_limit_micros === null && readOnText(plan.limits_read_on) !== null) {
-    return { kind: "none", model: modelName(plan.plan, choice.model) };
+  const noLimit = priced === undefined || priced.monthly_limit_micros === null;
+  if (noLimit && readOnText(plan.limits_read_on) !== null) {
+    return { kind: "none", model: bareModel(choice.model) };
   }
   return { kind: "plan" };
 }
@@ -164,7 +163,7 @@ function requestsPerDollar(plan: Plan, choice: Choice | null): Piece[] {
 // conversion shows alone. The counts carry no mark of their own.
 function ceiling(field: Field<Ceiling>, period: CeilingPeriod, limit: ModelLimit): Piece[] {
   if (limit.kind === "none") {
-    return [{ kind: "label", text: NO_LIMIT }, note(`For ${limit.model} on this plan.`)];
+    return [text(NO_LIMIT), note(`For ${limit.model} on this plan.`)];
   }
   if (!isKnown(field)) {
     return [unconfirmed];

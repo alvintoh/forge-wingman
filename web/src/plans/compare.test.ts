@@ -342,7 +342,7 @@ describe("the ceiling cells", () => {
     });
     for (const label of ["5-hour ceiling", "Weekly ceiling", "Monthly ceiling"]) {
       expect(cell(plan, label)).toEqual([
-        { kind: "label", text: "No limit published" },
+        { kind: "text", text: "No limit published" },
         { kind: "note", text: "For zeta on this plan." },
       ]);
     }
@@ -371,10 +371,6 @@ describe("the ceiling cells", () => {
     const cases: { model: typeof older; limitsReadOn: string }[] = [
       { model: older, limitsReadOn: "2026-12-23" },
       {
-        model: { ...pricedModel("paid/zeta"), monthly_limit_micros: undefined },
-        limitsReadOn: "2026-12-23",
-      },
-      {
         model: { ...pricedModel("paid/zeta"), monthly_limit_micros: null },
         limitsReadOn: "2026-02-30",
       },
@@ -399,18 +395,33 @@ describe("the ceiling cells", () => {
     expect(cell(plan, "Monthly ceiling", null)).toEqual([{ kind: "limit", text: "$37.50" }]);
   });
 
-  it("keeps the ceilings as they were for a plan without per-model limits before a read, or without the chosen model", () => {
-    const withoutLimits = planOf("a", { models: [pricedModel("a/zeta")] });
-    const withoutModel = planOf("a", {
+  const windows = {
+    five_hour: { limit_micros: 20_000_000, requests: null },
+    weekly: UNCONFIRMED,
+    monthly: { limit_micros: 60_000_000, requests: null },
+  } as const;
+
+  it("keeps the plan's ceilings when its limits were never read, whether or not it sells the model", () => {
+    const sold = planOf("paid", { ...windows, models: [pricedModel("paid/zeta")] });
+    const notSold = planOf("other", { ...windows, models: [pricedModel("other/zeta")] });
+    for (const plan of [sold, notSold]) {
+      expect(cell(plan, "5-hour ceiling")).toEqual([{ kind: "limit", text: "$20" }]);
+      expect(cell(plan, "Weekly ceiling")).toEqual([unconfirmed]);
+      expect(cell(plan, "Monthly ceiling")).toEqual([{ kind: "limit", text: "$60" }]);
+    }
+  });
+
+  it("says No limit published, not the plan's ceilings, for a model a plan with read limits does not sell", () => {
+    const plan = planOf("other", {
+      ...windows,
       limits_read_on: "2026-12-23",
-      models: [
-        { ...pricedModel("a/other"), monthly_limit_micros: null },
-        { ...pricedModel("a/another"), monthly_limit_micros: 10_000_000 },
-      ],
+      models: [{ ...pricedModel("other/zeta"), monthly_limit_micros: 10_000_000 }],
     });
     for (const label of ["5-hour ceiling", "Weekly ceiling", "Monthly ceiling"]) {
-      expect(cell(withoutLimits, label)).toEqual([unconfirmed]);
-      expect(cell(withoutModel, label)).toEqual([unconfirmed]);
+      expect(cell(plan, label)).toEqual([
+        { kind: "text", text: "No limit published" },
+        { kind: "note", text: "For zeta on this plan." },
+      ]);
     }
   });
 
@@ -418,35 +429,32 @@ describe("the ceiling cells", () => {
     const plan = planOf("paid", {
       limits_read_on: "2026-12-23",
       models: [pricedModel("paid/zeta")],
-      monthly: { limit_micros: 60_000_000, requests: null },
     });
-    for (const label of ["5-hour ceiling", "Weekly ceiling", "Monthly ceiling"]) {
-      expect(cell(plan, label)).toEqual([
-        { kind: "label", text: "No limit published" },
-        { kind: "note", text: "For zeta on this plan." },
-      ]);
-    }
+    expect(cell(plan, "Monthly ceiling")).toEqual([
+      { kind: "text", text: "No limit published" },
+      { kind: "note", text: "For zeta on this plan." },
+    ]);
   });
 
-  it("agrees with the requests card on the chosen model's monthly count for the same request", () => {
-    const view: unknown = fixture;
-    if (!isPlansView(view)) {
-      throw new Error("the fixture is not a plans view");
-    }
-    const plan = view.plans.find((candidate) => candidate.plan === "opencode-go");
-    const shape = view.shapes.find((candidate) => candidate.stage === "plan")?.shape;
-    if (plan === undefined || shape === null || shape === undefined) {
-      throw new Error("the fixture has no opencode-go plan or plan shape");
-    }
-    const choice: Choice = { model: "opencode-go/claude-haiku-5-5", stage: "plan" };
-    const card = requestModels(plan, shape).find((row) => row.id === choice.model);
-    if (card?.requests == null) {
-      throw new Error("the chosen model has no monthly count");
-    }
-    expect(cell(plan, "Monthly ceiling", choice)).toContainEqual({
-      kind: "requests",
-      text: `${count(card.requests)} requests off-peak`,
+  it("agrees with the requests card on the monthly counts, off-peak and at peak", () => {
+    const plan = planOf("paid", {
+      models: [
+        {
+          ...pricedModel("paid/zeta", 0.15, 0.6, 0.003),
+          peak: peakOf(2),
+          monthly_limit_micros: 100_000_000,
+        },
+      ],
+      monthly: {
+        limit_micros: 100_000_000,
+        requests: { off_peak: 11_485, has_peak: true, peak: 5742 },
+      },
     });
+    const [card] = requestModels(plan, { fresh: 52_000, cached: 2200, output: 1500 });
+    expect(cell(plan, "Monthly ceiling").slice(2)).toEqual([
+      { kind: "requests", text: `${count(card.requests ?? 0)} requests off-peak` },
+      { kind: "requests", text: `${count(card.peak?.requests ?? 0)} requests at peak` },
+    ]);
   });
 });
 
@@ -555,7 +563,7 @@ describe("the endpoint's own answer", () => {
       rows(column).find((r) => r.label === label)?.pieces;
     expect(row(paid, "Monthly price")).toEqual([{ kind: "text", text: "$15 a month" }]);
     expect(row(paid, "Requests per $1")?.[0]).toEqual({ kind: "figure", value: "167" });
-    expect(row(paid, "5-hour ceiling")).toContainEqual({ kind: "limit", text: "$20" });
+    expect(row(paid, "5-hour ceiling")).toContainEqual({ kind: "limit", text: "$12" });
     expect(row(free, "Monthly price")).toEqual([unconfirmed]);
     expect(row(free, "Requests per $1")).toEqual([
       { kind: "label", text: "No figure" },

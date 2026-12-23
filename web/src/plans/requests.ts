@@ -104,7 +104,7 @@ export function requestModels(plan: Plan, tokens: Tokens): RequestModel[] {
 
 /** publishesLimit is whether a model has a published monthly limit. */
 export function publishesLimit(model: PricedModel): boolean {
-  return (model.monthly_limit_micros ?? 0) > 0;
+  return model.monthly_limit_micros !== null && model.monthly_limit_micros !== undefined;
 }
 
 /** hasPublishedLimit is whether a plan publishes a monthly limit for any of its models. */
