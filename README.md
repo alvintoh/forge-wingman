@@ -67,14 +67,11 @@ billing recorded, and
 `model-per-token-not-opted-in` for a per-token provider the owner has not
 opted in.
 
-A ticket that changes a file under `.github/workflows/` is planned, built,
-reviewed and merged like any other: a workflow path neither stops the plan or the
-build nor holds the PR. Where GitHub refuses the push because the run's App lacks
-the `workflows` permission, fix-push refuses with `workflow-push-refused` and
-GitHub's own line as the detail, pushing nothing, and `runner record` keeps that
-reason and detail when given them with `-pr-stop-reason` and `-pr-stop-detail`.
-Until the App holds `workflows`, such a run's pr job fails its first push, and
-until the pr job passes that reason it is recorded as `pr-job`. A row stored with
+A ticket that changes a file under `.github/workflows/` is planned and built like any
+other, and stops at its push: the run's token never carries the App's `workflows`
+permission, so GitHub refuses it. The pr job and fix-push both name that
+`workflow-push-refused`, with GitHub's own line as the detail, and push nothing, so
+the owner builds such a ticket (`infra/README.md`). A row stored with
 the retired `workflow-change` stop still reads and keeps its label.
 
 A run that stops on a known transient infrastructure fault — a read the Go module

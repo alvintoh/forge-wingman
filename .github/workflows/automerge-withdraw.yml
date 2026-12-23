@@ -28,6 +28,9 @@ jobs:
       startsWith(github.event.pull_request.head.ref, 'wingman/') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     timeout-minutes: 5
     # GitHub lets those with write access to the repository disable auto-merge;
     # pull-requests: write is for the comment.

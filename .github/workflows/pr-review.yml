@@ -13,7 +13,8 @@
 # key alone, `post` comment and status writes, check reads and the App token for the
 # merge request and its withdrawal.
 # Needs the GCP_WIF_PROVIDER and GCP_PR_REVIEW_SERVICE_ACCOUNT variables, the
-# OPENCODE_API_KEY secret and the App's client id and key (infra/README.md);
+# wingman environment's OPENCODE_API_KEY and App key, and the App's client id
+# (infra/README.md). The environment admits main only, which is this event's ref;
 # WINGMAN_PR_REVIEW_MODELS is optional.
 name: pr-review
 
@@ -85,6 +86,9 @@ jobs:
     needs: context
     if: needs.context.outputs.skip == 'false'
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     timeout-minutes: 45
     permissions: {}
     steps:
@@ -112,6 +116,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+          # A run from main also executes agent code, which can write main's shared cache.
+          no-cache: true
 
       - name: Install omp
         run: |
@@ -146,6 +152,9 @@ jobs:
     needs: [context, review]
     if: ${{ !cancelled() && needs.context.result != 'skipped' }}
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     timeout-minutes: 10
     permissions:
       checks: read
@@ -209,6 +218,8 @@ jobs:
         with:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
           private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Request auto-merge
         if: steps.post.outputs.merge == 'true'
