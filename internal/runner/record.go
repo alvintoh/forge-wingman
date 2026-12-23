@@ -185,6 +185,9 @@ const (
 	// StopProviderSetting reports a provider refusing the model until the owner
 	// changes one of the plan's own settings, which the stop detail names.
 	StopProviderSetting StopReason = "provider-setting"
+	// StopChecksConfigInvalid reports a .wingman/checks.json at the starting
+	// commit that broke one of the checks file's rules.
+	StopChecksConfigInvalid StopReason = "checks-config-invalid"
 )
 
 // WaitReason names why a run's PR waits for the owner rather than merging itself.
@@ -217,8 +220,9 @@ const (
 
 // gates are the gates run.yml's check job runs on the branch, in order, and
 // what FailedGate admits. It runs the Go gates alone: the web job's steps
-// RunChecks runs when a run's diff touches webDir are the pre-PR loop's, ahead
-// of the CI that would report them.
+// RunChecks runs when a run's diff touches webDir, and a starting commit's
+// .wingman/checks.json gates, are the pre-PR loop's, ahead of the CI that would
+// report them.
 var gates = []string{checkGofmt, checkVet, checkLint, checkTest}
 
 // gateUnnamed is the failed gate of a check job that did not name one it runs.

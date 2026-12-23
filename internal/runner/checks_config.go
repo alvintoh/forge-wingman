@@ -1,0 +1,311 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// ChecksConfigPath is the repository-relative path of the pre-PR gates file.
+const ChecksConfigPath = ".wingman/checks.json"
+
+// ChangesChecksConfig reports whether changed, a list of repository-relative
+// paths, holds the checks file or its directory's own path. Git names that path
+// only when a symlink, file or submodule stands there, and LoadChecksConfig
+// refuses such a commit.
+func ChangesChecksConfig(changed []string) bool {
+	return slices.ContainsFunc(changed, func(p string) bool {
+		return p == ChecksConfigPath || p == path.Dir(ChecksConfigPath)
+	})
+}
+
+// maxChecksConfigBytes is the largest checks file the parser accepts.
+const maxChecksConfigBytes = 16 << 10
+
+// maxChecksGates is the most gates one checks file may name.
+const maxChecksGates = 10
+
+// maxGateArgv is the most strings one gate's argv may hold.
+const maxGateArgv = 20
+
+// maxGateArgChars is the longest string one gate's argv may hold, in characters.
+const maxGateArgChars = 200
+
+// gateNamePattern matches a checks file gate's name.
+var gateNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
+
+// ErrChecksConfigInvalid reports a .wingman/checks.json this runner cannot use:
+// over its size limit, malformed, carrying an unknown field, or breaking one of
+// the gate limits.
+var ErrChecksConfigInvalid = errors.New("checks-config-invalid")
+
+// CheckGate is one gate a checks file names: the name a failure is reported
+// under, the argv run as a list with no shell, and the directory it runs in.
+type CheckGate struct {
+	Name string   `json:"name"`
+	Argv []string `json:"argv"`
+	Dir  string   `json:"dir,omitempty"`
+}
+
+// ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
+// before its pull request opens, in their own order.
+type ChecksConfig struct {
+	Gates []CheckGate `json:"gates"`
+}
+
+func checksConfigErr(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrChecksConfigInvalid, fmt.Sprintf(format, args...))
+}
+
+type checksConfigContextKey struct{}
+
+// withChecksConfig carries the parsed checks file to the check runner for one
+// invocation, keeping CheckRunner's contract unchanged.
+func withChecksConfig(ctx context.Context, cfg *ChecksConfig) context.Context {
+	if cfg == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, checksConfigContextKey{}, cfg)
+}
+
+// checksConfigFrom returns the checks file withChecksConfig carried, nil when
+// the starting commit has none.
+func checksConfigFrom(ctx context.Context) *ChecksConfig {
+	cfg, _ := ctx.Value(checksConfigContextKey{}).(*ChecksConfig)
+	return cfg
+}
+
+// LoadChecksConfig reads .wingman/checks.json from repo's starting commit, HEAD,
+// with git and parses it. It returns (nil, nil) when HEAD carries no such file.
+// The file is read from HEAD, never the worktree, so an agent's branch cannot
+// change the gates it is checked by.
+func LoadChecksConfig(ctx context.Context, repo string) (*ChecksConfig, error) {
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("finding git: %w", err)
+	}
+	parent := path.Dir(ChecksConfigPath)
+	entry, err := runGit(ctx, bin, repo, nil, "ls-tree", "HEAD", "--", parent)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", parent, detail(err))
+	}
+	fields := strings.Fields(string(entry))
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	// Git lists nothing below a symlink, so the file would read as absent.
+	if len(fields) < 2 || fields[1] != "tree" {
+		return nil, checksConfigErr("%s is not a directory in the starting commit", parent)
+	}
+	present, err := runGit(ctx, bin, repo, nil, "ls-tree", "--name-only", "HEAD", "--", ChecksConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
+	}
+	if strings.TrimSpace(string(present)) == "" {
+		return nil, nil
+	}
+	kind, err := runGit(ctx, bin, repo, nil, "cat-file", "-t", "HEAD:"+ChecksConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
+	}
+	if t := strings.TrimSpace(string(kind)); t != "blob" {
+		return nil, checksConfigErr("%s is a %s, not a file", ChecksConfigPath, t)
+	}
+	sizeOut, err := runGit(ctx, bin, repo, nil, "cat-file", "-s", "HEAD:"+ChecksConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
+	}
+	size, err := strconv.Atoi(strings.TrimSpace(string(sizeOut)))
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s size: %w", ChecksConfigPath, err)
+	}
+	if size > maxChecksConfigBytes {
+		return nil, checksConfigErr("the file is %d bytes, over the %d-byte size limit", size, maxChecksConfigBytes)
+	}
+	raw, err := runGit(ctx, bin, repo, nil, "cat-file", "blob", "HEAD:"+ChecksConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
+	}
+	return ParseChecksConfig(raw)
+}
+
+// ParseChecksConfig validates and parses a checks file's bytes. It enforces
+// every limit itself, whatever the caller checked before. JSON object keys are
+// matched case-sensitively, so "Gates" or "Name" is an unknown field.
+func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
+	if len(raw) > maxChecksConfigBytes {
+		return nil, checksConfigErr("the file is %d bytes, over the %d-byte size limit", len(raw), maxChecksConfigBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var top map[string]json.RawMessage
+	if err := dec.Decode(&top); err != nil {
+		return nil, checksConfigErr("invalid JSON: %v", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, checksConfigErr("trailing data after the JSON object")
+	}
+	if top == nil {
+		return nil, checksConfigErr("invalid JSON: the checks file must be an object")
+	}
+	for k := range top {
+		if k != "gates" {
+			return nil, checksConfigErr("unknown field %q", k)
+		}
+	}
+	gatesRaw, ok := top["gates"]
+	if !ok {
+		return nil, checksConfigErr("gates must hold 1 to %d entries, got 0", maxChecksGates)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(gatesRaw, &entries); err != nil {
+		return nil, checksConfigErr("gates: %v", err)
+	}
+	if len(entries) < 1 || len(entries) > maxChecksGates {
+		return nil, checksConfigErr("gates must hold 1 to %d entries, got %d", maxChecksGates, len(entries))
+	}
+	cfg := &ChecksConfig{Gates: make([]CheckGate, 0, len(entries))}
+	names := make(map[string]bool, len(entries))
+	for i, entry := range entries {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry, &fields); err != nil {
+			return nil, checksConfigErr("gate %d: invalid JSON: %v", i, err)
+		}
+		if fields == nil {
+			return nil, checksConfigErr("gate %d must be an object", i)
+		}
+		for k := range fields {
+			switch k {
+			case "name", "argv", "dir":
+			default:
+				return nil, checksConfigErr("gate %d: unknown field %q", i, k)
+			}
+		}
+		var name string
+		if v, ok := fields["name"]; ok {
+			if err := json.Unmarshal(v, &name); err != nil {
+				return nil, checksConfigErr("gate %d: name: %v", i, err)
+			}
+		}
+		if !gateNamePattern.MatchString(name) {
+			return nil, checksConfigErr("gate %d name %q must match ^[a-z0-9-]{1,40}$", i, name)
+		}
+		if names[name] {
+			return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
+		}
+		names[name] = true
+		var argv []string
+		if v, ok := fields["argv"]; ok {
+			if err := json.Unmarshal(v, &argv); err != nil {
+				return nil, checksConfigErr("gate %q: argv: %v", name, err)
+			}
+		}
+		if len(argv) < 1 || len(argv) > maxGateArgv {
+			return nil, checksConfigErr("gate %q argv holds %d strings, want 1 to %d", name, len(argv), maxGateArgv)
+		}
+		for j, a := range argv {
+			if n := utf8.RuneCountInString(a); n < 1 || n > maxGateArgChars {
+				return nil, checksConfigErr("gate %q argv[%d] is %d characters, want 1 to %d", name, j, n, maxGateArgChars)
+			}
+			if strings.ContainsRune(a, 0) {
+				return nil, checksConfigErr("gate %q argv[%d] holds a NUL character", name, j)
+			}
+		}
+		dir := "."
+		if v, ok := fields["dir"]; ok {
+			var dp *string
+			if err := json.Unmarshal(v, &dp); err != nil {
+				return nil, checksConfigErr("gate %q: dir: %v", name, err)
+			}
+			if dp != nil {
+				clean, err := checkGateDir(*dp)
+				if err != nil {
+					return nil, checksConfigErr("gate %q dir: %v", name, err)
+				}
+				dir = clean
+			}
+		}
+		cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
+	}
+	return cfg, nil
+}
+
+// checkGateDir validates a gate's dir as a relative path inside the repository
+// and returns it cleaned with forward slashes.
+func checkGateDir(dir string) (string, error) {
+	if dir == "" || strings.ContainsRune(dir, 0) {
+		return "", fmt.Errorf("%q must be a non-empty relative path", dir)
+	}
+	slashed := strings.ReplaceAll(dir, "\\", "/")
+	if path.IsAbs(slashed) || filepath.IsAbs(dir) {
+		return "", fmt.Errorf("%q must be relative", dir)
+	}
+	clean := path.Clean(slashed)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("%q stays outside the repository", dir)
+	}
+	return clean, nil
+}
+
+// runnable reports a config a runner cannot use: no gate, or a gate with no
+// argv. The parser refuses both.
+func (c *ChecksConfig) runnable() error {
+	if len(c.Gates) == 0 {
+		return errors.New("the checks file names no gate")
+	}
+	for _, g := range c.Gates {
+		if len(g.Argv) == 0 {
+			return fmt.Errorf("gate %s has no argv", g.Name)
+		}
+	}
+	return nil
+}
+
+// safeGateDir is gateDir's path under root, or an error the build agent can act
+// on when any part of it is missing, a symlink or not a directory. A symlink is
+// refused wherever it points: outside, it would run the gate on a directory the
+// branch chose; inside, it would run it on other code than the file names.
+func safeGateDir(root, gateDir string) (string, error) {
+	clean, err := checkGateDir(gateDir)
+	if err != nil {
+		return "", fmt.Errorf("the gate's dir %w", err)
+	}
+	work, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	if clean == "." {
+		return work, nil
+	}
+	for part := range strings.SplitSeq(clean, "/") {
+		work = filepath.Join(work, part)
+		info, err := os.Lstat(work)
+		problem := ""
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			problem = "is missing"
+		case err != nil:
+			problem = "cannot be read"
+		case info.Mode()&os.ModeSymlink != 0:
+			problem = "is or passes through a symlink"
+		case !info.IsDir():
+			problem = "is not a directory"
+		default:
+			continue
+		}
+		return "", fmt.Errorf("the gate's dir %q %s on this branch: restore it as a real directory", gateDir, problem)
+	}
+	return work, nil
+}

@@ -161,9 +161,7 @@ func (c AgentContainer) containerRun(name, secretName string, s agentSpec) harde
 	mounts = append(mounts, bindMount(c.GitCommonDir, c.GitCommonDir, true))
 	env := append([]string{"TMPDIR=/tmp"}, s.Env...)
 	if c.ProxyURL != "" {
-		const noProxy = "127.0.0.1,localhost"
-		env = append(env, "HTTPS_PROXY="+c.ProxyURL, "HTTP_PROXY="+c.ProxyURL, "NO_PROXY="+noProxy,
-			"https_proxy="+c.ProxyURL, "http_proxy="+c.ProxyURL, "no_proxy="+noProxy)
+		env = append(env, proxyEnv(c.ProxyURL)...)
 	}
 	if secretName != "" {
 		env = append(env, secretName)

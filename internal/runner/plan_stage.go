@@ -28,6 +28,18 @@ func PlanStage(ctx context.Context, d BuildDeps, c BuildConfig) (PlanStageResult
 		return PlanStageResult{}, stopWith(OutcomeStopped, StopPlanInvalid,
 			errors.New("an S ticket is never plan-staged"))
 	}
+	if _, err := LoadChecksConfig(ctx, c.Repo); err != nil {
+		if errors.Is(err, ErrChecksConfigInvalid) {
+			if d.Logger != nil {
+				d.Logger.Error("checks-config-invalid", "err", truncate(err.Error(), logErrorLimit))
+			}
+			return PlanStageResult{}, stopWith(OutcomeStopped, StopChecksConfigInvalid, err)
+		}
+		if d.Logger != nil {
+			d.Logger.Error("checksConfigUnread", "err", truncate(err.Error(), logErrorLimit))
+		}
+		return PlanStageResult{}, stopWith(OutcomeInfraFailure, StopWorktree, err)
+	}
 	if err := ValidatePlanModels(c.PlanModels); err != nil {
 		return PlanStageResult{}, stopWith(OutcomeStopped, StopModelInvalid, err)
 	}

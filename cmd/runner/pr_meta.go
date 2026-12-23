@@ -164,15 +164,15 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 		"draft":          strconv.FormatBool(draft),
 		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
-		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd()),
+		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd() || check.checksConfigChanged()),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
 		"superseded_by_retry": retriedOutput(check.Supersedes, check.Retried),
 	}
 }
 
 // needsOwnerOutput is the step output marking a PR for the owner's label: a
-// front-end change, or a pre-open loop that ended with a gate still failing.
-// Empty when neither holds.
+// front-end change, a branch that changes the checks file, or a pre-open loop
+// that ended with a gate still failing. Empty when none holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
 		return "true"
@@ -265,6 +265,13 @@ func (c prCheck) unconfirmed() bool {
 // frontEnd reports whether the change is front-end work, which waits for the owner.
 func (c prCheck) frontEnd() bool {
 	return len(c.FrontEnd) > 0
+}
+
+// checksConfigChanged reports whether the branch changes the checks file, or puts
+// something else at its directory's path, which
+// waits for the owner whatever the run's own gates did.
+func (c prCheck) checksConfigChanged() bool {
+	return runner.ChangesChecksConfig(c.Changed)
 }
 
 // clear reports whether nothing about the run's write set holds the PR back.
@@ -378,7 +385,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
 // the run read it — failing a check gate, a pre-open loop that ended red for the
-// owner, changing front-end code, holding a
+// owner, changing front-end code, changing the checks file, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
 // recorded plan, or an auto-merge hold — the switch, its repository's choice,
 // its settings or the escape latch. A size-S run needs no plan: its write set
@@ -387,7 +394,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
-		failedGate != "" || sum.NeedsOwner || (!check.Planned && t.Size != "S")
+		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || (!check.Planned && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
@@ -592,7 +599,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
-		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body))
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged())
 	if err != nil {
 		return "", "", err
 	}
