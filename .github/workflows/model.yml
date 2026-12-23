@@ -7,7 +7,7 @@
 # With `stage: plan` (FRG-33) the agent runs the plan phase alone and uploads its file list
 # as the `plan` artifact for run.yml's trusted record-plan-stage job instead.
 # Needs the GCP_WIF_PROVIDER, GCP_MODEL_SERVICE_ACCOUNT and WINGMAN_ACCOUNT variables and
-# the OPENCODE_API_KEY secret (infra/README.md), which the harness runs on.
+# the wingman environment's OPENCODE_API_KEY (infra/README.md), which the harness runs on.
 # The WINGMAN_AGENT_IMAGE variable (an image pinned by digest providing omp, git and sh) is required:
 # the build and plan stages run the agent CLIs in a container that mounts only the worktree,
 # harness home and git directory, and refuse to start without it.
@@ -52,7 +52,8 @@ on:
       # required until the owner sets it (infra/README.md).
       GEMINI_API_KEY:
         required: false
-      # The plan's key: omp runs on it.
+      # The plan's key: omp runs on it. required checks that the caller passes the name, not that
+      # it has a value; the build job's environment supplies that.
       OPENCODE_API_KEY:
         required: true
     outputs:
@@ -73,6 +74,9 @@ permissions: {}
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     # NFR-1's whole-run ceiling. internal/runner/loop.go's nfr1RunCap is the
     # other half — raise both together.
     timeout-minutes: 120
@@ -122,6 +126,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+          # A run from main also executes agent code, which can write main's shared cache.
+          no-cache: true
 
       - name: Install omp
         run: |

@@ -244,8 +244,11 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     wakes the poll that admits it. *Updated (2026-12-01, FRG-391):* the workflow-path
     exclusion is gone, so a body naming `.github/workflows/` or a file under it changes
     nothing, and START delegates such a ticket like any other. *Updated (2026-12-06,
-    FRG-392):* a run may change workflow files: the runner's App holds Workflows: write, and
-    a push GitHub still refuses is recorded as `workflow-push-refused` with GitHub's words.
+    FRG-392):* ~~a run may change workflow files: the runner's App holds Workflows: write, and~~
+    a push GitHub ~~still~~ refuses is recorded as `workflow-push-refused` with GitHub's words.
+    *Updated (2026-12-23):* the App no longer holds Workflows, because a branch's own workflow
+    could report the required checks and merge itself, so a run that edits a workflow file
+    stops at its push and the ticket is the owner's.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -325,7 +326,7 @@ func TestModelWorkflowPassesTheRunAndAttemptToTheRunnerAndUploadsNoProgress(t *t
 }
 
 // TestRunPassesTheGoKeyToTheModelJob asserts run.yml hands the model job the Go
-// plan's key, model.yml declares it as an optional secret, and both of the
+// plan's key, model.yml declares it as a required secret, and both of the
 // model job's agent steps read it.
 func TestRunPassesTheGoKeyToTheModelJob(t *testing.T) {
 	read := func(name string) string {
@@ -666,7 +667,60 @@ func TestRunWorkflowRecordsAWorkflowPushGitHubRefuses(t *testing.T) {
 			t.Errorf("run.yml's record job lacks %q", w)
 		}
 	}
-	if !strings.Contains(workflowJob(t, "fix-round.yml", "push"), "permission-workflows: write") {
-		t.Error("fix-round.yml's push token does not ask for workflows: write")
+}
+
+// TestRunWorkflowPushStepNamesGitHubsWorkflowRefusal runs run.yml's own push script against a
+// remote that refuses the push. Only GitHub's refusal of a workflow edit may be named, and the
+// step fails either way.
+func TestRunWorkflowPushStepNamesGitHubsWorkflowRefusal(t *testing.T) {
+	const branch = "wingman/x-1-1"
+	_, step, ok := strings.Cut(workflowJob(t, "run.yml", "pr"), "      - id: push\n")
+	if !ok {
+		t.Fatal("run.yml's pr job has no push step")
+	}
+	_, script, ok := strings.Cut(step, "        run: |\n")
+	if !ok {
+		t.Fatal("run.yml's push step has no script")
+	}
+	script, _, _ = strings.Cut(script, "\n\n")
+	refusal := strings.ReplaceAll(githubWorkflowRefusalLine, "`", "'")
+	for name, tt := range map[string]struct{ says, want string }{
+		"a workflow edit GitHub refuses": {refusal, "stop_reason=workflow-push-refused\nstop_detail=remote: " + refusal},
+		"any other refusal":              {"the branch is protected", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			origin, work, output := filepath.Join(dir, "origin"), filepath.Join(dir, "work"), filepath.Join(dir, "output")
+			bash := func(cwd, script string) error {
+				cmd := exec.Command("bash", "-e", "-c", script)
+				cmd.Dir = cwd
+				cmd.Env = append(os.Environ(), "BRANCH="+branch, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output,
+					"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+				out, err := cmd.CombinedOutput()
+				t.Logf("%s", out)
+				return err
+			}
+			hook := "#!/bin/sh\necho \"" + tt.says + "\" >&2\nexit 1\n"
+			if err := bash(dir, "git init -q --bare origin && git init -q -b "+branch+" work && cd work && git remote add origin "+origin+
+				" && git -c user.name=x -c user.email=x@example.com commit -q --allow-empty -m x"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(origin, "hooks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(origin, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := bash(work, script); err == nil {
+				t.Fatal("a refused push passed")
+			}
+			got, err := os.ReadFile(output)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(got)) != tt.want {
+				t.Fatalf("outputs = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

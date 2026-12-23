@@ -17,7 +17,7 @@
 # With `stage: plan` the model job runs the plan phase alone and
 # `record-plan-stage` records it instead, while check, pr-meta, pr and record are skipped.
 # Needs the GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_MODEL_SERVICE_ACCOUNT and
-# WINGMAN_ACCOUNT variables (infra/README.md) and the OPENCODE_API_KEY secret. pr-meta marks
+# WINGMAN_ACCOUNT variables and the wingman environment's keys (infra/README.md). pr-meta marks
 # a PR eligible for auto-merge, and pr-review.yml requests it for an eligible PR at the
 # reviewed commit unless the review grades a finding high; a front-end PR waits for the
 # owner, and neither the run's size nor the review sample holds a PR.
@@ -164,6 +164,9 @@ jobs:
       run_id: ${{ inputs.run_id }}
       attempt: ${{ inputs.attempt }}
       runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+    # The keys live in the wingman environment, which only the called job can name. They still
+    # have to be passed here: GitHub gives the called job an empty value for one that is not.
+    # Empty in this job, each takes the environment's value there.
     secrets:
       # The free-tier plan's key, read only when a run falls through to it. Left
       # unset until the owner adds it (infra/README.md).
@@ -539,6 +542,9 @@ jobs:
     needs: [ticket, model, pr-meta, shots, rebase-repair]
     if: ${{ !cancelled() && inputs.stage != 'plan' && needs.model.result == 'success' && needs.model.outputs.changed == 'true' && needs.pr-meta.result == 'success' }}
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     timeout-minutes: 10
     # contents/pull-requests write now come from the App token below, not GITHUB_TOKEN;
     # actions: write is all this job's own token still needs, for the CI dispatch.
@@ -565,14 +571,17 @@ jobs:
 
       # A PR opened with GITHUB_TOKEN always needs a maintainer's manual approval
       # before its own pull_request-triggered workflows run (GitHub's anti-recursion
-      # rule, not a repo setting). Minting an installation token from our own App,
-      # scoped to just this repo's contents+PRs, avoids that gate entirely.
+      # rule, not a repo setting). Minting an installation token from our own App
+      # avoids that gate. It asks for contents and PRs only: a token that asks for
+      # nothing gets everything the App holds.
       - id: app-token
         name: Mint the App's installation token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
           private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -602,7 +611,7 @@ jobs:
       # moved since. Rebasing onto current main first leaves the pushed branch
       # differing from main only by the run's own commits — a branch still
       # carrying the base's older workflow file reads to GitHub as a workflow
-      # change, which this App may not make.
+      # change, which this token may not make.
       #
       # The pattern is branchPattern in internal/runner/build_test.go; the prefix pins
       # the branch to the record's ticket.

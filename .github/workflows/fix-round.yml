@@ -86,6 +86,9 @@ permissions: {}
 jobs:
   round:
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     # The loop's 120-minute budget is enforced in Go from the state's started_at; this is
     # the backstop for one round.
     timeout-minutes: 120
@@ -123,6 +126,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+          # A run from main also executes agent code, which can write main's shared cache.
+          no-cache: true
 
       - name: Install omp
         run: |
@@ -209,6 +214,9 @@ jobs:
     needs: round
     if: ${{ !cancelled() && needs.round.outputs.commit != '' }}
     runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
     timeout-minutes: 10
     # No id-token grant: this job holds the App token and no cloud identity.
     permissions: {}
@@ -219,7 +227,8 @@ jobs:
       detail: ${{ steps.push.outputs.detail }}
     steps:
       # An App push, unlike one with GITHUB_TOKEN, starts the PR's workflows, so pr-review
-      # re-reviews the new head. Pull requests: read is for fix-push's head check.
+      # re-reviews the new head. Pull requests: read is for fix-push's head check. Without
+      # workflows, GitHub refuses a commit that edits one and fix-push names that refusal.
       - id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -227,7 +236,6 @@ jobs:
           private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: read
-          permission-workflows: write
 
       # Whole history: the bundle carries only the round's commit, so its parent must be here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

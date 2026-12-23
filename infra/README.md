@@ -2,11 +2,12 @@
 
 OpenTofu for the project's stores and the keyless identities GitHub Actions runs
 under. The state bucket `gs://forge-wingman-tfstate` is bootstrapped by hand
-and is not managed here.
+and is not managed here. OpenTofu reads the application-default login, not the `gcloud` one,
+and that login takes its quota project from the configured project, so both come first.
 
 ```sh
-gcloud config set project forge-wingman  # ADC takes its quota project from this
-gcloud auth application-default login   # OpenTofu reads ADC, not the gcloud login
+gcloud config set project forge-wingman
+gcloud auth application-default login
 tofu -chdir=infra init
 tofu -chdir=infra plan
 tofu -chdir=infra apply
@@ -57,23 +58,25 @@ Set from the outputs after `apply`:
 owner. When it does not, run.yml's ticket, model and pr-meta jobs refuse to run and
 the record job records identity-mismatch.
 
-The `GEMINI_API_KEY` repository secret is the Google Gemini API key the free-tier plan
-runs on. It is set by hand, like the other secrets, and a run reaches it only when its
+The keys below are secrets of the `wingman` environment, not of the repository
+([Workflow keys](#workflow-keys)).
+
+`GEMINI_API_KEY` is the Google Gemini API key the free-tier plan
+runs on. It is set by hand, like the other keys, and a run reaches it only when its
 own plan's allowance is spent and the dispatcher moves it to the free tier
 (`last_resort_plans` in `internal/providers/providers.json`). It needs no paid Gemini
 plan: the free tier is reached with the key alone. Until it is set, a run that falls
 through to the free tier stops as credential-absent rather than starting.
 
-The `OPENCODE_API_KEY` repository secret is the OpenCode Go key every model slot runs on
-(`paid_plans` in `internal/providers/providers.json`). The `COMMANDCODE_API_KEY` secret is
-no longer read and can be deleted. Go refuses a model until the account's
+`OPENCODE_API_KEY` is the OpenCode Go key every model slot runs on
+(`paid_plans` in `internal/providers/providers.json`). Go refuses a model until the account's
 privacy settings allow it, and the run then stops as provider-setting, naming the
 setting to change.
 
 A second paid plan is added by hand: its entry in `internal/providers/providers.json`
 (base URL, key secret name, windows, rates, harnesses and the `models` a run moved onto it
-starts on), its name after the first in `paid_plans`, its key as a repository secret
-that `run.yml` passes to the runner (a workflow edit the agent cannot push), and an owner
+starts on), its name after the first in `paid_plans`, its key as a secret of the `wingman` environment
+that each calling job passes by name and each job running an agent reads, and an owner
 `runner plan-define` record for it, with `runner plan-optin` as well where it bills per token.
 Until the secret is passed a run moved onto the plan stops as credential-absent. Do not enable
 a plan before its unattended-use terms are ruled on.
@@ -132,12 +135,236 @@ The rule stack's publish workflow needs two variables on that repository:
 | `GCP_WIF_PROVIDER` | `rule_stack_workload_identity_provider` |
 | `GCP_PUBLISHER_SERVICE_ACCOUNT` | `publisher_service_account` |
 
+## Workflow keys
+
+The App key and the model keys are secrets of one GitHub environment, `wingman`, whose
+branch rule admits `main` only. A repository secret is readable by a workflow on any branch;
+an environment's is given only to a job that names the environment, and GitHub refuses that
+job before its first step when the run's ref is not `main`. A `pull_request` run's ref is
+`refs/pull/<n>/merge`, so it is refused; `pull_request_target` and `schedule` run on `main`,
+`workflow_dispatch` on the branch it is dispatched on, and a called workflow on its caller's.
+
+| Key | Read by | Where its value is |
+|---|---|---|
+| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
+| `OPENCODE_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `pr-review.yml` review, `plan-smoke.yml`, `review-smoke.yml` | Secret Manager, `opencode-api-key` |
+| `GEMINI_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `plans-refresh.yml` | Google AI Studio; GitHub never shows a stored value |
+
+No workflow reads `COMMANDCODE_API_KEY` or `LLM_STATS_API_KEY`, so they are deleted, not moved.
+
+A job that reads a key says so in this block, and `cmd/runner/workflow_secrets_test.go` fails
+when one does not:
+
+```yaml
+environment:
+  name: wingman
+  deployment: false
+```
+
+`deployment: false` gives the job the keys without a deployment record on each run. The same
+test fails when such a job restores a shared cache, uses an action the test does not list, or
+asks the App for more than contents, pull requests and metadata.
+
+A job that calls a workflow cannot name an environment, so the called job does. The caller
+still passes each key by name: GitHub gives the called job an empty value for one it does not.
+Add no required reviewer, wait timer or custom protection rule to the environment: the first
+two stall every job that names it, and the last fails every job that sets `deployment: false`.
+
+What this does not stop: a workflow change that merges into `main` runs with the keys. Once
+the App has no Workflows permission (step 7 below), a merge is the point where one is trusted;
+until then a branch's own workflow could pass the checks and merge itself.
+
+### Moving the keys (once, by the owner)
+
+Only the repository's owner can configure an environment, so check `gh auth status` names that
+account first.
+
+The order is: environment, rule, keys, merge, wait, App permission, cache, delete. Until the
+repository secrets are deleted a job falls back to the one of the same name, so stopping
+after any earlier step breaks nothing. Merging before the environment exists also works: GitHub creates it, empty and open
+to every branch, on the first job that names it, and step 1 then closes it (between step 1's
+first two commands no branch is admitted, so paste them together). Only deleting a
+repository secret early breaks a run.
+
+1. Create the environment, then limit it to `main`. The read-back must print `main branch`
+   and nothing else.
+
+```sh
+R=alvintoh/forge-wingman
+gh api -X PUT "repos/$R/environments/wingman" --input - <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST "repos/$R/environments/wingman/deployment-branch-policies" -f name=main -f type=branch
+gh api "repos/$R/environments/wingman/deployment-branch-policies" --jq '.branch_policies[] | "\(.name) \(.type)"'
+```
+
+2. Check both Secret Manager values are readable. This prints their lengths, never the
+   values; a `0` or an error means stop.
+
+```sh
+for s in github-app-private-key opencode-api-key; do
+  gcloud secrets versions access latest --secret="$s" --project=forge-wingman | wc -c
+done
+```
+
+3. Set the keys. The first two are copied without being shown. The third prompts: paste the
+   Gemini key from Google AI Studio (create a new one there if the old is not kept).
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | gh secret set WINGMAN_APP_PRIVATE_KEY --env wingman -R "$R"
+gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman | gh secret set OPENCODE_API_KEY --env wingman -R "$R"
+gh secret set GEMINI_API_KEY --env wingman -R "$R"
+gh secret list --env wingman -R "$R"
+```
+
+4. Merge the change that names the environment.
+5. Check the copied keys on `main`, where the environment's value wins over the repository's.
+   `review-smoke` spends one model call and proves the OpenCode key. The next run's `pr` job
+   proves the App key at its step "Mint the App's installation token".
+
+```sh
+R=alvintoh/forge-wingman
+gh workflow run review-smoke.yml --ref main -R "$R"
+```
+
+6. Wait until no run that started before the merge is left. A run keeps the workflow files it
+   started with: those read the repository secrets, restore the shared Bun cache, and ask the
+   App for Workflows. This prints nothing once it is safe; put the merge time in first.
+
+```sh
+R=alvintoh/forge-wingman
+MERGED=2026-01-01T00:00:00Z
+gh run list -R "$R" --limit 200 --json databaseId,workflowName,status,createdAt \
+  --jq ".[] | select(.status != \"completed\" and .createdAt < \"$MERGED\") | \"\(.databaseId) \(.workflowName) \(.status)\""
+```
+
+7. Take the Workflows permission from the App ([why](#pull-requests-and-auto-merge)). On
+   GitHub: your profile picture, Settings, Developer settings, GitHub Apps, Edit beside the
+   runner's App, Permissions & events, Repository permissions. Set Workflows to No access and
+   click Save changes. It takes effect at once. While there, check that Administration,
+   Environments and Secrets are No access too.
+
+   Then check that no open `wingman/` branch changes `.github/workflows/`, and close and delete
+   any that does: a branch pushed while the App held the permission keeps its workflow. This
+   lists them, and must print nothing. `git push origin --delete <branch>` deletes one and
+   closes its PR.
+
+```sh
+git fetch --prune origin
+for b in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/wingman/); do
+  git diff --quiet "origin/main...origin/$b" -- .github/workflows || echo "$b"
+done
+```
+
+8. Delete the Bun cache. A run's `check` job executes the build's code under `main`, so it can
+   write a cache every later run on `main` restores. No job holding a key restores one any
+   more; this removes what is already there. The list after it must print nothing.
+
+```sh
+R=alvintoh/forge-wingman
+gh cache list -R "$R" --key bun- --limit 100 --json id --jq '.[].id' | xargs -n1 gh cache delete -R "$R"
+gh cache list -R "$R" --key bun-
+```
+
+9. Delete the repository secrets. The list after it must print none of them.
+
+```sh
+R=alvintoh/forge-wingman
+for k in WINGMAN_APP_PRIVATE_KEY OPENCODE_API_KEY GEMINI_API_KEY COMMANDCODE_API_KEY LLM_STATS_API_KEY; do
+  gh secret delete "$k" -R "$R"
+done
+gh secret list -R "$R"
+```
+
+10. These live checks are left, since only now is no repository secret behind the keys. Do not
+    re-run a run from before the merge: start a new one. The last two cannot be started by
+    hand, so check each when it next occurs.
+
+| Check | What proves it |
+|---|---|
+| One full run, through `model` and `pr` | `model` is the first job to take a key through a called workflow; an empty key stops it as `credential-absent`. `pr` mints the App token and opens the PR |
+| One `pr-review` | the review posts, and a clean one requests auto-merge |
+| One `automerge-withdraw` (a push by you to a run's PR) | its App token step is green; the job itself passes without it |
+| One `plans-refresh` | the log has no `plansRefreshSourceUnread` line for the Gemini model list |
+| A fix round, when one next occurs | `round` takes a model key, and `push` mints the App token and pushes its commit |
+| A rebase repair, when one next occurs | `repair` takes a model key and reports an outcome |
+
+```sh
+R=alvintoh/forge-wingman
+gh workflow run plans-refresh.yml --ref main -R "$R"
+```
+
+11. Prove a branch is refused. The run must fail with no step run and an annotation saying the
+    branch is not allowed to deploy to `wingman`. A dispatched run takes a few seconds to
+    appear, so run the last line again if it lists nothing.
+
+```sh
+R=alvintoh/forge-wingman
+git fetch origin main && git push origin origin/main:refs/heads/keys-check
+gh workflow run plan-smoke.yml --ref keys-check -R "$R"
+gh run list --workflow plan-smoke.yml --branch keys-check --limit 1 -R "$R"
+```
+
+Once it has failed, remove the branch:
+
+```sh
+git push origin --delete keys-check
+```
+
+### Undoing it
+
+If a key is wrong, set the repository secrets again. The jobs then work with or without the
+environment's copies:
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | gh secret set WINGMAN_APP_PRIVATE_KEY -R "$R"
+gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman | gh secret set OPENCODE_API_KEY -R "$R"
+gh secret set GEMINI_API_KEY -R "$R"
+```
+
+A bad value in the environment still wins over those, so delete it there too. This deletes the
+OpenCode key's; change the name if another key is the wrong one:
+
+```sh
+R=alvintoh/forge-wingman
+gh secret delete OPENCODE_API_KEY --env wingman -R "$R"
+```
+
+If the branch rule is wrong and `main` itself is refused, remove the rule. This opens the
+environment, and the keys in it, to a workflow on every branch until step 1 is repeated, so
+repeat it at once. Its second command may then answer that the rule already exists; the
+read-back is what counts.
+
+```sh
+R=alvintoh/forge-wingman
+gh api -X PUT "repos/$R/environments/wingman" --input - <<< '{"deployment_branch_policy":null}'
+```
+
+Do not delete the environment while a workflow on `main` names it: the next job would create it
+again with no branch rule. To rotate a key, set it with `--env wingman`, and add the
+same value to its Secret Manager secret, which the dispatcher reads.
+
 ## Pull requests and auto-merge
 
 run.yml's pr job opens the PR with the run's GitHub App installation token
 (`WINGMAN_APP_CLIENT_ID` variable, `WINGMAN_APP_PRIVATE_KEY` secret), set by hand.
-The App needs Contents and Pull requests read/write on this repository and no
-Workflows permission, so a run can never push a change under `.github/workflows/`.
+The App must not hold the Workflows permission. With it, a build could push a branch whose own
+workflow reports `go` and `web` as passed, so the branch merges itself, and a workflow on `main`
+reads the keys; the `wingman` environment ([Workflow keys](#workflow-keys)) cannot stop that.
+Without it GitHub refuses the push, and the run stops as `workflow-push-refused` with GitHub's
+line as the detail, so a ticket that edits a workflow is the owner's to build. Each job also
+asks the App only for the permissions it uses, never Workflows, so this holds before the
+permission is removed too.
+
+The App must not hold Administration, Environments or Secrets either: Administration can lift
+the environment's branch rule, and the other two can replace or delete a key.
+
+A branch that edits no workflow can still be refused: GitHub compares a new branch with
+`main`, so one built before `main` changed a workflow counts as changing it back. The `pr` job
+therefore rebases onto `main` before its push. The dispatcher's branch update merges `main` into an open PR's branch, and
+whether GitHub allows that when `main` brings a workflow change is not known. If it does not,
+the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updates it with
+`gh pr update-branch <number>`.
 
 `main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass,
 and no approval is required. An auto-merge request waits on those checks; the
@@ -259,7 +486,7 @@ in Linear's Members.
 `workflow_dispatch`: it writes one dated facts document per configured plan and changes nothing
 else. It runs as `wingman-plans-refresh` (`identity.tf`), bound to that workflow file alone,
 with `roles/datastore.user` carrying the runner's condition (only the `forge-wingman` database). It holds no
-storage or Cloud Run grant and no secret.
+storage or Cloud Run grant; the job's one key is the `wingman` environment's `GEMINI_API_KEY`.
 
 Firestore IAM scopes to databases, not collections, so the account holds the same write the
 runner does on the `forge-wingman` database: plan records, settings and the auto-merge switch
@@ -456,7 +683,7 @@ The apply also creates `opencode-api-key` with no value in it: admission reads
 the OpenCode Go plan's live usage windows with that key before it starts a run
 on the plan, so a window already spent by interactive use holds the run rather
 than being discovered by a failed call. Set it to the same value as the
-repository's `OPENCODE_API_KEY` secret; unset, the read logs `goUsageNotRead`
+`wingman` environment's `OPENCODE_API_KEY`; unset, the read logs `goUsageNotRead`
 and admission falls back to the plan's fixed limits.
 
 ```sh
@@ -575,7 +802,7 @@ three accounts.
 
 ```sh
 P=forge-wingman
-probe() { # $1 service account, $2 database id
+probe() {
   local tok url
   tok=$(gcloud auth print-access-token --impersonate-service-account="$1")
   url="https://firestore.googleapis.com/v1/projects/${P}/databases/${2}/documents/probe/check"
