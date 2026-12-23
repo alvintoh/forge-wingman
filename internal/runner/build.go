@@ -68,6 +68,9 @@ type BuildDeps struct {
 	ReviewAgent Agent
 	// Checks runs the repository's own quality gates for the pre-PR loop.
 	Checks CheckRunner
+	// ChecksConfig is the checks file parsed from the starting commit, which
+	// Build sets before any agent runs; nil when the commit carries none.
+	ChecksConfig *ChecksConfig
 	// RepairGates runs the gates a resolved rebase must pass before its commits
 	// are handed back: gofmt, go vet, the build and the package tests. nil
 	// refuses every repair, so a resolution is never bundled unverified.
@@ -262,7 +265,22 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	}
 
 	var rules, prompt string
+	var cfg *ChecksConfig
 	if err := timed(PhaseProjection, nil, "", func() error {
+		var err error
+		cfg, err = LoadChecksConfig(ctx, c.Repo)
+		if err != nil {
+			if errors.Is(err, ErrChecksConfigInvalid) {
+				if d.Logger != nil {
+					d.Logger.Error("checks-config-invalid", "err", truncate(err.Error(), logErrorLimit))
+				}
+				return stopWith(OutcomeStopped, StopChecksConfigInvalid, err)
+			}
+			if d.Logger != nil {
+				d.Logger.Error("checksConfigUnread", "err", truncate(err.Error(), logErrorLimit))
+			}
+			return stopWith(OutcomeInfraFailure, StopWorktree, err)
+		}
 		if !ValidModel(c.Model) {
 			return stopWith(OutcomeStopped, StopModelInvalid, errors.New("model is not provider/model"))
 		}
@@ -324,6 +342,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	}); err != nil {
 		return BuildResult{}, err
 	}
+	d.ChecksConfig = cfg
 
 	// The pushed branch must stay BranchName, which run.yml and the summary
 	// validation check; the worktree instead sits on the fixed localBranch.

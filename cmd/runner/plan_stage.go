@@ -105,8 +105,26 @@ func planStage(ctx context.Context, logger *slog.Logger, e env, args []string) e
 func finishPlanStage(logger *slog.Logger, res runner.PlanStageResult, err error, out string) error {
 	if err != nil {
 		logger.Error("planStageFailed", "err", err)
-		// The plan stage reports no summary, so every failure is a failed run
-		// rather than a stop the record job would judge.
+		var stop *runner.StopError
+		if errors.As(err, &stop) && stop.Reason == runner.StopChecksConfigInvalid {
+			detail := stop.Error()
+			if stop.Err != nil {
+				detail = stop.Err.Error()
+			}
+			raw, encErr := runner.EncodePlanStage(runner.PlanStageResult{
+				StopReason: stop.Reason,
+				StopDetail: detail,
+			})
+			if encErr != nil {
+				return encErr
+			}
+			if werr := os.WriteFile(out, raw, 0o600); werr != nil {
+				return fmt.Errorf("writing the plan: %w", werr)
+			}
+			return nil
+		}
+		// The plan stage reports no summary, so every other failure is a failed
+		// run rather than a stop the record job would judge.
 		return fmt.Errorf("%w: %w", errRunFailed, err)
 	}
 	raw, err := runner.EncodePlanStage(res)
@@ -187,6 +205,9 @@ func recordPlanStage(ctx context.Context, logger *slog.Logger, e env, args []str
 	if err != nil {
 		return errors.Join(stopPlanStage(ctx, logger, queue, *runID, "the plan artifact did not re-check", *runURL), err)
 	}
+	if plan.StopReason != "" {
+		return stopPlanStageAt(ctx, logger, queue, *runID, plan.StopReason, plan.StopDetail, *runURL)
+	}
 	switch {
 	case plan.Decision != nil:
 		// The plan asked the owner a decision: park the run so it holds no
@@ -241,13 +262,19 @@ func recordPlanStage(ctx context.Context, logger *slog.Logger, e env, args []str
 // The stage's own reason — a workflow change, a projection miss — stays in the
 // plan job's log, so the detail carries that job's URL when the caller has one.
 func stopPlanStage(ctx context.Context, logger *slog.Logger, queue *store.Queue, runID, detail, runURL string) error {
+	return stopPlanStageAt(ctx, logger, queue, runID, runner.StopPlanStageFailed, detail, runURL)
+}
+
+// stopPlanStageAt ends a run with reason and detail, appending the stage's run
+// URL when it is valid.
+func stopPlanStageAt(ctx context.Context, logger *slog.Logger, queue *store.Queue, runID string, reason runner.StopReason, detail, runURL string) error {
 	if validRunURL(runURL) == nil {
 		detail += " (" + runURL + ")"
 	}
-	if err := queue.Stop(ctx, runID, runner.StopPlanStageFailed, detail, time.Now()); err != nil {
+	if err := queue.Stop(ctx, runID, reason, detail, time.Now()); err != nil {
 		return err
 	}
-	logger.Info("planStageStopped", "run", runID, "detail", detail)
+	logger.Info("planStageStopped", "run", runID, "reason", string(reason), "detail", detail)
 	return fmt.Errorf("%w: %s", errRunFailed, detail)
 }
 

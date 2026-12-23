@@ -360,10 +360,32 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 	wantMount := "type=bind,src=" + linter + ",dst=/usr/local/bin/golangci-lint,readonly"
 	var commands []string
+	fetches, proxies := 0, 0
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for line := range strings.Lines(string(raw)) {
 		args := strings.Split(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\x1f"), "\x1f")
 		network := slices.Index(args, "--network")
-		if args[0] != "run" || network < 0 || args[network+1] != "none" {
+		if strings.HasSuffix(strings.Join(args, " "), testChecksImage+" go mod download") {
+			if network < 0 || !strings.HasPrefix(args[network+1], "wingman-egress-net-") {
+				t.Fatalf("docker %v, want the module fetch on an egress proxy's network", args)
+			}
+			fetches++
+			continue
+		}
+		if slices.Contains(args, "--detach") {
+			if !slices.Contains(args, "type=bind,src="+self+",dst=/usr/local/bin/wingman-runner,readonly") {
+				t.Fatalf("docker %v, want the proxy running this binary, %s", args, self)
+			}
+			proxies++
+			continue
+		}
+		if args[0] != "run" {
+			continue // the proxy's network, readiness and removal
+		}
+		if network < 0 || args[network+1] != "none" {
 			t.Fatalf("docker %v, want docker run --network none", args)
 		}
 		if !slices.Contains(args, wantMount) {
@@ -377,6 +399,9 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 	if want := []string{"gofmt -l .", "go vet ./...", "go build ./...", "go test ./..."}; !slices.Equal(commands, want) {
 		t.Fatalf("gates ran %q, want %q in the checks image", commands, want)
+	}
+	if fetches != 1 || proxies != 1 {
+		t.Fatalf("%d module fetches and %d proxies ran in the checks image, want one of each ahead of the gates", fetches, proxies)
 	}
 }
 

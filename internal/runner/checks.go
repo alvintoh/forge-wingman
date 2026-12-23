@@ -164,16 +164,22 @@ type WebBunRunner func(ctx context.Context, dir string, args ...string) (stdout,
 // It returns ("", "", nil) when every gate passes; otherwise the failing gate's
 // name — one of gates in record.go, or one of the web gates — and its output.
 // An error reports a gate that could not be run at all, never a gate that ran
-// and failed.
+// and failed. When the context carries the starting commit's checks file, only
+// its gates run, in its order, with argv executed as a list and no shell.
 //
-// This in-job pass and run.yml's separate check job both run these same Go
-// gates: deliberately, not redundantly — this one gives the pre-PR loop
-// fast, cheap feedback to rebuild against, while the separate job (no
-// secrets, its own runner) stays the trusted, final gate before merge. The web
-// job's steps are this pass's alone: run.yml's check job does not run them, so
-// a web failure caught here is one the PR's own CI would otherwise be the first
-// to report.
+// This in-job pass and run.yml's separate check job run these same default Go
+// gates: deliberately, not redundantly — this one gives the pre-PR loop fast,
+// cheap feedback to rebuild against, while the separate job (no secrets, its
+// own runner) stays the trusted, final gate before merge. A run whose starting
+// commit carries .wingman/checks.json runs those configured gates instead of
+// the defaults here; the check job keeps the default Go gates until it is
+// changed. The web job's steps are this pass's alone: run.yml's check job does
+// not run them, so a web failure caught here is one the PR's own CI would
+// otherwise be the first to report.
 func RunChecks(ctx context.Context, dir string, changed []string) (string, string, error) {
+	if cfg := checksConfigFrom(ctx); cfg != nil {
+		return runConfiguredGates(ctx, dir, cfg)
+	}
 	if failed, output, err := runGofmt(ctx, dir); err != nil {
 		return "", "", err
 	} else if failed {
@@ -192,6 +198,32 @@ func RunChecks(ctx context.Context, dir string, changed []string) (string, strin
 		return "", "", nil
 	}
 	return runWebSteps(ctx, dir, webSteps(false))
+}
+
+// runConfiguredGates runs a checks file's gates against dir in its order,
+// stopping at the first failure. A gate directory the branch removed or
+// replaced, and a gate ctx's deadline stopped, are that gate failing.
+func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (string, string, error) {
+	if err := cfg.runnable(); err != nil {
+		return "", "", err
+	}
+	for _, g := range cfg.Gates {
+		workDir, err := safeGateDir(dir, g.Dir)
+		if err != nil {
+			return g.Name, err.Error(), nil
+		}
+		output, failed, err := runGate(ctx, workDir, g.Argv[0], g.Argv[1:]...)
+		if ctx.Err() != nil {
+			return g.Name, output + fmt.Sprintf("\n%s stopped: %v\n", g.Name, ctx.Err()), nil
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("running %s: %w", g.Name, err)
+		}
+		if failed {
+			return g.Name, output, nil
+		}
+	}
+	return "", "", nil
 }
 
 // lookPath finds a binary on PATH; a test replaces it to make bun missing.

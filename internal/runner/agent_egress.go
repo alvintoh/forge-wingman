@@ -53,43 +53,61 @@ func EgressHosts(models []string) ([]string, error) {
 	return slices.Compact(hosts), nil
 }
 
-// StartEgress confines agents to hosts: it creates an internal network, starts a
-// proxy on it and on the default network from c's image with the runner binary
-// proxyBin mounted, and returns c joined to the internal network only, with the
-// proxy in its environment, and a teardown that removes both.
+// StartEgress confines agents to hosts: it starts an egress proxy from c's image
+// and returns c joined to the proxy's internal network only, with the proxy in
+// its environment, and the teardown startEgressProxy returns.
+func StartEgress(ctx context.Context, c AgentContainer, proxyBin string, hosts []string, logs io.Writer) (AgentContainer, func(context.Context) error, error) {
+	network, proxyURL, teardown, err := startEgressProxy(ctx, c.Image, proxyBin, hosts, logs)
+	if err != nil {
+		return AgentContainer{}, nil, err
+	}
+	c.Network, c.ProxyURL = network, proxyURL
+	return c, teardown, nil
+}
+
+// startEgressProxy creates an internal network and starts a proxy that tunnels
+// to hosts alone, on that network and on the default one, from image with the
+// runner binary proxyBin mounted. It returns the network's name, the proxy's URL
+// on it, and a teardown that removes both.
 //
 // The teardown runs on a context of its own, since the run's may have ended, and
 // first writes the proxy's refusal and failure log lines to logs.
-func StartEgress(ctx context.Context, c AgentContainer, proxyBin string, hosts []string, logs io.Writer) (AgentContainer, func(context.Context) error, error) {
+func startEgressProxy(ctx context.Context, image, proxyBin string, hosts []string, logs io.Writer) (network, proxyURL string, teardown func(context.Context) error, err error) {
 	if len(hosts) == 0 {
-		return AgentContainer{}, nil, errors.New("no hosts to allow through the egress proxy")
+		return "", "", nil, errors.New("no hosts to allow through the egress proxy")
 	}
 	if err := checkMountPath("egress proxy binary", proxyBin); err != nil {
-		return AgentContainer{}, nil, err
+		return "", "", nil, err
 	}
-	network, err := containerName(egressNetworkPrefix)
+	network, err = containerName(egressNetworkPrefix)
 	if err != nil {
-		return AgentContainer{}, nil, err
+		return "", "", nil, err
 	}
 	proxy, err := containerName(egressProxyPrefix)
 	if err != nil {
-		return AgentContainer{}, nil, err
+		return "", "", nil, err
 	}
-	teardown := func(ctx context.Context) error {
+	teardown = func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerKillTimeout)
 		defer cancel()
 		relayProxyLog(ctx, proxy, logs)
 		return errors.Join(docker(ctx, "rm", "--force", proxy), docker(ctx, "network", "rm", network))
 	}
-	if err := startProxy(ctx, c, network, proxy, proxyBin, hosts); err != nil {
-		return AgentContainer{}, nil, errors.Join(err, teardown(ctx))
+	if err := startProxy(ctx, image, network, proxy, proxyBin, hosts); err != nil {
+		return "", "", nil, errors.Join(err, teardown(ctx))
 	}
-	c.Network = network
-	c.ProxyURL = "http://" + proxy + ":" + egressProxyPort
-	return c, teardown, nil
+	return network, "http://" + proxy + ":" + egressProxyPort, teardown, nil
 }
 
-func startProxy(ctx context.Context, c AgentContainer, network, proxy, proxyBin string, hosts []string) error {
+// proxyEnv is the environment that sends a container's HTTP clients through the
+// egress proxy at url, in both spellings clients read.
+func proxyEnv(url string) []string {
+	const noProxy = "127.0.0.1,localhost"
+	return []string{"HTTPS_PROXY=" + url, "HTTP_PROXY=" + url, "NO_PROXY=" + noProxy,
+		"https_proxy=" + url, "http_proxy=" + url, "no_proxy=" + noProxy}
+}
+
+func startProxy(ctx context.Context, image, network, proxy, proxyBin string, hosts []string) error {
 	if err := docker(ctx, "network", "create", "--internal", network); err != nil {
 		return err
 	}
@@ -102,7 +120,7 @@ func startProxy(ctx context.Context, c AgentContainer, network, proxy, proxyBin 
 	if uid, gid := os.Getuid(), os.Getgid(); uid >= 0 {
 		args = append(args, "--user", strconv.Itoa(uid)+":"+strconv.Itoa(gid))
 	}
-	args = append(args, c.Image, egressProxyBin, "egress-proxy", "-listen", ":"+egressProxyPort, "-allow", strings.Join(hosts, ","))
+	args = append(args, image, egressProxyBin, "egress-proxy", "-listen", ":"+egressProxyPort, "-allow", strings.Join(hosts, ","))
 	if err := docker(ctx, args...); err != nil {
 		return err
 	}

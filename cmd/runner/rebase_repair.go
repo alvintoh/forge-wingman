@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -128,7 +129,12 @@ func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.
 	if err != nil {
 		return nil, fmt.Errorf("checks module cache: %w", err)
 	}
-	c := runner.ContainerChecks{Image: image, ModCache: modCache, Linter: linter, GitCommonDir: gitDir}
+	self, err := proxyBinary()
+	if err != nil {
+		return nil, err
+	}
+	c := runner.ContainerChecks{Image: image, ModCache: modCache, Linter: linter, GitCommonDir: gitDir,
+		ProxyBin: self, EgressLogs: os.Stderr}
 	if err := c.ValidateRepair(); err != nil {
 		return nil, err
 	}
