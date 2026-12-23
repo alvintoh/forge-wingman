@@ -60,3 +60,31 @@ func TestUSDRoundTripsFromUSD(t *testing.T) {
 		t.Fatalf("USD() = %v, want 12", got)
 	}
 }
+
+func TestPlusHoldsAtTheMaximumAndNeverCreditsANegative(t *testing.T) {
+	for _, tt := range []struct{ m, n, want Micros }{
+		{2, 3, 5},
+		{math.MaxInt64, 1, math.MaxInt64},
+		{5, -3, 5},
+	} {
+		if got := tt.m.Plus(tt.n); got != tt.want {
+			t.Errorf("%d plus %d = %d, want %d", tt.m, tt.n, got, tt.want)
+		}
+	}
+}
+
+func TestScaleUpRoundsUpAndHoldsAtTheMaximum(t *testing.T) {
+	for name, tt := range map[string]struct{ m, num, den, want Micros }{
+		"exact":                        {m: 1_500_000, num: 60, den: 15, want: 6_000_000},
+		"rounds up":                    {m: 1, num: 60, den: 100, want: 1},
+		"a product past 64 bits":       {m: math.MaxInt64, num: 60, den: 60, want: math.MaxInt64},
+		"a result past the maximum":    {m: math.MaxInt64, num: 3, den: 2, want: math.MaxInt64},
+		"a result past 64 bits":        {m: math.MaxInt64, num: 60, den: 1, want: math.MaxInt64},
+		"no divisor is the maximum":    {m: 1, num: 60, den: 0, want: math.MaxInt64},
+		"a negative amount is nothing": {m: -5, num: 60, den: 15},
+	} {
+		if got := tt.m.ScaleUp(tt.num, tt.den); got != tt.want {
+			t.Errorf("%s: %d, want %d", name, got, tt.want)
+		}
+	}
+}

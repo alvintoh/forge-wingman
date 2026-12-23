@@ -90,6 +90,7 @@ type decisionsRow struct {
 	Outcome          string          `firestore:"outcome"`
 	RunURL           string          `firestore:"run_url"`
 	PlanSpendMicros  int64           `firestore:"plan_spend_micros"`
+	PlanSpends       []reservedSpend `firestore:"plan_spends"`
 	PlanSpendMinutes int64           `firestore:"plan_spend_minutes"`
 }
 
@@ -172,6 +173,7 @@ func (q *Queue) settleDecision(ctx context.Context, runID, runURL string, at tim
 		if key, entry, has := ledger.reservation(runID, rowAttempt(snap.Data())); has {
 			spend, ledgerU := planSettle(key, entry, planRow{
 				PlanSpendMicros:  row.PlanSpendMicros,
+				PlanSpends:       row.PlanSpends,
 				PlanSpendMinutes: row.PlanSpendMinutes,
 			})
 			updates = append(updates, spend...)

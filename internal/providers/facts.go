@@ -122,13 +122,26 @@ type ModelLimit struct {
 
 // ModelLimitsFacts is the monthly limit the vendor publishes for each model of
 // the plan, dated by Source.LastGoodReadOn; empty for a plan that publishes none.
-// It is for the owner to read: the budget guard reads Config.ModelCaps instead.
+// The dispatcher's budget guard counts each run against them.
 type ModelLimitsFacts struct {
 	Source Source       `firestore:"source"`
 	Limits []ModelLimit `firestore:"limits"`
 	// Refused is the models of the limits last refused for dropping too many of
 	// Limits, which stays the last good read while a refusal stands.
 	Refused RefusedList `firestore:"refused"`
+}
+
+// ByModel is each positive limit by the full model id a run of plan names, the
+// lower one where a model is listed twice.
+func (f ModelLimitsFacts) ByModel(plan string) map[string]money.Micros {
+	limits := make(map[string]money.Micros, len(f.Limits))
+	for _, l := range f.Limits {
+		id := plan + "/" + l.Model
+		if held, seen := limits[id]; l.Monthly > 0 && (!seen || l.Monthly < held) {
+			limits[id] = l.Monthly
+		}
+	}
+	return limits
 }
 
 // RefusedList is a list of models a refresh refused for dropping too many models,

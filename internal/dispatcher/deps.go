@@ -330,6 +330,9 @@ type Workflow interface {
 	// Dispatch starts the run and returns the address of the Actions run the
 	// reply names, empty when it names none.
 	Dispatch(ctx context.Context, c Claim) (string, error)
+	// SavedChoice is the owner's saved models every Dispatch sends, so a claim is
+	// charged for the models it will run.
+	SavedChoice(ctx context.Context) runner.ModelChoice
 }
 
 // ErrAlreadyQueued reports a ticket the queue already holds, which every poll

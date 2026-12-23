@@ -703,7 +703,7 @@ func TestAPollWhoseStartCannotBeStampedStillPolls(t *testing.T) {
 
 func TestPollConfigOffersABuildModelBesideTheDefaultTheReviewerAndTheFreeTier(t *testing.T) {
 	model := runner.DefaultModel()
-	c := pollConfig(config{}, nil, nil, model, nil)
+	c := pollConfig(context.Background(), slog.New(slog.DiscardHandler), &stubFacts{}, config{}, nil, nil, model, nil)
 	unusable := append([]string{model}, runner.DefaultReviewModels()...)
 	for _, free := range c.LastResortPlans {
 		unusable = append(unusable, free...)

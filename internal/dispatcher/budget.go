@@ -87,6 +87,9 @@ type BudgetConfig struct {
 	// one per model, so the cap is checked against every model's spend: it binds
 	// early, never late, until runs record cost per model.
 	ModelCaps map[string]Window
+	// Limits charge each cost to ProviderWindows as its share of its own model's
+	// monthly limit; set by WithModelLimits, zero for a plan that publishes none.
+	Limits ModelLimits
 	// Cash is NFR-1's $30/month ceiling.
 	Cash Window
 	// Runner is the runner-minutes ceiling, checked independently (FR-22).
@@ -102,6 +105,8 @@ type BudgetConfig struct {
 type Reservation struct {
 	ProviderCost  money.Micros
 	RunnerMinutes int64
+	// Spends is ProviderCost by the models the claim will run.
+	Spends []ModelSpend
 	// Stage is the stage this reserve claims — plan or build; empty for a
 	// single-stage claim, which plans and builds in one job.
 	Stage string
@@ -121,7 +126,9 @@ type Reservation struct {
 
 // Totals sums a set of reservations, or of settled runs, for one comparison.
 type Totals struct {
-	ProviderCost  money.Micros
+	ProviderCost money.Micros
+	// Spends is ProviderCost by the models that may incur it.
+	Spends        []ModelSpend
 	RunnerMinutes int64
 }
 
@@ -130,7 +137,16 @@ type Totals struct {
 // first ever recorded sample when none exist for the size yet.
 type Estimate struct {
 	ProviderCost money.Micros
-	Minutes      int64
+	// Roles is what of ProviderCost past runs spent in each role; zero when they
+	// recorded no steps.
+	Roles   RoleCosts
+	Minutes int64
+}
+
+// RoleCosts is a run's provider cost by the role its model filled. They may sum
+// to less than the run cost, an earlier attempt's steps being gone from its row.
+type RoleCosts struct {
+	Plan, Build, Review, FixReview money.Micros
 }
 
 // DefaultPlanEstimate is what a plan stage is assumed to cost and take before
@@ -216,19 +232,22 @@ type Deferral struct {
 // Decide is FR-22's admission check. It does no IO: reserved is what the
 // ledger currently holds reserved for every run in flight (adr/0003);
 // settled.Windows pairs each of cfg.ProviderWindows, in the same order, with
-// the settled provider cost of runs that ended inside it, and settled.CashCost
+// the settled provider cost of runs that ended inside it, charged by cfg.Limits
+// as reserved and estimate are here, and settled.CashCost
 // and settled.CashMinutes are the equivalent totals summed over Cash's own
 // window. model names the run's build model, selecting which of cfg.ModelCaps
 // (if any) bounds it, with settled.ModelCap the plan's cost inside that cap's
 // own window. It reports whether estimate fits every ceiling, and names the
 // first one it would breach.
 func Decide(cfg BudgetConfig, model string, reserved Totals, settled Settled, estimate Reservation) (fits bool, binding string) {
+	claimed := cfg.Limits.charge(reserved.ProviderCost, reserved.Spends...).
+		Plus(cfg.Limits.charge(estimate.ProviderCost, estimate.Spends...))
 	for i, w := range cfg.ProviderWindows {
 		var windowSettled money.Micros
 		if i < len(settled.Windows) {
 			windowSettled = settled.Windows[i]
 		}
-		if reserved.ProviderCost+windowSettled+estimate.ProviderCost > w.Limit {
+		if claimed.Plus(windowSettled) > w.Limit {
 			return false, w.Name
 		}
 	}

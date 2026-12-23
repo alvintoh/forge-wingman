@@ -2,6 +2,8 @@ package dispatcher
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/money"
@@ -16,9 +18,17 @@ type Settlement struct {
 	PlanSettledAt time.Time
 	Plan          string
 	Cost          money.Micros
-	Minutes       int64
-	PlanCost      money.Micros
-	PlanMinutes   int64
+	// Spends is what each recorded model step cost, which may account for less
+	// than Cost: a retry's row keeps its earlier attempts' cost and not their steps.
+	Spends   []ModelSpend
+	Minutes  int64
+	PlanCost money.Micros
+	// PlanSpends is what each plan stage booked, by the models it was reserved for.
+	PlanSpends  []ModelSpend
+	PlanMinutes int64
+	// PlanModel is the model the recorded plan came from, empty when none is. It
+	// prices PlanCost on a row settled before PlanSpends was kept.
+	PlanModel string
 }
 
 // SettledHistory is the settled run history one poll reads once: every run
@@ -55,13 +65,17 @@ func newHistoryLoader(ctx context.Context, q Queue, since time.Time) HistoryLoad
 
 // Sums is the settled spend cfg's ceilings measure at at for model's own plan:
 // what the runs that ended inside each window settled for, plus the reserved
-// estimate their plan stages booked, summed the way the store's own
-// in-transaction scan sums them.
+// estimate their plan stages booked. A provider window holds each cost as
+// cfg.Limits charges it; the model cap and cash hold plain dollars.
 func (h SettledHistory) Sums(cfg BudgetConfig, model string, at time.Time) Settled {
 	plan := runner.Provider(model)
 	settled := Settled{Windows: make([]money.Micros, len(cfg.ProviderWindows))}
+	charged := make(SettledHistory, len(h))
+	for i, s := range h {
+		charged[i] = s.charged(cfg.Limits)
+	}
 	for i, w := range cfg.ProviderWindows {
-		settled.Windows[i] = h.windowSpend(w, plan, at)
+		settled.Windows[i] = charged.windowSpend(w, plan, at)
 	}
 	if modelCap, ok := cfg.ModelCaps[model]; ok {
 		settled.ModelCap = h.windowSpend(modelCap, plan, at)
@@ -74,13 +88,25 @@ func (h SettledHistory) Sums(cfg BudgetConfig, model string, at time.Time) Settl
 	return settled
 }
 
+// charged is what the settlement's own cost and its plan stage's count as
+// against limits.
+func (s Settlement) charged(limits ModelLimits) Settlement {
+	s.Cost = limits.charge(s.Cost, s.Spends...)
+	planned := s.PlanSpends
+	if len(planned) == 0 {
+		planned = []ModelSpend{{Models: []string{s.PlanModel}, Cost: s.PlanCost}}
+	}
+	s.PlanCost = limits.charge(s.PlanCost, planned...)
+	return s
+}
+
 // windowSpend is what window holds at at for plan's own runs: what they settled
 // for plus the reserved estimate of their plan stages, so a plan is counted
 // against the ceiling it was checked against and never twice.
 func (h SettledHistory) windowSpend(w Window, plan string, at time.Time) money.Micros {
 	cost, _ := h.settledSince(w.Since(at), plan)
 	planCost, _ := h.planSince(w.Since(at), plan)
-	return cost + planCost
+	return cost.Plus(planCost)
 }
 
 // settledSince sums the runs settled at or after since that are on plan.
@@ -91,7 +117,7 @@ func (h SettledHistory) settledSince(since time.Time, plan string) (money.Micros
 		if s.SettledAt.IsZero() || s.SettledAt.Before(since) || !s.onPlan(plan) {
 			continue
 		}
-		cost += s.Cost
+		cost = cost.Plus(s.Cost)
 		minutes += s.Minutes
 	}
 	return cost, minutes
@@ -106,7 +132,7 @@ func (h SettledHistory) planSince(since time.Time, plan string) (money.Micros, i
 		if s.PlanSettledAt.IsZero() || s.PlanSettledAt.Before(since) || !s.onPlan(plan) {
 			continue
 		}
-		cost += s.PlanCost
+		cost = cost.Plus(s.PlanCost)
 		minutes += s.PlanMinutes
 	}
 	return cost, minutes
@@ -138,17 +164,18 @@ func (c Config) historySince(at time.Time) time.Time {
 	budgets = append(budgets, c.Budget.lastResort())
 	since := at
 	for _, b := range budgets {
-		for _, w := range b.ProviderWindows {
-			if s := w.Since(at); s.Before(since) {
-				since = s
-			}
+		if s := b.Since(at); s.Before(since) {
+			since = s
 		}
-		for _, w := range b.ModelCaps {
-			if s := w.Since(at); s.Before(since) {
-				since = s
-			}
-		}
-		if s := b.Cash.Since(at); s.Before(since) {
+	}
+	return since
+}
+
+// Since is the earliest moment any of cfg's ceilings reaches back to from at.
+func (cfg BudgetConfig) Since(at time.Time) time.Time {
+	since := cfg.Cash.Since(at)
+	for _, w := range slices.Concat(cfg.ProviderWindows, slices.Collect(maps.Values(cfg.ModelCaps))) {
+		if s := w.Since(at); s.Before(since) {
 			since = s
 		}
 	}

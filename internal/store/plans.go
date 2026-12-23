@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/grpc/codes"
@@ -220,29 +221,55 @@ func (p *Plans) LatestFacts(ctx context.Context, provider string) (facts prov.Fa
 	if err != nil || date == "" {
 		return prov.Facts{}, "", false, err
 	}
-	snap, err := p.doc(provider).Collection(factsCollection).Doc(date).Get(ctx)
-	if status.Code(err) == codes.NotFound {
-		return prov.Facts{}, "", false, nil
-	}
-	if err != nil {
-		return prov.Facts{}, "", false, fmt.Errorf("reading plan %s's facts for %s: %w", provider, date, err)
-	}
-	if err := snap.DataTo(&facts); err != nil {
-		return prov.Facts{}, "", false, fmt.Errorf("decoding plan %s's facts for %s: %w", provider, date, err)
+	facts, ok, err = p.FactsOn(ctx, provider, date)
+	if err != nil || !ok {
+		return prov.Facts{}, "", false, err
 	}
 	return facts, date, true, nil
 }
 
+// FactsOn reads the facts document of provider's plan dated date; ok is false
+// when there is none.
+func (p *Plans) FactsOn(ctx context.Context, provider, date string) (facts prov.Facts, ok bool, err error) {
+	snap, err := p.doc(provider).Collection(factsCollection).Doc(date).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return prov.Facts{}, false, nil
+	}
+	if err != nil {
+		return prov.Facts{}, false, fmt.Errorf("reading plan %s's facts for %s: %w", provider, date, err)
+	}
+	if err := snap.DataTo(&facts); err != nil {
+		return prov.Facts{}, false, fmt.Errorf("decoding plan %s's facts for %s: %w", provider, date, err)
+	}
+	return facts, true, nil
+}
+
+// FactsDates is the date of every facts document of provider's plan, newest first.
+func (p *Plans) FactsDates(ctx context.Context, provider string) ([]string, error) {
+	return p.factsDates(ctx, p.doc(provider))
+}
+
 // latestFactsDate is the id, a read date, of the newest document in plan's
-// facts subcollection, or "" when there is none. It reads the ids ascending and
-// keeps the last, since a descending key scan is unsupported.
+// facts subcollection, or "" when there is none.
 func (p *Plans) latestFactsDate(ctx context.Context, plan *firestore.DocumentRef) (string, error) {
+	dates, err := p.factsDates(ctx, plan)
+	if err != nil || len(dates) == 0 {
+		return "", err
+	}
+	return dates[0], nil
+}
+
+// factsDates is the id of every document in plan's facts subcollection, newest
+// first. It reads the ids ascending and reverses them, since a descending key
+// scan is unsupported.
+func (p *Plans) factsDates(ctx context.Context, plan *firestore.DocumentRef) ([]string, error) {
 	snaps, err := plan.Collection(factsCollection).Select().OrderBy(firestore.DocumentID, firestore.Asc).Documents(ctx).GetAll()
 	if err != nil {
-		return "", fmt.Errorf("reading the facts of plan %s: %w", plan.ID, err)
+		return nil, fmt.Errorf("reading the facts of plan %s: %w", plan.ID, err)
 	}
-	if len(snaps) == 0 {
-		return "", nil
+	dates := make([]string, 0, len(snaps))
+	for _, snap := range slices.Backward(snaps) {
+		dates = append(dates, snap.Ref.ID)
 	}
-	return snaps[len(snaps)-1].Ref.ID, nil
+	return dates, nil
 }

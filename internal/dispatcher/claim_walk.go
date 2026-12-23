@@ -69,8 +69,10 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	listed := listedSet(c.Repos)
 	limits := c.Limits.OrDefault()
 	var mode PeakMode
+	var saved runner.ModelChoice
 	if len(candidates) > 0 {
 		mode = readPeakMode(ctx, d)
+		saved = d.Workflow.SavedChoice(ctx)
 	}
 	// A size's estimate is the poll's, not the candidate's: one estimator read
 	// per size, however many candidates of that size the walk considers.
@@ -198,6 +200,8 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		budget, candModel := tier.budget, tier.model
 		if budget.ProviderFree {
 			reservation.ProviderCost = 0
+		} else {
+			reservation.Spends = modelsToRun(cand, candModel, saved).spends(est, stage)
 		}
 		candPlan := runner.Provider(candModel)
 		if cand.Private && slices.ContainsFunc(c.namedFreeModels(cand), func(m string) bool { return !privateOptIn(runner.Provider(m)) }) {

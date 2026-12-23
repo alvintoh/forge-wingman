@@ -410,6 +410,15 @@ func TestPutFactsWritesOneDatedDocumentAndLeavesThePlanAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if dates, err := p.FactsDates(ctx, id); err != nil || !slices.Equal(dates, []string{"2026-09-27", "2026-09-20"}) {
+		t.Fatalf("dates = %v, err = %v, want both newest first", dates, err)
+	}
+	if got, ok, err := p.FactsOn(ctx, id, "2026-09-20"); err != nil || !ok || got.Price != 15*money.Dollar {
+		t.Fatalf("read %+v (ok %t), err = %v, want the earlier document", got, ok, err)
+	}
+	if _, ok, err := p.FactsOn(ctx, id, "2026-09-13"); err != nil || ok {
+		t.Fatalf("ok = %t, err = %v, want no document on a date never read", ok, err)
+	}
 	got, date, ok, err := p.LatestFacts(ctx, id)
 	if err != nil || !ok {
 		t.Fatalf("ok = %t, err = %v, want the facts recorded", ok, err)
