@@ -219,7 +219,7 @@ func ticketStatesQuery(tickets []string) (string, map[string]any) {
 	variables := make(map[string]any, len(tickets))
 	for i, ticket := range tickets {
 		declarations[i] = fmt.Sprintf("$id%d: String!", i)
-		fields[i] = fmt.Sprintf("  %s: issue(id: $id%d) {\n    state {\n      type\n    }\n  }", ticketStateAlias(i), i)
+		fields[i] = fmt.Sprintf("  %s: issue(id: $id%d) {\n    state {\n      type\n    }\n    delegate {\n      id\n    }\n  }", ticketStateAlias(i), i)
 		variables[fmt.Sprintf("id%d", i)] = ticket
 	}
 	query := "query TicketStates(" + strings.Join(declarations, ", ") + ") {\n  viewer {\n    id\n  }\n" +
@@ -457,25 +457,27 @@ func (l Linear) DelegateIssue(ctx context.Context, issueID string) error {
 	return nil
 }
 
-// TicketStateTypes returns the Linear state type of each named ticket, keyed by
-// identifier, failing unless every batch was read and the token reads as the
-// configured agent. A ticket Linear does not return is absent from the result.
-func (l Linear) TicketStateTypes(ctx context.Context, tickets []string) (map[string]string, error) {
-	types := make(map[string]string, len(tickets))
+// TicketStateTypes returns the Linear state type and delegate of each named
+// ticket, keyed by identifier, failing unless every batch was read and the
+// token reads as the configured agent. A ticket Linear does not return is
+// absent from the result.
+func (l Linear) TicketStateTypes(ctx context.Context, tickets []string) (map[string]TicketState, error) {
+	states := make(map[string]TicketState, len(tickets))
 	for start := 0; start < len(tickets); start += ticketStatesBatch {
 		batch := tickets[start:min(start+ticketStatesBatch, len(tickets))]
-		if err := l.addTicketStateTypes(ctx, batch, types); err != nil {
+		if err := l.addTicketStateTypes(ctx, batch, states); err != nil {
 			return nil, err
 		}
 	}
-	return types, nil
+	return states, nil
 }
 
-// addTicketStateTypes reads one batch and adds each ticket's state type to
-// types, leaving a ticket the reply did not carry out of it. A ticket Linear
-// reports as not found is left out the same way, while the rest of the batch
-// is still read.
-func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, types map[string]string) error {
+// addTicketStateTypes reads one batch and adds each ticket's state and
+// delegate to states, leaving a ticket the reply did not carry out of it. A
+// ticket Linear reports as not found is left out the same way, while the rest
+// of the batch is still read. Whether the delegate is the configured agent is
+// decided here, since the poll has no agent id to compare against.
+func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, states map[string]TicketState) error {
 	query, variables := ticketStatesQuery(tickets)
 	var resp struct {
 		Data map[string]json.RawMessage `json:"data"`
@@ -504,13 +506,19 @@ func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, types
 			continue
 		}
 		var node struct {
-			State linearState `json:"state"`
+			State    linearState `json:"state"`
+			Delegate *struct {
+				ID string `json:"id"`
+			} `json:"delegate"`
 		}
 		if err := json.Unmarshal(raw, &node); err != nil {
 			return fmt.Errorf("reading the state of %s: %w", ticket, err)
 		}
 		if node.State.Type != "" {
-			types[ticket] = node.State.Type
+			states[ticket] = TicketState{
+				StateType: node.State.Type,
+				Delegated: node.Delegate != nil && node.Delegate.ID == l.Delegate,
+			}
 		}
 	}
 	return nil

@@ -151,9 +151,10 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		}
 		held, known := heldOnLabel[cand.RunID]
 		if !known {
-			// A run whose ticket is no longer delegated — completed, canceled, or
-			// taken back by the owner — is expected here, and its labels are
-			// unknown, so it is claimed as before.
+			// A run whose ticket the earlier issue list did not carry —
+			// because the state read returned no ticket or no state, or the
+			// ticket was delegated after that list — is expected here, and its
+			// labels are unknown, so it is claimed as before.
 			d.Logger.Info("holdLabelUnread", "run", cand.RunID)
 		}
 		if held && !tripped {

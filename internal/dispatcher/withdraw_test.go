@@ -15,7 +15,7 @@ import (
 // claim walk reads the queue.
 func TestPollWithdrawsAWaitingRunWhoseTicketClosed(t *testing.T) {
 	q := &fakeQueue{unclaimed: []string{"FRG-9"}}
-	states := &fakeTicketStates{stateTypes: map[string]string{"FRG-9": stateTypeCompleted}}
+	states := &fakeTicketStates{stateTypes: map[string]TicketState{"FRG-9": {StateType: stateTypeCompleted}}}
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.TicketStates = states
 	if _, err := Poll(context.Background(), d, buildConfig); err != nil {
@@ -34,10 +34,10 @@ func TestPollWithdrawsAWaitingRunWhoseTicketClosed(t *testing.T) {
 // read nor touched, whatever its state.
 func TestPollAsksAboutTheWaitingRunsAlone(t *testing.T) {
 	q := &fakeQueue{unclaimed: []string{"FRG-1", "FRG-2"}}
-	states := &fakeTicketStates{stateTypes: map[string]string{
-		"FRG-1": "started",
-		"FRG-2": stateTypeCanceled,
-		"FRG-3": stateTypeCompleted,
+	states := &fakeTicketStates{stateTypes: map[string]TicketState{
+		"FRG-1": {StateType: "started", Delegated: true},
+		"FRG-2": {StateType: stateTypeCanceled, Delegated: true},
+		"FRG-3": {StateType: stateTypeCompleted, Delegated: true},
 	}}
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.TicketStates = states
@@ -55,7 +55,7 @@ func TestPollAsksAboutTheWaitingRunsAlone(t *testing.T) {
 // TestPollAsksLinearNothingWhenNoRunWaits: an empty queue costs no Linear read.
 func TestPollAsksLinearNothingWhenNoRunWaits(t *testing.T) {
 	q := &fakeQueue{}
-	states := &fakeTicketStates{stateTypes: map[string]string{"FRG-9": stateTypeCompleted}}
+	states := &fakeTicketStates{stateTypes: map[string]TicketState{"FRG-9": {StateType: stateTypeCompleted}}}
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.TicketStates = states
 	if _, err := Poll(context.Background(), d, buildConfig); err != nil {
@@ -74,7 +74,7 @@ func TestPollWithdrawsNothingWhenTheTicketReadFails(t *testing.T) {
 	var logs bytes.Buffer
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
 	d.TicketStates = &fakeTicketStates{
-		stateTypes:    map[string]string{"FRG-9": stateTypeCompleted},
+		stateTypes:    map[string]TicketState{"FRG-9": {StateType: stateTypeCompleted}},
 		stateTypesErr: errFirestore,
 	}
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
@@ -93,8 +93,8 @@ func TestPollWithdrawsNothingWhenTheTicketReadFails(t *testing.T) {
 }
 
 // TestPollWithdrawsNothingWhenTheWaitingRunsCannotBeRead (AC4): a store read that
-// fails withdraws nothing and asks Linear nothing, so a closed ticket is never
-// inferred from a failed listing.
+// fails withdraws nothing and asks Linear nothing, so a closed or undelegated
+// ticket is never inferred from a failed listing.
 func TestPollWithdrawsNothingWhenTheWaitingRunsCannotBeRead(t *testing.T) {
 	q := &fakeQueue{unclaimedErr: errFirestore}
 	var logs bytes.Buffer
@@ -119,7 +119,7 @@ func TestPollReportsAFailedWithdrawalWithoutFailingThePoll(t *testing.T) {
 	q := &fakeQueue{unclaimed: []string{"FRG-9"}, withdrawErr: errFirestore}
 	var logs bytes.Buffer
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.TicketStates = &fakeTicketStates{stateTypes: map[string]string{"FRG-9": stateTypeCompleted}}
+	d.TicketStates = &fakeTicketStates{stateTypes: map[string]TicketState{"FRG-9": {StateType: stateTypeCompleted}}}
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	if _, err := Poll(context.Background(), d, buildConfig); err != nil {
 		t.Fatalf("err = %v, want the poll to carry on", err)
@@ -130,9 +130,9 @@ func TestPollReportsAFailedWithdrawalWithoutFailingThePoll(t *testing.T) {
 }
 
 // TestPollRequeuesAWithdrawnRunWhoseTicketIsDelegatedAgain: Delegated lists only
-// open tickets, so a withdrawn run's ticket among them was reopened and its run
-// goes back to the queue, while any other run already held is logged as already
-// queued and left as it is (AC7).
+// open tickets, so a withdrawn run's ticket among them was delegated and open
+// again and its run goes back to the queue, while any other run already held is
+// logged as already queued and left as it is (AC7).
 func TestPollRequeuesAWithdrawnRunWhoseTicketIsDelegatedAgain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		withdrawn    map[string]string
@@ -169,5 +169,44 @@ func TestPollFailsWhenAReopenedTicketsRunCannotBeRequeued(t *testing.T) {
 	d := pollDeps(fakeSource{issues: []Issue{admitted("size:M", "repo:octo/scratch")}}, q, &fakeWorkflow{})
 	if _, err := Poll(context.Background(), d, buildConfig); !errors.Is(err, errFirestore) {
 		t.Fatalf("err = %v, want the requeue's failure", err)
+	}
+}
+
+// TestPollWithdrawsAWaitingRunWhoseTicketIsNoLongerDelegated: an open ticket
+// delegated to nobody or to another agent withdraws its queued or planned run
+// as undelegated, while one still delegated to the configured agent keeps its
+// run (AC1).
+func TestPollWithdrawsAWaitingRunWhoseTicketIsNoLongerDelegated(t *testing.T) {
+	q := &fakeQueue{unclaimed: []string{"FRG-9", "FRG-10"}}
+	states := &fakeTicketStates{stateTypes: map[string]TicketState{
+		"FRG-9":  {StateType: "started", Delegated: false},
+		"FRG-10": {StateType: "started", Delegated: true},
+	}}
+	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+	d.TicketStates = states
+	if _, err := Poll(context.Background(), d, buildConfig); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.withdrawn; len(got) != 1 || got["FRG-9"] != "undelegated" {
+		t.Fatalf("withdrawn = %v, want only the undelegated ticket's run", got)
+	}
+}
+
+// TestPollWithdrawsNothingForATicketWithoutAStateType (AC4): a ticket the state
+// read left out or returned without a state type withdraws nothing, while the
+// other tickets of the same reply are still judged.
+func TestPollWithdrawsNothingForATicketWithoutAStateType(t *testing.T) {
+	q := &fakeQueue{unclaimed: []string{"FRG-1", "FRG-2", "FRG-3"}}
+	states := &fakeTicketStates{stateTypes: map[string]TicketState{
+		"FRG-1": {StateType: stateTypeCompleted},
+		"FRG-2": {StateType: ""},
+	}}
+	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+	d.TicketStates = states
+	if _, err := Poll(context.Background(), d, buildConfig); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.withdrawn; len(got) != 1 || got["FRG-1"] != stateTypeCompleted {
+		t.Fatalf("withdrawn = %v, want only the ticket the reply gave a state to", got)
 	}
 }

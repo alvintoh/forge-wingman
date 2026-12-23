@@ -41,9 +41,10 @@ type Result struct {
 // Poll admits every issue still delegated, records each in-flight run whose
 // ticket description changed since it was claimed, then returns the runs that
 // stopped on a known transient fault to the queue, withdraws the waiting runs
-// whose ticket Linear closed, and walks the queue in priority order claiming
-// every run Admit lets start, tells each deferred build why it waits in its
-// ticket's agent session once the claims are dispatched, abandons the claims
+// whose ticket Linear closed or is no longer delegated, and walks the queue in
+// priority order claiming every run Admit lets start, tells each deferred
+// build why it waits in its ticket's agent session once the claims are
+// dispatched, abandons the claims
 // that outlived their window, measures the merges that landed since the last
 // poll and every open runner PR's lines so far, raises a notice for each run stuck past its limit and for each listed
 // repository whose branch rules stopped requiring the merge checks, records
@@ -172,8 +173,8 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	start = d.Now()
 	requeueErr := requeueStopped(ctx, d)
 	LogPhase(d.Logger, "requeue", start, d.Now())
-	// A run whose ticket closed while it waited is withdrawn before the claim
-	// walk, so this poll cannot take it.
+	// A run whose ticket closed or is no longer delegated while it waited is
+	// withdrawn before the claim walk, so this poll cannot take it.
 	start = d.Now()
 	withdrawClosed(ctx, d)
 	LogPhase(d.Logger, "withdraw", start, d.Now())

@@ -48,12 +48,12 @@ type fakeTicketStates struct {
 	restoreErr error
 	// stateTypes is what a state read reports, and stateTypesErr fails it;
 	// stateReads records the tickets each read named.
-	stateTypes    map[string]string
+	stateTypes    map[string]TicketState
 	stateTypesErr error
 	stateReads    [][]string
 }
 
-func (s *fakeTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]string, error) {
+func (s *fakeTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]TicketState, error) {
 	if s.stateTypesErr != nil {
 		return nil, s.stateTypesErr
 	}
