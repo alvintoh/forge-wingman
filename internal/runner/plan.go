@@ -155,13 +155,19 @@ func OutOfPlanFiles(edited, planned []string) []string {
 // PlanStageResult is the plan stage's output for the trusted record job: the
 // repository-relative files the plan names, the commit the plan was made
 // against and the model the plan ran on, or — when the plan asked the owner a
-// decision instead — that decision. It travels as an artifact, since the model
-// job's identity cannot write the run record.
+// decision instead — that decision, or a checks-file stop with its rule. It
+// travels as an artifact, since the model job's identity cannot write the run
+// record.
 type PlanStageResult struct {
 	Files    []string  `json:"files"`
 	BaseSHA  string    `json:"base_sha"`
 	Model    string    `json:"model,omitempty"`
 	Decision *Decision `json:"decision,omitempty"`
+	// StopReason and StopDetail carry a checks-file stop from the model job to
+	// the trusted record job, the only channel its identity cannot reach. Both
+	// are empty on a plan result.
+	StopReason StopReason `json:"stop_reason,omitempty"`
+	StopDetail string     `json:"stop_detail,omitempty"`
 }
 
 // Check reports whether r is a usable plan stage result read back from the
@@ -171,6 +177,21 @@ type PlanStageResult struct {
 // model job is untrusted, so the trusted record job re-checks its plan here
 // before any record write.
 func (r PlanStageResult) Check() error {
+	if r.StopReason != "" {
+		if r.StopReason != StopChecksConfigInvalid {
+			return fmt.Errorf("%w: stop reason %q is not one a plan stage records", errPlanModel, r.StopReason)
+		}
+		if strings.TrimSpace(r.StopDetail) == "" {
+			return fmt.Errorf("%w: stop reason %q carries no detail", errPlanModel, r.StopReason)
+		}
+		if len(r.Files) > 0 || r.Decision != nil || r.BaseSHA != "" || r.Model != "" {
+			return fmt.Errorf("%w: a stopped plan also carries a plan", errPlanFiles)
+		}
+		return nil
+	}
+	if r.StopDetail != "" {
+		return fmt.Errorf("%w: a plan carries a stop detail with no stop reason", errPlanModel)
+	}
 	switch {
 	case r.Decision != nil && len(r.Files) > 0:
 		return fmt.Errorf("%w: the plan names files and asks a decision", errPlanFiles)

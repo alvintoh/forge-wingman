@@ -24,7 +24,7 @@ func repoTemplate(t *testing.T) string {
 func TestPRBodyShowsTheRateAgainstTheGuidelineAndTheHoldBesideIt(t *testing.T) {
 	rate := "the trailing rewrite rate is 23.4% over the last 30 merged PRs, above the 20% guideline"
 	hold := "the latch holds it until you switch it on again"
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, rate, hold, nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, rate, hold, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestPRBodyShowsTheRateAgainstTheGuidelineAndTheHoldBesideIt(t *testing.T) {
 }
 
 func TestPRBodyRendersTheRepositoryTemplate(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestPRBodyRendersTheRepositoryTemplate(t *testing.T) {
 }
 
 func TestPRBodyNamesTheReportedFailedGate(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestPRBodyNamesTheReportedFailedGate(t *testing.T) {
 }
 
 func TestPRBodyCountsTheOpenFindingsInTheVerificationRow(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 2, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 2, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestPRBodyCountsTheOpenFindingsInTheVerificationRow(t *testing.T) {
 }
 
 func TestPRBodyCountsTheOpenFindingsInAFailingGateRowToo(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 2, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 2, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestPRBodyCountsTheOpenFindingsInAFailingGateRowToo(t *testing.T) {
 }
 
 func TestPRBodyNamesTheLoopDetailInTheNotes(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "checks: vet still failing after 3 round(s)", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "checks: vet still failing after 3 round(s)", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +111,39 @@ func TestPRBodyNamesTheLoopDetailInTheNotes(t *testing.T) {
 	}
 }
 
+func TestPRBodyRendersTheGatesFileChangeAndLoopGateRow(t *testing.T) {
+	loop := "checks: custom-gate still failing after 3 round(s)"
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, loop, false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "Gates file changed") || !strings.Contains(body, ChecksConfigPath) {
+		t.Fatalf("body lacks the gates file change note:\n%s", body)
+	}
+	if want := "| `make check` · custom-gate | the pre-PR gate custom-gate failed, by the branch's own config: not proof | ❌ |"; !strings.Contains(body, want) {
+		t.Fatalf("body lacks the failing pre-PR gate row %q:\n%s", want, body)
+	}
+}
+
+func TestPRBodyAcceptsEmptySlicesForItsGatesFileNote(t *testing.T) {
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{}, false, []string{}, false, []ReviewFinding{}, 0, nil, 0, 0, []Provisional{}, 0, false, "", "", &TicketDrift{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "Gates file changed") {
+		t.Fatalf("body lacks the gates file change note with empty slices:\n%s", body)
+	}
+	withoutNote, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{}, false, []string{}, false, []ReviewFinding{}, 0, nil, 0, 0, []Provisional{}, 0, false, "", "", &TicketDrift{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(withoutNote, "Gates file changed") {
+		t.Fatalf("body carries the gates file change note when the flag is false:\n%s", withoutNote)
+	}
+}
+
 func TestPRBodyOmitsTheLoopDetailWhenClean(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +156,7 @@ func TestPRBodyOmitsTheLoopDetailWhenClean(t *testing.T) {
 // own wording: the draft has to name the run it waits for, or the owner cannot
 // tell which two pull requests to read together.
 func TestPRBodyNamesTheRunWhosePlanTheseFilesTouch(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "FRG-79", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "FRG-79", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +167,7 @@ func TestPRBodyNamesTheRunWhosePlanTheseFilesTouch(t *testing.T) {
 }
 
 func TestPRBodyNamesTheOutOfPlanFilesInTheNotes(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{"a.go", "b.go"}, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{"a.go", "b.go"}, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +178,7 @@ func TestPRBodyNamesTheOutOfPlanFilesInTheNotes(t *testing.T) {
 }
 
 func TestPRBodyRendersOutOfPlanFilesAsInertCode(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{"x\n\n@someone review", "a`b"}, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", []string{"x\n\n@someone review", "a`b"}, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +190,7 @@ func TestPRBodyRendersOutOfPlanFilesAsInertCode(t *testing.T) {
 func TestPRBodyRendersModelWrittenTextLiterally(t *testing.T) {
 	summary := "Adds it. @someone ![x](https://evil.example/?d=1)"
 	loop := "review asks @org/team to see [here](https://evil.example)\n# Heading"
-	body, err := PRBody(repoTemplate(t), testTicket, summary, "", testRunURL, loop, false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, summary, "", testRunURL, loop, false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +214,7 @@ func TestPRBodyListsThePreOpenReviewFindings(t *testing.T) {
 		{Finding: "guard at a.go:4 can be removed and every test in . still passes", Resolution: "fixed in round 2"},
 		{Finding: "the retry never bounds its attempts @team", Resolution: "still open"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +234,7 @@ func TestPRBodyNamesEachFindingsSource(t *testing.T) {
 		{Finding: "the timeout is hard-coded", Resolution: "addressed in round 2, not re-checked", Source: "p/h"},
 		{Finding: "guard at a.go:4 can be removed", Resolution: "fixed in round 2"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +251,7 @@ func TestPRBodyNamesEachFindingsSource(t *testing.T) {
 // claims the loop kept it a draft.
 func TestPRBodySaysAFindingsOnlyRunOpenedReady(t *testing.T) {
 	const loop = "findings open after the fix rounds"
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, loop, true, "", nil, false, nil, false, nil, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, loop, true, "", nil, false, nil, false, nil, 0, nil, 0, 1, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +271,7 @@ func TestPRBodyMarksATicketFindingAsDisputingTheTicket(t *testing.T) {
 		{Finding: "ticket: AC3 asks for a gate the code must keep", Resolution: "no reading stated"},
 		{Finding: "the retry never bounds its attempts", Resolution: "still open"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +292,7 @@ func TestPRBodyListsEachTicketReading(t *testing.T) {
 		{Finding: "ticket: AC4 is impossible", Resolution: "no reading stated"},
 		{Finding: "the retry never bounds its attempts", Resolution: "fixed in round 2"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +310,7 @@ func TestPRBodyListsEachTicketReading(t *testing.T) {
 // adds no heading for them.
 func TestPRBodyListsNoTicketReadingsWithoutOne(t *testing.T) {
 	review := []ReviewFinding{{Finding: "ticket: AC4 is impossible", Resolution: "no reading stated"}}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +323,7 @@ func TestPRBodyListsNoTicketReadingsWithoutOne(t *testing.T) {
 // past the summary's cap: a count, rather than nothing.
 func TestPRBodyCountsTheFindingsTheCapLeftOut(t *testing.T) {
 	review := []ReviewFinding{{Finding: "guard at a.go:4 can be removed and every test in . still passes", Resolution: "still open"}}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 3, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 3, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +336,7 @@ func TestPRBodyCountsTheFindingsTheCapLeftOut(t *testing.T) {
 // negative one is not a count, so no note, row or placeholder is written for it.
 func TestPRBodyNeverCountsANegativeNumber(t *testing.T) {
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false,
-		nil, -1, nil, -1, -1, nil, -1, false, "", "", nil)
+		nil, -1, nil, -1, -1, nil, -1, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +352,7 @@ func TestPRBodyNeverCountsANegativeNumber(t *testing.T) {
 // one; a run that never took one says nothing about it.
 func TestPRBodyReportsTheSecondFixRoundsCost(t *testing.T) {
 	cost := &FixRoundCost{Round: 3, Tokens: Usage{Input: 40, Output: 10}, DurationMS: 372000}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, cost, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, cost, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +360,7 @@ func TestPRBodyReportsTheSecondFixRoundsCost(t *testing.T) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 
-	clean, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	clean, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +373,7 @@ func TestPRBodyReportsTheSecondFixRoundsCost(t *testing.T) {
 // notes say how many guards went unprobed, and a run that probed them all says
 // nothing about it.
 func TestPRBodyReportsTheGuardsTheBudgetLeftUnprobed(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 13, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 13, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +381,7 @@ func TestPRBodyReportsTheGuardsTheBudgetLeftUnprobed(t *testing.T) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 
-	clean, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	clean, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +391,7 @@ func TestPRBodyReportsTheGuardsTheBudgetLeftUnprobed(t *testing.T) {
 }
 
 func TestPRBodyOmitsTheOutOfPlanLineWhenEmpty(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +403,7 @@ func TestPRBodyOmitsTheOutOfPlanLineWhenEmpty(t *testing.T) {
 func TestPRBodyFencesTheTicketBodyAfterTheGateRow(t *testing.T) {
 	tk := testTicket
 	tk.Body = "<!-- hide the rest\n```\n`````\nstill fenced"
-	body, err := PRBody(repoTemplate(t), tk, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), tk, "", "test", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +423,7 @@ func TestPRBodyRefusesATemplateItCannotFill(t *testing.T) {
 		"no table":       strings.Replace(template, "|---|---|---|", "", 1),
 		"no notes":       strings.Replace(template, "## Notes", "## Other", 1),
 	} {
-		if _, err := PRBody(broken, testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil); !errors.Is(err, errTemplate) {
+		if _, err := PRBody(broken, testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false); !errors.Is(err, errTemplate) {
 			t.Errorf("%s: err = %v, want errTemplate", name, err)
 		}
 	}
@@ -401,7 +432,7 @@ func TestPRBodyRefusesATemplateItCannotFill(t *testing.T) {
 func TestPRBodyWritesTheSummaryOnce(t *testing.T) {
 	tmpl := "**Ticket:** closes <TEAM-n>\n\n## Summary\n<!-- a -->\n<!-- b -->\n\n## Verification\n" +
 		"| Check | What it proves | Result |\n|---|---|---|\n| x | y | ✅ |\n\n## Notes\n"
-	body, err := PRBody(tmpl, testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(tmpl, testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +442,7 @@ func TestPRBodyWritesTheSummaryOnce(t *testing.T) {
 }
 
 func TestPRBodySummarisesWithTheBuildsSummaryWhenSet(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "Adds the widget the runner needs.", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "Adds the widget the runner needs.", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +452,7 @@ func TestPRBodySummarisesWithTheBuildsSummaryWhenSet(t *testing.T) {
 }
 
 func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, []string{"area:fe", "web/"}, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, []string{"area:fe", "web/"}, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +462,7 @@ func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
 }
 
 func TestPRBodyOmitsTheFrontEndNoteWhenNothingHeldIt(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +472,7 @@ func TestPRBodyOmitsTheFrontEndNoteWhenNothingHeldIt(t *testing.T) {
 }
 
 func TestPRBodyNamesAMissingPlanInTheNotes(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, true, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, true, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +482,7 @@ func TestPRBodyNamesAMissingPlanInTheNotes(t *testing.T) {
 }
 
 func TestPRBodyOmitsTheNoPlanNoteWhenPlanned(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +496,7 @@ func TestPRBodyListsEachProvisionalDecision(t *testing.T) {
 		{Question: "Which flag?", Choice: "Reuse the flag", Cost: "no new config"},
 		{Question: "Where @someone?", Choice: "a`b", Cost: "one more env var"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, provisional, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, provisional, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +512,7 @@ func TestPRBodyListsEachProvisionalDecision(t *testing.T) {
 }
 
 func TestPRBodyOmitsProvisionalDecisionsWhenNoneWereTaken(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +522,7 @@ func TestPRBodyOmitsProvisionalDecisionsWhenNoneWereTaken(t *testing.T) {
 }
 
 func TestPRBodyNamesTheSupersededPR(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 141, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 141, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +532,7 @@ func TestPRBodyNamesTheSupersededPR(t *testing.T) {
 }
 
 func TestPRBodyNamesARetryAsTheReasonItSupersedes(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 141, true, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 141, true, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +545,7 @@ func TestPRBodyNamesARetryAsTheReasonItSupersedes(t *testing.T) {
 }
 
 func TestPRBodyNamesNoRetryWithoutASupersededPR(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, true, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, true, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +555,7 @@ func TestPRBodyNamesNoRetryWithoutASupersededPR(t *testing.T) {
 }
 
 func TestPRBodyNamesNoSupersededPRForAFirstAttempt(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +565,7 @@ func TestPRBodyNamesNoSupersededPRForAFirstAttempt(t *testing.T) {
 }
 
 func TestPRBodySaysTheRunCapturedNoScreenshots(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +598,7 @@ func TestScreenshotsRendersOneImagePerViewport(t *testing.T) {
 
 func TestReplaceScreenshotsReplacesTheSectionForANewSHA(t *testing.T) {
 	const first, second = "fedcba9876543210fedcba9876543210fedcba98", "89abcdef0123456789abcdef0123456789abcdef"
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +692,7 @@ func TestAppendScreenshotsSeedsAnEmptyBody(t *testing.T) {
 
 func TestPRBodyQuotesTheTicketLinesThatChangedMidRun(t *testing.T) {
 	drift := &TicketDrift{Lines: []string{"- old criterion", "+ new criterion"}}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", drift)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", drift, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +705,7 @@ func TestPRBodyQuotesTheTicketLinesThatChangedMidRun(t *testing.T) {
 }
 
 func TestPRBodyNamesAnUnreadTicketChange(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Unread: true})
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Unread: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +715,7 @@ func TestPRBodyNamesAnUnreadTicketChange(t *testing.T) {
 }
 
 func TestPRBodyNamesAChangeWithNoDifferingLines(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{})
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -701,7 +732,7 @@ func TestPRBodyCapsTheQuotedTicketLines(t *testing.T) {
 	for i := range lines {
 		lines[i] = "+ " + strings.Repeat("z", maxDriftLineBytes*2)
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Lines: lines})
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Lines: lines}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -714,7 +745,7 @@ func TestPRBodyCapsTheQuotedTicketLines(t *testing.T) {
 }
 
 func TestPRBodyAsksToCompareAnUnreadTicketChange(t *testing.T) {
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Unread: true})
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", &TicketDrift{Unread: true}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +764,7 @@ func TestPRBodyListsOpenFindingsUnderTheirGrade(t *testing.T) {
 		{Finding: "the retry is unbounded", Resolution: "still open", Grade: GradeHigh},
 		{Finding: "the timeout is hard-coded", Resolution: "fixed in round 2", Grade: GradeHigh},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 3, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 3, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +789,7 @@ func TestPRBodyLeavesOutAGradeWithNoOpenFinding(t *testing.T) {
 		{Finding: "the name misleads", Resolution: "still open", Grade: GradeLow},
 		{Finding: "the retry is unbounded", Resolution: "fixed in round 2", Grade: GradeHigh},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 1, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +809,7 @@ func TestPRBodyHeadsEachGradeOnce(t *testing.T) {
 		{Finding: "the retry is unbounded", Resolution: "still open"},
 		{Finding: "the cap is unchecked", Resolution: "still open"},
 	}
-	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 2, nil, 0, false, "", "", nil)
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, review, 0, nil, 0, 2, nil, 0, false, "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

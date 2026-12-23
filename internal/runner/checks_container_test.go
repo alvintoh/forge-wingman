@@ -894,3 +894,192 @@ func TestContainerChecksRunRepairGatesNameTheFailingGateAndRefuseAnUnpinnedImage
 		}
 	})
 }
+
+func TestConfigGateRunMountsLinterAndBunWithNoNetwork(t *testing.T) {
+	c := testContainerChecks(t)
+	g := CheckGate{Name: "custom", Argv: []string{"bun", "test"}, Dir: "web"}
+	run := c.configGateRun("gate", "/worktree", "/cache-custom", g)
+	if run.Network != "none" {
+		t.Fatalf("network = %q, want none", run.Network)
+	}
+	if run.Workdir != "/work/web" {
+		t.Fatalf("workdir = %q, want /work/web", run.Workdir)
+	}
+	if !slices.Equal(run.Argv, g.Argv) {
+		t.Fatalf("argv = %v, want %v", run.Argv, g.Argv)
+	}
+	mounts := strings.Join(run.Mounts, "\n")
+	for _, want := range []string{
+		bindMount(c.Linter, containerLinter, true),
+		bindMount(c.Bun, containerBun, true),
+		bindMount(c.BunCache, containerBunCache, false),
+	} {
+		if !strings.Contains(mounts, want) {
+			t.Errorf("mounts = %v, want %s", run.Mounts, want)
+		}
+	}
+}
+
+func TestContainerChecksFetchesBunPackagesOncePerConfiguredBunDir(t *testing.T) {
+	dir := initWebModule(t)
+	c := testContainerChecks(t)
+	c.Bun = fakeBun(t, filepath.Join(t.TempDir(), "bun"))
+	cfg := &ChecksConfig{Gates: []CheckGate{
+		{Name: "one", Argv: []string{"bun", "test"}, Dir: "web"},
+		{Name: "two", Argv: []string{"bun", "run", "build"}, Dir: "web"},
+		{Name: "three", Argv: []string{"go", "test", "./..."}, Dir: "."},
+	}}
+	if err := c.downloadConfiguredBunModules(context.Background(), dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	calls := bunCalls(t, c.Bun)
+	if len(calls) != 1 {
+		t.Fatalf("bun install ran %d times, want once for web", len(calls))
+	}
+	if got, want := calls[0][1], filepath.Join(dir, webDir); got != want {
+		t.Fatalf("bun install ran in %q, want %q", got, want)
+	}
+	want := []string{"install", "--frozen-lockfile", "--ignore-scripts", "--cache-dir", c.BunCache}
+	if !slices.Equal(calls[0][2:], want) {
+		t.Fatalf("bun install args = %v, want %v", calls[0][2:], want)
+	}
+}
+
+func TestDownloadConfiguredBunModulesRefusesABadDirOrBun(t *testing.T) {
+	t.Run("symlink outside the worktree", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Symlink(t.TempDir(), filepath.Join(root, "escape")); err != nil {
+			t.Fatal(err)
+		}
+		c := testContainerChecks(t)
+		cfg := &ChecksConfig{Gates: []CheckGate{{Name: "escape", Argv: []string{"bun", "test"}, Dir: "escape"}}}
+		if err := c.downloadConfiguredBunModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+			t.Fatalf("downloadConfiguredBunModules = %v, want a symlink outside the worktree refused", err)
+		}
+	})
+	t.Run("bun missing", func(t *testing.T) {
+		dir := initWebModule(t)
+		c := testContainerChecks(t)
+		c.Bun = filepath.Join(t.TempDir(), "missing-bun")
+		cfg := &ChecksConfig{Gates: []CheckGate{{Name: "web", Argv: []string{"bun", "test"}, Dir: webDir}}}
+		if err := c.downloadConfiguredBunModules(context.Background(), dir, cfg); err == nil || !strings.Contains(err.Error(), "bun install:") {
+			t.Fatalf("downloadConfiguredBunModules = %v, want a bun install error", err)
+		}
+	})
+}
+
+func TestGateRunsBunMatchesBunAnywhereInArgv(t *testing.T) {
+	tests := []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"bun itself", []string{"bun", "test"}, true},
+		{"npx bun", []string{"npx", "bun", "test"}, true},
+		{"sh -c bun", []string{"sh", "-c", "bun test"}, true},
+		{"absolute bun", []string{"/usr/local/bin/bun", "test"}, true},
+		{"go test", []string{"go", "test", "./..."}, false},
+		{"empty", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := gateRunsBun(CheckGate{Name: "g", Argv: tt.argv}); got != tt.want {
+				t.Fatalf("gateRunsBun(%v) = %v, want %v", tt.argv, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
+	commands := func(t *testing.T, logFile, image string) []string {
+		t.Helper()
+		var out []string
+		for _, args := range dockerCalls(t, logFile) {
+			at := slices.Index(args, image)
+			if at < 0 {
+				t.Fatalf("docker invocation %v does not name the image", args)
+			}
+			out = append(out, strings.Join(args[at+1:], " "))
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name       string
+		env        map[string]string
+		gates      []CheckGate
+		wantGate   string
+		wantError  string
+		wantOutput string
+		wantCmds   []string
+	}{
+		{
+			name: "runs in order",
+			gates: []CheckGate{
+				{Name: "one", Argv: []string{"one-cmd"}, Dir: "."},
+				{Name: "two", Argv: []string{"two-cmd"}, Dir: "."},
+				{Name: "three", Argv: []string{"three-cmd"}, Dir: "."},
+			},
+			wantCmds: []string{"one-cmd", "two-cmd", "three-cmd"},
+		},
+		{
+			name:       "stops at the first failure",
+			env:        map[string]string{"DOCKER_FAKE_FAIL": "two-cmd"},
+			gates:      []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}, {Name: "two", Argv: []string{"two-cmd"}, Dir: "."}, {Name: "three", Argv: []string{"three-cmd"}, Dir: "."}},
+			wantGate:   "two",
+			wantOutput: "boom",
+			wantCmds:   []string{"one-cmd", "two-cmd"},
+		},
+		{
+			name:      "docker start failure",
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125"},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker run one",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logFile := fakeDocker(t)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			c := testContainerChecks(t)
+			ctx := withChecksConfig(context.Background(), &ChecksConfig{Gates: tt.gates})
+			gate, output, err := c.Run(ctx, initModule(t), nil)
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("Run = %q, %q, %v; want an error naming %q", gate, output, err, tt.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gate != tt.wantGate {
+				t.Fatalf("gate = %q, want %q", gate, tt.wantGate)
+			}
+			if tt.wantOutput != "" && !strings.Contains(output, tt.wantOutput) {
+				t.Fatalf("output = %q, want %q", output, tt.wantOutput)
+			}
+			if got := commands(t, logFile, c.Image); !slices.Equal(got, tt.wantCmds) {
+				t.Fatalf("commands = %v, want %v", got, tt.wantCmds)
+			}
+		})
+	}
+	t.Run("empty argv", func(t *testing.T) {
+		c := testContainerChecks(t)
+		ctx := withChecksConfig(context.Background(), &ChecksConfig{Gates: []CheckGate{{Name: "empty"}}})
+		if _, _, err := c.Run(ctx, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), "has no argv") {
+			t.Fatalf("Run = %v, want an empty argv refused", err)
+		}
+	})
+	t.Run("symlinked dir outside the worktree", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Symlink(t.TempDir(), filepath.Join(root, "escape")); err != nil {
+			t.Fatal(err)
+		}
+		c := testContainerChecks(t)
+		ctx := withChecksConfig(context.Background(), &ChecksConfig{Gates: []CheckGate{{Name: "escape", Argv: []string{"true"}, Dir: "escape"}}})
+		if _, _, err := c.Run(ctx, root, nil); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+			t.Fatalf("Run = %v, want a symlink outside the repository refused", err)
+		}
+	})
+}

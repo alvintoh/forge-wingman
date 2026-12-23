@@ -229,13 +229,20 @@ its own check:
 cd web && bun run lint && bun run fmt:check && bun run build
 ```
 
-A run's own pre-PR check gate runs those Go gates in the checks image and, when the
-run's diff touches `web/`, the frontend check after them, so a run's verdict fails
-wherever CI's `web` job would. The checks image is the image `go.mod`'s toolchain
+A run's own pre-PR check gate reads `.wingman/checks.json` from the starting commit
+(without the worktree) with git: when the file is there its gates run in its order
+instead of the defaults, argv as a list with no shell, while a missing file keeps the
+default gates. The configured gates run in the checks image and, when the run's diff
+touches `web/` with no checks file, so does the frontend check after the default Go
+gates, so a run's verdict fails wherever CI's `web` job would. An invalid checks file
+stops the plan or build before any model runs, its log naming `checks-config-invalid`
+and the rule broken; a configured gate gets no formatter pass and no repair round, and
+a branch change to the file waits for the owner. The checks image is the image `go.mod`'s toolchain
 pins, and the workflow naming it is not one a run's App may change, so it carries no
 bun: the model job's bun — installed for its harnesses — is mounted into the web steps'
 containers, and the frozen-lockfile install resolves from the bun cache the runner
-fills beforehand, those containers having no network.
+fills beforehand, those containers having no network. The fixed lockfile install runs
+without lifecycle scripts before each configured directory whose gate runs bun.
 
 Once those gates pass, the pre-PR loop probes the guards the diff adds before it
 reviews anything: it replaces each added guard's condition with `false` and runs the

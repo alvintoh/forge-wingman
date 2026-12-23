@@ -311,7 +311,7 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 		return "", "", err
 	}
 	start := d.Now()
-	gate, output, err = d.Checks(ctx, wt.Dir, changed)
+	gate, output, err = d.Checks(withChecksConfig(ctx, d.ChecksConfig), wt.Dir, changed)
 	elapsed := d.Now().Sub(start).Milliseconds()
 	sum.DurationsMS[checksDuration] += elapsed
 	d.Logger.Info("checkRound", "round", round, "failedGate", gate, "durationMS", elapsed, "ran", err == nil)
@@ -329,7 +329,7 @@ func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree
 		if err != nil {
 			return "", "", stopWith(OutcomeInfraFailure, StopChecksRun, err)
 		}
-		if d.Format == nil || !isFormatGate(gate) || formatted[gate] {
+		if d.ChecksConfig != nil || d.Format == nil || !isFormatGate(gate) || formatted[gate] {
 			return gate, output, nil
 		}
 		formatted[gate] = true
@@ -1066,7 +1066,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// the same reserve the repair came from, and whatever they report goes
 		// on like any round's checks. The repair is priced by its own step, so
 		// ReviewSecondRound stays the second fix round's cost.
-		if gate != "" && !repaired && compileLevelGate(gate) {
+		if gate != "" && d.ChecksConfig == nil && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
