@@ -693,9 +693,9 @@ func TestLinearReadsTicketStatesInBatches(t *testing.T) {
 	for i := range nodes {
 		nodes[i] = ticketStateNode("started")
 	}
-	srv, seen := queryServer(t,
-		ticketStatesReply("agent-1", nodes...),
-		ticketStatesReply("agent-1", ticketStateNode(stateTypeCanceled)))
+	last := ticketStateNode(stateTypeCanceled)
+	last["delegate"] = map[string]any{"id": "agent-1"}
+	srv, seen := queryServer(t, ticketStatesReply("agent-1", nodes...), ticketStatesReply("agent-1", last))
 	types, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
 		Client: srv.Client()}.TicketStateTypes(context.Background(), tickets)
 	if err != nil {
@@ -704,8 +704,62 @@ func TestLinearReadsTicketStatesInBatches(t *testing.T) {
 	if len(*seen) != 2 {
 		t.Fatalf("requests = %d, want one read per batch of %d", len(*seen), ticketStatesBatch)
 	}
-	if len(types) != len(tickets) || types[tickets[len(tickets)-1]].StateType != stateTypeCanceled {
-		t.Fatalf("types = %v, want every batch's state types", types)
+	if len(types) != len(tickets) ||
+		types[tickets[len(tickets)-1]] != (TicketState{StateType: stateTypeCanceled, Delegated: true}) {
+		t.Fatalf("types = %v, want every batch's state types and delegates", types)
+	}
+}
+
+// TestLinearReportsNoTicketStatesWhenALaterBatchFails: the first batch's reply
+// is not reported alone, since a caller withdraws runs by what it is handed.
+func TestLinearReportsNoTicketStatesWhenALaterBatchFails(t *testing.T) {
+	tickets := make([]string, ticketStatesBatch+1)
+	nodes := make([]any, ticketStatesBatch)
+	for i := range tickets {
+		tickets[i] = fmt.Sprintf("FRG-%d", i+1)
+	}
+	for i := range nodes {
+		nodes[i] = ticketStateNode("started")
+	}
+	srv, _ := queryServer(t, ticketStatesReply("agent-1", nodes...),
+		map[string]any{"errors": []map[string]any{{"message": "rate limited"}}})
+	states, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.TicketStateTypes(context.Background(), tickets)
+	if err == nil || states != nil {
+		t.Fatalf("states = %v, err = %v, want the read refused whole", states, err)
+	}
+}
+
+// TestLinearRefusesTicketStatesForABlankDelegate: with no agent configured every
+// ticket would read as undelegated, so the read is refused instead.
+func TestLinearRefusesTicketStatesForABlankDelegate(t *testing.T) {
+	srv, _ := queryServer(t, ticketStatesReply("agent-1", ticketStateNode("started")))
+	states, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"),
+		Client: srv.Client()}.TicketStateTypes(context.Background(), []string{"FRG-1"})
+	if !errors.Is(err, ErrDelegateMismatch) || states != nil {
+		t.Fatalf("states = %v, err = %v, want the read refused", states, err)
+	}
+}
+
+// TestLinearLeavesOutATicketWhoseDelegateWasNotFound: an error under a ticket's
+// own field leaves its delegate null beside a real state, which is an unread
+// delegate and not an undelegated ticket.
+func TestLinearLeavesOutATicketWhoseDelegateWasNotFound(t *testing.T) {
+	srv, _ := queryServer(t, map[string]any{
+		"data": map[string]any{
+			"viewer": map[string]any{"id": "agent-1"},
+			"s0":     map[string]any{"state": map[string]any{"type": "started"}, "delegate": nil},
+			"s1":     ticketStateNode("started"),
+		},
+		"errors": []map[string]any{ticketNotFound("s0", "delegate")},
+	})
+	states, err := Linear{Endpoint: linearURL(srv), Tokens: fixedToken("linear-token"), Delegate: "agent-1",
+		Client: srv.Client()}.TicketStateTypes(context.Background(), []string{"FRG-1", "FRG-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, read := states["FRG-1"]; read || len(states) != 1 {
+		t.Fatalf("states = %v, want only the ticket no error named", states)
 	}
 }
 

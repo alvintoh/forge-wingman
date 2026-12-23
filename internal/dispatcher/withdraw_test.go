@@ -210,3 +210,62 @@ func TestPollWithdrawsNothingForATicketWithoutAStateType(t *testing.T) {
 		t.Fatalf("withdrawn = %v, want only the ticket the reply gave a state to", got)
 	}
 }
+
+// TestPollClaimsAWaitingRunOnlyWhileItsTicketMayStillBeDelegated: a run whose
+// ticket is in neither the delegated issues nor the state read is held for a
+// later poll, as is one whose withdrawal failed, while a ticket either read
+// reports delegated keeps its run claimable.
+func TestPollClaimsAWaitingRunOnlyWhileItsTicketMayStillBeDelegated(t *testing.T) {
+	listed := []Issue{{ID: "FRG-1"}}
+	open := func(delegated bool) map[string]TicketState {
+		return map[string]TicketState{"FRG-1": {StateType: "started", Delegated: delegated}}
+	}
+	for name, tc := range map[string]struct {
+		issues       []Issue
+		states       fakeTicketStates
+		unclaimedErr error
+		withdrawErr  error
+		claimed      bool
+	}{
+		"the state read fails":                       {states: fakeTicketStates{stateTypesErr: errFirestore}},
+		"the waiting runs cannot be listed":          {unclaimedErr: errFirestore},
+		"the reply carries no ticket":                {states: fakeTicketStates{stateTypes: map[string]TicketState{}}},
+		"the reply carries no state type":            {states: fakeTicketStates{stateTypes: map[string]TicketState{"FRG-1": {}}}},
+		"the withdrawal fails":                       {states: fakeTicketStates{stateTypes: open(false)}, withdrawErr: errFirestore},
+		"the withdrawal fails for a listed ticket":   {issues: listed, states: fakeTicketStates{stateTypes: open(false)}, withdrawErr: errFirestore},
+		"the state read fails for a listed ticket":   {issues: listed, states: fakeTicketStates{stateTypesErr: errFirestore}, claimed: true},
+		"the reply leaves out a listed ticket":       {issues: listed, states: fakeTicketStates{stateTypes: map[string]TicketState{}}, claimed: true},
+		"the ticket was delegated after the listing": {states: fakeTicketStates{stateTypes: open(true)}, claimed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := &fakeQueue{
+				candidates:   []Candidate{{RunID: "FRG-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Priority: 1}},
+				unclaimedErr: tc.unclaimedErr, withdrawErr: tc.withdrawErr,
+			}
+			d, teller, holds := holdLabelDeps(q, tc.issues)
+			d.TicketStates = &tc.states
+			res, err := Poll(context.Background(), d, plannedConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claimed := len(q.claimed) == 1; claimed != tc.claimed {
+				t.Fatalf("claimed = %v, want %v", claimed, tc.claimed)
+			}
+			if len(q.withdrawn) != 0 {
+				t.Fatalf("withdrawn = %v, want nothing withdrawn", q.withdrawn)
+			}
+			if tc.claimed {
+				if len(res.Deferrals) != 0 {
+					t.Fatalf("deferrals = %+v, want none", res.Deferrals)
+				}
+				return
+			}
+			if len(res.Deferrals) != 1 || res.Deferrals[0].Ceiling != "delegation-unread" {
+				t.Fatalf("deferrals = %+v, want the run held on delegation-unread", res.Deferrals)
+			}
+			if len(teller.calls) != 0 || len(holds.recorded) != 0 {
+				t.Fatalf("told %+v, recorded %+v, want a failed read neither told nor counted", teller.calls, holds.recorded)
+			}
+		})
+	}
+}

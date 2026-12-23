@@ -233,14 +233,14 @@ func ticketStateAlias(i int) string {
 	return fmt.Sprintf("s%d", i)
 }
 
-// missingTickets returns the data of a state read of n tickets that Linear
-// refused only because some of those tickets do not exist, so the rest can be
-// read from it. A refusal naming any field other than a ticket alias is not
-// one: the read failed.
-func missingTickets(err error, n int) (json.RawMessage, bool) {
+// missingTickets returns the aliases Linear reported not found in a state read
+// of n tickets it refused for nothing else, and the data the rest can be read
+// from. A refusal naming any field other than a ticket alias is not one: the
+// read failed.
+func missingTickets(err error, n int) ([]string, json.RawMessage, bool) {
 	fields, data, ok := linear.MissingEntities(err)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	aliases := make(map[string]bool, n)
 	for i := range n {
@@ -248,10 +248,10 @@ func missingTickets(err error, n int) (json.RawMessage, bool) {
 	}
 	for _, field := range fields {
 		if !aliases[field] {
-			return nil, false
+			return nil, nil, false
 		}
 	}
-	return data, true
+	return fields, data, true
 }
 
 // setTicketStateMutation moves one ticket to a state, writing its manual order
@@ -483,12 +483,17 @@ func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, state
 		Data map[string]json.RawMessage `json:"data"`
 	}
 	if err := l.request(ctx, query, variables, &resp.Data); err != nil {
-		data, ok := missingTickets(err, len(tickets))
+		missing, data, ok := missingTickets(err, len(tickets))
 		if !ok {
 			return fmt.Errorf("reading the state of %d tickets: %w", len(tickets), err)
 		}
 		if err := json.Unmarshal(data, &resp.Data); err != nil {
 			return fmt.Errorf("reading the state of %d tickets: %w", len(tickets), err)
+		}
+		// An error under a ticket's own field can leave its state beside a null
+		// delegate, which must not read as undelegated.
+		for _, alias := range missing {
+			delete(resp.Data, alias)
 		}
 	}
 	var viewer struct {

@@ -90,47 +90,23 @@ func (q *Queue) withdrawRun(ctx context.Context, runID, reason string, at time.T
 		}
 		row := snap.Data()
 		state := str(row, stateField)
-		ended := hasEnded(row)
 		withdrawn = slices.Contains(candidateStates, state) &&
-			(reason != dispatcher.WithdrawnUndelegated || !ended)
+			(reason != dispatcher.WithdrawnUndelegated || !hasEnded(row))
 		if !withdrawn {
 			return nil
 		}
-		return tx.Update(ref, withdrawnUpdates(state, reason, at))
+		return tx.Update(ref, []firestore.Update{
+			{Path: stateField, Value: stateWithdrawn},
+			{Path: updatedAtField, Value: at},
+			{Path: withdrawnAtField, Value: at},
+			{Path: withdrawnReasonField, Value: reason},
+			{Path: withdrawnStateField, Value: state},
+		})
 	})
 	if err != nil {
 		return false, fmt.Errorf("withdrawing run %s: %w", runID, err)
 	}
 	return withdrawn, nil
-}
-
-// withdrawnUpdates are the fields a withdrawal writes: its state, when, reason
-// and the state it was withdrawn from.
-func withdrawnUpdates(state, reason string, at time.Time) []firestore.Update {
-	return []firestore.Update{
-		{Path: stateField, Value: stateWithdrawn},
-		{Path: updatedAtField, Value: at},
-		{Path: withdrawnAtField, Value: at},
-		{Path: withdrawnReasonField, Value: reason},
-		{Path: withdrawnStateField, Value: state},
-	}
-}
-
-// reopenedUpdates are the fields a reopened withdrawal writes: when the ticket
-// was delegated and open again.
-func reopenedUpdates(at time.Time) []firestore.Update {
-	return []firestore.Update{{Path: reopenedAtField, Value: at}}
-}
-
-// withdrawalClears are the fields a requeue deletes from a run withdrawn or
-// reopened earlier.
-func withdrawalClears() []firestore.Update {
-	return []firestore.Update{
-		{Path: withdrawnAtField, Value: firestore.Delete},
-		{Path: withdrawnReasonField, Value: firestore.Delete},
-		{Path: withdrawnStateField, Value: firestore.Delete},
-		{Path: reopenedAtField, Value: firestore.Delete},
-	}
 }
 
 // errNotWithdrawn reports a ticket's run that is no longer withdrawn when its
@@ -153,7 +129,7 @@ func (q *Queue) RequeueReopened(ctx context.Context, runID string, at time.Time)
 			// to its plan: a settled plan returns it to planned, else queued.
 			state, _ = requeueState(row)
 		}
-		return state, reopenedUpdates(at), nil
+		return state, []firestore.Update{{Path: reopenedAtField, Value: at}}, nil
 	})
 	if errors.Is(err, errNotWithdrawn) {
 		return false, nil

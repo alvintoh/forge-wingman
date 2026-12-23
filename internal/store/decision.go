@@ -592,8 +592,8 @@ func (q *Queue) ClearProvisionalReply(ctx context.Context, runID string, replied
 // RequeueAfterConflict does, and the run's reservations drop as Requeue's do.
 //
 // It refuses what Requeue refuses, and a run abandoned or withdrawn, which only
-// an operator's Requeue or a later delegation returns. A run still to run or in
-// flight returns an error wrapping
+// an operator's Requeue, or for a withdrawn run a later delegation, returns. A
+// run still to run or in flight returns an error wrapping
 // dispatcher.ErrRunNotEnded, left for a later poll; a reply that can never be
 // acted on wraps dispatcher.ErrReplyUnusable. A reply since replaced by a newer
 // one is a no-op, left for the next poll.

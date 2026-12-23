@@ -46,7 +46,8 @@ type fakeTicketStates struct {
 	// startErr and restoreErr fail the write they belong to.
 	startErr   error
 	restoreErr error
-	// stateTypes is what a state read reports, and stateTypesErr fails it;
+	// stateTypes is what a state read reports, every ticket open and delegated
+	// where nil, and stateTypesErr fails it;
 	// stateReads records the tickets each read named.
 	stateTypes    map[string]TicketState
 	stateTypesErr error
@@ -58,6 +59,13 @@ func (s *fakeTicketStates) TicketStateTypes(_ context.Context, tickets []string)
 		return nil, s.stateTypesErr
 	}
 	s.stateReads = append(s.stateReads, tickets)
+	if s.stateTypes == nil {
+		delegated := make(map[string]TicketState, len(tickets))
+		for _, ticket := range tickets {
+			delegated[ticket] = TicketState{StateType: "started", Delegated: true}
+		}
+		return delegated, nil
+	}
 	return s.stateTypes, nil
 }
 
@@ -237,7 +245,14 @@ func (q *fakeQueue) UnclaimedTickets(context.Context) ([]string, error) {
 	if q.unclaimedErr != nil {
 		return nil, q.unclaimedErr
 	}
-	return q.unclaimed, nil
+	if q.unclaimed != nil {
+		return q.unclaimed, nil
+	}
+	var waiting []string
+	for _, c := range q.candidates {
+		waiting = append(waiting, c.RunID)
+	}
+	return waiting, nil
 }
 
 func (q *fakeQueue) WithdrawRuns(_ context.Context, reasons map[string]string, at time.Time) (int, error) {

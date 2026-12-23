@@ -91,8 +91,12 @@ func pollHistory(t *testing.T, q *Queue, n int, size string) {
 // every assertion in this file counts reads.
 type pollTicketStates struct{}
 
-func (pollTicketStates) TicketStateTypes(context.Context, []string) (map[string]dispatcher.TicketState, error) {
-	return nil, nil
+func (pollTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]dispatcher.TicketState, error) {
+	states := make(map[string]dispatcher.TicketState, len(tickets))
+	for _, ticket := range tickets {
+		states[ticket] = dispatcher.TicketState{StateType: "started", Delegated: true}
+	}
+	return states, nil
 }
 
 func (pollTicketStates) StartTicket(context.Context, string) (string, error) { return "", nil }

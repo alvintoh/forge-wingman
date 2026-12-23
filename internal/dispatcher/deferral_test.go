@@ -127,6 +127,7 @@ func TestDeferralBody(t *testing.T) {
 	}{
 		"a failed estimate":                       {binding: ConditionEstimateFailed, want: ""},
 		"an unread retry":                         {binding: ConditionModelsUnchecked, want: ""},
+		"an unread delegation":                    {binding: ConditionDelegationUnread, want: ""},
 		"a ceiling":                               {binding: CeilingCash, want: "Build held: waiting for its cash ceiling to reset."},
 		"the circuit breaker":                     {binding: ConditionCircuitBreaker, want: "Build held: waiting for the circuit breaker to clear."},
 		"a concurrency slot":                      {binding: ConditionConcurrency, want: "Build held: waiting for a concurrency slot."},

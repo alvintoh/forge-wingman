@@ -1780,16 +1780,17 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 			{Path: retriedAtField, Value: at},
 			{Path: abandonedReasonField, Value: firestore.Delete},
 			{Path: abandonedAtField, Value: firestore.Delete},
+			{Path: withdrawnAtField, Value: firestore.Delete},
+			{Path: withdrawnReasonField, Value: firestore.Delete},
+			{Path: withdrawnStateField, Value: firestore.Delete},
+			{Path: reopenedAtField, Value: firestore.Delete},
+			{Path: ticketStateField, Value: firestore.Delete},
+			{Path: queuedAtField, Value: at},
+			{Path: attemptField, Value: attempt},
+			{Path: decisionModeField, Value: firestore.Delete},
+			{Path: prHeadSHAField, Value: firestore.Delete},
+			{Path: checksResultField, Value: firestore.Delete},
 		}
-		updates = append(updates, withdrawalClears()...)
-		updates = append(updates,
-			firestore.Update{Path: ticketStateField, Value: firestore.Delete},
-			firestore.Update{Path: queuedAtField, Value: at},
-			firestore.Update{Path: attemptField, Value: attempt},
-			firestore.Update{Path: decisionModeField, Value: firestore.Delete},
-			firestore.Update{Path: prHeadSHAField, Value: firestore.Delete},
-			firestore.Update{Path: checksResultField, Value: firestore.Delete},
-		)
 		// A queued retry reads a refreshed copy, so a change the prior attempt
 		// recorded no longer differs from it. A planned retry keeps its old
 		// copy, so its recorded change stands.

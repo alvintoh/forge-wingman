@@ -55,6 +55,9 @@ func TestWithdrawRunsWithdrawsOnlyTheRunsStillWaitingForAClaim(t *testing.T) {
 		if row[stateField] != stateWithdrawn {
 			t.Errorf("%s run state = %v, want %v", name, row[stateField], stateWithdrawn)
 		}
+		if at, _ := row[updatedAtField].(time.Time); !at.Equal(queueAt.Add(time.Minute)) {
+			t.Errorf("%s run updated at %v, want the moment it was withdrawn", name, at)
+		}
 		if at, _ := row[withdrawnAtField].(time.Time); !at.Equal(queueAt.Add(time.Minute)) {
 			t.Errorf("%s run withdrawn at %v, want the poll's own moment", name, at)
 		}
@@ -131,6 +134,7 @@ func TestRequeueClearsTheWithdrawnMarkers(t *testing.T) {
 	row := map[string]any{stateField: stateWithdrawn}
 	row[withdrawnAtField] = queueAt
 	row[withdrawnReasonField] = "completed"
+	row[withdrawnStateField] = statePlanned
 	row[reopenedAtField] = queueAt
 	seedRow(t, client, id, row)
 
@@ -146,6 +150,9 @@ func TestRequeueClearsTheWithdrawnMarkers(t *testing.T) {
 	}
 	if v, ok := requeued[withdrawnReasonField]; ok {
 		t.Fatalf("withdrawn reason = %v after a requeue, want it cleared", v)
+	}
+	if v, ok := requeued[withdrawnStateField]; ok {
+		t.Fatalf("withdrawn state = %v after a requeue, want it cleared", v)
 	}
 	if v, ok := requeued[reopenedAtField]; ok {
 		t.Fatalf("reopened at = %v after a requeue, want it cleared", v)
@@ -213,8 +220,8 @@ func TestExistsReportsAWithdrawnRun(t *testing.T) {
 }
 
 // TestRequeueAfterConflictLeavesAWithdrawnRunToAnOperator: the automatic requeue
-// a rebase conflict asks for never returns a withdrawn run, which only the
-// operator's own requeue takes further.
+// a rebase conflict asks for never returns a withdrawn run, which waits for the
+// operator's own requeue or a new delegation.
 func TestRequeueAfterConflictLeavesAWithdrawnRunToAnOperator(t *testing.T) {
 	q, client := queue(t)
 	id := fresh(fmt.Sprintf("withdrawn-conflict-%d", time.Now().UnixNano()))
@@ -225,47 +232,6 @@ func TestRequeueAfterConflictLeavesAWithdrawnRunToAnOperator(t *testing.T) {
 	}
 	if state := readRow(t, client, id)[stateField]; state != stateWithdrawn {
 		t.Fatalf("state = %v, want the withdrawn run untouched", state)
-	}
-}
-
-// TestWithdrawalUpdatesCarryTheStateReasonAndMoment: the withdrawal write
-// records the state it withdrew from, its reason and both moments.
-func TestWithdrawalUpdatesCarryTheStateReasonAndMoment(t *testing.T) {
-	at := queueAt.Add(time.Minute)
-	got := make(map[string]any)
-	for _, u := range withdrawnUpdates(statePlanned, "undelegated", at) {
-		got[u.Path] = u.Value
-	}
-	if got[stateField] != stateWithdrawn || got[withdrawnReasonField] != "undelegated" ||
-		got[withdrawnStateField] != statePlanned {
-		t.Fatalf("updates = %v, want the withdrawn state, reason and state withdrawn from", got)
-	}
-	for _, field := range []string{updatedAtField, withdrawnAtField} {
-		if v, ok := got[field].(time.Time); !ok || !v.Equal(at) {
-			t.Fatalf("%s = %v, want %v", field, got[field], at)
-		}
-	}
-}
-
-// TestReopenAndRequeueUpdatesRecordAndClearTheWithdrawnState: reopening records
-// its moment and every requeue clears all withdrawal markers.
-func TestReopenAndRequeueUpdatesRecordAndClearTheWithdrawnState(t *testing.T) {
-	at := queueAt.Add(2 * time.Minute)
-	reopened := reopenedUpdates(at)
-	if len(reopened) != 1 || reopened[0].Path != reopenedAtField {
-		t.Fatalf("reopened updates = %+v, want the reopen moment alone", reopened)
-	}
-	if v, ok := reopened[0].Value.(time.Time); !ok || !v.Equal(at) {
-		t.Fatalf("reopened at = %v, want %v", reopened[0].Value, at)
-	}
-	clears := make(map[string]any)
-	for _, u := range withdrawalClears() {
-		clears[u.Path] = u.Value
-	}
-	for _, field := range []string{withdrawnAtField, withdrawnReasonField, withdrawnStateField, reopenedAtField} {
-		if clears[field] != firestore.Delete {
-			t.Errorf("%s clear = %v, want it deleted", field, clears[field])
-		}
 	}
 }
 
@@ -320,7 +286,7 @@ func TestAPollWithdrawsAQueuedRunWhoseTicketClosedBeforeClaimingIt(t *testing.T)
 
 // TestWithdrawRunsLeavesAQueuedOrPlannedRunThatAlreadyEnded (AC3): a row that
 // still reads queued or planned but carries an outcome or a stop reason is not
-// withdrawn as undelegated.
+// withdrawn as undelegated, and neither is one past waiting for a claim.
 func TestWithdrawRunsLeavesAQueuedOrPlannedRunThatAlreadyEnded(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
@@ -333,6 +299,10 @@ func TestWithdrawRunsLeavesAQueuedOrPlannedRunThatAlreadyEnded(t *testing.T) {
 			stateField:      statePlanned,
 			stopReasonField: string(runner.StopWaitingOnOwner),
 		},
+		"claimed":   {stateField: stateClaimed},
+		"waiting":   {stateField: stateWaiting},
+		"stopped":   {stateField: stateStopped},
+		"abandoned": {stateField: stateAbandoned},
 	}
 	reasons := make(map[string]string, len(rows))
 	ids := make(map[string]string, len(rows))
@@ -564,5 +534,83 @@ func TestAPollWithdrawsARunDelegatedInTheListButUndelegatedInTheStateRead(t *tes
 	if row[stateField] != stateWithdrawn || row[withdrawnReasonField] != "undelegated" {
 		t.Fatalf("state = %v reason = %v, want %v with the literal reason undelegated",
 			row[stateField], row[withdrawnReasonField], stateWithdrawn)
+	}
+}
+
+// TestAPollSettlesAnEndedQueuedRunOfAnUndelegatedTicket: a queued row that
+// already carries an outcome is neither withdrawn nor held for its ticket, so
+// the claim walk settles it without building it.
+func TestAPollSettlesAnEndedQueuedRunOfAnUndelegatedTicket(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 1)
+	id := pollCandidates(t, q, 1)[0]
+	if _, err := client.Collection(runsCollection).Doc(id).Update(ctx, []firestore.Update{
+		{Path: outcomeField, Value: string(runner.OutcomeNoChanges)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deps := pollReadDeps(q, 0)
+	deps.TicketStates = pollClosedTickets{types: map[string]dispatcher.TicketState{id: {StateType: "started"}}}
+	res, err := dispatcher.Poll(ctx, deps, pollReadConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := readRow(t, client, id)
+	if row[stateField] != stateClaimed || row[withdrawnReasonField] != nil || slices.Contains(res.Dispatched, id) {
+		t.Fatalf("state = %v, reason = %v, dispatched %v, want the ended row settled alone",
+			row[stateField], row[withdrawnReasonField], res.Dispatched)
+	}
+}
+
+// TestAWithdrawnPlannedRunSurvivesItsTicketClosingAndReturnsOnceDelegatedAgain:
+// a planned run withdrawn as undelegated stays as it is while its ticket closes,
+// returns to planned once the ticket is reopened, edited and delegated, and the
+// poll after that records the edit its plan was not made from.
+func TestAWithdrawnPlannedRunSurvivesItsTicketClosingAndReturnsOnceDelegatedAgain(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 1)
+	id := pollCandidates(t, q, 1)[0]
+	if _, err := client.Collection(runsCollection).Doc(id).Update(ctx, []firestore.Update{
+		{Path: stateField, Value: statePlanned},
+		{Path: planFilesField, Value: []string{"a.go"}},
+		{Path: planSettledAtField, Value: queueAt},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(state dispatcher.TicketState, issues ...dispatcher.Issue) map[string]any {
+		t.Helper()
+		deps := pollReadDeps(q, 0)
+		deps.Source = pollSource{issues: issues}
+		deps.TicketStates = pollClosedTickets{types: map[string]dispatcher.TicketState{id: state}}
+		if _, err := dispatcher.Poll(ctx, deps, pollReadConfig()); err != nil {
+			t.Fatal(err)
+		}
+		return readRow(t, client, id)
+	}
+	if row := poll(dispatcher.TicketState{StateType: "started"}); row[withdrawnReasonField] != "undelegated" {
+		t.Fatalf("reason = %v, want the run withdrawn as undelegated", row[withdrawnReasonField])
+	}
+	closed := poll(dispatcher.TicketState{StateType: "completed"})
+	if closed[stateField] != stateWithdrawn || closed[withdrawnReasonField] != "undelegated" {
+		t.Fatalf("state = %v, reason = %v, want the withdrawn run left alone", closed[stateField], closed[withdrawnReasonField])
+	}
+	// The hold label keeps the claim walk off the run, so its row shows what the
+	// return alone wrote.
+	edited := pollIssue(id, "size:M", "repo:octo/scratch", "wingman:hold")
+	edited.Body = "Add a different file."
+	open := dispatcher.TicketState{StateType: "started", Delegated: true}
+	returned := poll(open, edited)
+	if returned[stateField] != statePlanned || returned[withdrawnReasonField] != nil {
+		t.Fatalf("state = %v, reason = %v, want the run back in planned", returned[stateField], returned[withdrawnReasonField])
+	}
+	again := poll(open, edited)
+	if again[stateField] != statePlanned || again[attemptField] != returned[attemptField] {
+		t.Fatalf("state = %v, attempt = %v, want the run returned once, on attempt %v",
+			again[stateField], again[attemptField], returned[attemptField])
+	}
+	if again[ticketChangedBodyField] != edited.Body {
+		t.Fatalf("changed body = %v, want the edit recorded against the old plan", again[ticketChangedBodyField])
 	}
 }
