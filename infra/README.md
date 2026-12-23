@@ -37,7 +37,8 @@ The publisher is the one identity for another repository: the rule stack, which 
 private, so nothing here names it. It has its own provider, `rule-stack`, whose
 condition pins the rule stack's numeric id (`rule_stack_repository_id`), the owner
 and `refs/heads/main`, and its binding matches that id rather than a workflow file.
-The `github` provider is unchanged and still admits this repository alone.
+The `github` provider never admits it. That one admits this repository, and a second
+repository only when the owner names it ([A second repository](#a-second-repository)).
 
 ## Repository variables
 
@@ -1483,6 +1484,124 @@ run on `rebase-conflict` as if no round ran. Save the plan targeting
 `Plan: 1 to add, 0 to change, 0 to destroy` and that the one add is that member, apply the saved
 plan, then merge. The other three keys of `model_workflows` are already bound, so a destroy or a
 second add means the local set differs from what is deployed: stop and compare it with `main`.
+
+## A second repository
+
+A second repository of the same owner can call `run.yml` (`uses: …/run.yml@main`) and get the
+identities a run here gets. `caller_repository_ids` admits it on the `github` provider by its
+numeric id, and the provider refuses its token unless all of these hold:
+
+| Claim | Must be |
+|---|---|
+| `repository_id` | this repository's id, or one in `caller_repository_ids` |
+| `job_workflow_ref`, for a caller | `run.yml`, `model.yml`, `fix-round.yml` or `rebase-repair.yml` of this repository at `refs/heads/main` (`caller_workflows` in `identity.tf`) |
+| `repository_owner_id` | the owner's id |
+| `ref` | `refs/heads/main`, the caller's own branch |
+
+Matching is exact and case-sensitive. The bindings in [Identities](#identities) match on the
+workflow file and not on who called it, so without the second row a caller would reach the
+account of any bound file that has a `workflow_call` trigger. What a caller reaches:
+
+| Service account | From a caller |
+|---|---|
+| `runner` | yes, through `run.yml`; not through `infra-smoke.yml` |
+| `wingman-model` | yes, through `model.yml`, `fix-round.yml` and `rebase-repair.yml`; not through `model-smoke.yml`, which is callable today |
+| `wingman-pr-review`, `wingman-plans-refresh`, `wingman-surface-deploy`, `wingman-dispatcher-deploy` | no, even if their workflow gains `workflow_call` |
+| `wingman-publisher` | no: its binding matches the rule stack's id, which the variable refuses |
+
+A caller chooses the inputs, variables and secrets of the workflow it calls. Whoever can push
+to its `main` can therefore act as `runner`, which reads and writes the whole `forge-wingman`
+database: admit only a repository you would trust with that.
+
+Its id and name stay out of tracked files, pull requests and Actions logs. The variable is
+`sensitive`, so a plan prints `(sensitive value)`; the saved plan file and the state do hold the
+id, so keep the file out of the repository and never upload it. The deploy workflows do not
+need the id: each plans one Cloud Run resource (`-target`), which does not include the provider,
+and refuses any other change.
+
+**Leaving the variable out does not remove access; leaving one id out of the list does.** While
+a second repository is admitted the state holds `terraform_data.callers_admitted`, and a plan
+that reaches the provider without the variable stops with `Resource instance cannot be
+destroyed`. Pass the ids again; do not use the `-exclude` that the error suggests to get past it.
+A non-empty list replaces the old one whole, so an admitted id missing from it is removed with no
+error: compare the two conditions below before every apply. The guard is part of the
+configuration and the state, so plan from an up-to-date `main` (a checkout from before it was
+added has no guard), and a restored state that lacks the guard loses the protection too.
+
+### Admit it
+
+Leave the id unlisted until `run.yml` has a `workflow_call` trigger: no repository can call it
+before then, so listing one grants nothing useful and cannot be proven.
+
+First, a plan with no `caller_repository_ids` must show no change to the provider. The provider
+also signs in every run here, so apply while no run is starting. Run the fences below in one
+shell, from the repository root, with the placeholders in the first line filled in.
+
+```sh
+export TF_VAR_caller_repository_ids="[\"$(gh api 'repos/<owner>/<second repository>' --jq .id)\"]"
+P="$(mktemp -d)/callers.plan"
+V=(-var=dispatcher_image=x -var=webhook_image=x -var=surface_image=x -var=linear_delegate=x -var=surface_owner_email=x@example.com)
+tofu -chdir=infra plan -target=google_iam_workload_identity_pool_provider.github "${V[@]}" -out="$P"
+```
+
+The first repository plans as `1 to add, 1 to change, 0 to destroy`: the guard, and the `github`
+provider's `attribute_condition` in place. The variable is the whole list, so to admit another,
+export every id already admitted and the new one (`'["<id>","<id>"]'`); the guard exists by then,
+and it plans as `0 to add, 1 to change, 0 to destroy`.
+
+The plan hides the condition, so print it before and after. This prints the ids: read it in your
+own terminal only.
+
+```sh
+tofu -chdir=infra show -json "$P" | jq -r '.resource_changes[] | select(.address == "google_iam_workload_identity_pool_provider.github").change | .before.attribute_condition, .after.attribute_condition'
+```
+
+Every id in the first line must also be in the second. If one is missing, the apply would remove
+that repository: stop, and export the full list. Otherwise apply the saved plan:
+
+```sh
+tofu -chdir=infra apply "$P"
+rm "$P"
+```
+
+A later plan of the provider, or a plan of everything, needs the same `export`.
+
+### Read it back
+
+The live condition carries every id and the four files, and this repository still signs in:
+
+```sh
+gcloud iam workload-identity-pools providers describe github --project=forge-wingman --location=global --workload-identity-pool=github --format='value(attributeCondition)'
+gh workflow run infra-smoke.yml --ref main
+```
+
+Then set `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` and `GCP_MODEL_SERVICE_ACCOUNT` on the second
+repository to the values they have here, and prove both directions from its `main`. A call of
+`run.yml` signs in, which works only once `run.yml` has its `workflow_call` trigger. A job in a
+workflow of its own that uses the same three values is refused at the auth step.
+
+### Undo
+
+An empty list, not an unset variable, removes every second repository. To remove one of several,
+export the list without it and follow the steps above. `P` and `V` are the ones set there; set
+them again in a new shell.
+
+```sh
+export TF_VAR_caller_repository_ids='[]'
+tofu -chdir=infra plan -target=google_iam_workload_identity_pool_provider.github "${V[@]}" -out="$P"
+```
+
+It must read `0 to add, 1 to change, 1 to destroy`, where the one destroyed is the guard. Then:
+
+```sh
+tofu -chdir=infra apply "$P"
+rm "$P"
+unset TF_VAR_caller_repository_ids
+```
+
+The condition is then `repository_id == "1382834276"` with the owner and `ref` checks, as it was
+before. New sign-ins are refused once the change reaches Google; a token already issued lasts
+until it expires, up to an hour.
 
 ## Tools mirror
 

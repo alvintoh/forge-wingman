@@ -44,9 +44,36 @@ resource "google_service_account" "plans_refresh" {
 locals {
   # A job's token names the workflow file its steps come from; for a job outside a
   # reusable workflow that is checked by the README's rollout step 1, not assumed.
-  workflow_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_workflow_ref/${var.github_repository}/.github/workflows/%s@refs/heads/main"
+  workflow_ref       = "${var.github_repository}/.github/workflows/%s@refs/heads/main"
+  workflow_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_workflow_ref/${local.workflow_ref}"
   runner_workflows   = toset(["run.yml", "infra-smoke.yml"])
   model_workflows    = toset(["model.yml", "model-smoke.yml", "fix-round.yml", "rebase-repair.yml"])
+
+  # The files a caller repository's run gets an identity from: run.yml and the files it
+  # calls that sign in. The bindings above match on the file alone, whoever calls it, so
+  # the provider's condition is what keeps a caller out of every other bound file.
+  caller_workflows = toset(["run.yml", "model.yml", "fix-round.yml", "rebase-repair.yml"])
+
+  caller_ids  = var.caller_repository_ids == null ? toset([]) : var.caller_repository_ids
+  has_callers = nonsensitive(length(local.caller_ids) > 0)
+
+  own_repository = "assertion.repository_id == \"${var.github_repository_id}\""
+  caller_run     = "assertion.repository_id in ${jsonencode(sort(local.caller_ids))} && assertion.job_workflow_ref in ${jsonencode([for f in sort(local.caller_workflows) : format(local.workflow_ref, f)])}"
+
+  # Indexed, not a conditional: a conditional marks both results sensitive, which would
+  # hide the condition from a plan that has no caller to hide.
+  admitted_repositories = [local.own_repository, "(${local.own_repository} || (${local.caller_run}))"][local.has_callers ? 1 : 0]
+}
+
+# In the state only while a caller repository is admitted. It stops an apply that leaves
+# caller_repository_ids out from quietly removing that access: the plan would destroy it,
+# and fails. Passing the variable as [] says the removal is meant.
+resource "terraform_data" "callers_admitted" {
+  count = local.has_callers ? 1 : 0
+
+  lifecycle {
+    prevent_destroy = nonsensitive(var.caller_repository_ids == null)
+  }
 }
 
 resource "google_iam_workload_identity_pool" "github" {
@@ -69,15 +96,19 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   # Without a condition any repository on GitHub could mint a token against this pool; main-only keeps a
-  # branch that rewrites a workflow from getting one.
-  attribute_condition = "assertion.repository_id == \"${var.github_repository_id}\" && assertion.repository_owner_id == \"${var.github_owner_id}\" && assertion.ref == \"refs/heads/main\""
+  # branch that rewrites a workflow from getting one. ref is the caller's own branch, and the
+  # branch in job_workflow_ref is the one this repository's file was taken from.
+  attribute_condition = "${local.admitted_repositories} && assertion.repository_owner_id == \"${var.github_owner_id}\" && assertion.ref == \"refs/heads/main\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
+
+  # Puts the guard in a plan targeted at this provider too.
+  depends_on = [terraform_data.callers_admitted]
 }
 
-# The rule stack's own provider, so the one above keeps admitting this repository alone.
+# The rule stack's own provider, so the one above never admits it.
 resource "google_iam_workload_identity_pool_provider" "rule_stack" {
   workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
   workload_identity_pool_provider_id = "rule-stack"
