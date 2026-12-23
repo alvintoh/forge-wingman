@@ -33,9 +33,10 @@ func TestPRMetaRecordsWhyThePRWaitsForTheOwner(t *testing.T) {
 	if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	queueRunForScratch(t, client, runID)
 	dir := t.TempDir()
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
 	if err := run(ctx, logger, args, func(k string) string { return env[k] }); err != nil {
@@ -80,9 +81,10 @@ func TestPRMetaBodyCountsTheFindingsTheRunLeftOpen(t *testing.T) {
 			if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 				t.Fatal(err)
 			}
+			queueRunForScratch(t, client, runID)
 			dir := t.TempDir()
 			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 			summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
 				s.ReviewFindings = make([]runner.ReviewFinding, tt.open)
 				for i := range s.ReviewFindings {
@@ -145,9 +147,10 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 			if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 				t.Fatal(err)
 			}
+			queueRunForScratch(t, client, runID)
 			dir := t.TempDir()
 			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 			sum := encodedSummary(t, "42-1", time.Now(), tt.edit)
 			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", sum,
 				"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
@@ -186,10 +189,11 @@ func TestPRMetaFailsWhenTheStepOutputsCannotBeWritten(t *testing.T) {
 	if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	queueRunForScratch(t, client, runID)
 	dir := t.TempDir()
 	unwritable := filepath.Join(dir, "missing", "output")
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": unwritable}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": unwritable}
 	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch",
 		"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
 	err = run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] })
@@ -222,6 +226,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	queueRunForScratch(t, client, runID)
 	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{workflow}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +261,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 
 	dir := t.TempDir()
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
 		s.Ready, s.EditedFiles = true, []string{workflow}
 	})

@@ -47,7 +47,7 @@ func recordFixRounds(ctx context.Context, logger *slog.Logger, e env, args []str
 		}
 		in.State = &s
 	}
-	fsc, err := recordsClient(ctx, e.project, in.RunID)
+	fsc, err := ownRunClient(ctx, logger, e, in.RunID)
 	if err != nil {
 		return err
 	}

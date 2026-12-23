@@ -144,13 +144,14 @@ func retriedRun(t *testing.T, fields map[string]any) (ctx context.Context, runID
 	if err := store.NewRecords(client).PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	queueRunForScratch(t, client, runID)
 	if _, err := client.Collection("runs").Doc(runID).Set(ctx, fields, firestore.MergeAll); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	output := filepath.Join(dir, "output")
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_OUTPUT": output}
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": output}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return ctx, runID, func(args ...string) string {
 		t.Helper()
