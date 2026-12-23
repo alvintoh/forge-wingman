@@ -395,3 +395,23 @@ func TestPlansAreServedOnlyToASignedInRequest(t *testing.T) {
 		t.Fatalf("signed in: status = %d, body = %q, want the plans", rec.Code, rec.Body.String())
 	}
 }
+
+func TestPlansGiveTheModelsOwnCeilingsForAStageWithNoRecordedShape(t *testing.T) {
+	plans := recordedPlans()
+	facts := plans.facts["opencode-go"]
+	facts.ModelLimits = providers.ModelLimitsFacts{
+		Source: providers.Source{LastGoodReadOn: "2026-12-21"},
+		Limits: []providers.ModelLimit{{Model: "deepseek-v4.1-flash", Monthly: 100 * money.Dollar}},
+	}
+	plans.facts["opencode-go"] = facts
+	got := getPlans(t, plans, &stubShapes{shapes: recordedShapes()}, figureQuery(plansTestModel, "build")).plan(t, "opencode-go")
+	if want := `{"name":"opencode-go-month","limit_micros":100000000,"requests":null}`; string(got["monthly"]) != want {
+		t.Errorf("monthly = %s, want %s", got["monthly"], want)
+	}
+	if string(got["limits_read_on"]) != `"2026-12-21"` {
+		t.Errorf("limits_read_on = %s, want the date they were read", got["limits_read_on"])
+	}
+	if models := string(got["models"]); strings.Count(models, `"monthly_limit_micros":100000000`) != 1 || !strings.Contains(models, `"monthly_limit_micros":null`) {
+		t.Errorf("models = %s, want the one limit and null for the rest", models)
+	}
+}

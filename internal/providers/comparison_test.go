@@ -529,7 +529,7 @@ func TestPlanComparisonWritesEveryFieldUnderItsSnakeCaseKey(t *testing.T) {
 	plan, _ := doc[0].(map[string]any)
 	got := slices.Sorted(maps.Keys(plan))
 	want := []string{
-		"features", "five_hour", "harnesses", "models", "monthly", "monthly_price_micros",
+		"features", "five_hour", "harnesses", "limits_read_on", "models", "monthly", "monthly_price_micros",
 		"plan", "requests_per_dollar", "strongest", "strongest_cap_micros", "unshown_windows", "verdict", "weekly",
 	}
 	if !slices.Equal(got, want) {
@@ -538,8 +538,9 @@ func TestPlanComparisonWritesEveryFieldUnderItsSnakeCaseKey(t *testing.T) {
 }
 
 // nullableObjects are the keys whose object is absent rather than unconfirmed:
-// a ceiling no request figure converts, and a model with no peak or long-context price.
-var nullableObjects = []string{"requests", "peak", "above"}
+// a ceiling no request figure converts, and a model with no peak price, long-context price
+// or monthly limit.
+var nullableObjects = []string{"requests", "peak", "above", "monthly_limit_micros"}
 
 // nullsIn lists the paths of every null in v outside nullableObjects.
 func nullsIn(v any, path string) []string {
@@ -609,5 +610,64 @@ func TestPlanComparisonWritesEveryNestedKeyInSnakeCase(t *testing.T) {
 	})
 	if bad := keysIn(marshalled(t, got...), ""); len(bad) != 0 {
 		t.Fatalf("keys not in snake case: %v", bad)
+	}
+}
+
+// limitFacts is opencode-go's facts with one published limit: the flash model's $200.
+func limitFacts() map[string]Facts {
+	return map[string]Facts{"opencode-go": {ModelLimits: ModelLimitsFacts{
+		Source: Source{State: ReadCouldNotRead, LastGoodReadOn: "2026-12-21"},
+		Limits: []ModelLimit{{Model: "deepseek-v4.1-flash", Monthly: 200 * money.Dollar}},
+	}}}
+}
+
+func TestComparePlansSetsThePlansCeilingsFromTheModelsOwnLimit(t *testing.T) {
+	ceiling := func(name string, dollars money.Micros, offPeak, peak int64) Field[Ceiling] {
+		return Known(Ceiling{Name: name, Limit: dollars * money.Dollar, Requests: &RequestCounts{OffPeak: offPeak, HasPeak: true, Peak: peak}})
+	}
+	own := [3]Field[Ceiling]{ceiling("opencode-go-5h", 20, 2297, 1148), ceiling("opencode-go-week", 50, 5742, 2871), ceiling("opencode-go-month", 60, 6891, 3445)}
+	unasked := own
+	for i := range unasked {
+		unasked[i].Value.Requests = nil
+	}
+	elsewhere, unlimited := planShape, planShape
+	elsewhere.Model = "gemini/gemini-3.8-flash"
+	unlimited.Model = "opencode-go/glm-5.3"
+	for name, tt := range map[string]struct {
+		facts map[string]Facts
+		req   Request
+		want  [3]Field[Ceiling]
+	}{
+		"a model with a limit": {limitFacts(), planShape, [3]Field[Ceiling]{
+			ceiling("opencode-go-5h", 40, 4594, 2297), ceiling("opencode-go-week", 100, 11485, 5742), ceiling("opencode-go-month", 200, 22971, 11485)}},
+		"a model without one":            {limitFacts(), unlimited, [3]Field[Ceiling]{}},
+		"a plan that publishes no such":  {nil, planShape, own},
+		"no model asked for":             {limitFacts(), Request{}, unasked},
+		"a model the plan does not sell": {limitFacts(), elsewhere, unasked},
+	} {
+		got := comparisonByPlan(t, ComparePlans(ComparisonInput{Facts: tt.facts, Request: tt.req}), "opencode-go")
+		if ceilings := [3]Field[Ceiling]{got.FiveHour, got.Weekly, got.Monthly}; !reflect.DeepEqual(ceilings, tt.want) {
+			t.Errorf("%s: ceilings = %+v, want %+v", name, ceilings, tt.want)
+		}
+	}
+}
+
+func TestComparePlansCarriesEachModelsLimitAndTheDateTheyWereRead(t *testing.T) {
+	plans := ComparePlans(ComparisonInput{Facts: limitFacts()})
+	got := comparisonByPlan(t, plans, "opencode-go")
+	limits := map[string]money.Micros{}
+	for _, m := range got.Models {
+		if m.MonthlyLimit != nil {
+			limits[m.Model] = *m.MonthlyLimit
+		}
+	}
+	if want := map[string]money.Micros{"opencode-go/deepseek-v4.1-flash": 200_000_000}; !maps.Equal(limits, want) {
+		t.Errorf("limits = %v, want %v and none for the others", limits, want)
+	}
+	if got.LimitsReadOn != Known("2026-12-21") {
+		t.Errorf("read on = %+v, want the last good read's date", got.LimitsReadOn)
+	}
+	if free := comparisonByPlan(t, plans, "gemini"); free.LimitsReadOn.Known {
+		t.Errorf("gemini read on = %+v, want unconfirmed", free.LimitsReadOn)
 	}
 }

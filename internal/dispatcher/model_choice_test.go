@@ -620,7 +620,7 @@ func TestRefreshChangesNoModelAClaimChooses(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	refresher := planrefresh.Refresher{
-		Vendor: planrefresh.Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL }},
+		Vendor: planrefresh.Vendor{HTTP: srv.Client(), Base: func(string) string { return srv.URL }, LimitsPage: func(string) string { return "" }},
 		Now:    func() time.Time { return pollAt },
 		Rank: func(context.Context, string, time.Time) ([]providers.SizeRanking, error) {
 			return RankSizes(records, []string{flash, haiku, muse}, providers.RatesFor), nil

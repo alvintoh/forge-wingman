@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -356,5 +357,49 @@ func TestRefreshPlansAgesALegacyUnreadSourceFromTheReadThatRecordedIt(t *testing
 				}
 			})
 		}
+	}
+}
+
+// limitsPage serves a limits page of one body, as the plan's own.
+func limitsPage(t *testing.T, body string) func(*planrefresh.Refresher) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+	t.Cleanup(srv.Close)
+	return func(r *planrefresh.Refresher) { r.Vendor.LimitsPage = func(string) string { return srv.URL } }
+}
+
+// limitRow is one model's row of a limits page.
+func limitRow(id, limit string) string {
+	return `<tr data-model="` + id + `"><td data-allowance-type="usage"><span class="sr-only">Go: ` + limit + `; Go Plus: $400</span></td></tr>`
+}
+
+// TestRefreshPlansLogsWhyTheModelLimitsCouldNotBeRead asserts an unusable limits
+// page is logged with its reason under the token the workflow warns on.
+func TestRefreshPlansLogsWhyTheModelLimitsCouldNotBeRead(t *testing.T) {
+	_, records, err := unreadRun(t, []providers.Listing{rankedPlanRow("http://BASE")}, nil,
+		map[string]string{rankedPlan: rankedList}, limitsPage(t, "<table>"+limitRow("glm-5.3", "$0")+"</table>"))
+	if err != nil {
+		t.Fatalf("err = %v, want the first unread page green", err)
+	}
+	unread := withEvent(records, "plansRefreshSourceUnread")
+	if len(unread) != 1 || unread[0]["source"] != "model-limits" {
+		t.Fatalf("unread records %v, want one for the model limits", unread)
+	}
+	if why, _ := unread[0]["err"].(string); !strings.Contains(why, `"$0" for glm-5.3`) {
+		t.Errorf("err = %q, want the reason named", why)
+	}
+}
+
+// TestRefreshPlansLogsALimitOfAModelTheCatalogueDoesNotPrice asserts only the id
+// that matches no priced model is logged, and the run succeeds.
+func TestRefreshPlansLogsALimitOfAModelTheCatalogueDoesNotPrice(t *testing.T) {
+	body := "<table>" + limitRow("glm-5.3", "$200") + limitRow("mystery-1", "$15") + "</table>"
+	_, records, err := unreadRun(t, []providers.Listing{rankedPlanRow("http://BASE")}, nil,
+		map[string]string{rankedPlan: rankedList}, limitsPage(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := withEvent(records, "planLimitUnpriced"); len(got) != 1 || got[0]["model"] != "mystery-1" {
+		t.Fatalf("records %v, want mystery-1 alone", got)
 	}
 }

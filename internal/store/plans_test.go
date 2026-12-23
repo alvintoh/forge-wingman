@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -326,6 +327,66 @@ func TestFactsRoundTripTheRankingWithItsCountsAndLastGoodDate(t *testing.T) {
 		!slices.Equal(got.Ranking.Sizes[0].BelowBar, ranking.Sizes[0].BelowBar) ||
 		got.Ranking.Sizes[1].Size != "M" || len(got.Ranking.Sizes[1].Ranked) != 0 {
 		t.Fatalf("ranking = %+v, want %+v", got.Ranking, ranking)
+	}
+}
+
+// TestFactsRoundTripTheModelLimitsAndReadWithoutThem asserts the limits and their
+// source come back as written, and a document written before limits existed reads
+// with none.
+func TestFactsRoundTripTheModelLimitsAndReadWithoutThem(t *testing.T) {
+	id := fresh("plan-limits")
+	p, client := planStore(t, id)
+	ctx := context.Background()
+	if _, err := client.Collection(plansCollection).Doc(id).Collection(factsCollection).Doc("2026-09-20").Set(ctx, map[string]any{"read_on": "2026-09-20"}); err != nil {
+		t.Fatal(err)
+	}
+	old, _, ok, err := p.LatestFacts(ctx, id)
+	if err != nil || !ok || old.ReadOn != "2026-09-20" || len(old.ModelLimits.Limits) != 0 || old.ModelLimits.Source.LastGoodReadOn != "" {
+		t.Fatalf("facts = %+v, ok %t, err %v, want the old document read with no limits", old, ok, err)
+	}
+	want := prov.ModelLimitsFacts{
+		Source:  prov.Source{State: prov.ReadChanged, LastGoodReadOn: "2026-09-27", Changes: []string{"deepseek-v4.1-flash monthly limit $60 -> $100"}},
+		Limits:  []prov.ModelLimit{{Model: "deepseek-v4.1-flash", Monthly: 100 * money.Dollar}},
+		Refused: prov.RefusedList{Models: []string{"glm-5.3"}, FirstOn: "2026-09-27"},
+	}
+	if err := p.PutFacts(ctx, id, "2026-09-27", prov.Facts{ReadOn: "2026-09-27", ModelLimits: want}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _, err := p.LatestFacts(ctx, id)
+	if err != nil || !reflect.DeepEqual(got.ModelLimits, want) {
+		t.Fatalf("limits = %+v, err %v, want %+v", got.ModelLimits, err, want)
+	}
+}
+
+// TestModelLimitsAndPriceChangesLeaveEachOtherAlone asserts a price change keeps
+// the stored limit, and a changed limit marks no model price_changed.
+func TestModelLimitsAndPriceChangesLeaveEachOtherAlone(t *testing.T) {
+	id := fresh("plan-limits-price")
+	p, client := planStore(t, id)
+	rates, _ := modelRatesOver(t)
+	markers := NewModelMarkers(client)
+	clearMarks := func() { _, _ = modelMarkersDoc(client).Delete(context.Background()) }
+	clearMarks()
+	t.Cleanup(clearMarks)
+	ctx := context.Background()
+	put := func(date string, limit money.Micros) {
+		t.Helper()
+		facts := prov.Facts{ReadOn: date, ModelLimits: prov.ModelLimitsFacts{Limits: []prov.ModelLimit{{Model: "glm-5.3", Monthly: limit}}}}
+		if err := p.PutFacts(ctx, id, date, facts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("2026-09-20", 60*money.Dollar)
+	put("2026-09-27", 200*money.Dollar)
+	if marks, err := markers.Read(ctx); err != nil || len(marks) != 0 {
+		t.Fatalf("marks = %v, err %v, want none for a changed limit", marks, err)
+	}
+	if err := rates.ChangeRate(ctx, prov.RateDocOf("opencode-go/glm-5.3", prov.Rates{Input: 1, Output: 2})); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _, err := p.LatestFacts(ctx, id)
+	if err != nil || len(got.ModelLimits.Limits) != 1 || got.ModelLimits.Limits[0].Monthly != 200*money.Dollar {
+		t.Fatalf("limits = %+v, err %v, want the $200 kept through a price change", got.ModelLimits, err)
 	}
 }
 

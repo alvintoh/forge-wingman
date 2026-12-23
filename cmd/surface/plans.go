@@ -129,6 +129,9 @@ func (d Deps) readPlans(ctx context.Context, query plansQuery) (plansResponse, e
 			in.Facts[plan] = facts
 		}
 	}
+	// The model stands even for a stage with no recorded request, since a ceiling
+	// is the model's own; with no tokens no figure is computed.
+	in.Request.Model = query.model
 	out := plansResponse{Shapes: make([]stageShape, 0, len(shapes))}
 	for _, s := range shapes {
 		shape := stageShape{Stage: string(s.Stage), Runs: s.Runs}

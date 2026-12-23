@@ -85,7 +85,7 @@ func listSources(t *testing.T, lists map[string]string) string {
 func refresherFor(t *testing.T, base string) planrefresh.Refresher {
 	t.Helper()
 	r := planrefresh.Refresher{
-		Vendor: planrefresh.Vendor{HTTP: http.DefaultClient, Base: func(string) string { return base }},
+		Vendor: planrefresh.Vendor{HTTP: http.DefaultClient, Base: func(string) string { return base }, LimitsPage: func(string) string { return "" }},
 		Now:    func() time.Time { return time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC) },
 	}
 	var err error
