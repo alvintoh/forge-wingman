@@ -107,11 +107,20 @@ func startEgress(ctx context.Context, c runner.AgentContainer, models []string, 
 	if err != nil {
 		return runner.AgentContainer{}, nil, err
 	}
-	self, err := os.Executable()
+	self, err := proxyBinary()
 	if err != nil {
-		return runner.AgentContainer{}, nil, fmt.Errorf("egress proxy binary: %w", err)
+		return runner.AgentContainer{}, nil, err
 	}
 	return runner.StartEgress(ctx, c, self, hosts, logs)
+}
+
+// proxyBinary is this binary, which an egress proxy container mounts and runs.
+func proxyBinary() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("egress proxy binary: %w", err)
+	}
+	return self, nil
 }
 
 // withAgents runs stage with the harnesses contained as s says, and removes the

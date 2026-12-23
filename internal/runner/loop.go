@@ -47,6 +47,18 @@ const (
 	nfr1CommitReserve = 8 * time.Minute
 )
 
+// configuredRoundBudget is how long one round of a checks file's gates may take
+// in all: the file may name ten, each allowed defaultGateTimeout alone. It is
+// what nfr1RunCap keeps past the build budget and the commit reserve, so a round
+// that starts as the build budget ends, and is stopped, still leaves the commit
+// steps their time. A round that starts that late and passes does not: the
+// review still gets nfr1ReviewFloor after it, so the job can reach nfr1RunCap
+// and be killed.
+const configuredRoundBudget = nfr1RunCap - nfr1BuildBudget - nfr1CommitReserve
+
+// errRoundLimit is why a context stopped at configuredRoundBudget ended.
+var errRoundLimit = fmt.Errorf("the round's limit of %s for all its gates ran out", configuredRoundBudget)
+
 // reviewStartRoom is the least the review stage must have left for another
 // pass, fix round or re-check to start. A call started with less would run out
 // on the stage's spent budget rather than on its own work, so the run would
@@ -308,7 +320,9 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 // timedChecks runs d.Checks once against the build round's work, adding its
 // time to the run's checks duration and logging the round. The worktree's
 // changed paths travel with it, so a check that only applies to part of the
-// repository — the web job's steps — knows whether it applies to this run.
+// repository — the web job's steps — knows whether it applies to this run. A
+// checks file's round is stopped at configuredRoundBudget, which its runner
+// reports as the running gate failing.
 func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	changed, err := wt.PendingFiles(ctx)
 	var nested *NestedRepositoryError
@@ -319,8 +333,14 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 	if err != nil {
 		return "", "", err
 	}
+	cctx := withChecksConfig(ctx, d.ChecksConfig)
+	if d.ChecksConfig != nil {
+		var cancel context.CancelFunc
+		cctx, cancel = context.WithTimeoutCause(cctx, configuredRoundBudget, errRoundLimit)
+		defer cancel()
+	}
 	start := d.Now()
-	gate, output, err = d.Checks(ctx, wt.Dir, changed)
+	gate, output, err = d.Checks(cctx, wt.Dir, changed)
 	elapsed := d.Now().Sub(start).Milliseconds()
 	sum.DurationsMS[checksDuration] += elapsed
 	d.Logger.Info("checkRound", "round", round, "failedGate", gate, "durationMS", elapsed, "ran", err == nil)
@@ -338,7 +358,7 @@ func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree
 		if err != nil {
 			return "", "", stopWith(OutcomeInfraFailure, StopChecksRun, err)
 		}
-		if d.Format == nil || !isFormatGate(gate) || formatted[gate] {
+		if d.ChecksConfig != nil || d.Format == nil || !isFormatGate(gate) || formatted[gate] {
 			return gate, output, nil
 		}
 		formatted[gate] = true
@@ -1075,7 +1095,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// the same reserve the repair came from, and whatever they report goes
 		// on like any round's checks. The repair is priced by its own step, so
 		// ReviewSecondRound stays the second fix round's cost.
-		if gate != "" && !repaired && compileLevelGate(gate) {
+		if gate != "" && d.ChecksConfig == nil && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
