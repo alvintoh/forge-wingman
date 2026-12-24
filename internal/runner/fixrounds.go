@@ -480,11 +480,14 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 			fmt.Errorf("%w: the worktree is at %s, not the head %q the round is given", ErrHeadMoved, head, r.Head))
 	}
 	if err := wt.Verify(ctx); err != nil {
-		if errors.Is(err, ErrGitTampered) {
+		switch {
+		case errors.Is(err, ErrGitTampered):
 			return ReviewFixRound{}, "", stopWith(OutcomeStopped, StopGitTampered, err)
+		case errors.Is(err, ErrHeadMoved):
+			return ReviewFixRound{}, "", stopWith(OutcomeStopped, StopHeadMoved,
+				fmt.Errorf("%w: HEAD is not the branch %s", err, wt.Branch))
 		}
-		return ReviewFixRound{}, "", stopWith(OutcomeStopped, StopHeadMoved,
-			fmt.Errorf("%w: HEAD is not the branch %s: %v", ErrHeadMoved, wt.Branch, err))
+		return ReviewFixRound{}, "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	now := d.Now()
 	started := r.StartedAt

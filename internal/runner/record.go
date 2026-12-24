@@ -691,9 +691,10 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 	// merely quotes a marker never classifies an agent or gate failure. Only a
 	// stopped run is classified: a run that reached its PR carries the fault
 	// that did not stop it, and holding it against the run would requeue a
-	// delivered PR. An invalid checks file is never one: a rerun reads the same
-	// file, though a truncated one's "unexpected EOF" reads as a network fault.
-	if !rec.Succeeded() && rec.StopReason != StopChecksConfigInvalid {
+	// delivered PR. Two stops are never one. A tampered worktree's detail quotes
+	// a path the agent chose, and a rerun reads the same invalid checks file,
+	// though a truncated one's "unexpected EOF" reads as a network fault.
+	if !rec.Succeeded() && rec.StopReason != StopGitTampered && rec.StopReason != StopChecksConfigInvalid {
 		words := rec.StopDetail + "\n" + rec.LoopDetail
 		if ReadsJobLog(rec.StopReason) {
 			words += "\n" + in.FailedJobLog

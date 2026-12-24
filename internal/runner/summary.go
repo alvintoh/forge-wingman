@@ -127,6 +127,11 @@ type Summary struct {
 	// FixRounds is each fix round the runner made on the pull request after it
 	// opened (AC2, AC3, AC5), whose steps are in Steps.
 	FixRounds []ReviewFixRound `json:"fix_rounds,omitempty"`
+	// testsNest is set once the run's own tests left a nested repository in the
+	// worktree, so the commit leaves it out rather than losing the build, and
+	// leftOut is how many the commit left out.
+	testsNest bool
+	leftOut   int
 }
 
 // FixRoundCost is one fix round's own spend: the round its step ran as, its
