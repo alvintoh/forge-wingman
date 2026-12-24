@@ -259,6 +259,12 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	}
 	t.Chdir(work)
 
+	settings := client.Collection("settings").Doc("auto-merge")
+	t.Cleanup(func() { _, _ = settings.Delete(context.Background()) })
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+
 	dir := t.TempDir()
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
 		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
@@ -274,8 +280,8 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "draft=false\n") {
-		t.Fatalf("GITHUB_OUTPUT = %q, want a ready PR", out)
+	if !strings.Contains(string(out), "draft=false\n") || !strings.Contains(string(out), "auto_merge=true\n") {
+		t.Fatalf("GITHUB_OUTPUT = %q, want a ready PR marked eligible on its repository's choice", out)
 	}
 	got, err := records.GetRecord(ctx, runID)
 	if err != nil {
@@ -283,5 +289,27 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	}
 	if got.WaitReason != "" {
 		t.Fatalf("WaitReason = %q, want nothing holding the PR", got.WaitReason)
+	}
+
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", false); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(env["GITHUB_OUTPUT"])
+	if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
+		t.Fatalf("pr-meta failed with the repository's choice off: %v", err)
+	}
+	out, err = os.ReadFile(env["GITHUB_OUTPUT"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "auto_merge=false\n") {
+		t.Fatalf("GITHUB_OUTPUT = %q, want auto_merge=false for the repository's choice off", out)
+	}
+	got, err = records.GetRecord(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WaitReason != "" || got.WaitDetail != "" {
+		t.Fatalf("stored %q, %q, want the choice left for the inbox to read live", got.WaitReason, got.WaitDetail)
 	}
 }

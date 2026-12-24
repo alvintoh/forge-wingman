@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
+	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
 const (
@@ -251,6 +253,45 @@ func TestPRReviewPostWithdrawsAnAutoMergeRequestOnAHighFinding(t *testing.T) {
 			}
 			if !strings.Contains(f.created[0], tt.wantComment) {
 				t.Fatalf("comment = %q, want %q", f.created[0], tt.wantComment)
+			}
+		})
+	}
+}
+
+// Settings that hold auto-merge withdraw a request already made on an eligible
+// PR, so the comment is true; one on a PR without the label is left alone.
+func TestPRReviewPostWithdrawsAnAutoMergeRequestTheSettingsHold(t *testing.T) {
+	on := map[string]bool{"o/r": true}
+	for name, tt := range map[string]struct {
+		setting     store.AutoMergeSetting
+		readErr     error
+		label       string
+		want        string
+		unrequested bool
+	}{
+		"the repository's choice is off": {store.AutoMergeSetting{Enabled: true}, nil, autoMergeEligibleLabel, "disable_auto_merge=true\n", false},
+		"the switch is off":              {store.AutoMergeSetting{Repositories: on}, nil, autoMergeEligibleLabel, "disable_auto_merge=true\n", false},
+		"the settings are unread":        {store.AutoMergeSetting{}, errors.New("down"), autoMergeEligibleLabel, "disable_auto_merge=true\n", false},
+		"both on":                        {store.AutoMergeSetting{Enabled: true, Repositories: on}, nil, autoMergeEligibleLabel, "disable_auto_merge=\n", false},
+		"nothing requested":              {store.AutoMergeSetting{Enabled: true}, nil, autoMergeEligibleLabel, "disable_auto_merge=\n", true},
+		"a request without the label":    {store.AutoMergeSetting{Enabled: true}, nil, "size:M", "disable_auto_merge=\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePulls{pull: openPull("t", "", headSHA, tt.label)}
+			if !tt.unrequested {
+				f.pull = autoMergeRequested(f.pull)
+			}
+			getenv := f.start(t)
+			read := func(context.Context) (store.AutoMergeSetting, error) { return tt.setting, tt.readErr }
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
+			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, read, recordNothing, args); err != nil {
+				t.Fatal(err)
+			}
+			if got := readOutput(t, getenv); !strings.Contains(got, tt.want) {
+				t.Fatalf("output = %q, want %q", got, tt.want)
+			}
+			if withdrawn := strings.Contains(f.created[0], "is to be withdrawn"); withdrawn != strings.Contains(tt.want, "true") {
+				t.Fatalf("comment = %q, want it to match the output %q", f.created[0], tt.want)
 			}
 		})
 	}
