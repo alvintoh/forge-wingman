@@ -469,7 +469,7 @@ func (w Worktree) intentToAdd(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	paths := splitNUL(untracked)
+	paths := slices.DeleteFunc(splitNUL(untracked), isRepositoryEntry)
 	if len(paths) == 0 {
 		return nil
 	}

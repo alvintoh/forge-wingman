@@ -348,10 +348,14 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 	if errors.As(nerr, &nested) {
 		sum.testsNest = true
 	}
-	if gate == "" && err == nil {
-		if nested != nil {
+	if err == nil {
+		switch {
+		case nested != nil && (gate == "" || isFormatGate(gate)):
+			// The formatter pass reads the worktree, which a nested repository refuses.
 			gate, output = checkNestedRepository, nested.Error()
-		} else {
+		case nested != nil:
+			output = nested.Error() + "\n\n" + output
+		case gate == "":
 			err = nerr
 		}
 	}

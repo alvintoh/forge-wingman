@@ -568,12 +568,16 @@ func TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository(t *testing.T) {
 		name string
 		// left is whether the checks, or the guard probe's tests, leave one.
 		checks, probe func(agentCalls int) bool
+		// gate fails in each round whose checks leave one.
+		gate string
 		// finding is whether the first review asks for a fix round.
 		finding, timesOut bool
 		ready             bool
 		calls             int
 	}{
 		{name: "until the agent fixes the test", checks: func(n int) bool { return n == 1 }, ready: true, calls: 2},
+		{name: "beside a formatting failure", checks: func(n int) bool { return n == 1 }, gate: checkWebFmtCheck, ready: true, calls: 2},
+		{name: "beside a failing test", checks: func(n int) bool { return n == 1 }, gate: "test", ready: true, calls: 2},
 		{name: "in every round", checks: func(int) bool { return true }, calls: checkLoopMaxRounds},
 		{name: "in the guard probe alone", probe: func(int) bool { return true }, calls: 1},
 		{name: "in the probe after a fix round", probe: func(n int) bool { return n == 2 }, finding: true, calls: 2},
@@ -602,8 +606,12 @@ func TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository(t *testing.T) {
 				return armedRepo(filepath.Join(dir, "testrepo"), marker)
 			}
 			deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+				if tt.gate != "" && tt.checks(agent.calls) {
+					return tt.gate, "own output", leave(dir, tt.checks)
+				}
 				return "", "", leave(dir, tt.checks)
 			}
+			deps.Format = func(context.Context, string, string) error { return nil }
 			if tt.finding {
 				deps.ReviewAgent = &fakeAgent{events: reviewEvent("version.go:1 needs a doc comment")}
 			}
@@ -645,6 +653,9 @@ func TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository(t *testing.T) {
 			if tt.checks != nil && !strings.Contains(agent.prompts[1], "temporary directory") {
 				t.Fatalf("prompt = %q, want the test's own cause named", agent.prompts[1])
 			}
+			if tt.gate == "test" && !strings.Contains(agent.prompts[1], "own output") {
+				t.Fatalf("prompt = %q, want the failing test's output kept", agent.prompts[1])
+			}
 			if tree := mustGit(t, wt, "ls-tree", "-r", "HEAD"); strings.Contains(tree, "testrepo") {
 				t.Fatalf("the commit holds the nested repository:\n%s", tree)
 			}
@@ -653,6 +664,42 @@ func TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository(t *testing.T) {
 			}
 			assertRecordable(t, c, sum)
 		})
+	}
+}
+
+// TestBuildKeepsNoWorkBesideARepositoryTheAgentLeft: only a repository the
+// run's own tests left may be left out of a stopped build's commit.
+func TestBuildKeepsNoWorkBesideARepositoryTheAgentLeft(t *testing.T) {
+	agent := &fakeAgent{}
+	deps, _, _ := testDeps(validObjects(), agent)
+	c := testConfig(t, initRepo(t))
+	c.AgentTimeout = 3 * time.Second
+	agent.edit = func(dir string) error {
+		if err := errors.Join(edit("version.go", "package x\n")(dir), armedRepo(filepath.Join(dir, "sub"), filepath.Join(c.TempDir, "ran"))); err != nil {
+			return err
+		}
+		time.Sleep(c.AgentTimeout + 100*time.Millisecond)
+		return context.DeadlineExceeded
+	}
+	res, err := Build(context.Background(), deps, c)
+	if err == nil || res.Changed || res.BundlePath != "" {
+		t.Fatalf("result = %+v, %v, want a stop with nothing committed", res, err)
+	}
+}
+
+// TestLeavingRepositoriesOutStagesNone: reading the pending diff must not add
+// one to the index as a submodule.
+func TestLeavingRepositoriesOutStagesNone(t *testing.T) {
+	w := nestedBase(t)
+	w.leaveNested = true
+	mustArm(t, filepath.Join(w.Dir, "sub"), filepath.Join(t.TempDir(), "ran"))
+	writeFile(t, filepath.Join(w.Dir, "good.go"), "package x\n")
+	diff, err := w.DiffPending(context.Background())
+	if err != nil || !strings.Contains(diff, "good.go") {
+		t.Fatalf("DiffPending = %q, %v, want the new file", diff, err)
+	}
+	if index := mustGit(t, w.Dir, "ls-files", "--stage"); strings.Contains(index, "sub") {
+		t.Fatalf("the index holds the nested repository:\n%s", index)
 	}
 }
 
