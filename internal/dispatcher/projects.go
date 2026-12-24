@@ -110,8 +110,9 @@ type PhaseSnapshot struct {
 }
 
 // TicketRun is where one ticket's run row stands: ended (stopped, abandoned,
-// withdrawn for a closed ticket, or carrying an outcome, so only an operator's
-// requeue takes it further), waiting in the queue, or in flight at a stage.
+// withdrawn, or carrying an outcome, so only an operator's requeue, or a
+// redelegation for a withdrawn run, takes it further), waiting in the queue,
+// or in flight at a stage.
 type TicketRun struct {
 	Ended  bool
 	Queued bool

@@ -47,7 +47,8 @@ type ProvisionalRun struct {
 }
 
 // ErrRunNotEnded is what a supersede returns for a run that is still to run or
-// in flight, which a later poll retries.
+// in flight, or withdrawn until its ticket is delegated again, which a later
+// poll retries.
 var ErrRunNotEnded = errors.New("run has not ended")
 
 // ErrReplyUnusable is what a supersede returns for a reply that can never be

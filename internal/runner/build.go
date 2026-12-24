@@ -71,6 +71,8 @@ type BuildDeps struct {
 	// ChecksConfig is the checks file parsed from the starting commit, which
 	// Build sets before any agent runs; nil when the commit carries none.
 	ChecksConfig *ChecksConfig
+	// postgres is unset outside tests.
+	postgres postgresOptions
 	// RepairGates runs the gates a resolved rebase must pass before its commits
 	// are handed back: gofmt, go vet, the build and the package tests. nil
 	// refuses every repair, so a resolution is never bundled unverified.
@@ -338,6 +340,13 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		}
 		sum.RuleStackSHA = sha
 		rules, prompt = r, t
+		// Pulled ahead of the first agent, so an image that cannot be had costs
+		// no model call. A round pulls again only if it finds the image gone.
+		if needsPostgres(cfg) {
+			if err := pullPostgres(ctx, d.postgres.withDefaults()); err != nil {
+				return stopWith(OutcomeInfraFailure, StopChecksRun, err)
+			}
+		}
 		return nil
 	}); err != nil {
 		return BuildResult{}, err

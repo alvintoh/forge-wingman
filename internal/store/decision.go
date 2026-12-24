@@ -485,22 +485,25 @@ func repliedProvisional(entries []decisionEntry) int {
 }
 
 // ProvisionalReplied lists the runs whose provisional decision the owner has
-// replied to and not yet confirmed, each with its reply. The scan is bounded
-// like Waiting's; it reads and changes no run's state.
+// replied to and not yet confirmed, each with its reply, up to waitingScanLimit
+// of them. A run withdrawn as undelegated is left out, its mark kept for when it
+// returns, and is not counted, so any number of them cannot hide a live reply.
 func (q *Queue) ProvisionalReplied(ctx context.Context) ([]dispatcher.ProvisionalRun, error) {
 	iter := q.client.Collection(runsCollection).
 		Where(provisionalRepliedField, "==", true).
-		Limit(waitingScanLimit).
 		Documents(ctx)
 	defer iter.Stop()
 	var out []dispatcher.ProvisionalRun
-	for {
+	for len(out) < waitingScanLimit {
 		snap, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("listing replied provisional decisions: %w", err)
+		}
+		if withdrawnUndelegated(snap.Data()) {
+			continue
 		}
 		var row decisionsRow
 		if err := snap.DataTo(&row); err != nil {
@@ -591,14 +594,18 @@ func (q *Queue) ClearProvisionalReply(ctx context.Context, runID string, replied
 // attempt it replaces and carries that attempt's settled spend forward as
 // RequeueAfterConflict does, and the run's reservations drop as Requeue's do.
 //
-// It refuses what Requeue refuses, and a run abandoned or withdrawn for a closed
-// ticket, which only an operator's Requeue returns. A run still to run or in flight returns an error wrapping
-// dispatcher.ErrRunNotEnded, left for a later poll; a reply that can never be
-// acted on wraps dispatcher.ErrReplyUnusable. A reply since replaced by a newer
-// one is a no-op, left for the next poll.
+// It refuses what Requeue refuses, and a run abandoned or withdrawn, which only
+// an operator's Requeue, or for a withdrawn run a later delegation, returns. A
+// run still to run or in flight, or withdrawn until its ticket is delegated
+// again, returns an error wrapping dispatcher.ErrRunNotEnded, left for a later
+// poll; a reply that can never be acted on wraps dispatcher.ErrReplyUnusable. A
+// reply since replaced by a newer one is a no-op, left for the next poll.
 func (q *Queue) Supersede(ctx context.Context, runID string, index int, repliedAt time.Time, answer string, at time.Time) error {
 	_, err := q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, attempt int) (string, []firestore.Update, error) {
 		if err := operatorOnlyRefusal(row); err != nil {
+			if withdrawnUndelegated(row) {
+				return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrRunNotEnded, err)
+			}
 			return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrReplyUnusable, err)
 		}
 		if _, err := requeueState(row); err != nil {

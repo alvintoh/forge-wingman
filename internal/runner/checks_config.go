@@ -12,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,13 +21,10 @@ import (
 const ChecksConfigPath = ".wingman/checks.json"
 
 // ChangesChecksConfig reports whether changed, a list of repository-relative
-// paths, holds the checks file or its directory's own path. Git names that path
-// only when a symlink, file or submodule stands there, and LoadChecksConfig
-// refuses such a commit.
+// paths, holds the checks file or puts something else in its place or its
+// directory's, a commit LoadChecksConfig refuses.
 func ChangesChecksConfig(changed []string) bool {
-	return slices.ContainsFunc(changed, func(p string) bool {
-		return p == ChecksConfigPath || p == path.Dir(ChecksConfigPath)
-	})
+	return touchesPath(changed, ChecksConfigPath)
 }
 
 // maxChecksConfigBytes is the largest checks file the parser accepts.
@@ -60,9 +56,14 @@ type CheckGate struct {
 }
 
 // ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
-// before its pull request opens, in their own order.
+// before its pull request opens, in their own order, and the services they need.
 type ChecksConfig struct {
-	Gates []CheckGate `json:"gates"`
+	Gates    []CheckGate `json:"gates"`
+	Services []string    `json:"services,omitempty"`
+	// Protected are the paths a run may change only with the owner's review.
+	Protected []string `json:"protected,omitempty"`
+	// MergeChecks are the names of the repository's required checks.
+	MergeChecks []string `json:"merge_checks,omitempty"`
 }
 
 func checksConfigErr(format string, args ...any) error {
@@ -160,8 +161,11 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 	if top == nil {
 		return nil, checksConfigErr("invalid JSON: the checks file must be an object")
 	}
+	if k := repeatedField(raw); k != "" {
+		return nil, checksConfigErr("field %q is repeated", k)
+	}
 	for k := range top {
-		if k != "gates" {
+		if k != "gates" && k != "services" && k != "protected" && k != "merge_checks" {
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
@@ -239,7 +243,48 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		}
 		cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
 	}
+	if raw, ok := top["services"]; ok {
+		services, err := parseServices(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Services = services
+	}
+	if raw, ok := top["protected"]; ok {
+		protected, err := parseProtected(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Protected = protected
+	}
+	if raw, ok := top["merge_checks"]; ok {
+		checks, err := parseMergeChecks(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.MergeChecks = checks
+	}
 	return cfg, nil
+}
+
+// parseServices reads a checks file's services list, which may hold postgres once.
+func parseServices(raw json.RawMessage) ([]string, error) {
+	var services []string
+	if err := json.Unmarshal(raw, &services); err != nil {
+		return nil, checksConfigErr("services: %v", err)
+	}
+	if services == nil {
+		return nil, checksConfigErr("services must be a list")
+	}
+	for i, s := range services {
+		if s != servicePostgres {
+			return nil, checksConfigErr("services holds %q, want only %q", s, servicePostgres)
+		}
+		if i > 0 {
+			return nil, checksConfigErr("services holds %q twice", s)
+		}
+	}
+	return services, nil
 }
 
 // checkGateDir validates a gate's dir as a relative path inside the repository
