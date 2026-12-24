@@ -23,6 +23,8 @@ type hardenedRun struct {
 	Interactive bool
 	// Network is the --network value; empty adds no flag.
 	Network string
+	// Tmpfs are --tmpfs values beyond the shared flags' own.
+	Tmpfs []string
 	// Mounts are --mount values.
 	Mounts  []string
 	Workdir string
@@ -39,6 +41,9 @@ func (r hardenedRun) args() []string {
 		args = append(args, "--interactive")
 	}
 	args = append(args, hardeningFlags...)
+	for _, m := range r.Tmpfs {
+		args = append(args, "--tmpfs", m)
+	}
 	if r.Network != "" {
 		args = append(args, "--network", r.Network)
 	}

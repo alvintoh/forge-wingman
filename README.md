@@ -245,6 +245,28 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   place, that gate fails.
 - A configured gate gets no formatter pass and no repair round, and a branch that changes the
   file waits for the owner.
+- `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other
+  service is accepted. Tests reach it through `TEST_DATABASE_URL`, as a superuser with no
+  password. The runner chooses the image and how it starts.
+
+```json
+{
+  "gates": [{ "name": "test", "argv": ["go", "test", "./..."] }],
+  "services": ["postgres"]
+}
+```
+
+Each round of gates gets a new, empty Postgres, and so does each package test the guard probe
+runs. It is removed when they end. It runs in a hardened container with no network, no mount
+and nothing from the job's environment, and the gates join its network namespace, so loopback
+is all either can reach. The image is pulled before the first model call, in up to three tries
+within five minutes, and a failed pull stops the run with `checks-run`. If the server accepts
+no connection within 60 seconds, or has exited when a gate fails, the run stops with
+`checks-run` and names Postgres, and the agent is not told a gate failed. The database lives in
+memory: its files share `/tmp`, which holds at most half the host's memory, and `/dev/shm`,
+which parallel queries use, holds 64 MB. The rebase repair gates, the `check` job and the web
+guard probes get no Postgres. A runner killed outright leaves its `wingman-postgres-*`
+container running until the host goes or someone removes it.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries
