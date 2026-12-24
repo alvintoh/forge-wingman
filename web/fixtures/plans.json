@@ -18,18 +18,18 @@
       },
       "five_hour": {
         "name": "opencode-go-5h",
-        "limit_micros": 20000000,
+        "limit_micros": 12000000,
         "requests": {
-          "off_peak": 3348,
+          "off_peak": 2009,
           "has_peak": false,
           "peak": 0
         }
       },
       "weekly": {
         "name": "opencode-go-week",
-        "limit_micros": 50000000,
+        "limit_micros": 30000000,
         "requests": {
-          "off_peak": 8372,
+          "off_peak": 5023,
           "has_peak": false,
           "peak": 0
         }
