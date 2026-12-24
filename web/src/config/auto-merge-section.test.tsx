@@ -34,12 +34,22 @@ function draw(on: boolean | null, read: Read<AutonomyView> = VIEW): string {
 describe("the Auto-merge section", () => {
   it("says any size merges itself except front-end changes while the switch is on", () => {
     expect(draw(true)).toContain(
-      "<p>Any size merges itself while this is on, except front-end changes.</p>",
+      "<p>Any size merges itself while this and the project&#x27;s own auto-merge are on, except front-end changes.</p>",
     );
   });
 
   it("says every PR waits for the owner while the switch is off", () => {
     expect(draw(false)).toContain("<p>Every PR waits for you to merge it.</p>");
+  });
+
+  it("words a switch that is on for no project, never the raw token", () => {
+    const html = draw(true, {
+      status: "ready",
+      url: "/api/autonomy",
+      body: { auto_merge: { ...MERGE, effective: false, reason: "repository-off" } },
+    });
+    expect(html).toContain(">Off: not switched on for any project; 12.2% rewrite rate");
+    expect(html).not.toContain("repository-off");
   });
 
   it("renders the rate line from the saved state while the switch is staged off", () => {

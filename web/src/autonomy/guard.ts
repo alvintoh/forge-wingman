@@ -6,6 +6,7 @@ import type {
   OpenPR,
   PR,
   Point,
+  ProjectMerge,
   RepoRow,
   RewriteView,
   SizeRow,
@@ -54,6 +55,17 @@ const isMergeState = shape<MergeState>({
   escaped_reason: isString,
   escape_days: isNumber,
 });
+
+const isProjectMerge = shape<ProjectMerge>({
+  repository: isString,
+  effective: isBoolean,
+  reason: isString,
+});
+
+/** isProjectMerges narrows the endpoint's list of each project's own auto-merge state. */
+export function isProjectMerges(value: unknown): value is ProjectMerge[] {
+  return Array.isArray(value) && value.every(isProjectMerge);
+}
 
 const isTile = shape<Tile>({
   prs: listOf(isNumber),

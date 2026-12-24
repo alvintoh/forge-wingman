@@ -13,6 +13,10 @@
     "escaped_reason": "",
     "escape_days": 7
   },
+  "auto_merge_projects": [
+    { "repository": "acme/gadgets", "effective": false, "reason": "repository-off" },
+    { "repository": "acme/widgets", "effective": true, "reason": "on" }
+  ],
   "rewrite": {
     "open": [
       {
@@ -1621,7 +1625,38 @@
     "by_repo": [
       {
         "repo": "acme/gadgets",
-        "tiles": [],
+        "tiles": [
+          {
+            "prs": [],
+            "asked": 30,
+            "agent_lines": 0,
+            "owner_lines": 0,
+            "rate": "no agent lines",
+            "rate_value": null,
+            "previous_rate_value": null,
+            "trend": "flat"
+          },
+          {
+            "prs": [],
+            "asked": 5,
+            "agent_lines": 0,
+            "owner_lines": 0,
+            "rate": "no agent lines",
+            "rate_value": null,
+            "previous_rate_value": null,
+            "trend": "flat"
+          },
+          {
+            "prs": [],
+            "asked": 1,
+            "agent_lines": 0,
+            "owner_lines": 0,
+            "rate": "no agent lines",
+            "rate_value": null,
+            "previous_rate_value": null,
+            "trend": "flat"
+          }
+        ],
         "series": [
           {
             "repo": "acme/gadgets",
@@ -1650,7 +1685,41 @@
       },
       {
         "repo": "acme/widgets",
-        "tiles": [],
+        "tiles": [
+          {
+            "prs": [
+              108, 107, 106, 105, 104, 103, 102, 101, 1007, 1021, 1035, 1049, 1063, 1077, 1091,
+              1105, 1119
+            ],
+            "asked": 30,
+            "agent_lines": 16569,
+            "owner_lines": 2021,
+            "rate": "12.2%",
+            "rate_value": 0.12197477216488624,
+            "previous_rate_value": 0.12031713369242873,
+            "trend": "flat"
+          },
+          {
+            "prs": [108, 107, 106, 105],
+            "asked": 5,
+            "agent_lines": 2720,
+            "owner_lines": 334,
+            "rate": "12.3%",
+            "rate_value": 0.12279411764705882,
+            "previous_rate_value": 0.12918149466192172,
+            "trend": "flat"
+          },
+          {
+            "prs": [108],
+            "asked": 1,
+            "agent_lines": 520,
+            "owner_lines": 61,
+            "rate": "11.7%",
+            "rate_value": 0.11730769230769231,
+            "previous_rate_value": 0.121875,
+            "trend": "down"
+          }
+        ],
         "series": [
           {
             "repo": "acme/widgets",

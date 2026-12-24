@@ -421,8 +421,11 @@ global, while another repository's escaped PR is named only as another repositor
 request without its repository or PR number; one of the same repository is named as before.
 The inbox reads the choice live and lists a PR whose repository choice is off with
 `auto-merge-off`. It leaves an eligible PR out only while its review runs, or while GitHub
-shows its merge requested with no conflict and no failed `go` or `web` check. The Autonomy
-page reads `repository-off` while no repository is on. A review that finds the settings
+shows its merge requested with no conflict and no failed `go` or `web` check. ~~The Autonomy
+page reads `repository-off` while no repository is on.~~ *Updated (2026-12-24):* the Autonomy
+page says auto-merge is not switched on for any project while no repository is on, and a
+project chosen in its filter shows that project's own state and reason; `GET /api/autonomy`
+serves one for each saved choice in `auto_merge_projects`, and a project it leaves out is off. A review that finds the settings
 holding auto-merge withdraws a request already made on an eligible PR.
 After the merge the owner enables this repository with the new command; until then its pull
 requests wait.
