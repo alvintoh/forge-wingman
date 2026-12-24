@@ -61,17 +61,21 @@ jobs:
           name: bundle
           path: ${{ runner.temp }}
 
+      # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
+      - id: source
+        uses: $/.github/actions/runner-source
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ inputs.runner_sha256 }}
 
       # The repair's test gate runs internal/runner's tests, which exec golangci-lint.
-      - uses: ./.github/actions/golangci-lint
+      - uses: $/.github/actions/golangci-lint
 
       - name: Pull the agent and checks images
         env:
@@ -89,10 +93,13 @@ jobs:
           no-cache: true
 
       - name: Install omp
+        env:
+          SOURCE: ${{ steps.source.outputs.dir }}
         run: |
-          bun install --frozen-lockfile --cwd tools/omp
-          echo "$GITHUB_WORKSPACE/tools/omp/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(tools/omp/node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' tools/omp/package.json)"
+          cd "${SOURCE:?}/tools/omp"
+          bun install --frozen-lockfile
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' package.json)"
 
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0

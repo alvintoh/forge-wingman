@@ -494,20 +494,26 @@ func TestBuildRunsTheOmpHarnessFromTheRecordedFixtures(t *testing.T) {
 	}
 }
 
+// ompInstall finds a workflow's install of omp, from the workspace or from the
+// directory the step changes into.
+var ompInstall = regexp.MustCompile(`(?m)^\s+bun install --frozen-lockfile --cwd tools/omp$|/tools/omp"\n\s+bun install --frozen-lockfile$`)
+
 // TestWorkflowsInstallThePinnedOmp asserts the workflows that run an agent
 // install omp from its lockfile with bun and check the pinned version.
 func TestWorkflowsInstallThePinnedOmp(t *testing.T) {
-	for _, name := range []string{"model.yml", "plan-smoke.yml", "review-smoke.yml"} {
+	for _, name := range []string{"model.yml", "fix-round.yml", "rebase-repair.yml", "plan-smoke.yml", "review-smoke.yml"} {
 		b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		yml := string(b)
+		if !ompInstall.MatchString(yml) {
+			t.Errorf("%s does not install tools/omp from its lockfile", name)
+		}
 		for _, want := range []string{
 			"uses: oven-sh/setup-bun@",
-			"bun install --frozen-lockfile --cwd tools/omp",
-			"tools/omp/node_modules/.bin",
-			`jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' tools/omp/package.json`,
+			"/node_modules/.bin\" >> \"$GITHUB_PATH\"",
+			`node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' `,
 			"OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}",
 		} {
 			if !strings.Contains(yml, want) {
@@ -547,12 +553,12 @@ func TestOmpRunsOnOneBunVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), "bun install --frozen-lockfile --cwd tools/omp") {
+		if ompInstall.Match(raw) {
 			pin(filepath.ToSlash(filepath.Join(".github", "workflows", filepath.Base(path))), workflowPin)
 		}
 	}
 	pin("tools/agent/Dockerfile", imagePin)
-	for _, name := range []string{".github/workflows/model.yml", ".github/workflows/plan-smoke.yml"} {
+	for _, name := range []string{".github/workflows/model.yml", ".github/workflows/fix-round.yml", ".github/workflows/rebase-repair.yml", ".github/workflows/plan-smoke.yml"} {
 		if _, ok := pins[name]; !ok {
 			t.Fatalf("%s no longer installs omp, so this check no longer covers it", name)
 		}

@@ -18,22 +18,30 @@ func readRepoFile(t *testing.T, path ...string) string {
 	return string(b)
 }
 
-// signingWorkflows walks the workflow files a call of run.yml reaches and
-// returns those that sign in to Google Cloud.
-func signingWorkflows(t *testing.T) []string {
+// runWorkflows is every workflow file a call of run.yml reaches, by name.
+func runWorkflows(t *testing.T) map[string]string {
 	t.Helper()
 	local := regexp.MustCompile(`(?m)^ +uses: \./\.github/workflows/(\S+)`)
-	seen := []string{"run.yml"}
-	var signing []string
-	for i := 0; i < len(seen); i++ {
-		yml := readRepoFile(t, ".github", "workflows", seen[i])
-		if strings.Contains(yml, "service_account: ${{") {
-			signing = append(signing, seen[i])
+	files := map[string]string{}
+	for queue := []string{"run.yml"}; len(queue) > 0; queue = queue[1:] {
+		if _, seen := files[queue[0]]; seen {
+			continue
 		}
-		for _, m := range local.FindAllStringSubmatch(yml, -1) {
-			if !slices.Contains(seen, m[1]) {
-				seen = append(seen, m[1])
-			}
+		files[queue[0]] = readRepoFile(t, ".github", "workflows", queue[0])
+		for _, m := range local.FindAllStringSubmatch(files[queue[0]], -1) {
+			queue = append(queue, m[1])
+		}
+	}
+	return files
+}
+
+// signingWorkflows is the files of a run that sign in to Google Cloud.
+func signingWorkflows(t *testing.T) []string {
+	t.Helper()
+	var signing []string
+	for file, yml := range runWorkflows(t) {
+		if strings.Contains(yml, "service_account: ${{") {
+			signing = append(signing, file)
 		}
 	}
 	slices.Sort(signing)

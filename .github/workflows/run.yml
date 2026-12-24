@@ -94,17 +94,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
+      - id: source
+        uses: $/.github/actions/runner-source
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
       - id: model
         name: Resolve the model
         env:
           INPUT_MODEL: ${{ inputs.model }}
+          SOURCE: ${{ steps.source.outputs.dir }}
         run: |
-          model="${INPUT_MODEL:-$(jq -r .default internal/runner/models.json)}"
+          model="${INPUT_MODEL:-$(jq -r .default "${SOURCE:?}/internal/runner/models.json")}"
           [[ -n "$model" && "$model" != null ]] || { echo "no default model"; exit 1; }
           echo "model=${model}" >> "$GITHUB_OUTPUT"
 
@@ -116,9 +121,10 @@ jobs:
 
       # Static, so the model job's egress proxy container can run the binary it mounts. Every
       # later job downloads this build instead of compiling its own (.github/actions/runner-binary).
-      - run: go build -o "$RUNNER_TEMP/runner" ./cmd/runner
+      - run: go build -C "${SOURCE:?}" -o "$RUNNER_TEMP/runner" ./cmd/runner
         env:
           CGO_ENABLED: "0"
+          SOURCE: ${{ steps.source.outputs.dir }}
 
       - id: runner
         name: Checksum the runner binary
@@ -205,7 +211,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ needs.ticket.outputs.runner_sha256 }}
 
@@ -246,12 +252,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # The target's go.mod, from the workspace: this job runs the target's own gates.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: ./.github/actions/golangci-lint
+      - uses: $/.github/actions/golangci-lint
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -314,8 +321,8 @@ jobs:
       auto_merge: ${{ steps.meta.outputs.auto_merge }}
       superseded_pr: ${{ steps.meta.outputs.superseded_pr }}
       superseded_by_retry: ${{ steps.meta.outputs.superseded_by_retry }}
-      # needs_owner is set for a front-end PR or a pre-open loop that ended with a
-      # gate still failing.
+      # needs_owner is set for a front-end PR, a change to a protected path or the checks
+      # file, or a pre-open loop that ended with a gate still failing.
       needs_owner: ${{ steps.meta.outputs.needs_owner }}
       # draft is the PR's own draft decision (FR-5), which the pr job opens it
       # with: the pre-PR loop's, an edit outside the run's plan, or a
@@ -343,7 +350,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ needs.ticket.outputs.runner_sha256 }}
 
@@ -587,10 +594,9 @@ jobs:
         with:
           token: ${{ steps.app-token.outputs.token }}
 
-      # Before the branch is checked out below, so this action and any fallback build come
-      # from main, never from the branch, in a job holding the App token.
+      # From forge-wingman's own source, never the branch checked out below, in a job holding the App token.
       - if: needs.shots.outputs.captured == 'true'
-        uses: ./.github/actions/runner-binary
+        uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ needs.ticket.outputs.runner_sha256 }}
 
@@ -772,9 +778,9 @@ jobs:
           gh pr edit "$URL" --add-label wingman:auto-merge-eligible
           echo "labelled=true" >> "$GITHUB_OUTPUT"
 
-      # Labels a front-end PR or one whose gate is still failing. A label only: it does not
-      # decide auto-merge, whose eligibility is the step above's. A finding graded high is
-      # pr-review-post's to label, so this step never races it.
+      # Labels the PR pr-meta marked needs_owner. A label only: it does not decide auto-merge,
+      # whose eligibility is the step above's. A finding graded high is pr-review-post's to
+      # label, so this step never races it.
       - name: Label the PR that needs the owner
         if: needs.pr-meta.outputs.needs_owner == 'true'
         continue-on-error: true
@@ -936,7 +942,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ needs.ticket.outputs.runner_sha256 }}
 
@@ -1008,7 +1014,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ needs.ticket.outputs.runner_sha256 }}
 

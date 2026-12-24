@@ -542,7 +542,7 @@ func TestRunnerBinaryIsBuiltStaticWhereverItIsBuilt(t *testing.T) {
 		if got := strings.Count(string(raw), `CGO_ENABLED: "0"`); got != 1 {
 			t.Errorf("%s has %d static builds of the runner, want 1", path, got)
 		}
-		if got := strings.Count(string(raw), "go build -o \"$RUNNER_TEMP/runner\" ./cmd/runner"); got != 1 {
+		if got := strings.Count(string(raw), "go build -C \"${SOURCE:?}\" -o \"$RUNNER_TEMP/runner\" ./cmd/runner"); got != 1 {
 			t.Errorf("%s builds the runner %d times, want once", path, got)
 		}
 	}
