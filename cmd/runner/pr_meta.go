@@ -118,12 +118,16 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err != nil {
 		logger.Warn("changedFilesUnread", "run", *runID, "err", err.Error())
 	}
+	checks, checksErr := runner.LoadChecksConfig(ctx, workRepo)
+	if checksErr != nil {
+		logger.Warn("checksFileUnread", "run", *runID, "err", checksErr.Error())
+	}
 	check := prCheck{
-		Protected:           protectedChange(ctx, logger, *runID, changed),
+		Protected:           protectedChange(checks, checksErr, changed),
 		Planned:             planRecorded(plan),
 		Changed:             changed,
 		Unread:              err != nil || unreadPlanned,
-		OutOfPlan:           outOfPlan(plan, changed),
+		OutOfPlan:           outOfPlan(checks, plan, changed),
 		Overlap:             planOverlap(rec.Ticket().Size, *repository, changed, planned),
 		FrontEnd:            frontEnd(logger, rec.Ticket().FrontEnd, *repository, *frontEndPaths, changed),
 		Provisional:         provisional,
@@ -208,7 +212,7 @@ type prCheck struct {
 	// Protected is what Changed touches of the starting commit's protected paths.
 	Protected runner.ProtectedChange
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
-	// name, empty for a run no plan stage recorded.
+	// name and no generated entry matches, empty for a run no plan stage recorded.
 	OutOfPlan []string
 	// FrontEnd names what marks the change as front-end work: the ticket's label
 	// and each declared path prefix the write set falls under.
@@ -278,14 +282,12 @@ func (c prCheck) checksConfigChanged() bool {
 }
 
 // protectedChange is what changed touches of the paths the checkout's own commit
-// protects. A list that cannot be read is reported as Unread, never as empty.
-func protectedChange(ctx context.Context, logger *slog.Logger, runID string, changed []string) runner.ProtectedChange {
-	cfg, err := runner.LoadChecksConfig(ctx, workRepo)
-	if err != nil {
-		logger.Warn("protectedPathsUnread", "run", runID, "err", err.Error())
+// protects. A list that readErr kept from being read is Unread, never empty.
+func protectedChange(checks *runner.ChecksConfig, readErr error, changed []string) runner.ProtectedChange {
+	if readErr != nil {
 		return runner.ProtectedChange{Unread: true}
 	}
-	return runner.ProtectedChange{Paths: cfg.ProtectedChanged(changed)}
+	return runner.ProtectedChange{Paths: checks.ProtectedChanged(changed)}
 }
 
 // clear reports whether nothing about the run's write set holds the PR back.
@@ -339,12 +341,13 @@ func underPrefix(files []string, prefix string) bool {
 // outOfPlan is what the branch's changed files hold that the plan the run
 // record carries does not name. A run no plan stage recorded — an S ticket, and
 // every run until the plan stage is switched on — has no trusted list to be
-// outside of, so nothing is out of plan.
-func outOfPlan(plan runner.PlanRecord, changed []string) []string {
+// outside of, so nothing is out of plan. A file checks lists as generated is
+// not either; checks is nil when it was not read.
+func outOfPlan(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []string) []string {
 	if len(plan.Files) == 0 {
 		return nil
 	}
-	return runner.OutOfPlanFiles(changed, plan.Files)
+	return checks.OutOfPlanFiles(changed, plan.Files)
 }
 
 // planOverlap names the in-flight run whose planned write set the branch's

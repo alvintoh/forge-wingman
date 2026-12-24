@@ -580,7 +580,7 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 		return "", nil
 	}
 	if c.Ticket.Size != "S" {
-		if extra := OutOfPlanFiles(files, planFiles); len(extra) > 0 {
+		if extra := d.ChecksConfig.OutOfPlanFiles(files, planFiles); len(extra) > 0 {
 			// An edit outside the plan holds the PR itself, so neither open
 			// findings nor a failing gate is the reason it is a draft.
 			sum.Ready, sum.FindingsOnly, sum.NeedsOwner = false, false, false

@@ -69,7 +69,7 @@ func parseProtected(raw json.RawMessage) ([]string, error) {
 	}
 	var out []string
 	for i, e := range entries {
-		clean, err := cleanProtected(e)
+		clean, err := cleanListedPath(e, maxProtectedPathChars)
 		if err != nil {
 			return nil, checksConfigErr("protected[%d] %v", i, err)
 		}
@@ -103,11 +103,11 @@ func repeatedField(raw []byte) string {
 	return ""
 }
 
-// cleanProtected validates and cleans one protected entry. An entry is matched
+// cleanListedPath validates and cleans one listed path. An entry is matched
 // literally, so a backslash, a "*", a "?" or whitespace at either end is refused:
-// it would most likely protect nothing. A "[" is legal, since real paths hold it.
-func cleanProtected(entry string) (string, error) {
-	if err := checkListed(entry, maxProtectedPathChars); err != nil {
+// it would most likely match nothing. A "[" is legal, since real paths hold it.
+func cleanListedPath(entry string, limit int) (string, error) {
+	if err := checkListed(entry, limit); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(entry) != entry {

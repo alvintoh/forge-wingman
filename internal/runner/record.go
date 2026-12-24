@@ -177,7 +177,8 @@ const (
 	// the wall clock alone.
 	StopAgentNoProgress StopReason = "agent-no-progress"
 	// StopFormatterOutsideDiff reports a formatter that changed a file the run's
-	// own diff did not already contain.
+	// own diff did not already contain, or a generate command that changed one no
+	// generated entry matches.
 	StopFormatterOutsideDiff StopReason = "formatter-outside-diff"
 	// StopModelRefused reports a retried run whose ticket now names a model
 	// admission refuses, so the retry never starts on it.

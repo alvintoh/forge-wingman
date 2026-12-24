@@ -221,3 +221,43 @@ func TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout(t *testing.T) {
 		})
 	}
 }
+
+// TestPRMetaExemptsGeneratedFilesFromThePlan runs pr-meta over bundled branches
+// whose plan names one file.
+func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
+	const gates = `{"gates":[{"name":"a","argv":["true"]}]`
+	const generated = gates + `,"generated":["*_templ.go"]}`
+	change := func(files map[string]string) func(work string) error {
+		return func(work string) error { return writeAll(work, files) }
+	}
+	for _, tt := range []struct {
+		name, mainFile string
+		change         map[string]string
+		draft, owner   bool
+	}{
+		{"a generated file", generated, map[string]string{"a_templ.go": "x"}, false, false},
+		{"another file beside it", generated, map[string]string{"a_templ.go": "x", "stray.go": "x"}, true, false},
+		{"a list only the branch has", gates + `}`, map[string]string{"a_templ.go": "x", runner.ChecksConfigPath: generated}, true, true},
+		{"a file that cannot be read", `{`, map[string]string{"a_templ.go": "x"}, true, true},
+		{"a protected generated file", gates + `,"generated":["infra"],"protected":["infra"]}`, map[string]string{"infra/main.tf": "x"}, false, true},
+		{"the checks file, listed as generated", gates + `,"generated":[".wingman"]}`,
+			map[string]string{runner.ChecksConfigPath: generated}, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"planned.go": "x"}
+			for name, content := range tt.change {
+				files[name] = content
+			}
+			out := prMetaOutput(t, "planned.go", change(map[string]string{runner.ChecksConfigPath: tt.mainFile}), change(files))
+			owner := "\nneeds_owner=\n"
+			if tt.owner {
+				owner = "\nneeds_owner=true\n"
+			}
+			for _, want := range []string{owner, "\ndraft=" + strconv.FormatBool(tt.draft) + "\n"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("GITHUB_OUTPUT = %q, want a %q line", out, want)
+				}
+			}
+		})
+	}
+}
