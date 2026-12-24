@@ -198,6 +198,9 @@ func TestSetupContainersDockerCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if info, err := os.Stat(c.SetupDir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("setup folder is %v, %v; want it closed to other users", info, err)
+	}
 	if entries, err := os.ReadDir(c.SetupDir); err != nil || len(entries) != 0 {
 		t.Errorf("setup folder holds %v, %v; want it new and empty", entries, err)
 	}
@@ -361,6 +364,45 @@ func TestAFailedSetupStopsTheRunBeforeTheAgent(t *testing.T) {
 	}
 }
 
+func TestALongSetupCommandLeavesRoomForItsOutput(t *testing.T) {
+	argv := slices.Repeat([]string{strings.Repeat("a", maxGateArgChars)}, maxGateArgv)
+	d := BuildDeps{Setup: func(context.Context, string, SetupCommand) (func() error, error) {
+		return nil, errors.New("exit status 1: " + strings.Repeat("x", setupOutputTail-3) + "end")
+	}}
+	_, err := runSetup(t.Context(), d, "HEAD", SetupCommand{Argv: argv})
+	if err == nil || !strings.HasSuffix(truncate(err.Error(), stopDetailLimit), "end") {
+		t.Fatalf("the detail loses the end of the output: %v", err)
+	}
+}
+
+func TestPrintableTail(t *testing.T) {
+	for _, tt := range []struct {
+		name, in, want string
+		n              int
+	}{
+		{"newlines and tabs stay", "a\n\tb\n", "a\n\tb", 9},
+		{"other control characters go", "\x1b[31mé\r\x00\u009b\x7f!", "[31mé!", 9},
+		{"they take none of the tail", "why" + strings.Repeat("\x00", 9), "why", 3},
+		{"the end is what is kept", "first last", "last", 4},
+	} {
+		if got := printableTail(tt.in, tt.n); got != tt.want {
+			t.Errorf("%s: printableTail(%q, %d) = %q, want %q", tt.name, tt.in, tt.n, got, tt.want)
+		}
+	}
+}
+
+func TestAFailedSetupQuotesNoControlCharacters(t *testing.T) {
+	fakeDocker(t)
+	t.Setenv("DOCKER_FAKE_FAIL", "setup-cmd")
+	t.Setenv("DOCKER_FAKE_STDERR", "\x1b[2Jwhy"+strings.Repeat("\a", setupOutputTail))
+	repo := initRepo(t)
+	c, _ := setupChecks(t, repo)
+	_, err := c.RunSetup(t.Context(), headOf(t, repo), setupTools)
+	if err == nil || !strings.HasSuffix(err.Error(), "boom\n[2Jwhy") {
+		t.Fatalf("RunSetup = %q, want the output without its control characters", err)
+	}
+}
+
 func TestABuildThatCannotRunItsSetupStops(t *testing.T) {
 	repo := initRepo(t)
 	commitChecksFile(t, repo, setupChecksFile)
@@ -420,7 +462,12 @@ func TestABuildWithNoSetupStartsNoSetupContainer(t *testing.T) {
 func TestBreakTransientMarkersBreaksEveryMarker(t *testing.T) {
 	for _, sig := range transientSignatures {
 		for _, m := range sig.markers {
-			for _, s := range []string{m, "a " + strings.ToUpper(m) + " b " + m} {
+			// U+0130 and U+212A lowercase to an ASCII i and k.
+			odd := strings.NewReplacer("i", "\u0130", "k", "\u212a").Replace(m)
+			for _, s := range []string{m, "a " + strings.ToUpper(m) + " b " + m, "é" + odd} {
+				if ClassifyTransient(s) == "" {
+					t.Errorf("%q is no marker, so it tests nothing", s)
+				}
 				got := breakTransientMarkers(s)
 				if ClassifyTransient(got) != "" || strings.ReplaceAll(got, "·", "") != s {
 					t.Errorf("breakTransientMarkers(%q) = %q", s, got)

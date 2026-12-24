@@ -1,9 +1,10 @@
 package runner
 
 import (
-	"regexp"
+	"bytes"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -70,24 +71,32 @@ func ClassifyTransient(stepLog string) TransientClass {
 	return ""
 }
 
-// transientMarker matches any marker of transientSignatures.
-var transientMarker = func() *regexp.Regexp {
-	var markers []string
-	for _, sig := range transientSignatures {
-		for _, m := range sig.markers {
-			markers = append(markers, regexp.QuoteMeta(m))
-		}
-	}
-	return regexp.MustCompile("(?i)" + strings.Join(markers, "|"))
-}()
-
 // breakTransientMarkers is s with a dot after the first letter of each marker,
 // for a stop detail that quotes a repository's own output: ClassifyTransient
 // would otherwise requeue a run for words the repository printed.
 func breakTransientMarkers(s string) string {
-	return transientMarker.ReplaceAllStringFunc(s, func(m string) string {
-		_, first := utf8.DecodeRuneInString(m)
-		return m[:first] + "·" + m[first:]
+	runes := []rune(s)
+	// One byte a rune, so an offset in lower is an index in runes. Markers are ASCII.
+	lower := make([]byte, len(runes))
+	for i, r := range runes {
+		if l := unicode.ToLower(r); l < utf8.RuneSelf {
+			lower[i] = byte(l)
+		}
+	}
+	var out strings.Builder
+	for i, r := range runes {
+		out.WriteRune(r)
+		if startsMarker(lower[i:]) {
+			out.WriteRune('·')
+		}
+	}
+	return out.String()
+}
+
+// startsMarker reports whether lower begins with a marker of transientSignatures.
+func startsMarker(lower []byte) bool {
+	return slices.ContainsFunc(transientSignatures, func(sig transientSignature) bool {
+		return slices.ContainsFunc(sig.markers, func(m string) bool { return bytes.HasPrefix(lower, []byte(m)) })
 	})
 }
 

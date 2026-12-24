@@ -8,15 +8,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // defaultSetupTimeout bounds a checks file's setup command.
 const defaultSetupTimeout = 10 * time.Minute
 
-// setupOutputTail is how much of a failed setup command's output its error quotes.
+// setupOutputTail is how much of a failed setup command's output its error
+// quotes, once control characters are out of the 4 KB kept to cut it from.
 const setupOutputTail = 1 << 10
 
 // exactAttributes keeps git from changing a file's bytes as it writes it. In a
@@ -89,7 +90,7 @@ func (c ContainerChecks) runSetupContainer(ctx context.Context, files string, ar
 	if err != nil {
 		return err
 	}
-	out := tailBuffer{limit: setupOutputTail}
+	out := tailBuffer{limit: 4 * setupOutputTail}
 	cmd := hardenedRunCommand(sctx, c.setupRun(name, files, argv))
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err = cmd.Run(); err == nil {
@@ -98,10 +99,22 @@ func (c ContainerChecks) runSetupContainer(ctx context.Context, files string, ar
 	if sctx.Err() != nil {
 		err = context.Cause(sctx)
 	}
-	if text := strings.TrimSpace(out.String()); text != "" {
+	if text := printableTail(out.String(), setupOutputTail); text != "" {
 		err = fmt.Errorf("%w: %s", err, text)
 	}
 	return err
+}
+
+// printableTail is the last n bytes of s without its control characters other
+// than newline and tab.
+func printableTail(s string, n int) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, s))
+	return s[max(0, len(s)-n):]
 }
 
 // setupRun is the hardened container for the setup command, on docker's default
@@ -127,8 +140,7 @@ func (c ContainerChecks) withSetup(ctx context.Context, run hardenedRun) hardene
 	if cfg == nil || cfg.Setup == nil {
 		return run
 	}
-	run.Mounts = append(slices.Clone(run.Mounts), bindMount(c.SetupDir, containerSetupDir, true))
-	run.Env = slices.Clone(run.Env)
+	run.Mounts = append(run.Mounts, bindMount(c.SetupDir, containerSetupDir, true))
 	for i, kv := range run.Env {
 		if strings.HasPrefix(kv, "HOME=") {
 			run.Env[i] = "HOME=" + containerSetupDir
