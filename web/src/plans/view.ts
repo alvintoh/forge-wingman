@@ -163,8 +163,9 @@ const isPlanFields = shape<Omit<Plan, "limits_read_on">>({
   verdict: field((value) => value === "allowed" || value === "restricted"),
 });
 
-// limits_read_on feeds only the card's optional Read line, so an unreadable value omits the line
-// instead of failing the whole plans answer for the price and comparison cards.
+// limits_read_on feeds the card's optional Read line and the comparison's no-limit ceilings, so
+// an unreadable value omits the line and leaves those ceilings as they were instead of failing
+// the whole plans answer for the price and comparison cards.
 const isPlan = (value: unknown): value is Plan => isPlanFields(value);
 
 const isTokens = shape<Tokens>({ fresh: isNumber, cached: isNumber, output: isNumber });
