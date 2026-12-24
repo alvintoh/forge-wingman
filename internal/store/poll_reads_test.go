@@ -91,8 +91,12 @@ func pollHistory(t *testing.T, q *Queue, n int, size string) {
 // every assertion in this file counts reads.
 type pollTicketStates struct{}
 
-func (pollTicketStates) TicketStateTypes(context.Context, []string) (map[string]string, error) {
-	return nil, nil
+func (pollTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]dispatcher.TicketState, error) {
+	states := make(map[string]dispatcher.TicketState, len(tickets))
+	for _, ticket := range tickets {
+		states[ticket] = dispatcher.TicketState{StateType: "started", Delegated: true}
+	}
+	return states, nil
 }
 
 func (pollTicketStates) StartTicket(context.Context, string) (string, error) { return "", nil }
@@ -206,10 +210,11 @@ func TestAPollHeldByTheReviewWIPReadsNoSettledHistory(t *testing.T) {
 	}
 }
 
-// pollSource hands over no delegated issue: these polls walk the queue alone.
-type pollSource struct{}
+// pollSource hands over the issues a test gives it; with none the poll walks
+// the queue alone.
+type pollSource struct{ issues []dispatcher.Issue }
 
-func (pollSource) Delegated(context.Context) ([]dispatcher.Issue, error) { return nil, nil }
+func (s pollSource) Delegated(context.Context) ([]dispatcher.Issue, error) { return s.issues, nil }
 
 // pollVisibility reports every repository public, which no poll here checks.
 type pollVisibility struct{}

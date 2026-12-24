@@ -204,8 +204,8 @@ func TestPollClaimsARunWhoseHoldLabelWasRemoved(t *testing.T) {
 	}
 }
 
-// A run whose ticket this poll did not read carries no hold, and the gap is
-// logged with the run.
+// A run whose ticket was delegated after the poll listed its issues has no label
+// to read, so it is claimed and the gap is logged with the run.
 func TestPollClaimsARunWhoseHoldLabelWasNotRead(t *testing.T) {
 	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-1", Repo: "octo/scratch", Size: "M", Priority: 1}}}
 	d, _, _ := holdLabelDeps(q, nil)

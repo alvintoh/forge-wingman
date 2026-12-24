@@ -31,6 +31,9 @@ type Result struct {
 	// checked this poll, which the claim walk holds rather than claim on the
 	// models the run held before.
 	unchecked map[string]bool
+	// delegation is what the withdrawal step learned of each waiting run's
+	// ticket, as withdrawWaiting reports it.
+	delegation map[string]bool
 	// openPulls is each listed repository's open pull requests as the count
 	// read them, which the branch update and the open rewrite record consider
 	// rather than listing again, and openPullsAt is when that read began.
@@ -41,11 +44,11 @@ type Result struct {
 // Poll admits every issue still delegated, records each in-flight run whose
 // ticket description changed since it was claimed, then returns the runs that
 // stopped on a known transient fault to the queue, withdraws the waiting runs
-// whose ticket Linear closed, and walks the queue in priority order claiming
-// every run Admit lets start, tells each deferred build why it waits in its
-// ticket's agent session once the claims are dispatched, abandons the claims
-// that outlived their window, measures the merges that landed since the last
-// poll and every open runner PR's lines so far, raises a notice for each run stuck past its limit and for each listed
+// whose ticket Linear closed or is no longer delegated, and walks the queue in
+// priority order claiming every run Admit lets start, tells each deferred
+// build why it waits in its ticket's agent session once the claims are
+// dispatched, abandons the claims that outlived their window, measures the
+// merges that landed since the last poll and every open runner PR's lines so far, raises a notice for each run stuck past its limit and for each listed
 // repository whose branch rules stopped requiring the merge checks, records
 // whether each listed repository could be read and the names of the Linear
 // projects an added one may be picked from, posts the notices waiting,
@@ -172,10 +175,10 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	start = d.Now()
 	requeueErr := requeueStopped(ctx, d)
 	LogPhase(d.Logger, "requeue", start, d.Now())
-	// A run whose ticket closed while it waited is withdrawn before the claim
-	// walk, so this poll cannot take it.
+	// A run whose ticket closed or is no longer delegated while it waited is
+	// withdrawn before the claim walk, so this poll cannot take it.
 	start = d.Now()
-	withdrawClosed(ctx, d)
+	res.delegation = withdrawWaiting(ctx, d)
 	LogPhase(d.Logger, "withdraw", start, d.Now())
 	start = d.Now()
 	var prs openPRCount

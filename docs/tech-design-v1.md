@@ -249,6 +249,9 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     *Updated (2026-12-23):* the App no longer holds Workflows, because a branch's own workflow
     could report the required checks and merge itself, so a run that edits a workflow file
     stops at its push and the ticket is the owner's.
+    *Updated (2026-12-23):* a run withdrawn because its ticket closed or was taken back is an
+    ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
+    the next poll, with no `runner requeue`.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

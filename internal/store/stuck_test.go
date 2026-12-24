@@ -117,6 +117,40 @@ func TestStuckRunsSkipsAStoppedRunTheOwnerCancelled(t *testing.T) {
 	}
 }
 
+func TestStuckRunsListsAnUndelegatedRetryUntilItReturns(t *testing.T) {
+	q, client := queue(t)
+	withdrawn := func(reason, retriedBy string, at time.Time) map[string]any {
+		row := map[string]any{stateField: stateWithdrawn, withdrawnReasonField: reason, withdrawnAtField: at}
+		if retriedBy != "" {
+			row[retriedByField] = retriedBy
+		}
+		return row
+	}
+	const owner = "owner@example.test"
+	ids := stuckRows(t, client, map[string]map[string]any{
+		"retry":         withdrawn("undelegated", owner, stuckInside),
+		"not-a-retry":   withdrawn("undelegated", "", stuckInside),
+		"closed-ticket": withdrawn("completed", owner, stuckInside),
+		"too-new":       withdrawn("undelegated", owner, stuckBefore),
+	})
+	got := stuckByID(t, q)
+	want := dispatcher.Stuck{RunID: ids["retry"], Ticket: ids["retry"], State: "withdrawn", Reason: "undelegated", WithdrawnAt: stuckInside}
+	if got[ids["retry"]] != want {
+		t.Errorf("retry: got %+v, want %+v", got[ids["retry"]], want)
+	}
+	for _, name := range []string{"not-a-retry", "closed-ticket", "too-new"} {
+		if s, found := got[ids[name]]; found {
+			t.Errorf("%s: listed as %+v, want it left out", name, s)
+		}
+	}
+	if _, err := q.RequeueReopened(context.Background(), ids["retry"], stuckBefore); err != nil {
+		t.Fatal(err)
+	}
+	if s, found := stuckByID(t, q)[ids["retry"]]; found {
+		t.Errorf("returned retry: listed as %+v, want it left out", s)
+	}
+}
+
 func TestStuckRunsChangesNoRow(t *testing.T) {
 	q, client := queue(t)
 	ids := stuckRows(t, client, map[string]map[string]any{

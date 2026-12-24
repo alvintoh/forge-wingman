@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +28,7 @@ const (
 	StuckPlanned   = "planned"
 	StuckStopped   = "stopped"
 	StuckAbandoned = "abandoned"
+	StuckWithdrawn = "withdrawn"
 )
 
 // Stuck is a run that has sat in State, for Reason.
@@ -37,18 +39,23 @@ type Stuck struct {
 	// Reason is a Condition, a stop reason, an outcome or an abandoned reason,
 	// empty when the row records none.
 	Reason string
+	// WithdrawnAt is set for a withdrawn retry, so each withdrawal raises its
+	// own notice.
+	WithdrawnAt time.Time
 }
 
 // StuckReader lists the runs that have been stuck since before before: those
-// still waiting to be claimed, and those that stopped or were abandoned no
-// earlier than since. A run since dispatched, merged or requeued is not listed.
+// still waiting to be claimed, and those that stopped or were abandoned, or
+// were an owner's retry withdrawn as undelegated, no earlier than since. A run
+// since dispatched, merged or requeued is not listed.
 type StuckReader interface {
 	StuckRuns(ctx context.Context, before, since time.Time) ([]Stuck, error)
 }
 
 // noticeStuck raises one notice per stuck run, naming why it is held and what
 // clears it. The notice id carries the run, state and reason, so a changed
-// state or reason is a new notice and a repeat poll is not.
+// state or reason is a new notice and a repeat poll is not. A withdrawn retry's
+// id carries when it was withdrawn too, so a second withdrawal is not silent.
 func noticeStuck(ctx context.Context, d Deps, issues []Issue) error {
 	at := d.Now()
 	runs, err := d.Queue.StuckRuns(ctx, at.Add(-DefaultStuckRunAfter), at.Add(-DefaultStuckLookback))
@@ -62,8 +69,12 @@ func noticeStuck(ctx context.Context, d Deps, issues []Issue) error {
 	var errs []error
 	for _, run := range runs {
 		issue := byTicket[run.Ticket]
+		key := run.RunID + "-" + run.State + "-" + run.Reason
+		if run.State == StuckWithdrawn {
+			key += "-" + strconv.FormatInt(run.WithdrawnAt.UnixMicro(), 10)
+		}
 		n := Notice{
-			ID:     stuckNoticeKey + url.PathEscape(run.RunID+"-"+run.State+"-"+run.Reason),
+			ID:     stuckNoticeKey + url.PathEscape(key),
 			Class:  stuckClass + run.RunID,
 			Detail: stuckDetail(run, issue),
 			Link:   issue.URL,
@@ -92,6 +103,9 @@ func stuckDetail(run Stuck, issue Issue) string {
 	detail := run.State
 	if run.Reason != "" {
 		detail += " (" + run.Reason + ")"
+	}
+	if run.State == StuckWithdrawn {
+		return detail + "; delegate the ticket to return it, or ignore this if the ticket is finished"
 	}
 	return detail + "; requeue with: runner requeue -run-id " + run.RunID
 }
