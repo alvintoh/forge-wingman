@@ -45,13 +45,100 @@ func ParsePorcelain(out []byte) ([]string, error) {
 	return paths, nil
 }
 
-// uncommitted is every path git reports as changed and not yet committed.
-func (w Worktree) uncommitted(ctx context.Context) ([]string, error) {
-	out, err := w.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+// ignoreDirtySubmodules keeps git from running inside a submodule, where the
+// submodule's own configuration decides what executes. It is a flag because
+// .gitmodules, which the agent can write, overrides the configuration setting.
+const ignoreDirtySubmodules = "--ignore-submodules=dirty"
+
+// gitlinkMode is the mode git gives a path that is a repository of its own.
+const gitlinkMode = "160000"
+
+// deletedMode is the mode a raw diff gives a path the worktree no longer holds.
+const deletedMode = "000000"
+
+// holdsGit reports whether path holds a .git of its own.
+func holdsGit(path string) bool {
+	_, err := os.Lstat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
+// NestedRepositoryError reports git repositories the agent left inside the
+// worktree. Each carries git configuration of its own, so it matches
+// ErrGitTampered.
+type NestedRepositoryError struct{ Paths []string }
+
+func (e *NestedRepositoryError) Error() string {
+	// The paths come last: a limit on the message cuts them, never the advice.
+	return fmt.Sprintf("the change holds a nested git repository, which cannot be committed: delete it, or only its .git to keep its files; "+
+		"if a test creates it, have the test use a temporary directory outside the repository. Found: %q", e.Paths)
+}
+
+// Is reports whether target is ErrGitTampered.
+func (e *NestedRepositoryError) Is(target error) bool { return target == ErrGitTampered }
+
+// isRepositoryEntry reports whether a path git lists is an untracked nested
+// repository: git lists a directory only when it is one.
+func isRepositoryEntry(path string) bool { return strings.HasSuffix(path, "/") }
+
+// untrackedRepositories is every nested repository the index does not record.
+func (w Worktree) untrackedRepositories(ctx context.Context) ([]string, error) {
+	untracked, err := w.git(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
 	}
-	return ParsePorcelain(out)
+	return slices.DeleteFunc(splitNUL(untracked), func(p string) bool { return !isRepositoryEntry(p) }), nil
+}
+
+// refuseNested fails with a *NestedRepositoryError when the change adds a git
+// repository the base does not hold, an untracked one excepted when w leaves
+// those out. It must pass before anything is staged: once the index records
+// one, git runs inside it.
+func (w Worktree) refuseNested(ctx context.Context) error {
+	var nested []string
+	if !w.leaveNested {
+		var err error
+		if nested, err = w.untrackedRepositories(ctx); err != nil {
+			return err
+		}
+	}
+	// A repository in place of a tracked file is a type change, not untracked.
+	raw, err := w.git(ctx, "diff", "--raw", "-z", "--no-renames", ignoreDirtySubmodules, w.Base)
+	if err != nil {
+		return err
+	}
+	entries := splitNUL(raw)
+	for i := 0; i+1 < len(entries); i += 2 {
+		modes := strings.Fields(strings.TrimPrefix(entries[i], ":"))
+		if len(modes) < 2 {
+			return fmt.Errorf("unreadable raw diff entry %q", truncate(entries[i], logErrorLimit))
+		}
+		if modes[0] == gitlinkMode {
+			continue
+		}
+		// One with no commit yet reads as the tracked file's deletion.
+		if modes[1] == gitlinkMode || (modes[1] == deletedMode && holdsGit(filepath.Join(w.Dir, entries[i+1]))) {
+			nested = append(nested, entries[i+1])
+		}
+	}
+	if len(nested) > 0 {
+		return &NestedRepositoryError{Paths: nested}
+	}
+	return nil
+}
+
+// uncommitted is every path git reports as changed and not yet committed. It
+// fails when one of them is a nested repository, or omits an untracked one when
+// w leaves those out.
+func (w Worktree) uncommitted(ctx context.Context) ([]string, error) {
+	if err := w.refuseNested(ctx); err != nil {
+		return nil, err
+	}
+	out, err := w.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", ignoreDirtySubmodules)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := ParsePorcelain(out)
+	return slices.DeleteFunc(paths, isRepositoryEntry), err
 }
 
 // PendingFiles is every file that differs from the base, committed by the agent
@@ -80,11 +167,11 @@ const (
 // DiffStat counts the lines the worktree adds and removes against the base,
 // committed or not, without taking the index lock the agent may hold. An
 // untracked file counts as added lines, read up to maxCountedFileBytes; a
-// binary file counts as none.
+// binary file counts as none, and so does a nested repository.
 func (w Worktree) DiffStat(ctx context.Context) (DiffLines, error) {
 	ctx, cancel := context.WithTimeout(ctx, diffStatTimeout)
 	defer cancel()
-	out, err := w.git(ctx, "--no-optional-locks", "diff", "--numstat", "-z", w.Base)
+	out, err := w.git(ctx, "--no-optional-locks", "diff", "--numstat", "-z", ignoreDirtySubmodules, w.Base)
 	if err != nil {
 		return DiffLines{}, err
 	}
@@ -185,8 +272,16 @@ func (w Worktree) Commit(ctx context.Context, message string) ([]string, error) 
 		return nil, err
 	}
 	if len(paths) > 0 {
-		if _, err := w.git(ctx, append([]string{"add", "--all", "--"}, paths...)...); err != nil {
+		if err := w.stage(ctx, paths); err != nil {
 			return nil, err
+		}
+		staged, err := w.git(ctx, "diff", "--cached", "--name-only", "-z", ignoreDirtySubmodules, "HEAD")
+		if err != nil {
+			return nil, err
+		}
+		// git commit with nothing staged prints a status, which runs git inside submodules.
+		if len(staged) == 0 {
+			return nil, errNothingStaged
 		}
 		if _, err := w.git(ctx, "commit", "--no-verify", "-m", message); err != nil {
 			return nil, err
@@ -197,6 +292,44 @@ func (w Worktree) Commit(ctx context.Context, message string) ([]string, error) 
 		return nil, err
 	}
 	return splitNUL(diff), nil
+}
+
+// errNothingStaged reports changed paths whose staging changed nothing.
+var errNothingStaged = errors.New("the changed files staged no change")
+
+// stage adds exactly paths to the index, a deleted one included. A submodule is
+// staged by update-index, because git add runs git inside it, and a path is
+// literal so that a file named as a pattern matches no submodule.
+func (w Worktree) stage(ctx context.Context, paths []string) error {
+	index, err := w.git(ctx, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	links := map[string]bool{}
+	for _, e := range splitNUL(index) {
+		if meta, path, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(meta, gitlinkMode+" ") {
+			links[path] = true
+		}
+	}
+	var files, submodules []string
+	for _, p := range paths {
+		if links[p] {
+			submodules = append(submodules, p)
+		} else {
+			files = append(files, p)
+		}
+	}
+	if len(files) > 0 {
+		if _, err := w.git(ctx, append([]string{"--literal-pathspecs", "add", "--all", "--"}, files...)...); err != nil {
+			return err
+		}
+	}
+	if len(submodules) > 0 {
+		if _, err := w.git(ctx, append([]string{"update-index", "--add", "--remove", "--"}, submodules...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // HeadCommit is the worktree's current HEAD commit, which a caller compares
@@ -276,9 +409,10 @@ func (w Worktree) CheckSecret(ctx context.Context, secret string) error {
 	return nil
 }
 
-// Dirty reports whether the worktree holds any uncommitted change.
+// Dirty reports whether the worktree holds any uncommitted change, a nested
+// repository included.
 func (w Worktree) Dirty(ctx context.Context) (bool, error) {
-	out, err := w.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	out, err := w.git(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", ignoreDirtySubmodules)
 	if err != nil {
 		return false, err
 	}
@@ -303,7 +437,7 @@ func (w Worktree) DiffPending(ctx context.Context) (string, error) {
 	if err := w.intentToAdd(ctx); err != nil {
 		return "", err
 	}
-	out, err := w.git(ctx, "diff", w.Base)
+	out, err := w.git(ctx, "diff", ignoreDirtySubmodules, w.Base)
 	if err != nil {
 		return "", err
 	}
@@ -317,7 +451,7 @@ func (w Worktree) PendingAddedLines(ctx context.Context) (map[string][]int, erro
 	if err := w.intentToAdd(ctx); err != nil {
 		return nil, err
 	}
-	out, err := w.git(ctx, "diff", "--unified=0", "--no-color", w.Base)
+	out, err := w.git(ctx, "diff", "--unified=0", "--no-color", ignoreDirtySubmodules, w.Base)
 	if err != nil {
 		return nil, err
 	}
@@ -325,17 +459,21 @@ func (w Worktree) PendingAddedLines(ctx context.Context) (map[string][]int, erro
 }
 
 // intentToAdd marks every untracked file intent-to-add, so a plain `git diff`
-// carries it: without the marker an untracked path is omitted entirely.
+// carries it: without the marker an untracked path is omitted entirely. It fails
+// on a nested repository before marking anything.
 func (w Worktree) intentToAdd(ctx context.Context) error {
+	if err := w.refuseNested(ctx); err != nil {
+		return err
+	}
 	untracked, err := w.git(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return err
 	}
-	paths := splitNUL(untracked)
+	paths := slices.DeleteFunc(splitNUL(untracked), isRepositoryEntry)
 	if len(paths) == 0 {
 		return nil
 	}
-	_, err = w.git(ctx, append([]string{"add", "-N", "--"}, paths...)...)
+	_, err = w.git(ctx, append([]string{"--literal-pathspecs", "add", "-N", "--"}, paths...)...)
 	return err
 }
 
