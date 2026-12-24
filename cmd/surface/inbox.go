@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -72,9 +73,8 @@ type inboxRun struct {
 	// WaitReason is why the PR waits for the owner, empty for a PR nothing but a
 	// switch or a failed gate holds.
 	WaitReason string `json:"wait_reason"`
-	// WaitDetail names what holds auto-merge — the owner's switch, its settings
-	// unread, or the escaped PR — in the run record's own words, absent when the
-	// reason needs none.
+	// WaitDetail names what holds auto-merge — its repository's choice, its settings
+	// unread, or the escaped PR — absent when the reason needs none.
 	WaitDetail string    `json:"wait_detail,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	// Attempt is the attempt the row is on, from 0, which a retry sends back to say
@@ -110,20 +110,24 @@ type inboxChecks struct {
 // closed or merged is left out, since the run's record can lag a PR closed or
 // merged outside the surface; one whose PR was not read stays. A PR whose checks
 // are not green shows checks-not-green unless a draft or an unconfirmed decision,
-// which block the merge first, names it; a run whose PR no reason holds shows
-// auto-merge-off while the switch is off, so a change to the switch shows
-// without a new run. A PR marked for auto-merge that names no reason is left out
-// while the switch is on and no latch holds, and listed once either changes.
+// which block the merge first, names it; one marked for auto-merge whose
+// repository's choice is off shows auto-merge-off instead. A run whose PR no
+// reason holds shows auto-merge-off while the switch or its repository's choice is
+// off, so a change to either shows without a new run. A PR marked for auto-merge
+// that names no reason is left out only while the settings allow the merge and
+// GitHub shows it requested, or the review that would request it still running;
+// one whose request was declined or withdrawn, or that was not read, is listed,
+// and so is a requested one a conflict or a failed go or web check stops.
 func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, error) {
 	runs, err := d.Inbox.Inbox(ctx, now.Add(-runner.TrailingWindow), inboxLimit)
 	if err != nil {
 		return inboxResponse{}, err
 	}
-	// The switch decides the fallback reason: a run with no reason of its own
-	// shows auto-merge-off while the switch is off, so a change to it shows
-	// without a new run. A settings read that fails leaves it off. The escape
-	// latch is read live beside it, so every PR listed names the PR that holds
-	// auto-merge off, however long ago its row was written.
+	// The switch and its repository's choice decide the fallback reason: a run with
+	// no reason of its own shows auto-merge-off while either is off, so a change to
+	// either shows without a new run. A settings read that fails leaves it off. The
+	// escape latch is read live beside it, so every PR listed names the escape that
+	// holds auto-merge off, however long ago its row was written.
 	setting, settingsRead := store.AutoMergeSetting{}, false
 	if d.AutoMerge != nil {
 		if read, err := d.AutoMerge.Read(ctx); err == nil {
@@ -135,11 +139,8 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 	out := inboxResponse{Runs: make([]inboxRun, 0, len(runs))}
 	for _, r := range runs {
 		reason := r.WaitReason
-		// An auto-merging PR waits on nobody while auto-merge stands; once the switch is
-		// off or a latch holds, pr-review-post declines its merge and the owner must see it.
-		if r.AutoMerged && switchOn && setting.Escaped.PR == 0 {
-			continue
-		}
+		repoOff := settingsRead && !setting.RepositoryOn(r.Repo)
+		allowed := switchOn && !repoOff && setting.Escaped.PR == 0
 		row := inboxRun{Run: r.Run, Ticket: r.Ticket, Repo: r.Repo, Size: r.Size,
 			PRURL: r.PRURL, UpdatedAt: r.UpdatedAt, Attempt: r.Attempt, Outcome: r.Outcome, StopReason: r.StopReason}
 		if r.Stopped {
@@ -156,6 +157,10 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 				if p.State == dispatcher.PullStateClosed || p.State == dispatcher.PullStateMerged {
 					continue
 				}
+				merging := p.AutoMergeRequested && p.MergeState != dispatcher.MergeStateConflicting && !p.MergeCheckFailed
+				if r.AutoMerged && allowed && (merging || p.ReviewRunning) {
+					continue
+				}
 				row.Title, row.HeadSHA, row.Draft = p.Title, p.HeadSHA, &p.Draft
 				row.Retryable = p.Draft
 				row.Checks = &inboxChecks{State: p.Checks, Summary: p.ChecksSummary}
@@ -169,20 +174,29 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 			switch {
 			case settingsRead && setting.Escaped.PR > 0:
 				reason = runner.WaitEscapedPR
-			case !switchOn:
+			case !switchOn || repoOff:
 				reason = runner.WaitAutoMergeOff
 			}
+		}
+		if r.AutoMerged && repoOff && reason == runner.WaitChecksNotGreen {
+			reason = runner.WaitAutoMergeOff
 		}
 		row.WaitReason = string(reason)
 		// The detail explains the reason the record named; a reason GitHub's
 		// reading replaces it with carries no detail of its own.
 		if reason == r.WaitReason {
 			row.WaitDetail = r.WaitDetail
+		} else if switchOn && repoOff && reason == runner.WaitAutoMergeOff {
+			row.WaitDetail = dispatcher.RepositoryOffWords
 		}
 		// Every PR named while the latch holds says which PR escaped, whatever
-		// its row recorded when it was written.
+		// its row recorded when it was written. Another repository's row must not
+		// keep a stored detail that names the escaped PR.
 		if settingsRead && setting.Escaped.PR > 0 {
-			words := setting.Escaped.Words()
+			if !strings.EqualFold(setting.Escaped.Repo, r.Repo) && storedDetailNamesEscape(row.WaitDetail, setting.Escaped) {
+				row.WaitDetail = ""
+			}
+			words := setting.Escaped.Words(r.Repo)
 			if row.WaitDetail == "" {
 				row.WaitDetail = words
 			} else if !strings.Contains(row.WaitDetail, words) {
@@ -192,6 +206,18 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 		out.Runs = append(out.Runs, row)
 	}
 	return out, nil
+}
+
+// storedDetailNamesEscape reports whether a stored wait detail names escape's
+// repository or pull request, which another repository's row must not show.
+func storedDetailNamesEscape(detail string, escape dispatcher.MergeEscape) bool {
+	if detail == "" || escape.PR == 0 {
+		return false
+	}
+	if escape.Repo != "" && strings.Contains(strings.ToLower(detail), strings.ToLower(escape.Repo)) {
+		return true
+	}
+	return strings.Contains(detail, fmt.Sprintf("#%d", escape.PR))
 }
 
 // pullSummaries reads the listed PRs from GitHub in one request. A list the

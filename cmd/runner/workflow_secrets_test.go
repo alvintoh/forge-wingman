@@ -254,6 +254,7 @@ func TestEveryJobReadingAKeyNamesTheMainOnlyEnvironment(t *testing.T) {
 	// Every job that may hold a key. A new one is added here on purpose, not by accident.
 	want := []string{
 		"automerge-withdraw.yml/withdraw",
+		"caller-probe-nested.yml/environment",
 		"fix-round.yml/push",
 		"fix-round.yml/round",
 		"model.yml/build",

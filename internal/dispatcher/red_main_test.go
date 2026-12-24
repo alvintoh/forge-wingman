@@ -471,10 +471,16 @@ func TestRefusalTextIsCutOnACharacterBoundary(t *testing.T) {
 }
 
 func TestMergeEscapeWordsNamesTheRevertOfARedMain(t *testing.T) {
-	got := MergeEscape{Repo: scratch, PR: 7, By: 12, Reason: EscapeRedMain}.Words()
+	escape := MergeEscape{Repo: scratch, PR: 7, By: 12, Reason: EscapeRedMain}
+	got := escape.Words(scratch)
 	want := "auto-merge is off until you switch it on again: octo/scratch#7 left main failing its required checks; revert #12 waits for you"
 	if got != want {
 		t.Fatalf("Words = %q, want %q", got, want)
+	}
+	other := escape.Words("octo/other")
+	if !strings.Contains(other, "another repository's pull request holds it off") ||
+		strings.Contains(other, scratch) || strings.Contains(other, "#7") || strings.Contains(other, "#12") {
+		t.Fatalf("Words = %q, want another repository's red main without its repository or PR numbers", other)
 	}
 }
 

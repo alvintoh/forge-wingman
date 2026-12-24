@@ -263,6 +263,9 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
 - `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other
   service is accepted. Tests reach it through `TEST_DATABASE_URL`, as a superuser with no
   password. The runner chooses the image and how it starts.
+- `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
+  network, before the build agent starts, for a tool the gates need and no package manager
+  covers. Its `argv` has a gate's limits.
 
 ```json
 {
@@ -282,6 +285,32 @@ memory: its files share `/tmp`, which holds at most half the host's memory, and 
 which parallel queries use, holds 64 MB. The rebase repair gates, the `check` job and the web
 guard probes get no Postgres. A runner killed outright leaves its `wingman-postgres-*`
 container running until the host goes or someone removes it.
+
+`setup` runs in a hardened container of the checks image on Docker's default network, over a
+read-only copy of the starting commit's files, as committed: a submodule is an empty directory
+and a Git LFS file is its pointer. It sees nothing else of the job and gets no credentials. It
+can write to `/tmp` and to `$HOME`, which is `/setup`; only `/setup` is kept, so a tool goes
+there and a gate calls it by path, such as `/setup/bin/tool`. The image's `GOPATH`, `/go`, is
+read-only, so a plain `go install` fails; this one works, here or in the repository's own script:
+
+```json
+"setup": { "argv": ["env", "GOPATH=/tmp/go", "GOCACHE=/tmp/gc", "GOBIN=/setup/bin",
+  "go", "install", "golang.org/x/tools/cmd/stringer@v0.38.0"] }
+```
+
+The command and the files it runs come from `main` and have an open network. Changes to
+`.wingman/checks.json` always wait for the owner; naming a script there does not make changes
+to that script wait. So pin every download by checksum, and list the script in `protected`.
+Use `setup` on GitHub-hosted runners only: on a self-hosted runner or a cloud VM the
+command could reach the machine's metadata address and its credentials.
+
+The gates and the guard probes' tests then get `/setup` read-only as their `HOME`, so none of
+them can write there. If the command fails, cannot start or runs past 10 minutes, the run stops
+with `checks-run` and names it, and the build agent never starts. Setup runs before the build
+agent's first round, so an M or L run that came without a plan has paid for its plan stage by
+then. Its time counts against the build stage's budget. A plan-only run, a rebase repair and a
+fix round do not run it. A branch that needs another version of a tool fails its gate, because
+the folder comes from the starting commit.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries

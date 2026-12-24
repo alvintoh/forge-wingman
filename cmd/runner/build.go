@@ -44,7 +44,7 @@ func build(ctx context.Context, logger *slog.Logger, e env, args []string) error
 		return setupFailed(logger, e.output, err)
 	}
 	const repo = "."
-	checks, packageTests, webBun, err := checkRunners(ctx, *checksImage, e.tempDir, repo)
+	checks, packageTests, webBun, setup, err := checkRunners(ctx, *checksImage, e.tempDir, repo)
 	if err != nil {
 		return setupFailed(logger, e.output, err)
 	}
@@ -91,6 +91,7 @@ func build(ctx context.Context, logger *slog.Logger, e env, args []string) error
 				Format:       format,
 				PackageTests: packageTests,
 				WebBun:       webBun,
+				Setup:        setup,
 				AgentProbe:   probe,
 				Progress:     progressReporter(logger, e, *runID, *claimAttempt, string(runner.PhaseBuild), completions),
 				Report:       func(s runner.Summary) error { return writeSummary(e.output, s) },
@@ -158,16 +159,16 @@ func progressReporter(logger *slog.Logger, e env, runID, claimAttempt, stage str
 // when one is given, with the module cache under tempDir and repo's git common
 // directory resolved now, before any agent runs; else on the host, where bun is
 // left nil so the probe skips web guards rather than run the branch's web code
-// there.
-func checkRunners(ctx context.Context, image, tempDir, repo string) (runner.CheckRunner, runner.PackageTestRunner, runner.WebBunRunner, error) {
+// there, and so is the setup command's runner, which never runs on the host.
+func checkRunners(ctx context.Context, image, tempDir, repo string) (runner.CheckRunner, runner.PackageTestRunner, runner.WebBunRunner, runner.SetupRunner, error) {
 	if image == "" {
-		return runner.RunChecks, runner.RunPackageTest, nil, nil
+		return runner.RunChecks, runner.RunPackageTest, nil, nil, nil
 	}
 	c, err := containerChecks(ctx, image, tempDir, repo)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return c.Run, c.RunPackageTest, c.RunWeb, nil
+	return c.Run, c.RunPackageTest, c.RunWeb, c.RunSetup, nil
 }
 
 // checkFormatter is the pre-PR loop's formatter, running where checkRunners's
@@ -209,6 +210,7 @@ func containerChecks(ctx context.Context, image, tempDir, repo string) (runner.C
 	}
 	c := runner.ContainerChecks{Image: image, ModCache: filepath.Join(tempDir, "checks-modcache"), Linter: linter,
 		Bun: bun, BunCache: filepath.Join(tempDir, "checks-bun-cache"), GitCommonDir: gitDir,
+		SetupDir: filepath.Join(tempDir, "checks-setup"),
 		ProxyBin: self, EgressLogs: os.Stderr}
 	if err := c.Validate(); err != nil {
 		return runner.ContainerChecks{}, err
