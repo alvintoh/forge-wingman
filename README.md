@@ -163,7 +163,7 @@ export GITHUB_REPOSITORY_OWNER=<owner>  # the account the repository belongs to
 | `runner enable-provider -provider <name>` | admits a halted provider back to dispatch |
 | `runner reset-breaker` | clears the breaker a systemic stop tripped, admitting dispatch again |
 | `runner peak-mode [-mode off-peak-only\|always]` | prints the peak mode, or sets whether a run waits out its model's peak-price hours |
-| `runner requeue -run-id <id> [-replan]` | returns a stopped, abandoned or withdrawn run to the queue for another attempt; with `-replan` a planned or queued run still to be dispatched is accepted too, it plans the run again from the ticket as it reads now, and a run naming a pull request is replanned only once `GH_TOKEN` reads that pull request closed or merged |
+| `runner requeue -run-id <id> [-replan]` | returns a stopped, abandoned or withdrawn run to the queue for another attempt; a requeued run whose ticket is not delegated to the runner is withdrawn again by the next poll, so delegate the ticket first; with `-replan` a planned or queued run still to be dispatched is accepted too, it plans the run again from the ticket as it reads now, and a run naming a pull request is replanned only once `GH_TOKEN` reads that pull request closed or merged |
 | `runner backfill-queued-at [-dry-run]` | stamps `queued_at` on the queued and planned runs written before the field existed |
 | `runner plan-define -provider <name> …` | records a provider plan's price, billing, limit behaviour, pages and harnesses |
 | `runner plan-optin -provider <name> [-private]` | records the owner's consent to a per-token provider's spend, or with `-private` to private repositories' runs on its free tier |
@@ -245,6 +245,21 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   place, that gate fails.
 - A configured gate gets no formatter pass and no repair round, and a branch that changes the
   file waits for the owner.
+- `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
+  owner's review. A pull request that adds, edits, deletes or renames anything at or under one
+  waits for the owner and names it, and a fix round's commit that does is not pushed
+  (`protected-path`). The list on the starting commit applies, so a branch cannot lift it, and
+  a path added to main's list later binds only runs started after it. The check judges the
+  branch as the run built it, so a rename on main during the run can still carry an edit into a
+  protected path.
+  Entries are plain relative paths of up to 200 characters, matched byte for byte: `./infra/`
+  means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
+  leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
+  and `?` are refused; `[` is allowed.
+- `"merge_checks": ["check"]`, beside `gates`, names the repository's required checks, 1 to 10
+  of them. It is only validated for now; auto-merge does not read it yet.
+- `gates` is required: a file with only `protected` or `merge_checks` is invalid, and so is one
+  that repeats a top-level field.
 - `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other
   service is accepted. Tests reach it through `TEST_DATABASE_URL`, as a superuser with no
   password. The runner chooses the image and how it starts.
@@ -285,8 +300,8 @@ read-only, so a plain `go install` fails; this one works, here or in the reposit
 
 The command and the files it runs come from `main` and have an open network. Changes to
 `.wingman/checks.json` always wait for the owner; naming a script there does not make changes
-to that script wait. So pin every download by checksum, and have the owner review the script
-too. Use `setup` on GitHub-hosted runners only: on a self-hosted runner or a cloud VM the
+to that script wait. So pin every download by checksum, and list the script in `protected`.
+Use `setup` on GitHub-hosted runners only: on a self-hosted runner or a cloud VM the
 command could reach the machine's metadata address and its credentials.
 
 The gates and the guard probes' tests then get `/setup` read-only as their `HOME`, so none of

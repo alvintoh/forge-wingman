@@ -179,8 +179,9 @@ const (
 	// stateAbandoned is a claim whose run never reported back within its
 	// window: it holds no reservation, and only an operator's requeue returns it.
 	stateAbandoned = "abandoned"
-	// stateWithdrawn is a run whose ticket closed while it waited for a claim:
-	// it never ran, holds no reservation, and only an operator's requeue returns
+	// stateWithdrawn is a run whose ticket closed or was no longer delegated to
+	// the runner while it waited for a claim: it never ran, holds no
+	// reservation, and only an operator's requeue or a later delegation returns
 	// it.
 	stateWithdrawn = "withdrawn"
 )
@@ -258,7 +259,7 @@ func (q *Queue) WithLogger(logger *slog.Logger) *Queue {
 }
 
 // Exists reports whether a run record already exists for runID, and whether
-// that run was withdrawn for a closed ticket.
+// that run was withdrawn.
 func (q *Queue) Exists(ctx context.Context, runID string) (exists, withdrawn bool, err error) {
 	snap, err := q.client.Collection(runsCollection).Doc(runID).Get(ctx)
 	if status.Code(err) == codes.NotFound {
@@ -1530,20 +1531,21 @@ type RequeueResult struct {
 // The reasons a requeue refuses a run, each reporting a different operator
 // action: one already dispatchable needs no help, one waiting on a decision is
 // resumed by answering it, and one in flight would run its ticket twice. A run
-// the automatic requeues leave to an operator — an abandoned claim, and one
-// withdrawn for a closed ticket — is refused with the sentinel naming which.
+// the automatic requeues leave to an operator — an abandoned claim, and a run
+// withdrawn because its ticket closed or was no longer delegated — is refused
+// with the sentinel naming which.
 var (
 	ErrRunDispatchable = errors.New("run is already dispatchable")
 	ErrRunWaiting      = errors.New("run is waiting on a decision")
 	ErrRunInFlight     = errors.New("run is still in flight")
 	ErrRunAbandoned    = errors.New("run was abandoned and needs an operator's requeue")
-	ErrRunWithdrawn    = errors.New("run was withdrawn and needs an operator's requeue")
+	ErrRunWithdrawn    = errors.New("run was withdrawn and needs an operator's requeue or a delegation")
 )
 
 // operatorOnlyRefusal is the refusal for a run the automatic requeues leave
-// alone: an abandoned claim and a run withdrawn for a closed ticket are both the
-// operator's to return, so a poll or a rebase conflict reports which one held it
-// rather than requeueing it.
+// alone: an abandoned claim is the operator's to return, and a withdrawn run is
+// the operator's to return or returns when its ticket is delegated again, so a
+// poll or a rebase conflict reports which one held it rather than requeueing it.
 func operatorOnlyRefusal(row map[string]any) error {
 	switch str(row, stateField) {
 	case stateAbandoned:
@@ -1554,14 +1556,14 @@ func operatorOnlyRefusal(row map[string]any) error {
 	return nil
 }
 
-// Requeue returns a run that has ended — stopped, abandoned, withdrawn for a
-// closed ticket, or carrying a recorded outcome, whether a claim or a manual run
-// left it — to the queue, for an operator asking that its ticket be attempted
-// again: the row returns to planned when its plan still stands and queued
-// otherwise, with its claim, wait, cancel, ticket-closed, withdrawn and outcome
-// fields cleared and its ledger reservations dropped, and records the attempt it
-// was put back as. The owner's note from a retry is dropped, since it was
-// written for the attempt that ended.
+// Requeue returns a run that has ended — stopped, abandoned, withdrawn, or
+// carrying a recorded outcome, whether a claim or a manual run left it — to the
+// queue, for an operator asking that its ticket be attempted again: the row
+// returns to planned when its plan still stands and queued otherwise, with its
+// claim, wait, cancel, ticket-closed, withdrawn and outcome fields cleared and
+// its ledger reservations dropped, and records the attempt it was put back as.
+// The owner's note from a retry is dropped, since it was written for the attempt
+// that ended.
 //
 // It refuses a run that is still to be dispatched, parked on a decision, or
 // still running, so a retry is never anything but the operator's own action.
@@ -1637,9 +1639,9 @@ var ErrRetriesExhausted = errors.New("run has no automatic retries left")
 // next attempt, and carries what the failed attempt settled into the row's
 // prior-settled fields for the next record to add to its own. It refuses the
 // runs Requeue refuses, a run the automatic requeues leave to an operator — an
-// abandoned claim or one withdrawn for a closed ticket — and a run whose next
-// attempt would pass maxAttempts. A retry's note stays, since this is the same
-// attempt tried again.
+// abandoned claim or a withdrawn run — and a run whose next attempt would pass
+// maxAttempts. A retry's note stays, since this is the same attempt tried
+// again.
 func (q *Queue) RequeueAfterConflict(ctx context.Context, runID string, at time.Time, maxAttempts int) (RequeueResult, error) {
 	return q.requeue(ctx, runID, at, requeueOptions{keepNote: true}, func(row map[string]any, attempt int) (string, []firestore.Update, error) {
 		if err := operatorOnlyRefusal(row); err != nil {
@@ -1780,6 +1782,7 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 			{Path: abandonedAtField, Value: firestore.Delete},
 			{Path: withdrawnAtField, Value: firestore.Delete},
 			{Path: withdrawnReasonField, Value: firestore.Delete},
+			{Path: withdrawnStateField, Value: firestore.Delete},
 			{Path: reopenedAtField, Value: firestore.Delete},
 			{Path: ticketStateField, Value: firestore.Delete},
 			{Path: queuedAtField, Value: at},
@@ -1831,8 +1834,8 @@ func hasEnded(row map[string]any) bool {
 //
 // A queued or planned row still to be dispatched is refused; one that has ended
 // without a claim is requeued instead, so a manual run's result never strands
-// its row. A run withdrawn for a closed ticket is requeued the same way, so a
-// ticket the owner reopened has a way back to the queue.
+// its row. A withdrawn run is requeued the same way, so a ticket the owner
+// reopened or delegated again has a way back to the queue.
 func requeueState(row map[string]any) (string, error) {
 	state := str(row, stateField)
 	switch state {
@@ -1932,8 +1935,26 @@ func (q *Queue) RecordVerdict(ctx context.Context, runID string, verdict prov.Ve
 // the row waits for a claim: a run claimed or requeued since the poll read it is
 // left as it is, its claim having cleared the condition.
 func (q *Queue) RecordDeferralTold(ctx context.Context, runID, condition string) error {
+	if err := q.recordWhileWaiting(ctx, runID, deferralToldField, condition); err != nil {
+		return fmt.Errorf("recording what run %s was told: %w", runID, err)
+	}
+	return nil
+}
+
+// RecordWaitingOn records the condition that held runID ahead of TryClaim, which
+// records its own, and only while the row waits for a claim.
+func (q *Queue) RecordWaitingOn(ctx context.Context, runID, condition string) error {
+	if err := q.recordWhileWaiting(ctx, runID, waitingOnField, condition); err != nil {
+		return fmt.Errorf("recording what run %s waits on: %w", runID, err)
+	}
+	return nil
+}
+
+// recordWhileWaiting sets field on runID's row while the run waits for a claim,
+// and leaves any other row, or none, as it is.
+func (q *Queue) recordWhileWaiting(ctx context.Context, runID, field, value string) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	return q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
 			return nil
@@ -1941,17 +1962,11 @@ func (q *Queue) RecordDeferralTold(ctx context.Context, runID, condition string)
 		if err != nil {
 			return err
 		}
-		switch str(snap.Data(), stateField) {
-		case stateQueued, statePlanned:
-		default:
+		if !slices.Contains(candidateStates, str(snap.Data(), stateField)) {
 			return nil
 		}
-		return tx.Update(rowRef, []firestore.Update{{Path: deferralToldField, Value: condition}})
+		return tx.Update(rowRef, []firestore.Update{{Path: field, Value: value}})
 	})
-	if err != nil {
-		return fmt.Errorf("recording what run %s was told: %w", runID, err)
-	}
-	return nil
 }
 
 // Settle removes the reservation runID holds at attempt from the

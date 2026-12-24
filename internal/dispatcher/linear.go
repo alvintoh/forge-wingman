@@ -219,7 +219,7 @@ func ticketStatesQuery(tickets []string) (string, map[string]any) {
 	variables := make(map[string]any, len(tickets))
 	for i, ticket := range tickets {
 		declarations[i] = fmt.Sprintf("$id%d: String!", i)
-		fields[i] = fmt.Sprintf("  %s: issue(id: $id%d) {\n    state {\n      type\n    }\n  }", ticketStateAlias(i), i)
+		fields[i] = fmt.Sprintf("  %s: issue(id: $id%d) {\n    state {\n      type\n    }\n    delegate {\n      id\n    }\n  }", ticketStateAlias(i), i)
 		variables[fmt.Sprintf("id%d", i)] = ticket
 	}
 	query := "query TicketStates(" + strings.Join(declarations, ", ") + ") {\n  viewer {\n    id\n  }\n" +
@@ -233,14 +233,14 @@ func ticketStateAlias(i int) string {
 	return fmt.Sprintf("s%d", i)
 }
 
-// missingTickets returns the data of a state read of n tickets that Linear
-// refused only because some of those tickets do not exist, so the rest can be
-// read from it. A refusal naming any field other than a ticket alias is not
-// one: the read failed.
-func missingTickets(err error, n int) (json.RawMessage, bool) {
+// missingTickets returns the aliases Linear reported not found in a state read
+// of n tickets it refused for nothing else, and the data the rest can be read
+// from. A refusal naming any field other than a ticket alias is not one: the
+// read failed.
+func missingTickets(err error, n int) ([]string, json.RawMessage, bool) {
 	fields, data, ok := linear.MissingEntities(err)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	aliases := make(map[string]bool, n)
 	for i := range n {
@@ -248,10 +248,10 @@ func missingTickets(err error, n int) (json.RawMessage, bool) {
 	}
 	for _, field := range fields {
 		if !aliases[field] {
-			return nil, false
+			return nil, nil, false
 		}
 	}
-	return data, true
+	return fields, data, true
 }
 
 // setTicketStateMutation moves one ticket to a state, writing its manual order
@@ -457,36 +457,43 @@ func (l Linear) DelegateIssue(ctx context.Context, issueID string) error {
 	return nil
 }
 
-// TicketStateTypes returns the Linear state type of each named ticket, keyed by
-// identifier, failing unless every batch was read and the token reads as the
-// configured agent. A ticket Linear does not return is absent from the result.
-func (l Linear) TicketStateTypes(ctx context.Context, tickets []string) (map[string]string, error) {
-	types := make(map[string]string, len(tickets))
+// TicketStateTypes returns the Linear state type and delegate of each named
+// ticket, keyed by identifier, failing unless every batch was read and the
+// token reads as the configured agent. A ticket Linear does not return is
+// absent from the result.
+func (l Linear) TicketStateTypes(ctx context.Context, tickets []string) (map[string]TicketState, error) {
+	states := make(map[string]TicketState, len(tickets))
 	for start := 0; start < len(tickets); start += ticketStatesBatch {
 		batch := tickets[start:min(start+ticketStatesBatch, len(tickets))]
-		if err := l.addTicketStateTypes(ctx, batch, types); err != nil {
+		if err := l.addTicketStateTypes(ctx, batch, states); err != nil {
 			return nil, err
 		}
 	}
-	return types, nil
+	return states, nil
 }
 
-// addTicketStateTypes reads one batch and adds each ticket's state type to
-// types, leaving a ticket the reply did not carry out of it. A ticket Linear
-// reports as not found is left out the same way, while the rest of the batch
-// is still read.
-func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, types map[string]string) error {
+// addTicketStateTypes reads one batch and adds each ticket's state and
+// delegate to states, leaving a ticket the reply did not carry out of it. A
+// ticket Linear reports as not found is left out the same way, while the rest
+// of the batch is still read. Whether the delegate is the configured agent is
+// decided here, since the poll has no agent id to compare against.
+func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, states map[string]TicketState) error {
 	query, variables := ticketStatesQuery(tickets)
 	var resp struct {
 		Data map[string]json.RawMessage `json:"data"`
 	}
 	if err := l.request(ctx, query, variables, &resp.Data); err != nil {
-		data, ok := missingTickets(err, len(tickets))
+		missing, data, ok := missingTickets(err, len(tickets))
 		if !ok {
 			return fmt.Errorf("reading the state of %d tickets: %w", len(tickets), err)
 		}
 		if err := json.Unmarshal(data, &resp.Data); err != nil {
 			return fmt.Errorf("reading the state of %d tickets: %w", len(tickets), err)
+		}
+		// An error under a ticket's own field can leave its state beside a null
+		// delegate, which must not read as undelegated.
+		for _, alias := range missing {
+			delete(resp.Data, alias)
 		}
 	}
 	var viewer struct {
@@ -504,13 +511,19 @@ func (l Linear) addTicketStateTypes(ctx context.Context, tickets []string, types
 			continue
 		}
 		var node struct {
-			State linearState `json:"state"`
+			State    linearState `json:"state"`
+			Delegate *struct {
+				ID string `json:"id"`
+			} `json:"delegate"`
 		}
 		if err := json.Unmarshal(raw, &node); err != nil {
 			return fmt.Errorf("reading the state of %s: %w", ticket, err)
 		}
 		if node.State.Type != "" {
-			types[ticket] = node.State.Type
+			states[ticket] = TicketState{
+				StateType: node.State.Type,
+				Delegated: node.Delegate != nil && node.Delegate.ID == l.Delegate,
+			}
 		}
 	}
 	return nil
