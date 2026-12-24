@@ -32,6 +32,9 @@ type Worktree struct {
 	CommonDir string
 	gitBin    string
 	snapshot  [sha256.Size]byte
+	// leaveNested leaves an untracked nested repository out of the change
+	// instead of refusing it. It is never staged, so git never enters it.
+	leaveNested bool
 }
 
 // AddWorktree creates a worktree at dir on a branch cut from repo's HEAD,
@@ -175,7 +178,12 @@ func (w Worktree) Verify(ctx context.Context) error {
 	if sum != w.snapshot {
 		return ErrGitTampered
 	}
-	head, err := w.git(ctx, "symbolic-ref", "HEAD")
+	head, err := w.git(ctx, "symbolic-ref", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		// With --quiet, git exits 1 only for a detached HEAD.
+		return ErrHeadMoved
+	}
 	if err != nil {
 		return err
 	}

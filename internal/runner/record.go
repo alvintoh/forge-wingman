@@ -689,8 +689,9 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 	// merely quotes a marker never classifies an agent or gate failure. Only a
 	// stopped run is classified: a run that reached its PR carries the fault
 	// that did not stop it, and holding it against the run would requeue a
-	// delivered PR.
-	if !rec.Succeeded() {
+	// delivered PR. A tampered worktree is never one: its detail quotes a path
+	// the agent chose.
+	if !rec.Succeeded() && rec.StopReason != StopGitTampered {
 		words := rec.StopDetail + "\n" + rec.LoopDetail
 		if ReadsJobLog(rec.StopReason) {
 			words += "\n" + in.FailedJobLog

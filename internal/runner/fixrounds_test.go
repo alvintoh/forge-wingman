@@ -1120,6 +1120,11 @@ func TestRunFixRoundRefusesWhatItCannotCommitOn(t *testing.T) {
 			ErrGitTampered, StopGitTampered, "",
 		},
 		{
+			"a nested repository",
+			func(t *testing.T, _ string, wt Worktree, _ *FixRound) { mustGit(t, wt.Dir, "init", "-q", "nested") },
+			ErrGitTampered, StopGitTampered, "nested/",
+		},
+		{
 			"no findings",
 			func(_ *testing.T, _ string, _ Worktree, r *FixRound) { r.Findings = nil },
 			nil, "", "needs the findings",
@@ -1159,6 +1164,25 @@ func TestRunFixRoundRefusesWhatItCannotCommitOn(t *testing.T) {
 				t.Fatalf("%d agent calls and %d steps, want none", agent.calls, len(sum.Steps))
 			}
 		})
+	}
+}
+
+// TestRunFixRoundReportsAnUnverifiableWorktreeAsInfrastructure: a check that
+// could not run is not read as the agent having moved HEAD.
+func TestRunFixRoundReportsAnUnverifiableWorktreeAsInfrastructure(t *testing.T) {
+	repo := initRepo(t)
+	wt := fixWorktree(t, repo)
+	deps, _, _ := testDeps(validObjects(), fixAgent())
+	head, err := wt.HeadCommit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt.GitDir, "index"), "garbage")
+	_, _, err = RunFixRound(context.Background(), deps, testConfig(t, repo), wt, &Summary{DurationsMS: map[string]int64{}}, FixRound{
+		Branch: fixBranch, Head: head, Findings: []string{findingRetry}, StartedAt: time.Now()})
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Outcome != OutcomeInfraFailure || stop.Reason != StopCommit {
+		t.Fatalf("err = %v, want an infrastructure stop at the commit", err)
 	}
 }
 

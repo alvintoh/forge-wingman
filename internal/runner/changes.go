@@ -53,28 +53,54 @@ const ignoreDirtySubmodules = "--ignore-submodules=dirty"
 // gitlinkMode is the mode git gives a path that is a repository of its own.
 const gitlinkMode = "160000"
 
+// deletedMode is the mode a raw diff gives a path the worktree no longer holds.
+const deletedMode = "000000"
+
+// holdsGit reports whether path holds a .git of its own.
+func holdsGit(path string) bool {
+	_, err := os.Lstat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
 // NestedRepositoryError reports git repositories the agent left inside the
 // worktree. Each carries git configuration of its own, so it matches
 // ErrGitTampered.
 type NestedRepositoryError struct{ Paths []string }
 
 func (e *NestedRepositoryError) Error() string {
-	return fmt.Sprintf("the change holds a nested git repository, which cannot be committed: %q; delete it, or only its .git to keep its files", e.Paths)
+	// The paths come last: a limit on the message cuts them, never the advice.
+	return fmt.Sprintf("the change holds a nested git repository, which cannot be committed: delete it, or only its .git to keep its files; "+
+		"if a test creates it, have the test use a temporary directory outside the repository. Found: %q", e.Paths)
 }
 
 // Is reports whether target is ErrGitTampered.
 func (e *NestedRepositoryError) Is(target error) bool { return target == ErrGitTampered }
 
-// refuseNested fails with a *NestedRepositoryError when the change adds a git
-// repository the base does not hold. It must pass before anything is staged:
-// once the index records one, git runs inside it.
-func (w Worktree) refuseNested(ctx context.Context) error {
+// isRepositoryEntry reports whether a path git lists is an untracked nested
+// repository: git lists a directory only when it is one.
+func isRepositoryEntry(path string) bool { return strings.HasSuffix(path, "/") }
+
+// untrackedRepositories is every nested repository the index does not record.
+func (w Worktree) untrackedRepositories(ctx context.Context) ([]string, error) {
 	untracked, err := w.git(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// git lists a directory here only when it is a repository.
-	nested := slices.DeleteFunc(splitNUL(untracked), func(p string) bool { return !strings.HasSuffix(p, "/") })
+	return slices.DeleteFunc(splitNUL(untracked), func(p string) bool { return !isRepositoryEntry(p) }), nil
+}
+
+// refuseNested fails with a *NestedRepositoryError when the change adds a git
+// repository the base does not hold, an untracked one excepted when w leaves
+// those out. It must pass before anything is staged: once the index records
+// one, git runs inside it.
+func (w Worktree) refuseNested(ctx context.Context) error {
+	var nested []string
+	if !w.leaveNested {
+		var err error
+		if nested, err = w.untrackedRepositories(ctx); err != nil {
+			return err
+		}
+	}
 	// A repository in place of a tracked file is a type change, not untracked.
 	raw, err := w.git(ctx, "diff", "--raw", "-z", "--no-renames", ignoreDirtySubmodules, w.Base)
 	if err != nil {
@@ -86,7 +112,11 @@ func (w Worktree) refuseNested(ctx context.Context) error {
 		if len(modes) < 2 {
 			return fmt.Errorf("unreadable raw diff entry %q", truncate(entries[i], logErrorLimit))
 		}
-		if modes[0] != gitlinkMode && modes[1] == gitlinkMode {
+		if modes[0] == gitlinkMode {
+			continue
+		}
+		// One with no commit yet reads as the tracked file's deletion.
+		if modes[1] == gitlinkMode || (modes[1] == deletedMode && holdsGit(filepath.Join(w.Dir, entries[i+1]))) {
 			nested = append(nested, entries[i+1])
 		}
 	}
@@ -97,7 +127,8 @@ func (w Worktree) refuseNested(ctx context.Context) error {
 }
 
 // uncommitted is every path git reports as changed and not yet committed. It
-// fails when one of them is a nested repository.
+// fails when one of them is a nested repository, or omits an untracked one when
+// w leaves those out.
 func (w Worktree) uncommitted(ctx context.Context) ([]string, error) {
 	if err := w.refuseNested(ctx); err != nil {
 		return nil, err
@@ -106,7 +137,8 @@ func (w Worktree) uncommitted(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParsePorcelain(out)
+	paths, err := ParsePorcelain(out)
+	return slices.DeleteFunc(paths, isRepositoryEntry), err
 }
 
 // PendingFiles is every file that differs from the base, committed by the agent

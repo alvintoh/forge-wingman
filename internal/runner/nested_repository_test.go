@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // armedDrivers are the commands an armed repository's configuration names; each
@@ -110,6 +111,12 @@ func wantNotRun(t *testing.T, marker, armed string) {
 	}
 }
 
+// dropCommits leaves the repository at dir with no commit, as git init does.
+func dropCommits(t *testing.T, dir string) {
+	t.Helper()
+	mustGit(t, dir, "update-ref", "-d", "HEAD")
+}
+
 // hostReads are the reads the runner makes over an agent-written worktree.
 var hostReads = map[string]func(context.Context, Worktree) error{
 	"PendingFiles":      func(ctx context.Context, w Worktree) error { _, err := w.PendingFiles(ctx); return err },
@@ -162,6 +169,16 @@ func TestANestedRepositoryIsRefusedWithoutRunningItsCommands(t *testing.T) {
 		{"in place of a tracked symlink", "link", func(t *testing.T, _ Worktree, at, marker string) {
 			remove(t, at)
 			mustArm(t, at, marker)
+		}},
+		{"in place of a tracked file, with no commit", "README.md", func(t *testing.T, w Worktree, at, marker string) {
+			remove(t, at)
+			mustArm(t, at, marker)
+			dropCommits(t, at)
+		}},
+		{"in place of a tracked symlink, with no commit", "link", func(t *testing.T, w Worktree, at, marker string) {
+			remove(t, at)
+			mustArm(t, at, marker)
+			dropCommits(t, at)
 		}},
 		{"in place of a directory whose deletion is staged", "dir/", func(t *testing.T, w Worktree, at, marker string) {
 			remove(t, at)
@@ -492,41 +509,218 @@ func TestBuildGivesTheAgentARoundToRemoveANestedRepository(t *testing.T) {
 }
 
 // TestAReviewFixRoundsNestedRepositoryGetsTheRepairRound: a finished build is
-// not lost to a repository its last fix round left behind.
+// not lost to a repository a fix round left behind, whether or not the
+// repository names its own checks.
 func TestAReviewFixRoundsNestedRepositoryGetsTheRepairRound(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "ran")
-	agent := &fakeAgent{}
-	agent.edit = func(dir string) error {
-		switch agent.calls {
-		case 1:
-			return edit("version.go", "package x\n")(dir)
-		case 2:
-			return armedRepo(filepath.Join(dir, "sub"), marker)
-		}
-		return os.RemoveAll(filepath.Join(dir, "sub"))
-	}
-	deps, _, reported := testDeps(validObjects(), agent)
-	deps.ReviewAgent = &fakeAgent{eventsFn: func(call int) string {
-		if call == 1 {
-			return reviewEvent("version.go:1 needs a doc comment")
-		}
-		return reviewEvent("")
-	}}
-	var out bytes.Buffer
-	deps.Logger = slog.New(slog.NewTextHandler(&out, nil))
+	for _, configured := range []bool{false, true} {
+		for _, fixRound := range []int{1, 2} {
+			t.Run(fmt.Sprintf("checks file=%v, fix round %d", configured, fixRound), func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "ran")
+				agent := &fakeAgent{}
+				agent.edit = func(dir string) error {
+					switch agent.calls {
+					case 1:
+						return edit("version.go", "package x\n")(dir)
+					case 1 + fixRound:
+						return armedRepo(filepath.Join(dir, "sub"), marker)
+					}
+					return os.RemoveAll(filepath.Join(dir, "sub"))
+				}
+				deps, _, reported := testDeps(validObjects(), agent)
+				deps.ReviewAgent = &fakeAgent{eventsFn: func(call int) string {
+					if call <= fixRound {
+						return reviewEvent(fmt.Sprintf("version.go:%d needs a doc comment", call))
+					}
+					return reviewEvent("")
+				}}
+				var out bytes.Buffer
+				deps.Logger = slog.New(slog.NewTextHandler(&out, nil))
+				repo := initRepo(t)
+				if configured {
+					writeRepoFile(t, repo, ChecksConfigPath, `{"gates":[{"name":"own","argv":["true"]}]}`)
+					mustGit(t, repo, "add", ChecksConfigPath)
+					mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checks")
+				}
 
-	res, err := Build(context.Background(), deps, testConfig(t, initRepo(t)))
-	if err != nil {
-		t.Fatal(err)
+				res, err := Build(context.Background(), deps, testConfig(t, repo))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sum := reported.last(t); !res.Changed || !sum.Ready || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
+					t.Fatalf("result = %+v, summary %+v, want the build kept and ready", res, sum)
+				}
+				if agent.calls != fixRound+2 || strings.Count(out.String(), "msg=repairRoundRan") != 1 {
+					t.Fatalf("agent calls = %d, want one repair round after the fix round", agent.calls)
+				}
+				if got := ran(t, marker); len(got) > 0 {
+					t.Fatalf("git on the host ran the nested repository's %q", got)
+				}
+			})
+		}
 	}
-	if sum := reported.last(t); !res.Changed || !sum.Ready || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
-		t.Fatalf("result = %+v, summary %+v, want the build kept and ready", res, sum)
+}
+
+// TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository: a repository the
+// checks themselves leave behind gets the agent a round, and one they leave
+// behind every time costs the build its readiness, not its work.
+func TestBuildKeepsTheWorkWhenItsTestsLeaveANestedRepository(t *testing.T) {
+	tests := []struct {
+		name string
+		// left is whether the checks, or the guard probe's tests, leave one.
+		checks, probe func(agentCalls int) bool
+		// finding is whether the first review asks for a fix round.
+		finding, timesOut bool
+		ready             bool
+		calls             int
+	}{
+		{name: "until the agent fixes the test", checks: func(n int) bool { return n == 1 }, ready: true, calls: 2},
+		{name: "in every round", checks: func(int) bool { return true }, calls: checkLoopMaxRounds},
+		{name: "in the guard probe alone", probe: func(int) bool { return true }, calls: 1},
+		{name: "in the probe after a fix round", probe: func(n int) bool { return n == 2 }, finding: true, calls: 2},
+		{name: "then the agent stops", checks: func(int) bool { return true }, timesOut: true, calls: 2},
 	}
-	if agent.calls != 3 || !strings.Contains(out.String(), "msg=repairRoundRan") {
-		t.Fatalf("agent calls = %d, want the repair round after the fix round", agent.calls)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "ran")
+			agent := &fakeAgent{}
+			agent.edit = func(dir string) error {
+				source := "package x\n"
+				for n := range agent.calls {
+					// Each round adds a guard, so its scan has one to probe.
+					source += fmt.Sprintf("\nfunc f%d(n int) int {\n\tif n > %d {\n\t\treturn 1\n\t}\n\treturn 0\n}\n", n, n+3)
+				}
+				return errors.Join(edit("version.go", source)(dir), os.RemoveAll(filepath.Join(dir, "testrepo")))
+			}
+			deps, _, reported := testDeps(validObjects(), agent)
+			leave := func(dir string, when func(int) bool) error {
+				if when == nil || !when(agent.calls) {
+					return nil
+				}
+				if err := os.RemoveAll(filepath.Join(dir, "testrepo")); err != nil {
+					return err
+				}
+				return armedRepo(filepath.Join(dir, "testrepo"), marker)
+			}
+			deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+				return "", "", leave(dir, tt.checks)
+			}
+			if tt.finding {
+				deps.ReviewAgent = &fakeAgent{events: reviewEvent("version.go:1 needs a doc comment")}
+			}
+			c := testConfig(t, initRepo(t))
+			wt := filepath.Join(c.TempDir, "wt")
+			deps.PackageTests = func(context.Context, string, string) (bool, string, error) {
+				return true, "", leave(wt, tt.probe)
+			}
+			if tt.timesOut {
+				// The stopped agent never removed what the checks left.
+				c.AgentTimeout = 3 * time.Second
+				first := agent.edit
+				agent.edit = func(dir string) error {
+					if agent.calls > 1 {
+						time.Sleep(c.AgentTimeout + 100*time.Millisecond)
+						return context.DeadlineExceeded
+					}
+					return first(dir)
+				}
+			}
+
+			res, err := Build(context.Background(), deps, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := reported.last(t)
+			if !res.Changed || res.BundlePath == "" || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
+				t.Fatalf("result = %+v, summary %+v, want version.go alone committed", res, sum)
+			}
+			if sum.Ready != tt.ready || sum.FindingsOnly || sum.NeedsOwner {
+				t.Fatalf("ready %v, findings only %v, needs owner %v, want ready %v and neither other", sum.Ready, sum.FindingsOnly, sum.NeedsOwner, tt.ready)
+			}
+			if noted := strings.Contains(sum.LoopDetail, "nested git repositories") && strings.Contains(res.LoopDetail, "nested git repositories"); noted == tt.ready {
+				t.Fatalf("loop detail = %q, want the left-out repository noted only on the draft", sum.LoopDetail)
+			}
+			if agent.calls != tt.calls {
+				t.Fatalf("agent calls = %d, want %d", agent.calls, tt.calls)
+			}
+			if tt.checks != nil && !strings.Contains(agent.prompts[1], "temporary directory") {
+				t.Fatalf("prompt = %q, want the test's own cause named", agent.prompts[1])
+			}
+			if tree := mustGit(t, wt, "ls-tree", "-r", "HEAD"); strings.Contains(tree, "testrepo") {
+				t.Fatalf("the commit holds the nested repository:\n%s", tree)
+			}
+			if got := ran(t, marker); len(got) > 0 {
+				t.Fatalf("git on the host ran the nested repository's %q", got)
+			}
+			assertRecordable(t, c, sum)
+		})
 	}
-	if got := ran(t, marker); len(got) > 0 {
-		t.Fatalf("git on the host ran the nested repository's %q", got)
+}
+
+// TestACommitThatLeavesARepositoryOutIsADraft whatever verdict the review left.
+func TestACommitThatLeavesARepositoryOutIsADraft(t *testing.T) {
+	for name, sum := range map[string]Summary{
+		"ready": {Ready: true}, "findings only": {FindingsOnly: true}, "needs the owner": {NeedsOwner: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := nestedBase(t)
+			w.leaveNested = true
+			mustGit(t, w.Dir, "init", "-q", "sub")
+			writeFile(t, filepath.Join(w.Dir, "good.go"), "package x\n")
+			deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+			c := testConfig(t, w.Dir)
+			c.Ticket.Size = "S"
+			if _, err := commitWork(context.Background(), deps, c, w, &sum, CommitMessage{}, nil, "wingman/pushed"); err != nil {
+				t.Fatal(err)
+			}
+			if sum.Ready || sum.FindingsOnly || sum.NeedsOwner || sum.leftOut != 1 {
+				t.Fatalf("summary = %+v, want a draft with one repository left out", sum)
+			}
+		})
+	}
+}
+
+// TestChecksThatLeaveTheWorktreeUnreadableDoNotPass: a look that failed is not
+// a look that found nothing.
+func TestChecksThatLeaveTheWorktreeUnreadableDoNotPass(t *testing.T) {
+	w := nestedBase(t)
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		return "", "", os.WriteFile(filepath.Join(w.GitDir, "index"), []byte("garbage"), 0o600)
+	}
+	if gate, _, err := timedChecks(context.Background(), deps, &Summary{DurationsMS: map[string]int64{}}, w, 1); err == nil {
+		t.Fatalf("gate = %q with no error, want the unreadable worktree reported", gate)
+	}
+}
+
+// TestLeavingNestedRepositoriesOutStillRefusesARecordedOne: only an untracked
+// one can be left out without staging anything.
+func TestLeavingNestedRepositoriesOutStillRefusesARecordedOne(t *testing.T) {
+	w := nestedBase(t)
+	w.leaveNested = true
+	remove(t, filepath.Join(w.Dir, "README.md"))
+	mustGit(t, w.Dir, "init", "-q", "README.md")
+	var nested *NestedRepositoryError
+	if _, err := w.Commit(context.Background(), "t-1: add"); !errors.As(err, &nested) {
+		t.Fatalf("Commit = %v, want the replaced file refused", err)
+	}
+}
+
+func TestANestedRepositoryErrorKeepsItsAdviceWhenCut(t *testing.T) {
+	err := &NestedRepositoryError{Paths: slices.Repeat([]string{strings.Repeat("p", 200) + "/"}, 200)}
+	if got := truncate(err.Error(), stopDetailLimit); !strings.Contains(got, "temporary directory") || !strings.Contains(got, "ppp") {
+		t.Fatalf("cut message = %q, want the advice and a path", got)
+	}
+}
+
+// TestFinalizeNeverReadsATamperedStopAsTransient: the stop's detail quotes a
+// path the agent chose, which can spell a transient fault's marker.
+func TestFinalizeNeverReadsATamperedStopAsTransient(t *testing.T) {
+	err := &NestedRepositoryError{Paths: []string{"testdata/proxy.golang.org/"}}
+	sum := stoppedIn(PhaseBuild, OutcomeStopped, StopGitTampered, flashModel, err.Error())
+	sum.Phase = PhaseCommit
+	rec := finalizeStop(t, seeded(t), 0, sum)
+	if rec.Transient != "" || !strings.Contains(rec.StopDetail, "proxy.golang.org") {
+		t.Fatalf("transient = %q, detail %q, want none and the path kept", rec.Transient, rec.StopDetail)
 	}
 }
 
