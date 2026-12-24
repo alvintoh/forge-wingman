@@ -71,6 +71,9 @@ type BuildDeps struct {
 	// ChecksConfig is the checks file parsed from the starting commit, which
 	// Build sets before any agent runs; nil when the commit carries none.
 	ChecksConfig *ChecksConfig
+	// Setup runs the checks file's setup command before the build agent's first
+	// round; nil stops a build whose file has one.
+	Setup SetupRunner
 	// RepairGates runs the gates a resolved rebase must pass before its commits
 	// are handed back: gofmt, go vet, the build and the package tests. nil
 	// refuses every repair, so a resolution is never bundled unverified.
@@ -205,6 +208,9 @@ const localBranch = BranchPrefix + "wt"
 // A ticket carrying plan files was already planned by the plan stage,
 // so Build skips planning and checks what it edited against the list it was
 // handed instead.
+//
+// A checks file's setup command runs once, before the build agent's first round
+// and on the starting commit's files. Its time comes out of the build budget.
 func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, err error) {
 	sum := Summary{DurationsMS: map[string]int64{}, StartedAt: d.Now()}
 	defer func() {
@@ -395,7 +401,23 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	var loopDetail, session string
 	var lastRound int
 	var msg CommitMessage
+	removeSetup := func() error { return nil }
+	defer func() {
+		if rerr := removeSetup(); rerr != nil {
+			d.Logger.Warn("setupFolderNotRemoved", "err", truncate(rerr.Error(), logErrorLimit))
+		}
+	}()
 	if err := timed(PhaseBuild, d.Agent, c.Model, func() error {
+		// With the budget spent the loop below stops the run, so setup is not run.
+		if cfg != nil && cfg.Setup != nil && withinBudget(sum.StartedAt, d.Now(), nfr1BuildBudget) {
+			start := d.Now()
+			remove, err := runSetup(ctx, d, wt.Base, *cfg.Setup)
+			if err != nil {
+				return stopWith(OutcomeInfraFailure, StopChecksRun, err)
+			}
+			removeSetup = remove
+			d.Logger.Info("setupRan", "durationMS", d.Now().Sub(start).Milliseconds())
+		}
 		var err error
 		checksOK, loopDetail, session, lastRound, err = runCheckLoop(ctx, d, c, wt, &sum, rules, prompt, &msg)
 		return err

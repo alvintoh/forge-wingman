@@ -947,8 +947,9 @@ func breakMutant(src []byte, m mutant) []byte {
 // runMutantTests runs the tests that cover m under dir: its package's for a Go
 // mutant, the web tests for a TypeScript guard.
 func runMutantTests(ctx context.Context, d BuildDeps, dir string, m mutant) (failed bool, output string, err error) {
+	ctx = withChecksConfig(ctx, d.ChecksConfig)
 	if !m.web {
-		return d.PackageTests(withChecksConfig(ctx, d.ChecksConfig), dir, m.pkg)
+		return d.PackageTests(ctx, dir, m.pkg)
 	}
 	stdout, stderr, failed, err := d.WebBun(ctx, dir, "test")
 	return failed, stdout + stderr, err

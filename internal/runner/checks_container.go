@@ -54,6 +54,7 @@ const (
 	containerLinter   = "/usr/local/bin/golangci-lint"
 	containerBun      = "/usr/local/bin/bun"
 	containerBunCache = "/cache/bun"
+	containerSetupDir = "/setup"
 	containerWebDir   = containerWorkDir + "/" + webDir
 )
 
@@ -102,6 +103,11 @@ type ContainerChecks struct {
 	GateTimeout time.Duration
 	// postgres is unset outside tests.
 	postgres postgresOptions
+	// SetupDir is the host folder a checks file's setup command fills, which the
+	// gates mount read-only as their home.
+	SetupDir string
+	// setupTimeout is unset outside tests.
+	setupTimeout time.Duration
 	// ProxyBin is the runner binary a fetch's egress proxy runs in Image, so it
 	// must be static there.
 	ProxyBin string
@@ -118,6 +124,7 @@ func (c ContainerChecks) Validate() error {
 	paths := map[string]string{
 		"module cache": c.ModCache, "linter": c.Linter, "bun": c.Bun,
 		"bun cache": c.BunCache, "git common dir": c.GitCommonDir, "egress proxy binary": c.ProxyBin,
+		"setup folder": c.SetupDir,
 	}
 	for name, p := range paths {
 		if err := checkMountPath("checks "+name, p); err != nil {
@@ -334,7 +341,8 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 // Its caller bounds it: the probe's own context deadline is what stops one, so
 // a package whose tests do not finish never spends the run's whole budget.
 //
-// When ctx's checks file lists Postgres the tests get a server of their own.
+// When ctx's checks file lists Postgres the tests get a server of their own, and
+// when it has a setup command they get its folder, as the gates do.
 func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (failed bool, output string, err error) {
 	dir, err = filepath.Abs(dir)
 	if err != nil {
@@ -356,7 +364,7 @@ func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (f
 		}
 	}()
 	stdout, stderr, failed, err := c.runContainer(ctx, pkg, func(name string) hardenedRun {
-		return pg.join(c.gateRun(name, dir, cache, []string{"go", "test", pkg}))
+		return pg.join(c.withSetup(ctx, c.gateRun(name, dir, cache, []string{"go", "test", pkg})))
 	})
 	if err != nil || failed {
 		if lost := pg.lost(ctx, pkg); lost != nil {
@@ -372,14 +380,15 @@ func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (f
 // RunWeb is a WebBunRunner: bun with args in a fresh container of the checks
 // image, over the worktree and with no network, so the branch's web tests and
 // the TypeScript compiler in its node_modules run where the gates run them.
-// Its caller bounds it, as RunPackageTest's does.
+// Its caller bounds it, as RunPackageTest's does. The folder of a setup command
+// in ctx's checks file is mounted as a gate's is.
 func (c ContainerChecks) RunWeb(ctx context.Context, dir string, args ...string) (stdout, stderr string, failed bool, err error) {
 	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return "", "", false, err
 	}
 	return c.runContainer(ctx, "web-bun", func(name string) hardenedRun {
-		return c.webBunRun(name, dir, append([]string{containerBun}, args...))
+		return c.withSetup(ctx, c.webBunRun(name, dir, append([]string{containerBun}, args...)))
 	})
 }
 
@@ -483,7 +492,7 @@ func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv 
 // of dockerFailed; docker itself failing is still an error.
 func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, pg *postgres, g CheckGate) (output string, failed bool, err error) {
 	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
-		return pg.join(c.configGateRun(name, dir, cache, g))
+		return pg.join(c.withSetup(ctx, c.configGateRun(name, dir, cache, g)))
 	})
 	var start *containerStartError
 	if errors.As(err, &start) && (start.code != dockerFailed || !dockerReported(start.stderr)) {

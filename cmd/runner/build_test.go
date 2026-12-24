@@ -138,10 +138,10 @@ func TestCheckRunnersRefuseAnImageNotPinnedByDigest(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx := context.Background()
-	if _, _, _, err := checkRunners(ctx, "golang:1.27.1", t.TempDir(), "."); err == nil {
+	if _, _, _, _, err := checkRunners(ctx, "golang:1.27.1", t.TempDir(), "."); err == nil {
 		t.Fatal("checkRunners accepted an image pinned by tag alone")
 	}
-	if _, _, _, err := checkRunners(ctx, "golang:1.27.1@sha256:"+strings.Repeat("a", 64), t.TempDir(), "."); err != nil {
+	if _, _, _, _, err := checkRunners(ctx, "golang:1.27.1@sha256:"+strings.Repeat("a", 64), t.TempDir(), "."); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -154,9 +154,9 @@ func TestCheckRunnersGiveTheWebRunnerOnlyInAContainer(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, _, webBun, err := checkRunners(context.Background(), "golang:1.27.1@sha256:"+strings.Repeat("a", 64), t.TempDir(), ".")
-	if err != nil || webBun == nil {
-		t.Fatalf("checkRunners with an image = web runner %v, %v; want one, so web guards are probed", webBun != nil, err)
+	_, _, webBun, setup, err := checkRunners(context.Background(), "golang:1.27.1@sha256:"+strings.Repeat("a", 64), t.TempDir(), ".")
+	if err != nil || webBun == nil || setup == nil {
+		t.Fatalf("checkRunners with an image = web runner %v, setup runner %v, %v; want both", webBun != nil, setup != nil, err)
 	}
 }
 
@@ -172,25 +172,28 @@ func TestCheckRunnersRequireTheBunItsWebGatesMount(t *testing.T) {
 	// the directories after it are ones a runner's bun is not installed in.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
 	image := "golang:1.27.1@sha256:" + strings.Repeat("a", 64)
-	if _, _, _, err := checkRunners(context.Background(), image, t.TempDir(), "."); err == nil || !strings.Contains(err.Error(), "checks bun") {
+	if _, _, _, _, err := checkRunners(context.Background(), image, t.TempDir(), "."); err == nil || !strings.Contains(err.Error(), "checks bun") {
 		t.Fatalf("checkRunners = %v, want an error naming the bun its web gates mount", err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "bun"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := checkRunners(context.Background(), image, t.TempDir(), "."); err != nil {
+	if _, _, _, _, err := checkRunners(context.Background(), image, t.TempDir(), "."); err != nil {
 		t.Fatalf("checkRunners = %v, want it usable with a bun on PATH", err)
 	}
 }
 
 func TestCheckRunnersRunOnTheHostWithNoImage(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	checks, _, webBun, err := checkRunners(context.Background(), "", t.TempDir(), t.TempDir())
+	checks, _, webBun, setup, err := checkRunners(context.Background(), "", t.TempDir(), t.TempDir())
 	if err != nil || checks == nil {
 		t.Fatalf("checkRunners with no image = %v, %v; want the host runner and no lookups", checks != nil, err)
 	}
 	if webBun != nil {
 		t.Fatal("checkRunners with no image gave a web runner, so the branch's web code would run on the host")
+	}
+	if setup != nil {
+		t.Fatal("checkRunners with no image gave a setup runner, so the repository's command would run on the host")
 	}
 }
 
@@ -250,7 +253,7 @@ func TestBuildHandsTheBuildEveryCheckRunnerCheckRunnersReturns(t *testing.T) {
 		}
 		return false
 	})
-	for field, local := range map[string]string{"Checks": "checks", "PackageTests": "packageTests", "WebBun": "webBun"} {
+	for field, local := range map[string]string{"Checks": "checks", "PackageTests": "packageTests", "WebBun": "webBun", "Setup": "setup"} {
 		if given[field] != local {
 			t.Errorf("the BuildDeps literal sets %s to %q, want %q", field, given[field], local)
 		}

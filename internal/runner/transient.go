@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // TransientClass names a known transient infrastructure fault: one that says
@@ -66,6 +68,27 @@ func ClassifyTransient(stepLog string) TransientClass {
 		}
 	}
 	return ""
+}
+
+// transientMarker matches any marker of transientSignatures.
+var transientMarker = func() *regexp.Regexp {
+	var markers []string
+	for _, sig := range transientSignatures {
+		for _, m := range sig.markers {
+			markers = append(markers, regexp.QuoteMeta(m))
+		}
+	}
+	return regexp.MustCompile("(?i)" + strings.Join(markers, "|"))
+}()
+
+// breakTransientMarkers is s with a dot after the first letter of each marker,
+// for a stop detail that quotes a repository's own output: ClassifyTransient
+// would otherwise requeue a run for words the repository printed.
+func breakTransientMarkers(s string) string {
+	return transientMarker.ReplaceAllStringFunc(s, func(m string) string {
+		_, first := utf8.DecodeRuneInString(m)
+		return m[:first] + "·" + m[first:]
+	})
 }
 
 // Listed reports whether c is one of the known transient classes, so a row
