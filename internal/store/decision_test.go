@@ -1125,6 +1125,48 @@ func TestSupersedeRefusesAnOperatorOnlyRunAndAWaitingOneAsUnusable(t *testing.T)
 	}
 }
 
+func TestAReplyToAnUndelegatedRunTakesEffectOnceTheRunReturnsAndEnds(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 1)
+	id := postedProvisionalRun(t, q, client)
+	if _, err := q.Reply(ctx, id, "session-1", "new", queueAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Collection(runsCollection).Doc(id).Update(ctx, []firestore.Update{{Path: stateField, Value: statePlanned}}); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(delegated bool) map[string]any {
+		t.Helper()
+		deps := pollReadDeps(q, 0)
+		deps.TicketStates = pollClosedTickets{types: map[string]dispatcher.TicketState{id: {StateType: "started", Delegated: delegated}}}
+		if delegated {
+			deps.Source = pollSource{issues: []dispatcher.Issue{pollIssue(id, "size:M", "repo:octo/scratch", "wingman:hold")}}
+		}
+		if _, err := dispatcher.Poll(ctx, deps, pollReadConfig()); err != nil {
+			t.Fatal(err)
+		}
+		return readRow(t, client, id)
+	}
+	for _, step := range []struct {
+		delegated bool
+		state     string
+	}{{false, stateWithdrawn}, {true, statePlanned}} {
+		if row := poll(step.delegated); row[stateField] != step.state || row[provisionalRepliedField] != true {
+			t.Fatalf("state = %v, replied mark = %v, want %s with the reply still to handle",
+				row[stateField], row[provisionalRepliedField], step.state)
+		}
+	}
+	endRun(t, client, id, "https://github.com/o/r/pull/141")
+	row := poll(true)
+	if row[stateField] != stateQueued || row[provisionalRepliedField] != nil {
+		t.Fatalf("state = %v, replied mark = %v, want the run queued for the answer", row[stateField], row[provisionalRepliedField])
+	}
+	if d := readDecisions(t, client, id).Decisions[0]; d.Answer != "Add a new flag" || d.Provisional {
+		t.Fatalf("decision = %+v, want the owner's answer", d)
+	}
+}
+
 func TestSupersedeKeepsTheRepliedMarkWhileAnotherDecisionHoldsAnUnhandledReply(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()

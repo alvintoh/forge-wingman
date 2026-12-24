@@ -321,6 +321,9 @@ type Queue interface {
 	// RecordDeferralTold records, on a run row, the deferral condition its
 	// ticket's agent session was last told, so a later poll tells it no more.
 	RecordDeferralTold(ctx context.Context, runID, condition string) error
+	// RecordWaitingOn records, on a run row, the condition that held it ahead of
+	// TryClaim, so its stuck notice names that condition.
+	RecordWaitingOn(ctx context.Context, runID, condition string) error
 	// SettledHistory reads the settled run history at or after since: the one
 	// read a poll's budget ceilings are summed from, whatever it walks (AC1).
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)

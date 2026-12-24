@@ -156,6 +156,9 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		held, known := heldOnLabel[cand.RunID]
 		if delegated, read := res.delegation[cand.RunID]; !delegated && (read || !known) {
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionDelegationUnread)
+			if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionDelegationUnread); err != nil {
+				d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
+			}
 			deferClaim(cand, stage, ConditionDelegationUnread, c.Budget, "")
 			continue
 		}

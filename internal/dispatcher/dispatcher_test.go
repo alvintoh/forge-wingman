@@ -219,6 +219,10 @@ type fakeQueue struct {
 	// toldsErr fails that write.
 	tolds    []deferralToldCall
 	toldsErr error
+	// waitingOn is the condition RecordWaitingOn recorded for each run, and
+	// waitingOnErr fails that write.
+	waitingOn    map[string]string
+	waitingOnErr error
 
 	// stageURLs records each Actions run a claim's dispatch recorded, and
 	// stageURLErr fails that write.
@@ -365,6 +369,17 @@ func (q *fakeQueue) RecordDeferralTold(_ context.Context, runID, condition strin
 		return q.toldsErr
 	}
 	q.tolds = append(q.tolds, deferralToldCall{runID: runID, condition: condition})
+	return nil
+}
+
+func (q *fakeQueue) RecordWaitingOn(_ context.Context, runID, condition string) error {
+	if q.waitingOnErr != nil {
+		return q.waitingOnErr
+	}
+	if q.waitingOn == nil {
+		q.waitingOn = map[string]string{}
+	}
+	q.waitingOn[runID] = condition
 	return nil
 }
 

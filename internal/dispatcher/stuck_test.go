@@ -82,6 +82,25 @@ func TestNoticeStuckIDChangesWithTheReasonAndIsStableAcrossPolls(t *testing.T) {
 	}
 }
 
+func TestNoticeStuckRaisesOneNoticePerWithdrawnRetry(t *testing.T) {
+	retry := Stuck{RunID: "ABC-7", Ticket: "ABC-7", State: "withdrawn", Reason: "undelegated", Attempt: 1}
+	second := retry
+	second.Attempt = 2
+	d, q, n := stuckDeps(retry)
+	for _, runs := range [][]Stuck{{retry}, {retry}, {second}} {
+		q.stuck = runs
+		if err := noticeStuck(context.Background(), d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.raised) != 3 || n.raised[0].ID != n.raised[1].ID || n.raised[1].ID == n.raised[2].ID {
+		t.Fatalf("raised %+v, want one id across polls and a new one for the second retry", n.raised)
+	}
+	if got, want := n.raised[0].Detail, "withdrawn (undelegated); delegate the ticket to return it"; got != want {
+		t.Fatalf("detail = %q, want %q", got, want)
+	}
+}
+
 func TestNoticeStuckReturnsTheStoreReadError(t *testing.T) {
 	d, q, n := stuckDeps(stoppedRun)
 	q.stuckErr = errors.New("read failed")

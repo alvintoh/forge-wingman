@@ -113,11 +113,12 @@ func (q *Queue) withdrawRun(ctx context.Context, runID, reason string, at time.T
 // requeue reads it, so there is nothing to return.
 var errNotWithdrawn = errors.New("run is not withdrawn")
 
-// RequeueReopened returns a withdrawn run to the queue as its next attempt, for
-// a ticket delegated and open again, recording at as when it was delegated
-// again, and reports whether it did. The run returns to the state it was
-// withdrawn from, queued or planned, with the owner's retry note kept. A run no
-// longer withdrawn by then is left as it is.
+// RequeueReopened returns a withdrawn run to the queue, for a ticket delegated
+// and open again, recording at as when it was delegated again, and reports
+// whether it did. The run returns to the state it was withdrawn from, queued or
+// planned, with the owner's retry note kept. A run that had not ended resumes
+// its attempt, with what that attempt recorded; one that had takes its next. A
+// run no longer withdrawn by then is left as it is.
 func (q *Queue) RequeueReopened(ctx context.Context, runID string, at time.Time) (bool, error) {
 	_, err := q.requeue(ctx, runID, at, requeueOptions{keepNote: true}, func(row map[string]any, _ int) (string, []firestore.Update, error) {
 		if str(row, stateField) != stateWithdrawn {
@@ -129,7 +130,11 @@ func (q *Queue) RequeueReopened(ctx context.Context, runID string, at time.Time)
 			// to its plan: a settled plan returns it to planned, else queued.
 			state, _ = requeueState(row)
 		}
-		return state, []firestore.Update{{Path: reopenedAtField, Value: at}}, nil
+		updates := []firestore.Update{{Path: reopenedAtField, Value: at}}
+		if !hasEnded(row) {
+			updates = append(updates, resumedAttempt(row)...)
+		}
+		return state, updates, nil
 	})
 	if errors.Is(err, errNotWithdrawn) {
 		return false, nil
@@ -138,6 +143,19 @@ func (q *Queue) RequeueReopened(ctx context.Context, runID string, at time.Time)
 		return false, err
 	}
 	return true, nil
+}
+
+// resumedAttempt keeps the fields of row's attempt a requeue would replace. The
+// attempt number is safe to reuse: an unended run waiting for a claim holds no
+// reservation, and the stage it waits for has not run at that attempt.
+func resumedAttempt(row map[string]any) []firestore.Update {
+	updates := []firestore.Update{{Path: attemptField, Value: rowAttempt(row)}}
+	for _, field := range []string{ticketStateField, decisionModeField} {
+		if v, ok := row[field]; ok {
+			updates = append(updates, firestore.Update{Path: field, Value: v})
+		}
+	}
+	return updates
 }
 
 // overriding is base with every update extra also makes left out, then extra:

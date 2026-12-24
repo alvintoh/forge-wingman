@@ -593,13 +593,16 @@ func (q *Queue) ClearProvisionalReply(ctx context.Context, runID string, replied
 //
 // It refuses what Requeue refuses, and a run abandoned or withdrawn, which only
 // an operator's Requeue, or for a withdrawn run a later delegation, returns. A
-// run still to run or in flight returns an error wrapping
-// dispatcher.ErrRunNotEnded, left for a later poll; a reply that can never be
-// acted on wraps dispatcher.ErrReplyUnusable. A reply since replaced by a newer
-// one is a no-op, left for the next poll.
+// run still to run or in flight, or withdrawn until its ticket is delegated
+// again, returns an error wrapping dispatcher.ErrRunNotEnded, left for a later
+// poll; a reply that can never be acted on wraps dispatcher.ErrReplyUnusable. A
+// reply since replaced by a newer one is a no-op, left for the next poll.
 func (q *Queue) Supersede(ctx context.Context, runID string, index int, repliedAt time.Time, answer string, at time.Time) error {
 	_, err := q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, attempt int) (string, []firestore.Update, error) {
 		if err := operatorOnlyRefusal(row); err != nil {
+			if errors.Is(err, ErrRunWithdrawn) && str(row, withdrawnReasonField) == dispatcher.WithdrawnUndelegated {
+				return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrRunNotEnded, err)
+			}
 			return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrReplyUnusable, err)
 		}
 		if _, err := requeueState(row); err != nil {

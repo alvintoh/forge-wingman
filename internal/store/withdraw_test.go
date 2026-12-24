@@ -398,6 +398,79 @@ func TestRequeueReopenedRestoresTheWithdrawnStateAndKeepsARetryNote(t *testing.T
 	}
 }
 
+// TestRequeueReopenedResumesTheAttemptOfARunThatHadNotEnded: a withdrawal costs
+// a waiting run neither its attempt nor what the attempt recorded, so its one
+// rebase-conflict retry is still there; an ended run takes its next attempt.
+func TestRequeueReopenedResumesTheAttemptOfARunThatHadNotEnded(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 1)
+	seed := func(extra map[string]any) string {
+		id := fresh("reopened-attempt")
+		row := map[string]any{
+			stateField: stateWithdrawn, withdrawnStateField: statePlanned, withdrawnReasonField: "undelegated",
+			ticketStateField: "state-todo", decisionModeField: "autopilot",
+		}
+		for k, v := range extra {
+			row[k] = v
+		}
+		seedRow(t, client, id, row)
+		if ok, err := q.RequeueReopened(ctx, id, queueAt); err != nil || !ok {
+			t.Fatalf("reopened = %v, %v", ok, err)
+		}
+		return id
+	}
+	id := seed(nil)
+	row := readRow(t, client, id)
+	if row[attemptField] != int64(0) || row[ticketStateField] != "state-todo" || row[decisionModeField] != "autopilot" {
+		t.Fatalf("attempt = %v, ticket state = %v, decision mode = %v, want the attempt resumed as it was",
+			row[attemptField], row[ticketStateField], row[decisionModeField])
+	}
+	endRun(t, client, id, "")
+	if res, err := q.RequeueAfterConflict(ctx, id, queueAt.Add(time.Hour), 1); err != nil || res.TicketState != "state-todo" {
+		t.Fatalf("conflict requeue = %+v, %v, want the automatic retry unspent and the ticket's state reported", res, err)
+	}
+	ended := readRow(t, client, seed(map[string]any{outcomeField: string(runner.OutcomeNoChanges), attemptField: 1}))
+	if ended[attemptField] != int64(2) || ended[ticketStateField] != nil {
+		t.Fatalf("ended run: attempt = %v, ticket state = %v, want a new attempt 2", ended[attemptField], ended[ticketStateField])
+	}
+}
+
+func TestRecordWaitingOnWritesOnlyWhileTheRunWaitsForAClaim(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	for state, want := range map[string]any{stateQueued: "delegation-unread", statePlanned: "delegation-unread", stateClaimed: nil} {
+		id := fresh("waiting-on-" + state)
+		seedRow(t, client, id, map[string]any{stateField: state})
+		if err := q.RecordWaitingOn(ctx, id, "delegation-unread"); err != nil {
+			t.Fatal(err)
+		}
+		if got := readRow(t, client, id)[waitingOnField]; got != want {
+			t.Errorf("%s run: waiting_on = %v, want %v", state, got, want)
+		}
+	}
+	if err := q.RecordWaitingOn(ctx, fresh("waiting-on-missing"), "delegation-unread"); err != nil {
+		t.Errorf("missing run: err = %v, want a no-op", err)
+	}
+}
+
+func TestAPollWithdrawsARunItRequeuedForAnUndelegatedTicket(t *testing.T) {
+	q, client := queue(t)
+	resetLedger(t, client, 1)
+	id := fresh("undelegated-transient")
+	stoppedOnTransient(t, q, client, id, runner.TransientModuleProxy)
+	deps := pollReadDeps(q, 0)
+	deps.TicketStates = pollClosedTickets{types: map[string]dispatcher.TicketState{id: {StateType: "started"}}}
+	if _, err := dispatcher.Poll(context.Background(), deps, pollReadConfig()); err != nil {
+		t.Fatal(err)
+	}
+	row := readRow(t, client, id)
+	if len(transientRequeues(row)) != 1 || row[stateField] != stateWithdrawn || row[withdrawnReasonField] != "undelegated" {
+		t.Fatalf("requeues = %v, state = %v, reason = %v, want the requeued run withdrawn by the same poll",
+			transientRequeues(row), row[stateField], row[withdrawnReasonField])
+	}
+}
+
 // TestRequeueReopenedReturnsAPreChangeWithdrawnRunToItsPlanState (AC6): a row
 // withdrawn before withdrawn_state was recorded still returns to planned when
 // its plan stands and queued otherwise.

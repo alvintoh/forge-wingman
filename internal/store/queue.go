@@ -1935,8 +1935,26 @@ func (q *Queue) RecordVerdict(ctx context.Context, runID string, verdict prov.Ve
 // the row waits for a claim: a run claimed or requeued since the poll read it is
 // left as it is, its claim having cleared the condition.
 func (q *Queue) RecordDeferralTold(ctx context.Context, runID, condition string) error {
+	if err := q.recordWhileWaiting(ctx, runID, deferralToldField, condition); err != nil {
+		return fmt.Errorf("recording what run %s was told: %w", runID, err)
+	}
+	return nil
+}
+
+// RecordWaitingOn records the condition that held runID ahead of TryClaim, which
+// records its own, and only while the row waits for a claim.
+func (q *Queue) RecordWaitingOn(ctx context.Context, runID, condition string) error {
+	if err := q.recordWhileWaiting(ctx, runID, waitingOnField, condition); err != nil {
+		return fmt.Errorf("recording what run %s waits on: %w", runID, err)
+	}
+	return nil
+}
+
+// recordWhileWaiting sets field on runID's row while the run waits for a claim,
+// and leaves any other row, or none, as it is.
+func (q *Queue) recordWhileWaiting(ctx context.Context, runID, field, value string) error {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
-	err := q.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	return q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		snap, err := tx.Get(rowRef)
 		if status.Code(err) == codes.NotFound {
 			return nil
@@ -1944,17 +1962,11 @@ func (q *Queue) RecordDeferralTold(ctx context.Context, runID, condition string)
 		if err != nil {
 			return err
 		}
-		switch str(snap.Data(), stateField) {
-		case stateQueued, statePlanned:
-		default:
+		if !slices.Contains(candidateStates, str(snap.Data(), stateField)) {
 			return nil
 		}
-		return tx.Update(rowRef, []firestore.Update{{Path: deferralToldField, Value: condition}})
+		return tx.Update(rowRef, []firestore.Update{{Path: field, Value: value}})
 	})
-	if err != nil {
-		return fmt.Errorf("recording what run %s was told: %w", runID, err)
-	}
-	return nil
 }
 
 // Settle removes the reservation runID holds at attempt from the

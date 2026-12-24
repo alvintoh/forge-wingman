@@ -255,17 +255,30 @@ func TestPollClaimsAWaitingRunOnlyWhileItsTicketMayStillBeDelegated(t *testing.T
 				t.Fatalf("withdrawn = %v, want nothing withdrawn", q.withdrawn)
 			}
 			if tc.claimed {
-				if len(res.Deferrals) != 0 {
-					t.Fatalf("deferrals = %+v, want none", res.Deferrals)
+				if len(res.Deferrals) != 0 || len(q.waitingOn) != 0 {
+					t.Fatalf("deferrals = %+v, waiting on %v, want none", res.Deferrals, q.waitingOn)
 				}
 				return
 			}
 			if len(res.Deferrals) != 1 || res.Deferrals[0].Ceiling != "delegation-unread" {
 				t.Fatalf("deferrals = %+v, want the run held on delegation-unread", res.Deferrals)
 			}
+			if q.waitingOn["FRG-1"] != "delegation-unread" {
+				t.Fatalf("waiting on %v, want the hold recorded for the stuck notice", q.waitingOn)
+			}
 			if len(teller.calls) != 0 || len(holds.recorded) != 0 {
 				t.Fatalf("told %+v, recorded %+v, want a failed read neither told nor counted", teller.calls, holds.recorded)
 			}
 		})
+	}
+}
+
+func TestPollHoldsAnUnreadRunWhoseConditionCannotBeRecorded(t *testing.T) {
+	q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-1", Repo: "octo/scratch", Size: "M", Priority: 1}}, waitingOnErr: errFirestore}
+	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+	d.TicketStates = &fakeTicketStates{stateTypesErr: errFirestore}
+	res, err := Poll(context.Background(), d, buildConfig)
+	if err != nil || len(q.claimed) != 0 || len(res.Deferrals) != 1 {
+		t.Fatalf("claimed %v, deferrals %+v, err %v, want the run held and the poll unharmed", q.claimed, res.Deferrals, err)
 	}
 }
