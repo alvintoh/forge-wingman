@@ -1127,7 +1127,9 @@ func TestConfiguredGateFailsForWhatTheBranchDidToIt(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			c := testContainerChecks(t)
-			c.GateTimeout = time.Second
+			if tt.env["DOCKER_FAKE_HANG"] != "" {
+				c.GateTimeout = time.Second
+			}
 			dir := initWebModule(t)
 			if tt.change != nil {
 				tt.change(t, filepath.Join(dir, webDir))

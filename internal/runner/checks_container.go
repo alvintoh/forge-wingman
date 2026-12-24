@@ -105,7 +105,8 @@ type ContainerChecks struct {
 	// ProxyBin is the runner binary a fetch's egress proxy runs in Image, so it
 	// must be static there.
 	ProxyBin string
-	// EgressLogs receives what that proxy refused or failed; nil drops it.
+	// EgressLogs receives what that proxy refused or failed, and what a Postgres
+	// that exited under a gate printed; nil drops it.
 	EgressLogs io.Writer
 }
 
