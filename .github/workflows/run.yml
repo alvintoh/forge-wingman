@@ -661,10 +661,10 @@ jobs:
             && git -c transfer.fsckObjects=true fetch --quiet "$repaired" "refs/heads/${BRANCH}:refs/repair/resolved" \
             && base="$(git merge-base origin/main refs/repair/resolved)" \
             && git merge-base --is-ancestor HEAD "$base" \
-            && git diff --no-renames --name-only HEAD...refs/repair/built | sort > "$files.built" \
-            && git diff --no-renames --name-only "$base" refs/repair/resolved | sort > "$files.resolved" \
-            && git log --format= --name-only --no-renames HEAD..refs/repair/built | sed '/^$/d' | sort -u > "$files.built-commits" \
-            && git log --format= --name-only --no-renames "$base"..refs/repair/resolved | sed '/^$/d' | sort -u > "$files.resolved-commits" \
+            && git diff --no-renames --ignore-submodules=none --name-only HEAD...refs/repair/built | sort > "$files.built" \
+            && git diff --no-renames --ignore-submodules=none --name-only "$base" refs/repair/resolved | sort > "$files.resolved" \
+            && git log --format= --name-only --no-renames --ignore-submodules=none HEAD..refs/repair/built | sed '/^$/d' | sort -u > "$files.built-commits" \
+            && git log --format= --name-only --no-renames --ignore-submodules=none "$base"..refs/repair/resolved | sed '/^$/d' | sort -u > "$files.resolved-commits" \
             && widened="$(comm -13 "$files.built" "$files.resolved")" \
             && widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \
             && [[ -z "$widened$widened_commits" ]]; then

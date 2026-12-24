@@ -150,8 +150,9 @@ jobs:
           echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
           [[ -z "${REPAIR_STARTED:-}" ]] || echo "duration_s=$(( $(date +%s) - REPAIR_STARTED ))" >> "$GITHUB_OUTPUT"
 
-      # Removes any egress network or proxy a killed round left behind.
+      # Removes any container or egress network a killed round left behind, containers first: a network in use cannot be removed.
       - if: always()
         run: |
-          docker ps --all --quiet --filter name=wingman-egress-proxy- | xargs -r docker rm --force
+          docker ps --all --quiet --filter name=wingman-egress-proxy- --filter name=^wingman-checks- --filter name=^wingman-postgres- \
+            | xargs -r docker rm --force || echo "::warning::could not remove every container this job left behind"
           docker network ls --quiet --filter name=wingman-egress-net- | xargs -r docker network rm

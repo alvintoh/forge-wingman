@@ -469,6 +469,64 @@ func TestModelWorkflowPassesTheAgentImageVariableToTheBuild(t *testing.T) {
 	}
 }
 
+// A killed job's containers go before its networks, which docker will not remove while one is
+// attached, and a container docker cannot remove neither keeps the networks nor fails the job.
+func TestWorkflowsCleanUpEveryContainerAJobLeavesBeforeItsNetworks(t *testing.T) {
+	// docker matches a name filter as a pattern, and any one of several is enough.
+	const docker = `#!/bin/bash
+echo "$*" >> "$DOCKER_LOG"
+case "$1" in
+ps) shift; filters=(); while (( $# )); do [[ "$1" != --filter ]] || filters+=(-e "${2#name=}"); shift; done
+  grep -E "${filters[@]}" "$DOCKER_NAMES" ;;
+rm) exit "$DOCKER_RM_EXIT" ;;
+network) [[ "$2" != ls ]] || echo ` + egressNetworkPrefix + `1 ;;
+esac
+`
+	names := []string{checksContainerPrefix + "1", postgresPrefix + "1", egressProxyPrefix + "1"}
+	others := []string{"other", "x-" + checksContainerPrefix + "1", "x-" + postgresPrefix + "1"}
+	for _, file := range []string{"model.yml", "rebase-repair.yml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := strings.LastIndex(string(raw), "      - if: always()\n        run: |\n")
+		if at < 0 {
+			t.Fatalf("%s ends with no step that always runs", file)
+		}
+		_, script, _ := strings.Cut(string(raw)[at:], "run: |\n")
+		for _, rmExit := range []string{"0", "1"} {
+			t.Run(file+"/rm exits "+rmExit, func(t *testing.T) {
+				dir := t.TempDir()
+				log, list := filepath.Join(dir, "log"), filepath.Join(dir, "names")
+				for path, content := range map[string]string{filepath.Join(dir, "docker"): docker, list: strings.Join(slices.Concat(names, others), "\n") + "\n"} {
+					if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.Command("bash", "-e", "-c", script)
+				cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"DOCKER_LOG="+log, "DOCKER_NAMES="+list, "DOCKER_RM_EXIT="+rmExit)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				if warned := strings.Contains(string(out), "::warning::"); warned != (rmExit == "1") {
+					t.Errorf("printed %q with docker rm exiting %s", out, rmExit)
+				}
+				calls, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rm := strings.Index(string(calls), "rm --force "+strings.Join(names, " ")+"\n")
+				network := strings.Index(string(calls), "network rm "+egressNetworkPrefix+"1\n")
+				if rm < 0 || network < rm {
+					t.Errorf("docker ran\n%swant every container a job left removed, no other, then the network", calls)
+				}
+			})
+		}
+	}
+}
+
 // The egress proxy container runs the runner binary it mounts, so the binary is
 // built static wherever it is built: in run.yml's ticket job, and in the action
 // the later jobs fall back to.
