@@ -160,6 +160,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 	if top == nil {
 		return nil, checksConfigErr("invalid JSON: the checks file must be an object")
 	}
+	if k := repeatedField(raw); k != "" {
+		return nil, checksConfigErr("field %q is repeated", k)
+	}
 	for k := range top {
 		if k != "gates" && k != "protected" && k != "merge_checks" {
 			return nil, checksConfigErr("unknown field %q", k)

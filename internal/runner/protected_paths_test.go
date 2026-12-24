@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const oneGate = `"gates":[{"name":"a","argv":["true"]}]`
@@ -34,11 +35,11 @@ func numbered(n, length int) []string {
 }
 
 func TestParseChecksConfigReadsTheProtectedAndMergeChecksLists(t *testing.T) {
-	cfg, err := ParseChecksConfig([]byte(`{` + oneGate + `,"protected":["infra","./infra/","deploy//prod/","a/../b"],"merge_checks":["check","build (ubuntu, 1.27)"]}`))
+	cfg, err := ParseChecksConfig([]byte(`{` + oneGate + `,"protected":["infra","./infra/","deploy//prod/","a/../b","app/[my slug]"],"merge_checks":["check","build (ubuntu, 1.27)"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"infra", "deploy/prod", "b"}; !slices.Equal(cfg.Protected, want) {
+	if want := []string{"infra", "deploy/prod", "b", "app/[my slug]"}; !slices.Equal(cfg.Protected, want) {
 		t.Errorf("Protected = %q, want %q", cfg.Protected, want)
 	}
 	if want := []string{"check", "build (ubuntu, 1.27)"}; !slices.Equal(cfg.MergeChecks, want) {
@@ -71,6 +72,12 @@ func TestParseChecksConfigRejectsInvalidLists(t *testing.T) {
 		{"invalid UTF-8", "\"protected\":[\"infra\xff\"]", "invalid UTF-8"},
 		{"backslash", `"protected":["infra\\prod"]`, "plain path"},
 		{"pattern", `"protected":["infra/**"]`, "plain path"},
+		{"single-character pattern", `"protected":["infra/?.tf"]`, "plain path"},
+		{"leading space", `"protected":[" infra"]`, "whitespace"},
+		{"trailing no-break space", `"protected":["infra\u00a0"]`, "whitespace"},
+		{"repeated protected", `"protected":["infra"],"protected":[]`, `"protected" is repeated`},
+		{"repeated gates", `"gates":[{"name":"b","argv":["true"]}]`, `"gates" is repeated`},
+		{"repeated key written with an escape", `"protected":["infra"],"\u0070rotected":[]`, `"protected" is repeated`},
 		{"protected null", `"protected":null`, "must be a list"},
 		{"protected a string", `"protected":"infra"`, "protected"},
 		{"case-variant key", `"Protected":["infra"]`, "unknown field"},
@@ -116,6 +123,28 @@ func TestPlanAndBuildStopBeforeTheAgentOnAnInvalidList(t *testing.T) {
 				t.Errorf("agent ran %d times planning and %d building, want 0", planner.calls, builder.calls)
 			}
 		})
+	}
+}
+
+func TestATruncatedChecksFileIsNeverRecordedAsATransientFault(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, `{"gates":[`)
+	deps, _, reported := testDeps(validObjects(), &fakeAgent{})
+	c := testConfig(t, repo)
+	if _, err := Build(context.Background(), deps, c); err == nil {
+		t.Fatal("Build ran on a truncated checks file")
+	}
+	in := FinalizeInput{Identity: testIdentity, RunID: testRunID, AttemptID: c.AttemptID, Summary: encoded(t, reported.last(t)),
+		RunResult: "failure", PRResult: "skipped"}
+	rec, err := Finalize(context.Background(), seeded(t), &fakeLedger{}, nil, in, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.StopReason != StopChecksConfigInvalid || !strings.Contains(rec.StopDetail, "unexpected EOF") {
+		t.Fatalf("recorded %s: %q, want checks-config-invalid naming the unexpected EOF", rec.StopReason, rec.StopDetail)
+	}
+	if rec.Transient != "" {
+		t.Fatalf("transient = %q, want none: a rerun reads the same file", rec.Transient)
 	}
 }
 

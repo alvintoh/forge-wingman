@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -79,14 +80,40 @@ func parseProtected(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-// cleanProtected validates and cleans one protected entry. A backslash or a "*"
-// is refused because an entry is matched literally, so a Windows path or a
-// pattern would protect nothing.
+// repeatedField is the first top-level field raw, a valid JSON object, holds
+// twice, or "". Decoding keeps only the last one, so a second list would
+// silently replace the first.
+func repeatedField(raw []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	seen := map[string]bool{}
+	_, err := dec.Token()
+	for err == nil && dec.More() {
+		var tok json.Token
+		if tok, err = dec.Token(); err != nil {
+			break
+		}
+		k, _ := tok.(string)
+		if seen[k] {
+			return k
+		}
+		seen[k] = true
+		var value json.RawMessage
+		err = dec.Decode(&value)
+	}
+	return ""
+}
+
+// cleanProtected validates and cleans one protected entry. An entry is matched
+// literally, so a backslash, a "*", a "?" or whitespace at either end is refused:
+// it would most likely protect nothing. A "[" is legal, since real paths hold it.
 func cleanProtected(entry string) (string, error) {
 	if err := checkListed(entry, maxProtectedPathChars); err != nil {
 		return "", err
 	}
-	if strings.ContainsAny(entry, `\*`) {
+	if strings.TrimSpace(entry) != entry {
+		return "", fmt.Errorf("%q starts or ends with whitespace", entry)
+	}
+	if strings.ContainsAny(entry, `\*?`) {
 		return "", fmt.Errorf("%q must be a plain path with forward slashes, not a pattern", entry)
 	}
 	if path.IsAbs(entry) {

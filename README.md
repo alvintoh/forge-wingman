@@ -248,11 +248,18 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
 - `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
   owner's review. A pull request that adds, edits, deletes or renames anything at or under one
   waits for the owner and names it, and a fix round's commit that does is not pushed
-  (`protected-path`). The list on the starting commit applies, so a branch cannot lift it.
-  Entries are plain relative paths, matched byte for byte: `./infra/` means `infra`, `.` means
-  the whole repository, and a pattern such as `infra/*` is refused.
+  (`protected-path`). The list on the starting commit applies, so a branch cannot lift it, and
+  a path added to main's list later binds only runs started after it. The check judges the
+  branch as the run built it, so a rename on main during the run can still carry an edit into a
+  protected path.
+  Entries are plain relative paths of up to 200 characters, matched byte for byte: `./infra/`
+  means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
+  leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
+  and `?` are refused; `[` is allowed.
 - `"merge_checks": ["check"]`, beside `gates`, names the repository's required checks, 1 to 10
   of them. It is only validated for now; auto-merge does not read it yet.
+- `gates` is required: a file with only `protected` or `merge_checks` is invalid, and so is one
+  that repeats a top-level field.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries
