@@ -255,7 +255,7 @@ func autoMergeEffective(setting store.AutoMergeSetting, readErr error, chosen bo
 	switch {
 	case readErr != nil:
 		return false, dispatcher.AutoMergeReasonSwitchUnread
-	case setting.Escaped.PR != 0:
+	case setting.Escaped.PR > 0:
 		return false, dispatcher.AutoMergeReasonEscaped
 	case !setting.Enabled:
 		return false, dispatcher.AutoMergeReasonSwitchOff
