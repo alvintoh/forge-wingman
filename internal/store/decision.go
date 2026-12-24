@@ -485,22 +485,25 @@ func repliedProvisional(entries []decisionEntry) int {
 }
 
 // ProvisionalReplied lists the runs whose provisional decision the owner has
-// replied to and not yet confirmed, each with its reply. The scan is bounded
-// like Waiting's; it reads and changes no run's state.
+// replied to and not yet confirmed, each with its reply, up to waitingScanLimit
+// of them. A run withdrawn as undelegated is left out, its mark kept for when it
+// returns, and is not counted, so any number of them cannot hide a live reply.
 func (q *Queue) ProvisionalReplied(ctx context.Context) ([]dispatcher.ProvisionalRun, error) {
 	iter := q.client.Collection(runsCollection).
 		Where(provisionalRepliedField, "==", true).
-		Limit(waitingScanLimit).
 		Documents(ctx)
 	defer iter.Stop()
 	var out []dispatcher.ProvisionalRun
-	for {
+	for len(out) < waitingScanLimit {
 		snap, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("listing replied provisional decisions: %w", err)
+		}
+		if withdrawnUndelegated(snap.Data()) {
+			continue
 		}
 		var row decisionsRow
 		if err := snap.DataTo(&row); err != nil {
@@ -600,7 +603,7 @@ func (q *Queue) ClearProvisionalReply(ctx context.Context, runID string, replied
 func (q *Queue) Supersede(ctx context.Context, runID string, index int, repliedAt time.Time, answer string, at time.Time) error {
 	_, err := q.requeue(ctx, runID, at, requeueOptions{}, func(row map[string]any, attempt int) (string, []firestore.Update, error) {
 		if err := operatorOnlyRefusal(row); err != nil {
-			if errors.Is(err, ErrRunWithdrawn) && str(row, withdrawnReasonField) == dispatcher.WithdrawnUndelegated {
+			if withdrawnUndelegated(row) {
 				return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrRunNotEnded, err)
 			}
 			return "", nil, fmt.Errorf("%w: %w", dispatcher.ErrReplyUnusable, err)

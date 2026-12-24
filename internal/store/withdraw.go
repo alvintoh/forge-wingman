@@ -109,6 +109,12 @@ func (q *Queue) withdrawRun(ctx context.Context, runID, reason string, at time.T
 	return withdrawn, nil
 }
 
+// withdrawnUndelegated reports whether row's run is withdrawn until its ticket
+// is delegated again: every requeue clears the reason.
+func withdrawnUndelegated(row map[string]any) bool {
+	return str(row, withdrawnReasonField) == dispatcher.WithdrawnUndelegated
+}
+
 // errNotWithdrawn reports a ticket's run that is no longer withdrawn when its
 // requeue reads it, so there is nothing to return.
 var errNotWithdrawn = errors.New("run is not withdrawn")
@@ -147,7 +153,7 @@ func (q *Queue) RequeueReopened(ctx context.Context, runID string, at time.Time)
 
 // resumedAttempt keeps the fields of row's attempt a requeue would replace. The
 // attempt number is safe to reuse: an unended run waiting for a claim holds no
-// reservation, and the stage it waits for has not run at that attempt.
+// reservation, and an answered decision already plans again at its own attempt.
 func resumedAttempt(row map[string]any) []firestore.Update {
 	updates := []firestore.Update{{Path: attemptField, Value: rowAttempt(row)}}
 	for _, field := range []string{ticketStateField, decisionModeField} {

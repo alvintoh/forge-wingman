@@ -39,8 +39,9 @@ type Stuck struct {
 	// Reason is a Condition, a stop reason, an outcome or an abandoned reason,
 	// empty when the row records none.
 	Reason string
-	// Attempt is set for a withdrawn retry, so each retry raises its own notice.
-	Attempt int
+	// WithdrawnAt is set for a withdrawn retry, so each withdrawal raises its
+	// own notice.
+	WithdrawnAt time.Time
 }
 
 // StuckReader lists the runs that have been stuck since before before: those
@@ -54,7 +55,7 @@ type StuckReader interface {
 // noticeStuck raises one notice per stuck run, naming why it is held and what
 // clears it. The notice id carries the run, state and reason, so a changed
 // state or reason is a new notice and a repeat poll is not. A withdrawn retry's
-// id carries its attempt too, so a second retry is not silent.
+// id carries when it was withdrawn too, so a second withdrawal is not silent.
 func noticeStuck(ctx context.Context, d Deps, issues []Issue) error {
 	at := d.Now()
 	runs, err := d.Queue.StuckRuns(ctx, at.Add(-DefaultStuckRunAfter), at.Add(-DefaultStuckLookback))
@@ -70,7 +71,7 @@ func noticeStuck(ctx context.Context, d Deps, issues []Issue) error {
 		issue := byTicket[run.Ticket]
 		key := run.RunID + "-" + run.State + "-" + run.Reason
 		if run.State == StuckWithdrawn {
-			key += "-" + strconv.Itoa(run.Attempt)
+			key += "-" + strconv.FormatInt(run.WithdrawnAt.UnixMicro(), 10)
 		}
 		n := Notice{
 			ID:     stuckNoticeKey + url.PathEscape(key),
@@ -104,7 +105,7 @@ func stuckDetail(run Stuck, issue Issue) string {
 		detail += " (" + run.Reason + ")"
 	}
 	if run.State == StuckWithdrawn {
-		return detail + "; delegate the ticket to return it"
+		return detail + "; delegate the ticket to return it, or ignore this if the ticket is finished"
 	}
 	return detail + "; requeue with: runner requeue -run-id " + run.RunID
 }

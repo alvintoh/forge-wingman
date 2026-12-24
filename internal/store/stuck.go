@@ -28,7 +28,8 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	runs := q.client.Collection(runsCollection)
 	var out []dispatcher.Stuck
 	add := func(id string, row map[string]any, state, reason string) {
-		out = append(out, dispatcher.Stuck{RunID: id, Ticket: str(row, ticketIDField), State: state, Reason: reason, Attempt: rowAttempt(row)})
+		withdrawnAt, _ := row[withdrawnAtField].(time.Time)
+		out = append(out, dispatcher.Stuck{RunID: id, Ticket: str(row, ticketIDField), State: state, Reason: reason, WithdrawnAt: withdrawnAt})
 	}
 	addEnded := func(id string, row map[string]any, state, reason string, at time.Time) {
 		if !at.IsZero() && !at.Before(since) && at.Before(before) {
@@ -87,7 +88,7 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	}
 
 	withdrawn := runs.Where(stateField, "==", stateWithdrawn).Where(withdrawnReasonField, "==", dispatcher.WithdrawnUndelegated).
-		Select(ticketIDField, retriedByField, withdrawnAtField, attemptField).Documents(ctx)
+		Select(ticketIDField, retriedByField, withdrawnAtField).Documents(ctx)
 	err = eachRow(withdrawn, func(id string, row map[string]any) {
 		at, _ := row[withdrawnAtField].(time.Time)
 		if str(row, retriedByField) != "" {

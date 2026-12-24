@@ -120,7 +120,7 @@ func TestStuckRunsSkipsAStoppedRunTheOwnerCancelled(t *testing.T) {
 func TestStuckRunsListsAnUndelegatedRetryUntilItReturns(t *testing.T) {
 	q, client := queue(t)
 	withdrawn := func(reason, retriedBy string, at time.Time) map[string]any {
-		row := map[string]any{stateField: stateWithdrawn, withdrawnReasonField: reason, withdrawnAtField: at, attemptField: 2}
+		row := map[string]any{stateField: stateWithdrawn, withdrawnReasonField: reason, withdrawnAtField: at}
 		if retriedBy != "" {
 			row[retriedByField] = retriedBy
 		}
@@ -134,7 +134,7 @@ func TestStuckRunsListsAnUndelegatedRetryUntilItReturns(t *testing.T) {
 		"too-new":       withdrawn("undelegated", owner, stuckBefore),
 	})
 	got := stuckByID(t, q)
-	want := dispatcher.Stuck{RunID: ids["retry"], Ticket: ids["retry"], State: "withdrawn", Reason: "undelegated", Attempt: 2}
+	want := dispatcher.Stuck{RunID: ids["retry"], Ticket: ids["retry"], State: "withdrawn", Reason: "undelegated", WithdrawnAt: stuckInside}
 	if got[ids["retry"]] != want {
 		t.Errorf("retry: got %+v, want %+v", got[ids["retry"]], want)
 	}
