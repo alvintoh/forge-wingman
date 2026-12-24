@@ -25,7 +25,8 @@ const (
 )
 
 // limitPercents are the shares of a model's monthly limit OpenCode Go, the one
-// plan with published per-model limits, allows in each window.
+// plan with published per-model limits, allows in each window. The Plans page
+// words them too, in web/src/plans/compare.ts.
 var limitPercents = map[time.Duration]money.Micros{fiveHourPeriod: 20, weeklyPeriod: 50, monthlyPeriod: 100}
 
 // WindowShare is how much of monthly a window of period allows, false for a
