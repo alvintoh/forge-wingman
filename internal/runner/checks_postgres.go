@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os/exec"
 	"slices"
 	"strings"
@@ -25,14 +27,16 @@ const postgresPrefix = "wingman-postgres-"
 const testDatabaseURL = "TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
 
 // The limits on starting Postgres. A round's budget covers both and still
-// leaves one gate its whole defaultGateTimeout.
+// leaves one gate its whole defaultGateTimeout. The pull's covers every attempt.
 const (
 	postgresPullTimeout  = 5 * time.Minute
+	postgresPullAttempts = 3
+	postgresPullPause    = 5 * time.Second
 	postgresReadyTimeout = 60 * time.Second
 	postgresReadyPoll    = 200 * time.Millisecond
 )
 
-// postgresLogTail is how much of a failed start's output its error quotes.
+// postgresLogTail is how much of its output a server that failed reports.
 const postgresLogTail = 1 << 10
 
 // postgresScript creates a cluster in the container's memory and serves it on
@@ -47,8 +51,8 @@ exec postgres -D /tmp/pg -c unix_socket_directories=/tmp -c listen_addresses=127
 
 // postgresOptions replaces the constants above where a field is set, for tests.
 type postgresOptions struct {
-	image                                    string
-	pullTimeout, readyTimeout, removeTimeout time.Duration
+	image                                               string
+	pullTimeout, pullPause, readyTimeout, removeTimeout time.Duration
 }
 
 // withDefaults is o with every unset field at its constant.
@@ -58,6 +62,9 @@ func (o postgresOptions) withDefaults() postgresOptions {
 	}
 	if o.pullTimeout <= 0 {
 		o.pullTimeout = postgresPullTimeout
+	}
+	if o.pullPause <= 0 {
+		o.pullPause = postgresPullPause
 	}
 	if o.readyTimeout <= 0 {
 		o.readyTimeout = postgresReadyTimeout
@@ -79,18 +86,18 @@ type postgres struct {
 	exited chan struct{}
 	output tailBuffer
 	exit   error
+	logs   *slog.Logger
 }
 
-// needsPostgres reports whether ctx's checks file lists postgres.
-func needsPostgres(ctx context.Context) bool {
-	cfg := checksConfigFrom(ctx)
+// needsPostgres reports whether cfg lists postgres; a nil cfg lists nothing.
+func needsPostgres(cfg *ChecksConfig) bool {
 	return cfg != nil && slices.Contains(cfg.Services, servicePostgres)
 }
 
 // startService starts Postgres when ctx's checks file lists it, and returns nil
 // when it does not.
 func (c ContainerChecks) startService(ctx context.Context) (*postgres, error) {
-	if !needsPostgres(ctx) {
+	if !needsPostgres(checksConfigFrom(ctx)) {
 		return nil, nil
 	}
 	return c.startPostgres(ctx)
@@ -114,7 +121,12 @@ func (c ContainerChecks) startPostgres(ctx context.Context) (*postgres, error) {
 	// ctx ending must not end the server: a gate stopped at the round's deadline
 	// would then look like one that lost its database.
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	p := &postgres{name: name, opts: opts, cancel: cancel, exited: make(chan struct{}), output: tailBuffer{limit: postgresLogTail}}
+	logs := c.EgressLogs
+	if logs == nil {
+		logs = io.Discard
+	}
+	p := &postgres{name: name, opts: opts, cancel: cancel, exited: make(chan struct{}), output: tailBuffer{limit: postgresLogTail},
+		logs: slog.New(slog.NewJSONHandler(logs, nil))}
 	cmd := hardenedRunCommand(sctx, postgresRun(name, opts.image))
 	cmd.Stdout, cmd.Stderr = &p.output, &p.output
 	if err := cmd.Start(); err != nil {
@@ -135,21 +147,34 @@ func (c ContainerChecks) startPostgres(ctx context.Context) (*postgres, error) {
 	return p, nil
 }
 
-// pullPostgres pulls the image when the host lacks it, under a limit of its own.
+// pullPostgres pulls the image when the host lacks it, trying again after a
+// failure, under one limit of its own.
 func pullPostgres(ctx context.Context, opts postgresOptions) error {
 	pctx, cancel := context.WithTimeout(ctx, opts.pullTimeout)
 	defer cancel()
 	if docker(pctx, "image", "inspect", opts.image) == nil {
 		return nil
 	}
-	err := docker(pctx, "pull", "--quiet", opts.image)
-	if err != nil && pctx.Err() != nil {
-		return fmt.Errorf("the postgres image was not pulled within %s: %w", opts.pullTimeout, pctx.Err())
+	var err error
+	for attempt := 1; ; attempt++ {
+		perr := docker(pctx, "pull", "--quiet", opts.image)
+		switch {
+		case perr == nil:
+			return nil
+		case ctx.Err() != nil:
+			return fmt.Errorf("the round ended while the postgres image was being pulled: %w", ctx.Err())
+		case pctx.Err() != nil:
+			return errors.Join(fmt.Errorf("the postgres image was not pulled within %s: %w", opts.pullTimeout, pctx.Err()), err)
+		}
+		err = fmt.Errorf("pulling the postgres image: %w", perr)
+		if attempt == postgresPullAttempts {
+			return err
+		}
+		select {
+		case <-time.After(opts.pullPause):
+		case <-pctx.Done(): // the next pull fails at once and says why
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("pulling the postgres image: %w", err)
-	}
-	return nil
 }
 
 // awaitPostgres probes p until it accepts a connection, exits or runs out of
@@ -223,6 +248,8 @@ func (p *postgres) join(run hardenedRun) hardenedRun {
 }
 
 // lost is an error when p is no longer running, for a caller whose gate failed.
+// What the server printed goes to the job log alone: a branch can write there,
+// and the text of an error decides whether a run is tried again.
 func (p *postgres) lost(ctx context.Context, gate string) error {
 	if p == nil {
 		return nil
@@ -238,9 +265,10 @@ func (p *postgres) lost(ctx context.Context, gate string) error {
 	}
 	select {
 	case <-p.exited:
-		return fmt.Errorf("postgres exited while gate %s ran (%s)", gate, exitText(p.exit))
+		p.logs.Warn("postgresExited", "gate", gate, "exit", exitText(p.exit), "output", strings.ToValidUTF8(p.output.String(), "\uFFFD"))
+		return fmt.Errorf("postgres had exited when gate %s failed (%s)", gate, exitText(p.exit))
 	case <-lctx.Done():
-		return fmt.Errorf("postgres exited while gate %s ran", gate)
+		return fmt.Errorf("postgres had exited when gate %s failed", gate)
 	}
 }
 

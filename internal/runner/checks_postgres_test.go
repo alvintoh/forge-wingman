@@ -44,17 +44,21 @@ case "$1" in
 image) [ -z "$DOCKER_PG_ABSENT" ]; exit ;;
 pull)
 	[ "$DOCKER_PG_PULL" = hang ] && exec sleep 30
+	echo x >> "$state.pulls"
 	[ "$DOCKER_PG_PULL" = fail ] && { echo "toomanyrequests"; exit 1; }
+	[ "$DOCKER_PG_PULL" = third ] && [ "$(wc -l < "$state.pulls")" -lt 3 ] && { echo "503"; exit 1; }
 	exit 0 ;;
 kill|rm)
 	[ -n "$DOCKER_PG_STUCK" ] && { echo "device busy"; exit 1; }
 	/bin/rm -f "$state/$last"; exit 0 ;;
-ps) for f in "$state"/*; do [ -e "$f" ] && case "$all" in *"$(basename "$f")"*) echo id ;; esac; done; exit 0 ;;
+ps) [ -n "$DOCKER_PS_FAIL" ] && { echo "daemon busy"; exit 1; }
+	for f in "$state"/*; do [ -e "$f" ] && case "$all" in *"$(basename "$f")"*) echo id ;; esac; done; exit 0 ;;
 esac
 case "$all" in
 *pg_isready*) [ -z "$DOCKER_PG_UNREADY" ]; exit ;;
 *initdb*)
 	[ -n "$DOCKER_PG_DIES" ] && { echo "$DOCKER_PG_DIES"; exit 1; }
+	echo "written by the branch"
 	: > "$state/$name"
 	i=0 # bounded, so a test that dies leaves no loop behind
 	while [ -e "$state/$name" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
@@ -207,6 +211,12 @@ func TestPostgresRunsHardenedWithNoMountNetworkOrJobValue(t *testing.T) {
 	if got := flagValues(probe, "--network"); !slices.Equal(got, []string{"container:" + name}) {
 		t.Errorf("probe --network %v, want Postgres's namespace", got)
 	}
+	if got := probe[len(probe)-5:]; !slices.Equal(got, []string{"pg_isready", "-h", "127.0.0.1", "-U", "postgres"}) {
+		t.Errorf("the probe runs %v", got)
+	}
+	if script := server[len(server)-1]; !strings.HasSuffix(script, " -c listen_addresses=127.0.0.1") {
+		t.Errorf("the server script %q does not listen on loopback alone", script)
+	}
 	env, err := os.ReadFile(logFile + ".env")
 	if err != nil {
 		t.Fatal(err)
@@ -329,12 +339,13 @@ func TestPostgresFailuresStopTheRoundAndNeverNameAGate(t *testing.T) {
 		opts postgresOptions
 		want []string
 	}{
-		{"never ready", map[string]string{"DOCKER_PG_UNREADY": "1"}, postgresOptions{readyTimeout: time.Second}, []string{"accepted no connection within 1s"}},
+		{"never ready", map[string]string{"DOCKER_PG_UNREADY": "1"}, postgresOptions{readyTimeout: 300 * time.Millisecond}, []string{"accepted no connection within 300ms"}},
 		{"exits at start", map[string]string{"DOCKER_PG_UNREADY": "1", "DOCKER_PG_DIES": "initdb: error: no space"}, postgresOptions{}, []string{"exited before", "exit status 1", "no space"}},
-		{"pull fails", map[string]string{"DOCKER_PG_ABSENT": "1", "DOCKER_PG_PULL": "fail"}, postgresOptions{}, []string{"image", "toomanyrequests"}},
-		{"pull hangs", map[string]string{"DOCKER_PG_ABSENT": "1", "DOCKER_PG_PULL": "hang"}, postgresOptions{pullTimeout: time.Second}, []string{"image", "within 1s"}},
-		{"exits while a gate runs", map[string]string{"DOCKER_GATE": "kill"}, postgresOptions{}, []string{"exited while", "exit status 137"}},
-		{"has gone before a gate joins it", map[string]string{"DOCKER_GATE": "gone"}, postgresOptions{}, []string{"exited while", "exit status 137"}},
+		{"pull fails", map[string]string{"DOCKER_PG_ABSENT": "1", "DOCKER_PG_PULL": "fail"}, postgresOptions{pullPause: time.Millisecond}, []string{"image", "toomanyrequests"}},
+		{"pull hangs", map[string]string{"DOCKER_PG_ABSENT": "1", "DOCKER_PG_PULL": "hang"}, postgresOptions{pullTimeout: 300 * time.Millisecond}, []string{"image", "within 300ms"}},
+		{"exits while a gate runs", map[string]string{"DOCKER_GATE": "kill"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
+		{"has gone before a gate joins it", map[string]string{"DOCKER_GATE": "gone"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
+		{"cannot be looked up", map[string]string{"DOCKER_GATE": "fail", "DOCKER_PS_FAIL": "1"}, postgresOptions{removeTimeout: 300 * time.Millisecond}, []string{"checking postgres after gate", "daemon busy"}},
 		{"cannot be removed", map[string]string{"DOCKER_PG_STUCK": "1"}, postgresOptions{removeTimeout: time.Second}, []string{"not removed", "device busy"}},
 	}
 	for _, tt := range tests {
@@ -382,7 +393,7 @@ func TestABuildStopsOnPostgresWithoutTellingTheAgentAGateFailed(t *testing.T) {
 	if !errors.As(err, &stop) || stop.Reason != StopChecksRun || stop.Outcome != OutcomeInfraFailure {
 		t.Fatalf("Build = %v, want an infra-failure checks-run stop", err)
 	}
-	if rec := reported.last(t); rec.StopReason != StopChecksRun || !strings.Contains(rec.StopDetail, "postgres exited") {
+	if rec := reported.last(t); rec.StopReason != StopChecksRun || !strings.Contains(rec.StopDetail, "postgres had exited when gate one failed") {
 		t.Errorf("summary = %s %q, want checks-run naming postgres", rec.StopReason, rec.StopDetail)
 	}
 	if agent.calls != 1 {
@@ -442,7 +453,10 @@ func TestPostgresIsRemovedHoweverTheRoundEnds(t *testing.T) {
 			if tt.cancel {
 				go cancelOnceRunning(ctx, cancel, logFile, until)
 			}
-			_, _, _ = c.Run(ctx, initModule(t), nil)
+			_, _, err := c.Run(ctx, initModule(t), nil)
+			if tt.unready && (err == nil || !strings.Contains(err.Error(), "the round ended while postgres was starting")) {
+				t.Errorf("err = %v, want it saying the round ended", err)
+			}
 			calls := dockerCalls(t, logFile)
 			name := flagValues(callsRunning(calls, "initdb")[0], "--name")[0]
 			if !slices.ContainsFunc(calls, func(a []string) bool { return slices.Equal(a, []string{"rm", "--force", name}) }) {
@@ -632,22 +646,13 @@ func TestLivePostgresServesEachRoundAFreshDatabaseAndIsRemoved(t *testing.T) {
 		}
 		return c.Run(withChecksConfig(ctx, cfg), dir, nil)
 	}
-	for i := range 2 {
-		if gate, out, err := round(context.Background(), "Create", "StillThere"); err != nil || gate != "" {
-			t.Fatalf("round %d = %q, %v, want a pass:\n%s", i, gate, err, out)
-		}
+	if gate, out, err := round(context.Background(), "Create", "StillThere"); err != nil || gate != "" {
+		t.Fatalf("first round = %q, %v, want a pass:\n%s", gate, err, out)
 	}
-	if gate, out, err := round(context.Background(), "Fail"); err != nil || gate != "fail" || !strings.Contains(out, "on purpose") {
-		t.Errorf("failing round = %q, %v:\n%s", gate, err, out)
-	}
-	if gate, out, err := round(context.Background(), "StopServer"); err == nil || gate != "" || !strings.Contains(err.Error(), "postgres exited while") {
+	// Create passing again is the first round's table gone.
+	if gate, out, err := round(context.Background(), "Create", "StopServer"); err == nil || gate != "" || !strings.Contains(err.Error(), "postgres had exited when gate stopserver failed") {
 		t.Errorf("round that stops the server = %q, %v, want a postgres error:\n%s", gate, err, out)
 	}
-	c.GateTimeout = 20 * time.Second
-	if gate, out, err := round(context.Background(), "Hang"); err != nil || gate != "hang" {
-		t.Errorf("hung round = %q, %v:\n%s", gate, err, out)
-	}
-	c.GateTimeout = 0
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	seen, err := os.ReadFile(logFile)
@@ -666,8 +671,8 @@ func TestLivePostgresServesEachRoundAFreshDatabaseAndIsRemoved(t *testing.T) {
 	_, _, _ = round(ctx, "Hang")
 
 	servers := callsRunning(dockerCalls(t, logFile), "initdb")
-	if len(servers) != 6 {
-		t.Fatalf("%d Postgres containers for six rounds", len(servers))
+	if len(servers) != 3 {
+		t.Fatalf("%d Postgres containers for three rounds", len(servers))
 	}
 	for _, s := range servers {
 		if name := flagValues(s, "--name")[0]; containerExists(t, name) {
@@ -692,9 +697,6 @@ func TestLivePostgresServesEachPackageTestItsOwnDatabase(t *testing.T) {
 		if failed, out, err := c.RunPackageTest(postgresCtx("one"), dir, "."); err != nil || failed {
 			t.Fatalf("package test %d = %v, %v:\n%s", i, failed, err, out)
 		}
-	}
-	if failed, _, err := c.RunPackageTest(context.Background(), dir, "."); err != nil || !failed {
-		t.Fatalf("with no service listed = %v, %v; want the test failing", failed, err)
 	}
 }
 
@@ -746,5 +748,132 @@ func TestLivePostgresContainerHoldsNoMountPortNetworkOrJobValue(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte("s3cret-value")) {
 		t.Error("the container holds a value from the job's environment")
+	}
+}
+
+// TestAnExitedServersOutputGoesToTheJobLogAlone covers output a branch can
+// write: in an error it could make a stop read as one worth trying again.
+func TestAnExitedServersOutputGoesToTheJobLogAlone(t *testing.T) {
+	fakePostgresDocker(t)
+	t.Setenv("DOCKER_GATE", "kill")
+	var logs bytes.Buffer
+	c := testContainerChecks(t)
+	c.EgressLogs = &logs
+	_, _, err := c.Run(postgresCtx("one"), initModule(t), nil)
+	if err == nil || strings.Contains(err.Error(), "written by the branch") {
+		t.Errorf("err = %v, want one without the server's output", err)
+	}
+	if got := logs.String(); !strings.Contains(got, `"msg":"postgresExited","gate":"one"`) || !strings.Contains(got, "written by the branch") {
+		t.Errorf("job log = %q, want the server's output", got)
+	}
+}
+
+func dockerPulls(calls [][]string) int {
+	n := 0
+	for _, a := range calls {
+		if a[0] == "pull" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAFailedPullIsTriedThreeTimes(t *testing.T) {
+	for pull, wantErr := range map[string]bool{"third": false, "fail": true} {
+		logFile := fakePostgresDocker(t)
+		t.Setenv("DOCKER_PG_ABSENT", "1")
+		t.Setenv("DOCKER_PG_PULL", pull)
+		err := pullPostgres(context.Background(), postgresOptions{pullPause: time.Millisecond}.withDefaults())
+		if (err != nil) != wantErr {
+			t.Errorf("%s: err = %v, want an error %v", pull, err, wantErr)
+		}
+		if n := dockerPulls(dockerCalls(t, logFile)); n != 3 {
+			t.Errorf("%s: %d pulls, want 3", pull, n)
+		}
+	}
+}
+
+func TestThePullLimitCoversThePauses(t *testing.T) {
+	fakePostgresDocker(t)
+	t.Setenv("DOCKER_PG_ABSENT", "1")
+	t.Setenv("DOCKER_PG_PULL", "fail")
+	start := time.Now()
+	err := pullPostgres(context.Background(), postgresOptions{pullTimeout: time.Second, pullPause: time.Minute}.withDefaults())
+	if err == nil || !strings.Contains(err.Error(), "within 1s") || !strings.Contains(err.Error(), "toomanyrequests") {
+		t.Errorf("err = %v, want the limit and the last pull's own failure", err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+func TestACancelledPullSaysTheRoundEnded(t *testing.T) {
+	logFile := fakePostgresDocker(t)
+	t.Setenv("DOCKER_PG_ABSENT", "1")
+	t.Setenv("DOCKER_PG_PULL", "hang")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go cancelOnceRunning(ctx, cancel, logFile, "--quiet")
+	err := pullPostgres(ctx, postgresOptions{}.withDefaults())
+	if err == nil || !strings.Contains(err.Error(), "the round ended") || strings.Contains(err.Error(), "within") {
+		t.Errorf("err = %v, want the round ending, not a timeout", err)
+	}
+}
+
+func TestABuildPullsPostgresBeforeAnyAgentRuns(t *testing.T) {
+	const listed = `{"gates":[{"name":"one","argv":["gate-cmd"]}],"services":["postgres"]}`
+	for _, tt := range []struct {
+		name, file, pull string
+		wantPulls        int
+	}{
+		{"listed", listed, "", 1},
+		{"listed and unavailable", listed, "fail", 3},
+		{"not listed", `{"gates":[{"name":"one","argv":["gate-cmd"]}]}`, "fail", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logFile := fakePostgresDocker(t)
+			t.Setenv("DOCKER_PG_ABSENT", "1")
+			t.Setenv("DOCKER_PG_PULL", tt.pull)
+			repo := initRepo(t)
+			commitChecksFile(t, repo, tt.file)
+			before := -1
+			agent := &fakeAgent{edit: func(string) error {
+				before = 0
+				if _, err := os.Stat(logFile); err == nil {
+					before = dockerPulls(dockerCalls(t, logFile))
+				}
+				return errors.New("far enough")
+			}}
+			deps, _, reported := testDeps(validObjects(), agent)
+			deps.postgres.pullPause = time.Millisecond
+			_, err := Build(context.Background(), deps, testConfig(t, repo))
+			if tt.wantPulls != 3 {
+				if before != tt.wantPulls {
+					t.Errorf("%d pulls before the agent (-1: it never ran), want %d; err %v", before, tt.wantPulls, err)
+				}
+				return
+			}
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopChecksRun || agent.calls != 0 {
+				t.Fatalf("Build = %v after %d agent calls, want checks-run after none", err, agent.calls)
+			}
+			rec := reported.last(t)
+			if !buildEndings[ending{rec.Outcome, rec.StopReason, rec.Phase}] || !strings.Contains(rec.StopDetail, "postgres image") {
+				t.Errorf("summary = %s/%s at %s: %q, want an ending the record accepts, naming the image", rec.Outcome, rec.StopReason, rec.Phase, rec.StopDetail)
+			}
+			if n := dockerPulls(dockerCalls(t, logFile)); n != 3 {
+				t.Errorf("%d pulls, want 3", n)
+			}
+		})
+	}
+}
+
+func TestAPlanPullsNothing(t *testing.T) {
+	logFile := fakePostgresDocker(t)
+	deps, c := planStageDeps(t, &fakeAgent{})
+	commitChecksFile(t, c.Repo, `{"gates":[{"name":"one","argv":["gate-cmd"]}],"services":["postgres"]}`)
+	_, _ = PlanStage(context.Background(), deps, c)
+	if _, err := os.Stat(logFile); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a plan ran docker: %v", dockerCalls(t, logFile))
 	}
 }

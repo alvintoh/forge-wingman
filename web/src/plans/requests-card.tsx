@@ -5,7 +5,7 @@ import { PAGER_WIDE_QUERY, usePageSize } from "../page-size";
 import { pageWindow } from "../page-window";
 import { Pager } from "../pager";
 import { useMedia } from "../use-media";
-import { NO_FIGURE, dollars, peakWords, planName } from "./compare";
+import { NO_FIGURE, NO_LIMIT, dollars, peakWords, planName } from "./compare";
 import { NativeSelect } from "./native-select";
 import {
   INITIAL_SORT,
@@ -24,8 +24,6 @@ import type { Plan, PlansView, Tokens } from "./view";
 
 const INTRO =
   "Counts assume only that model is used. Limits are shared, so using one leaves less for the others.";
-
-const NO_LIMIT = "No limit published";
 
 const ARROWS = {
   asc: "M4 10v-10M0 4l4 -4l4 4",

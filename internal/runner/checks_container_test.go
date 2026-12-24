@@ -1129,7 +1129,9 @@ func TestConfiguredGateFailsForWhatTheBranchDidToIt(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			c := testContainerChecks(t)
-			c.GateTimeout = time.Second
+			if tt.env["DOCKER_FAKE_HANG"] != "" {
+				c.GateTimeout = time.Second
+			}
 			dir := initWebModule(t)
 			if tt.change != nil {
 				tt.change(t, filepath.Join(dir, webDir))
@@ -1286,6 +1288,12 @@ func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
 		{
 			name:      "docker refusing a flag",
 			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "unknown flag: --x\n\nRun 'docker run --help' for more information\n"},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker run one",
+		},
+		{
+			name:      "docker losing its daemon",
+			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "time=\"x\" level=error msg=\"error waiting for container: unexpected EOF\"\n"},
 			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
 			wantError: "docker run one",
 		},

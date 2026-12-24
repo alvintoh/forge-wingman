@@ -1016,7 +1016,11 @@ func probeMutant(ctx context.Context, d BuildDeps, wt Worktree, m mutant, left t
 		reason = "no-test-failure"
 	}
 	if reason != "" {
-		d.Logger.Warn("guardProbeFailed", "file", m.file, "line", m.line, "reason", reason)
+		attrs := []any{"file", m.file, "line", m.line, "reason", reason}
+		if perr != nil {
+			attrs = append(attrs, "err", truncate(perr.Error(), logErrorLimit))
+		}
+		d.Logger.Warn("guardProbeFailed", attrs...)
 		return mutantUnprobed, nil
 	}
 	if failed {
