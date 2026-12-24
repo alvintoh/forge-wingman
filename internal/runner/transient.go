@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"bytes"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // TransientClass names a known transient infrastructure fault: one that says
@@ -66,6 +69,35 @@ func ClassifyTransient(stepLog string) TransientClass {
 		}
 	}
 	return ""
+}
+
+// breakTransientMarkers is s with a dot after the first letter of each marker,
+// for a stop detail that quotes a repository's own output: ClassifyTransient
+// would otherwise requeue a run for words the repository printed.
+func breakTransientMarkers(s string) string {
+	runes := []rune(s)
+	// One byte a rune, so an offset in lower is an index in runes. Markers are ASCII.
+	lower := make([]byte, len(runes))
+	for i, r := range runes {
+		if l := unicode.ToLower(r); l < utf8.RuneSelf {
+			lower[i] = byte(l)
+		}
+	}
+	var out strings.Builder
+	for i, r := range runes {
+		out.WriteRune(r)
+		if startsMarker(lower[i:]) {
+			out.WriteRune('·')
+		}
+	}
+	return out.String()
+}
+
+// startsMarker reports whether lower begins with a marker of transientSignatures.
+func startsMarker(lower []byte) bool {
+	return slices.ContainsFunc(transientSignatures, func(sig transientSignature) bool {
+		return slices.ContainsFunc(sig.markers, func(m string) bool { return bytes.HasPrefix(lower, []byte(m)) })
+	})
 }
 
 // Listed reports whether c is one of the known transient classes, so a row
