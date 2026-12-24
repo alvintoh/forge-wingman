@@ -219,19 +219,19 @@ func (a *AutoMergeSwitches) SetEnabled(ctx context.Context, enabled bool, at tim
 }
 
 // SetRepositoryEnabled stores repository's choice, effective from the next
-// pr-meta, and writes nothing else of a stored document. When none is stored it
-// creates one with the switch on, since a document without the switch reads as
-// an error.
+// pr-meta, and writes nothing else of a stored document. When none is stored, or
+// it is empty, the switch is written on, since a document without the switch reads
+// as an error.
 func (a *AutoMergeSwitches) SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error {
 	if !ValidRepository(repository) {
 		return fmt.Errorf("setting a repository's auto-merge choice: %q is not owner/name", repository)
 	}
 	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		row, exists, err := a.escapeSnapshot(tx)
+		row, _, err := a.escapeSnapshot(tx)
 		if err != nil {
 			return err
 		}
-		return tx.Set(a.doc(), repositoryChoiceWrite(row, exists, repository, enabled), firestore.MergeAll)
+		return tx.Set(a.doc(), repositoryChoiceWrite(row, repository, enabled), firestore.MergeAll)
 	})
 	if err != nil {
 		return fmt.Errorf("setting a repository's auto-merge choice: %w", err)
@@ -242,7 +242,7 @@ func (a *AutoMergeSwitches) SetRepositoryEnabled(ctx context.Context, repository
 // repositoryChoiceWrite is the merge that saves repository's choice over row.
 // MergeAll keeps every key a write does not name, so another spelling of the
 // same repository is deleted by name.
-func repositoryChoiceWrite(row map[string]any, exists bool, repository string, enabled bool) map[string]any {
+func repositoryChoiceWrite(row map[string]any, repository string, enabled bool) map[string]any {
 	key := strings.ToLower(repository)
 	choices := map[string]any{}
 	saved, _ := row[repositoriesField].(map[string]any)
@@ -253,7 +253,7 @@ func repositoryChoiceWrite(row map[string]any, exists bool, repository string, e
 	}
 	choices[key] = enabled
 	write := map[string]any{repositoriesField: choices}
-	if !exists {
+	if len(row) == 0 {
 		write[enabledField] = true
 	}
 	return write

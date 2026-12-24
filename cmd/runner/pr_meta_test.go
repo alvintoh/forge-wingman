@@ -345,6 +345,7 @@ func TestAutoMergeIsDecidedByTheSwitchAndTheLatch(t *testing.T) {
 		"the switch off above the guideline":            {off, fakeRecentRewrites{samples: rated(250)}, false, false, "above-guideline", "", false},
 		"the repository choice off":                     {repoOff, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitRepositoryOff, false},
 		"the repository choice never saved":             {unsaved, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitRepositoryOff, false},
+		"the switch and the choice both off":            {&fakeAutoMergeSwitchStore{}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", "", false},
 		"a settings read that fails":                    {&fakeAutoMergeSwitchStore{readErr: unreadable}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", runner.WaitAutoMergeUnread, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -419,13 +420,16 @@ func TestDecideAutoMergeHoldsAnUnnamedRepositoryOff(t *testing.T) {
 }
 
 func TestDecideAutoMergeTreatsAMalformedSavedChoiceAsUnread(t *testing.T) {
-	malformed := errors.New(`reading the auto-merge settings: "repositories" for "octo/scratch" is not a boolean`)
+	malformed := errors.New(`reading the auto-merge settings: the choice for "octo/private" is not a boolean`)
 	var logs strings.Builder
 	got := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), "run-abc-12", "octo/scratch",
 		&fakeAutoMergeSwitchStore{readErr: malformed}, fakeRecentRewrites{}, prRecord.Ticket(),
 		runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}, "", prCheck{Planned: true})
 	if got.Merge || got.Hold.Reason != runner.WaitAutoMergeUnread || got.WaitReason != runner.WaitAutoMergeUnread {
 		t.Fatalf("verdict = %+v, want the unread hold", got)
+	}
+	if strings.Contains(logs.String(), "octo/private") {
+		t.Fatalf("log %q names another repository", logs.String())
 	}
 	if !strings.Contains(logs.String(), "msg=autoMergeSettingsUnread") {
 		t.Fatalf("log = %q, want the unread settings warned", logs.String())

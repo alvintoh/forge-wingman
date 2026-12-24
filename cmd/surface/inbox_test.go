@@ -340,8 +340,11 @@ func TestInboxListsAnAutoMergingPROnlyOnceAutoMergeStopsStanding(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", Repo: "octo/scratch", AutoMerged: true, UpdatedAt: measuredAt()}}}
-			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, AutoMerge: tt.switches}))
+			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", Repo: "octo/scratch",
+				PRURL: "https://github.com/octo/scratch/pull/7", AutoMerged: true, UpdatedAt: measuredAt()}}}
+			pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{
+				{Repo: "octo/scratch", Number: 7}: {State: dispatcher.PullStateOpen, Checks: dispatcher.CheckGreen, AutoMergeRequested: true}}}
+			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: tt.switches}))
 			var raw struct {
 				Runs []map[string]any `json:"runs"`
 			}
@@ -357,6 +360,63 @@ func TestInboxListsAnAutoMergingPROnlyOnceAutoMergeStopsStanding(t *testing.T) {
 				t.Fatalf("reasons listed = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// With the settings on, an eligible PR leaves the list only while its merge is
+// requested or its review still runs: a declined, withdrawn or unread one would
+// otherwise wait with nobody told.
+func TestInboxListsAnEligiblePRNothingIsGoingToMerge(t *testing.T) {
+	summary := func(change func(*dispatcher.PullSummary)) *dispatcher.PullSummary {
+		p := &dispatcher.PullSummary{State: dispatcher.PullStateOpen, Checks: dispatcher.CheckGreen}
+		change(p)
+		return p
+	}
+	for name, tt := range map[string]struct {
+		pull *dispatcher.PullSummary
+		want []any
+	}{
+		"requested":                {summary(func(p *dispatcher.PullSummary) { p.AutoMergeRequested = true }), nil},
+		"review running":           {summary(func(p *dispatcher.PullSummary) { p.ReviewRunning = true }), nil},
+		"not requested":            {summary(func(*dispatcher.PullSummary) {}), []any{""}},
+		"not requested, red":       {summary(func(p *dispatcher.PullSummary) { p.Checks = dispatcher.CheckFailing }), []any{"checks-not-green"}},
+		"not read":                 {nil, []any{""}},
+		"merged since, no request": {summary(func(p *dispatcher.PullSummary) { p.State = dispatcher.PullStateMerged }), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{}}
+			if tt.pull != nil {
+				pulls.summaries[dispatcher.PullRef{Repo: "octo/scratch", Number: 7}] = *tt.pull
+			}
+			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Repo: "octo/scratch",
+				PRURL: "https://github.com/octo/scratch/pull/7", AutoMerged: true, UpdatedAt: measuredAt()}}}
+			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: autoMergeOn()}))
+			var raw struct {
+				Runs []map[string]any `json:"runs"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("body = %s, %v", rec.Body.String(), err)
+			}
+			var got []any
+			for _, row := range raw.Runs {
+				got = append(got, row["wait_reason"])
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("reasons listed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A request standing never hides a PR another reason holds for the owner.
+func TestInboxKeepsAHeldPRWhoseMergeIsRequested(t *testing.T) {
+	pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{
+		{Repo: "octo/scratch", Number: 7}: {State: dispatcher.PullStateOpen, Checks: dispatcher.CheckGreen, AutoMergeRequested: true}}}
+	inbox := &stubInbox{runs: []store.InboxRun{{Run: "held", Repo: "octo/scratch", WaitReason: runner.WaitFrontEnd,
+		PRURL: "https://github.com/octo/scratch/pull/7", UpdatedAt: measuredAt()}}}
+	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: autoMergeOn()}))
+	if !strings.Contains(rec.Body.String(), `"front-end"`) {
+		t.Fatalf("body = %s, want the front-end PR listed", rec.Body.String())
 	}
 }
 

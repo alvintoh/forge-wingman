@@ -357,6 +357,17 @@ func TestSettingAChoiceRepairsADocumentThatReadsAsAnError(t *testing.T) {
 	}
 }
 
+func TestSettingAChoiceOnAnEmptyDocumentLeavesItReadable(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	storeAutoMergeDocument(t, client, map[string]any{})
+	if err := a.SetRepositoryEnabled(context.Background(), "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	if setting, err := a.Read(context.Background()); err != nil || !setting.Enabled || !setting.RepositoryOn("octo/scratch") {
+		t.Fatalf("Read = %+v, %v, want the switch and the repository on", setting, err)
+	}
+}
+
 func TestDecodeAutoMergeSetting(t *testing.T) {
 	for name, tt := range map[string]struct {
 		row     map[string]any

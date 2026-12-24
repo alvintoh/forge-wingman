@@ -114,8 +114,9 @@ type inboxChecks struct {
 // repository's choice is off shows auto-merge-off instead. A run whose PR no
 // reason holds shows auto-merge-off while the switch or its repository's choice is
 // off, so a change to either shows without a new run. A PR marked for auto-merge
-// that names no reason is left out while the switch and its repository's choice
-// are on and no latch holds, and listed once either changes.
+// that names no reason is left out only while the settings allow the merge and
+// GitHub shows it requested, or the review that would request it still running;
+// one whose request was declined or withdrawn, or that was not read, is listed.
 func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, error) {
 	runs, err := d.Inbox.Inbox(ctx, now.Add(-runner.TrailingWindow), inboxLimit)
 	if err != nil {
@@ -138,12 +139,7 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 	for _, r := range runs {
 		reason := r.WaitReason
 		repoOff := settingsRead && !setting.RepositoryOn(r.Repo)
-		// An auto-merging PR waits on nobody while auto-merge stands; once the switch
-		// or its repository's choice is off or a latch holds, pr-review-post declines
-		// its merge and the owner must see it.
-		if r.AutoMerged && switchOn && !repoOff && setting.Escaped.PR == 0 {
-			continue
-		}
+		allowed := switchOn && !repoOff && setting.Escaped.PR == 0
 		row := inboxRun{Run: r.Run, Ticket: r.Ticket, Repo: r.Repo, Size: r.Size,
 			PRURL: r.PRURL, UpdatedAt: r.UpdatedAt, Attempt: r.Attempt, Outcome: r.Outcome, StopReason: r.StopReason}
 		if r.Stopped {
@@ -158,6 +154,9 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 		if repo, number, err := dispatcher.ParsePullURL(r.PRURL); err == nil {
 			if p, ok := pulls[dispatcher.PullRef{Repo: repo, Number: number}]; ok {
 				if p.State == dispatcher.PullStateClosed || p.State == dispatcher.PullStateMerged {
+					continue
+				}
+				if r.AutoMerged && allowed && (p.AutoMergeRequested || p.ReviewRunning) {
 					continue
 				}
 				row.Title, row.HeadSHA, row.Draft = p.Title, p.HeadSHA, &p.Draft

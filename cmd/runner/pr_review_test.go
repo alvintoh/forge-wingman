@@ -750,7 +750,7 @@ func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 			return store.AutoMergeSetting{Enabled: true}, nil
 		}, dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off"},
 		"the settings cannot be read": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{}, errors.New("permission denied")
+			return store.AutoMergeSetting{}, errors.New(`the choice for "octo/private" is not a boolean`)
 		}, "settings-unread", "settings could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -769,6 +769,9 @@ func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 			}
 			if got := logs.String(); !strings.Contains(got, "prReviewMergeDeclined") || !strings.Contains(got, "reason="+tt.reason) {
 				t.Fatalf("log = %q, want the decline and reason %s", got, tt.reason)
+			}
+			if strings.Contains(logs.String()+f.created[0], "octo/private") {
+				t.Fatalf("log = %q, comment = %q: another repository is named", logs.String(), f.created[0])
 			}
 		})
 	}

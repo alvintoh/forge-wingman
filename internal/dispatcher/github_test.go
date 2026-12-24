@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -783,10 +784,10 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 			t.Errorf("decoding the request: %v", err)
 		}
 		_, _ = io.WriteString(w, `{"data":{
-		"r0":{"pullRequest":{"title":"feat: a","state":"OPEN","isDraft":false,"headRefOid":"abc123","mergeStateStatus":"BEHIND","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[
+		"r0":{"pullRequest":{"title":"feat: a","state":"OPEN","isDraft":false,"headRefOid":"abc123","mergeStateStatus":"BEHIND","autoMergeRequest":{"enabledAt":"2026-12-24T01:00:00Z"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS","contexts":{"nodes":[
 			{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},
 			{"__typename":"CheckRun","name":"web","status":"COMPLETED","conclusion":"SKIPPED"}]}}}}]}}},
-		"r1":{"pullRequest":{"title":"fix: b","state":"OPEN","isDraft":true,"headRefOid":"def456","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+		"r1":{"pullRequest":{"title":"fix: b","state":"OPEN","isDraft":true,"headRefOid":"def456","mergeStateStatus":"CLEAN","autoMergeRequest":null,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
 			{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},
 			{"__typename":"CheckRun","name":"web","status":"COMPLETED","conclusion":"FAILURE"},
 			{"__typename":"StatusContext","context":"lint","state":"ERROR"}]}}}}]}}},
@@ -813,17 +814,61 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 	if !regexp.MustCompile(`pullRequest\(number: \$p0\) \{[^{]*\bstate\b`).MatchString(req.Query) {
 		t.Fatalf("query %q, want the pull request's own state read", req.Query)
 	}
-	if !strings.Contains(req.Query, "mergeStateStatus") {
-		t.Fatalf("query %q, want the merge state read", req.Query)
+	if !strings.Contains(req.Query, "mergeStateStatus autoMergeRequest {") {
+		t.Fatalf("query %q, want the merge state and the auto-merge request read", req.Query)
 	}
 	want := map[PullRef]PullSummary{
-		{"octo/scratch", 7}:  {Title: "feat: a", State: "OPEN", HeadSHA: "abc123", MergeState: "BEHIND", Checks: CheckGreen, ChecksSummary: "go and web"},
+		{"octo/scratch", 7}:  {Title: "feat: a", State: "OPEN", HeadSHA: "abc123", MergeState: "BEHIND", AutoMergeRequested: true, Checks: CheckGreen, ChecksSummary: "go and web"},
 		{"octo/scratch", 8}:  {Title: "fix: b", State: "OPEN", Draft: true, HeadSHA: "def456", MergeState: "CLEAN", Checks: CheckFailing, ChecksSummary: "web and lint"},
 		{"octo/scratch", 10}: {Title: "feat: d", State: "MERGED", HeadSHA: "9f9f9f", MergeState: "UNSTABLE", Checks: CheckPending, ChecksSummary: "go and lint"},
 		{"octo/other", 9}:    {Title: "chore: c", State: "CLOSED", HeadSHA: "0a0a0a", MergeState: "DIRTY", Checks: CheckPending, ChecksSummary: "no checks yet"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
+	}
+}
+
+func TestGitHubPullSummariesSaysWhetherTheReviewIsStillRunning(t *testing.T) {
+	for name, tt := range map[string]struct {
+		contexts string
+		want     bool
+	}{
+		"the review job runs":           {`{"__typename":"CheckRun","name":"review","status":"IN_PROGRESS"}`, true},
+		"the post job is queued":        {`{"__typename":"CheckRun","name":"review","status":"COMPLETED"},{"__typename":"CheckRun","name":"post","status":"QUEUED"}`, true},
+		"every review job has finished": {`{"__typename":"CheckRun","name":"context","status":"COMPLETED"},{"__typename":"CheckRun","name":"post","status":"COMPLETED"}`, false},
+		"only the go check runs":        {`{"__typename":"CheckRun","name":"go","status":"IN_PROGRESS"}`, false},
+		"a pending status named review": {`{"__typename":"StatusContext","context":"review","state":"PENDING"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"data":{"r0":{"pullRequest":{"state":"OPEN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[`+tt.contexts+`]}}}}]}}}}}`)
+			}))
+			defer srv.Close()
+			ref := PullRef{"octo/scratch", 7}
+			got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).PullSummaries(context.Background(), []PullRef{ref})
+			if err != nil || got[ref].ReviewRunning != tt.want {
+				t.Fatalf("summary = %+v, %v, want review running %v", got[ref], err, tt.want)
+			}
+		})
+	}
+}
+
+// The jobs are matched by name, so a rename in the workflow must be made here too.
+func TestReviewJobsAreTheReviewWorkflowsJobs(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "pr-review.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, jobs, ok := strings.Cut(string(raw), "\njobs:\n")
+	if !ok {
+		t.Fatal("pr-review.yml has no jobs")
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`(?m)^  ([a-z][a-z0-9_-]*):$`).FindAllStringSubmatch(jobs, -1) {
+		got = append(got, m[1])
+	}
+	if !slices.Equal(got, reviewJobs) || regexp.MustCompile(`(?m)^    name:`).MatchString(jobs) {
+		t.Fatalf("pr-review.yml's jobs = %v, want %v with no display name", got, reviewJobs)
 	}
 }
 

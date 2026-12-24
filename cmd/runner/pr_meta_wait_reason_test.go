@@ -280,8 +280,8 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "draft=false\n") {
-		t.Fatalf("GITHUB_OUTPUT = %q, want a ready PR", out)
+	if !strings.Contains(string(out), "draft=false\n") || !strings.Contains(string(out), "auto_merge=true\n") {
+		t.Fatalf("GITHUB_OUTPUT = %q, want a ready PR marked eligible on its repository's choice", out)
 	}
 	got, err := records.GetRecord(ctx, runID)
 	if err != nil {

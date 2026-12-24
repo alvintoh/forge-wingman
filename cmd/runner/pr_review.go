@@ -350,7 +350,7 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 func settingsGate(setting store.AutoMergeSetting, err error, repository string) mergeNote {
 	switch {
 	case err != nil:
-		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: err.Error()}
+		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: settingsUnreadDetail}
 	case !setting.Enabled:
 		return mergeNote{Reason: dispatcher.AutoMergeReasonSwitchOff, Words: "the owner's auto-merge switch is off"}
 	case setting.Escaped.PR > 0:
@@ -360,6 +360,10 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string) 
 	}
 	return mergeNote{}
 }
+
+// settingsUnreadDetail stands in for the read's error in a CI job's log, which is
+// public: that error can name another repository.
+const settingsUnreadDetail = "run `runner auto-merge` to see why"
 
 // logDetail is what a decline logs: the evidence behind it, or its words when
 // there is none.
@@ -408,8 +412,8 @@ type mergeNote struct {
 //
 // The settings are read before the label, so a switch turned off or an escape
 // latched before the PR opened still names its own cause. Settings that hold also
-// withdraw a request already made on an eligible PR; without the label the
-// request is the owner's own.
+// withdraw a request already made on a PR with the eligible label, whoever made
+// it; one on a PR without the label is left alone.
 func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings, repository string) mergeNote {
 	setting, err := read(ctx)
 	if hold := settingsGate(setting, err, repository); hold.Reason != "" {
@@ -532,16 +536,15 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 // request is a run's, labelled eligible, open, not a draft and still at the
 // reviewed sha, and the owner's switch and repository's choice are on with no
 // escaped PR holding it; main's rules then hold the merge until its go and web
-// checks pass. Of what the review
-// reports, only a finding graded high holds the merge: it adds the needs-owner
-// label to a run's pull request at the reviewed head and writes
-// disable_auto_merge=true when auto-merge is already requested there, as the
-// owner's settings do when they hold it. Findings
-// graded med or low, a high risk, a specialist that did not review and a review
-// that returned no verdict all request the merge. A review that read nothing — a
-// skipped ticket or a failed context — requests nothing and changes no label,
-// because no review saw the head. A review whose verdict was read then has its
-// calls and cost recorded, which never changes what was posted or decided.
+// checks pass. Of what the review reports, only a finding graded high holds the
+// merge: it adds the needs-owner label to a run's pull request at the reviewed
+// head and writes disable_auto_merge=true when auto-merge is already requested
+// there, as the owner's settings do when they hold it. Findings graded med or low,
+// a high risk, a specialist that did not review and a review that returned no
+// verdict all request the merge. A review that read nothing — a skipped ticket or
+// a failed context — requests nothing and changes no label, because no review saw
+// the head. A review whose verdict was read then has its calls and cost recorded,
+// which never changes what was posted or decided.
 func prReviewPost(ctx context.Context, logger *slog.Logger, getenv func(string) string, args []string) error {
 	return prReviewPostWith(ctx, logger, getenv, storedAutoMergeSettings(getenv), storedReviewRecorder(getenv), args)
 }
