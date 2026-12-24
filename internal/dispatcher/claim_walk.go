@@ -38,9 +38,13 @@ func claimStage(cand Candidate, twoStage bool) string {
 // list was read, so an unreadable list holds every candidate.
 //
 // A candidate whose ticket carries the owner's hold label is withheld ahead of
-// every other condition but the circuit breaker; a run whose ticket this poll
-// did not read carries no hold and is walked as before. A planned run withheld
-// this way has its build's wait told to its ticket, as any deferred build does.
+// every other admission condition but the circuit breaker. A planned run
+// withheld this way has its build's wait told to its ticket, as any deferred build does.
+//
+// A candidate whose ticket this poll could not tell is still delegated is held
+// until a later poll can: neither the delegated issues nor the withdrawal's own
+// read carried it, or its withdrawal failed. A ticket among the delegated issues
+// keeps its run claimable through a failed read.
 //
 // On an error it returns the claims already booked beside it, so the caller can
 // dispatch or release them. The breaker and the owner's paused projects are the
@@ -150,10 +154,17 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			continue
 		}
 		held, known := heldOnLabel[cand.RunID]
+		if delegated, read := res.delegation[cand.RunID]; !delegated && (read || !known) {
+			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionDelegationUnread)
+			if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionDelegationUnread); err != nil {
+				d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
+			}
+			deferClaim(cand, stage, ConditionDelegationUnread, c.Budget, "")
+			continue
+		}
 		if !known {
-			// A run whose ticket is no longer delegated — completed, canceled, or
-			// taken back by the owner — is expected here, and its labels are
-			// unknown, so it is claimed as before.
+			// A ticket delegated after the poll listed its issues is expected
+			// here: its labels are unknown, so its run is claimed without them.
 			d.Logger.Info("holdLabelUnread", "run", cand.RunID)
 		}
 		if held && !tripped {

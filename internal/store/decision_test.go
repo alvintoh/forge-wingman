@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -1122,6 +1123,114 @@ func TestSupersedeRefusesAnOperatorOnlyRunAndAWaitingOneAsUnusable(t *testing.T)
 		if data := readRow(t, client, id); data[stateField] != state || data[attemptField] != nil && data[attemptField] != int64(0) {
 			t.Fatalf("%s run: state %v, attempt %v, want it left as it was", name, data[stateField], data[attemptField])
 		}
+	}
+}
+
+func TestSupersedeLeavesAnUndelegatedRunsReplyForALaterPoll(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	id := postedProvisionalRun(t, q, client)
+	if _, err := q.Reply(ctx, id, "session-1", "new", queueAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Collection(runsCollection).Doc(id).Update(ctx, []firestore.Update{
+		{Path: stateField, Value: stateWithdrawn}, {Path: withdrawnReasonField, Value: "undelegated"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := q.Supersede(ctx, id, 1, repliedAtOf(t, client, id, 1), "Add a new flag", queueAt.Add(5*time.Minute))
+	if !errors.Is(err, dispatcher.ErrRunNotEnded) || errors.Is(err, dispatcher.ErrReplyUnusable) {
+		t.Fatalf("err = %v, want the reply left for a later poll", err)
+	}
+}
+
+func TestProvisionalRepliedIsNotCrowdedOutByUndelegatedRuns(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	seed := func(name string, extra map[string]any) string {
+		id := fresh(name)
+		row := map[string]any{
+			stateField: stateStopped, provisionalRepliedField: true,
+			decisionsField: []decisionEntry{{Decision: storeDecision, Answer: storeDecision.Options[0].Label, Provisional: true, Reply: "new", RepliedAt: queueAt}},
+		}
+		maps.Copy(row, extra)
+		seedRow(t, client, id, row)
+		return id
+	}
+	listed := func() []string {
+		t.Helper()
+		got, err := q.ProvisionalReplied(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, p := range got {
+			ids = append(ids, p.RunID)
+		}
+		return ids
+	}
+	// Rows list in id order, so the dead ones are read ahead of the live one.
+	var dead []string
+	for range waitingScanLimit {
+		dead = append(dead, seed("a-undelegated", map[string]any{stateField: stateWithdrawn, withdrawnReasonField: "undelegated"}))
+	}
+	live := seed("b-live", nil)
+	if got := listed(); !slices.Equal(got, []string{live}) {
+		t.Fatalf("listed %v, want only the live reply %s", got, live)
+	}
+	if _, err := q.RequeueReopened(ctx, dead[0], queueAt.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(); !slices.Contains(got, dead[0]) {
+		t.Fatalf("listed %v, want the returned run's reply %s seen again", got, dead[0])
+	}
+	for range waitingScanLimit {
+		seed("c-live", nil)
+	}
+	if got := listed(); len(got) != waitingScanLimit {
+		t.Fatalf("listed %d replies, want the scan's limit of %d", len(got), waitingScanLimit)
+	}
+}
+
+func TestAReplyToAnUndelegatedRunTakesEffectOnceTheRunReturnsAndEnds(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 1)
+	id := postedProvisionalRun(t, q, client)
+	if _, err := q.Reply(ctx, id, "session-1", "new", queueAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Collection(runsCollection).Doc(id).Update(ctx, []firestore.Update{{Path: stateField, Value: statePlanned}}); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(delegated bool) map[string]any {
+		t.Helper()
+		deps := pollReadDeps(q, 0)
+		deps.TicketStates = pollClosedTickets{types: map[string]dispatcher.TicketState{id: {StateType: "started", Delegated: delegated}}}
+		if delegated {
+			deps.Source = pollSource{issues: []dispatcher.Issue{pollIssue(id, "size:M", "repo:octo/scratch", "wingman:hold")}}
+		}
+		if _, err := dispatcher.Poll(ctx, deps, pollReadConfig()); err != nil {
+			t.Fatal(err)
+		}
+		return readRow(t, client, id)
+	}
+	for _, step := range []struct {
+		delegated bool
+		state     string
+	}{{false, stateWithdrawn}, {true, statePlanned}} {
+		if row := poll(step.delegated); row[stateField] != step.state || row[provisionalRepliedField] != true {
+			t.Fatalf("state = %v, replied mark = %v, want %s with the reply still to handle",
+				row[stateField], row[provisionalRepliedField], step.state)
+		}
+	}
+	endRun(t, client, id, "https://github.com/o/r/pull/141")
+	row := poll(true)
+	if row[stateField] != stateQueued || row[provisionalRepliedField] != nil {
+		t.Fatalf("state = %v, replied mark = %v, want the run queued for the answer", row[stateField], row[provisionalRepliedField])
+	}
+	if d := readDecisions(t, client, id).Decisions[0]; d.Answer != "Add a new flag" || d.Provisional {
+		t.Fatalf("decision = %+v, want the owner's answer", d)
 	}
 }
 

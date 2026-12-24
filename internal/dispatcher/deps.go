@@ -179,22 +179,28 @@ type Source interface {
 // Enqueuer writes a run record and queues it, failing with ErrAlreadyQueued
 // when the ticket already has one. Exists reports whether a run record
 // already exists for runID, so a caller can skip resolving anything the
-// record would only need once, at creation, and whether that run was withdrawn
-// for a closed ticket.
+// record would only need once, at creation, and whether that run was withdrawn.
 type Enqueuer interface {
 	Enqueue(ctx context.Context, q Queued) error
 	Exists(ctx context.Context, runID string) (exists, withdrawn bool, err error)
 }
 
-// TicketStates is Linear as a poll uses it: the state types of the tickets runs
-// wait on, which a ticket closed while its run was queued is withdrawn by, and
-// the moves a claim makes — the ticket a claimed run builds shows In Progress
-// while the run holds it, and shows what it showed before the claim once that
-// claim is undone.
+// TicketState is one ticket as the state read carries it: its Linear state
+// type, and whether it is delegated to the configured agent.
+type TicketState struct {
+	StateType string
+	Delegated bool
+}
+
+// TicketStates is Linear as a poll uses it: the state and delegate of the
+// tickets runs wait on, which a ticket closed or no longer delegated to the
+// runner is withdrawn by, and the moves a claim makes — the ticket a claimed
+// run builds shows In Progress while the run holds it, and shows what it
+// showed before the claim once that claim is undone.
 type TicketStates interface {
-	// TicketStateTypes returns the Linear state type of each named ticket,
-	// keyed by identifier. A ticket Linear does not return is absent.
-	TicketStateTypes(ctx context.Context, tickets []string) (map[string]string, error)
+	// TicketStateTypes returns the Linear state type and delegate of each named
+	// ticket, keyed by identifier. A ticket Linear does not return is absent.
+	TicketStateTypes(ctx context.Context, tickets []string) (map[string]TicketState, error)
 	// StartTicket sets the ticket In Progress and reports the state it held
 	// before, empty when the claim moved none.
 	StartTicket(ctx context.Context, ticketID string) (string, error)
@@ -278,18 +284,19 @@ type TicketChanger interface {
 }
 
 // Withdrawer withdraws the runs still waiting for a claim whose ticket closed
-// before a poll could claim them.
+// or is no longer delegated to the runner before a poll could claim them.
 type Withdrawer interface {
 	// UnclaimedTickets returns the ticket of every run waiting for a claim: the
 	// queued and the planned.
 	UnclaimedTickets(ctx context.Context) ([]string, error)
 	// WithdrawRuns withdraws the named tickets' runs while they still wait for a
 	// claim, recording each reason and at on its row, and returns how many it
-	// withdrew. A run claimed, waiting or settled since the poll read it is left
-	// as it is.
+	// withdrew. A run claimed, waiting, ended or settled since the poll read it
+	// is left as it is.
 	WithdrawRuns(ctx context.Context, reasons map[string]string, at time.Time) (int, error)
-	// RequeueReopened returns a withdrawn run to the queue for a ticket
-	// delegated and open again, and reports whether it did; a run no longer
+	// RequeueReopened returns a withdrawn run to the state it was withdrawn
+	// from, queued or planned, for a ticket delegated and open again, keeping
+	// an owner's retry note, and reports whether it did; a run no longer
 	// withdrawn is left as it is.
 	RequeueReopened(ctx context.Context, runID string, at time.Time) (bool, error)
 }
@@ -314,6 +321,9 @@ type Queue interface {
 	// RecordDeferralTold records, on a run row, the deferral condition its
 	// ticket's agent session was last told, so a later poll tells it no more.
 	RecordDeferralTold(ctx context.Context, runID, condition string) error
+	// RecordWaitingOn records, on a run row, the condition that held it ahead of
+	// TryClaim, so its stuck notice names that condition.
+	RecordWaitingOn(ctx context.Context, runID, condition string) error
 	// SettledHistory reads the settled run history at or after since: the one
 	// read a poll's budget ceilings are summed from, whatever it walks (AC1).
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)
