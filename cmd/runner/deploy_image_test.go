@@ -41,17 +41,23 @@ esac
 
 type deployable struct {
 	name, address string
+	// setting is the plan argument that keeps a live value, and env the step's lines
+	// that fill it and the image.
+	setting string
+	env     []string
 	// wrap puts a container list where this resource holds it.
 	wrap func(containers any) map[string]any
 }
 
 var deployables = []deployable{
-	{"surface", "google_cloud_run_v2_service.surface", func(c any) map[string]any {
-		return map[string]any{"template": []any{map[string]any{"containers": c}}}
-	}},
-	{"dispatcher", "google_cloud_run_v2_job.dispatcher", func(c any) map[string]any {
-		return map[string]any{"template": []any{map[string]any{"template": []any{map[string]any{"containers": c}}}}}
-	}},
+	{"surface", "google_cloud_run_v2_service.surface", "-var=surface_owner_email=owner@example.com",
+		[]string{"IMAGE: ${{ steps.image.outputs.ref }}", "OWNER: ${{ vars.WINGMAN_OWNER_EMAIL }}"}, func(c any) map[string]any {
+			return map[string]any{"template": []any{map[string]any{"containers": c}}}
+		}},
+	{"dispatcher", "google_cloud_run_v2_job.dispatcher", "-var=linear_delegate=live-delegate",
+		[]string{"IMAGE: ${{ steps.image.outputs.ref }}", "DELEGATE: ${{ steps.delegate.outputs.value }}"}, func(c any) map[string]any {
+			return map[string]any{"template": []any{map[string]any{"template": []any{map[string]any{"containers": c}}}}}
+		}},
 }
 
 func (d deployable) state(image, env string) map[string]any {
@@ -137,7 +143,15 @@ func runDeployStep(t *testing.T, d deployable, plans [][]any, applies []string) 
 	if !found {
 		t.Fatal("no apply step")
 	}
-	_, script, _ := strings.Cut(step, "        run: |\n")
+	header, script, _ := strings.Cut(step, "        run: |\n")
+	if strings.Contains(header, "continue-on-error") {
+		t.Error("the apply step hides its failure")
+	}
+	for _, line := range d.env {
+		if !strings.Contains(header, "          "+line+"\n") {
+			t.Errorf("the apply step lacks %q", line)
+		}
+	}
 	script, _, _ = strings.Cut(script, "\n\n")
 
 	var r deployRun
@@ -199,6 +213,10 @@ func TestDeployPlansAgainOnlyWhenItsPlanWentStale(t *testing.T) {
 				plans: [][]any{only, only}, applies: []string{moveDocs + staleApply, applied},
 				calls: "plan 1, check 1, apply 1, plan 2, check 2, apply 2",
 			},
+			"stale while main cannot be fetched": {
+				plans: [][]any{only, only}, applies: []string{`mv "$ORIGIN" "$ORIGIN.gone"; ` + staleApply, applied},
+				calls: "plan 1, check 1, apply 1", fails: true,
+			},
 			"another error": {
 				plans: [][]any{only}, applies: []string{`echo "Error: Error acquiring the state lock" >&2; exit 1`},
 				calls: "plan 1, check 1, apply 1", fails: true, says: "Error acquiring the state lock",
@@ -233,7 +251,7 @@ func TestDeployPlansAgainOnlyWhenItsPlanWentStale(t *testing.T) {
 					t.Errorf("output = %q, want superseded: %t", r.output, tt.superseded)
 				}
 				for _, args := range r.planArgs {
-					for _, want := range []string{"-target=" + d.address + " ", "-lock-timeout=5m ", "-var=" + d.name + "_image=repo@sha256:new "} {
+					for _, want := range []string{"-target=" + d.address + " ", "-lock-timeout=5m ", "-var=" + d.name + "_image=repo@sha256:new ", d.setting} {
 						if !strings.Contains(args, want) {
 							t.Errorf("plan arguments %q lack %q", args, want)
 						}
