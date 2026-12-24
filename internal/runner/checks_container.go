@@ -100,10 +100,13 @@ type ContainerChecks struct {
 	GitCommonDir string
 	// GateTimeout bounds one gate; zero means defaultGateTimeout.
 	GateTimeout time.Duration
+	// postgres is unset outside tests.
+	postgres postgresOptions
 	// ProxyBin is the runner binary a fetch's egress proxy runs in Image, so it
 	// must be static there.
 	ProxyBin string
-	// EgressLogs receives what that proxy refused or failed; nil drops it.
+	// EgressLogs receives what that proxy refused or failed, and what a Postgres
+	// that exited under a gate printed; nil drops it.
 	EgressLogs io.Writer
 }
 
@@ -254,14 +257,26 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 // that times out, or a gate directory the branch removed or replaced, is that
 // gate failing: the branch caused it, so its next round can fix it. A fetch that
 // failed is named ahead of a failing gate's own output.
-func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *ChecksConfig) (string, string, error) {
-	dir, err := filepath.Abs(dir)
+//
+// A listed Postgres starts ahead of the fetches, so a slow one of those cannot
+// make the server look unable to start, and serves this round alone.
+func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *ChecksConfig) (gate, output string, err error) {
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return "", "", err
 	}
 	if err := cfg.runnable(); err != nil {
 		return "", "", err
 	}
+	pg, err := c.startService(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() {
+		if serr := pg.stop(ctx); serr != nil && err == nil {
+			gate, output, err = "", "", serr
+		}
+	}()
 	goNote, err := c.fetchGoModules(ctx, dir)
 	if errors.Is(err, errFetchTimeout) {
 		return cfg.Gates[0].Name, err.Error(), nil
@@ -293,7 +308,12 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 		if _, err := safeGateDir(dir, g.Dir); err != nil {
 			return g.Name, err.Error(), nil
 		}
-		output, failed, err := c.runConfigGate(ctx, dir, cache, g)
+		output, failed, err := c.runConfigGate(ctx, dir, cache, pg, g)
+		if err != nil || failed {
+			if lost := pg.lost(ctx, g.Name); lost != nil {
+				return "", "", lost
+			}
+		}
 		if err != nil {
 			return "", "", err
 		}
@@ -314,8 +334,10 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 //
 // Its caller bounds it: the probe's own context deadline is what stops one, so
 // a package whose tests do not finish never spends the run's whole budget.
-func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (bool, string, error) {
-	dir, err := filepath.Abs(dir)
+//
+// When ctx's checks file lists Postgres the tests get a server of their own.
+func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (failed bool, output string, err error) {
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return false, "", err
 	}
@@ -325,7 +347,23 @@ func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (b
 	}
 	defer cleanup()
 
-	stdout, stderr, failed, err := c.runGate(ctx, dir, cache, pkg, "go", "test", pkg)
+	pg, err := c.startService(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	defer func() {
+		if serr := pg.stop(ctx); serr != nil && err == nil {
+			failed, output, err = false, "", serr
+		}
+	}()
+	stdout, stderr, failed, err := c.runContainer(ctx, pkg, func(name string) hardenedRun {
+		return pg.join(c.gateRun(name, dir, cache, []string{"go", "test", pkg}))
+	})
+	if err != nil || failed {
+		if lost := pg.lost(ctx, pkg); lost != nil {
+			return false, "", lost
+		}
+	}
 	if err != nil {
 		return false, "", err
 	}
@@ -444,9 +482,9 @@ func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv 
 // command the container cannot find or start is that gate failing, since the
 // branch can delete a script or package its argv names, and so is its own exit
 // of dockerFailed; docker itself failing is still an error.
-func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, g CheckGate) (output string, failed bool, err error) {
+func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, pg *postgres, g CheckGate) (output string, failed bool, err error) {
 	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
-		return c.configGateRun(name, dir, cache, g)
+		return pg.join(c.configGateRun(name, dir, cache, g))
 	})
 	var start *containerStartError
 	if errors.As(err, &start) && (start.code != dockerFailed || !dockerReported(start.stderr)) {

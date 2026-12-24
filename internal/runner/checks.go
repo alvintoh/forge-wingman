@@ -207,6 +207,9 @@ func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (str
 	if err := cfg.runnable(); err != nil {
 		return "", "", err
 	}
+	if len(cfg.Services) > 0 {
+		return "", "", fmt.Errorf("the checks file lists %s, which only the checks container can start", strings.Join(cfg.Services, ", "))
+	}
 	for _, g := range cfg.Gates {
 		workDir, err := safeGateDir(dir, g.Dir)
 		if err != nil {

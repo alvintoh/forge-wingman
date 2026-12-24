@@ -56,9 +56,10 @@ type CheckGate struct {
 }
 
 // ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
-// before its pull request opens, in their own order.
+// before its pull request opens, in their own order, and the services they need.
 type ChecksConfig struct {
-	Gates []CheckGate `json:"gates"`
+	Gates    []CheckGate `json:"gates"`
+	Services []string    `json:"services,omitempty"`
 	// Protected are the paths a run may change only with the owner's review.
 	Protected []string `json:"protected,omitempty"`
 	// MergeChecks are the names of the repository's required checks.
@@ -164,7 +165,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		return nil, checksConfigErr("field %q is repeated", k)
 	}
 	for k := range top {
-		if k != "gates" && k != "protected" && k != "merge_checks" {
+		if k != "gates" && k != "services" && k != "protected" && k != "merge_checks" {
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
@@ -242,6 +243,13 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		}
 		cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
 	}
+	if raw, ok := top["services"]; ok {
+		services, err := parseServices(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Services = services
+	}
 	if raw, ok := top["protected"]; ok {
 		protected, err := parseProtected(raw)
 		if err != nil {
@@ -257,6 +265,26 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		cfg.MergeChecks = checks
 	}
 	return cfg, nil
+}
+
+// parseServices reads a checks file's services list, which may hold postgres once.
+func parseServices(raw json.RawMessage) ([]string, error) {
+	var services []string
+	if err := json.Unmarshal(raw, &services); err != nil {
+		return nil, checksConfigErr("services: %v", err)
+	}
+	if services == nil {
+		return nil, checksConfigErr("services must be a list")
+	}
+	for i, s := range services {
+		if s != servicePostgres {
+			return nil, checksConfigErr("services holds %q, want only %q", s, servicePostgres)
+		}
+		if i > 0 {
+			return nil, checksConfigErr("services holds %q twice", s)
+		}
+	}
+	return services, nil
 }
 
 // checkGateDir validates a gate's dir as a relative path inside the repository
