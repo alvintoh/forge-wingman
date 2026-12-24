@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path"
 	"regexp"
 	"strings"
 )
@@ -80,7 +79,8 @@ type FixPushHead struct {
 // head from GitHub, and is called once, just before the push.
 type FixPushInput struct {
 	// Repo is the checkout the bundle is fetched into and pushed from; its own
-	// git config carries the push credential.
+	// git config carries the push credential, and its HEAD, which must not be the
+	// pull request's branch, names the protected paths.
 	Repo string
 	// Bundle is the path of the round's bundle.
 	Bundle string
@@ -222,12 +222,21 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	if parents := strings.Fields(commits[0])[1:]; len(parents) != 1 || parents[0] != in.Expected {
 		return refuse(FixPushWrongParent, "the commit's parent is not %s", in.Expected)
 	}
-	touched, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--name-only", "-z", in.Expected, incomingRef, "--", path.Dir(ChecksConfigPath))
+	touched, err := runGit(ctx, bin, in.Repo, nil, "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", in.Expected, incomingRef, "--")
 	if err != nil {
-		return fmt.Errorf("listing the commit's protected paths: %s", detail(err))
+		return fmt.Errorf("listing the commit's changed paths: %s", detail(err))
 	}
-	if ChangesChecksConfig(splitNUL(touched)) {
+	changed := splitNUL(touched)
+	if ChangesChecksConfig(changed) {
 		return refuse(FixPushProtectedPath, "the commit changes %s or the directory holding it", ChecksConfigPath)
+	}
+	// HEAD is the checkout's own commit, main's, never the pull request's branch.
+	cfg, err := LoadChecksConfig(ctx, in.Repo)
+	if err != nil {
+		return refuse(FixPushProtectedPath, "the protected paths could not be read: %v", err)
+	}
+	if paths := cfg.ProtectedChanged(changed); len(paths) > 0 {
+		return refuse(FixPushProtectedPath, "the commit changes protected paths: %q", paths)
 	}
 	who, err := runGit(ctx, bin, in.Repo, nil, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", incomingRef)
 	if err != nil {

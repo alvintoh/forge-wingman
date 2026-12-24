@@ -43,9 +43,33 @@ func TestPRMetaHoldsThePRWhenTheBranchChangesTheChecksFile(t *testing.T) {
 	}
 }
 
-// TestPRMetaHoldsABranchThatPutsASymlinkAtTheChecksDirectory runs pr-meta over a
-// bundled branch: merged, that symlink would stop every later run as invalid.
-func TestPRMetaHoldsABranchThatPutsASymlinkAtTheChecksDirectory(t *testing.T) {
+func TestPRMetaHoldsThePRWhenTheBranchChangesAProtectedPath(t *testing.T) {
+	now := time.Now()
+	logger := slog.New(slog.DiscardHandler)
+	sum := buildSummary(logger, encodedSummary(t, "42-1", now, func(s *runner.Summary) { s.Ready = true }), "42-1", prRecord.Ticket(), now)
+	for name, protected := range map[string]runner.ProtectedChange{
+		"changed": {Paths: []string{"infra"}},
+		"unread":  {Unread: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := prCheck{Planned: true, Changed: []string{"infra/main.tf"}, Protected: protected}
+			if autoMerge(true, prRecord.Ticket(), sum, "", check, autoMergeHold{}) {
+				t.Error("auto-merge enabled, want the PR held for the owner")
+			}
+			if got := prOutputs("feat: x", prRecord.Ticket(), sum, "", false, false, check)["needs_owner"]; got != "true" {
+				t.Errorf("needs_owner = %q, want true", got)
+			}
+			if got := waitReason(sum, check, ""); got != "" {
+				t.Errorf("wait reason = %q, want none added", got)
+			}
+		})
+	}
+}
+
+// prMetaOutput runs pr-meta over a bundled branch and returns its step outputs.
+// The checkout is on main, which base commits to and change's branch starts from.
+func prMetaOutput(t *testing.T, planned string, base, change func(work string) error) string {
+	t.Helper()
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
@@ -53,71 +77,146 @@ func TestPRMetaHoldsABranchThatPutsASymlinkAtTheChecksDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() {
+		_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+		_ = client.Close()
+	})
+	records := store.NewRecords(client)
+	if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	queueRunForScratch(t, client, runID)
+	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{planned}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	work, bundle := filepath.Join(root, "work"), filepath.Join(root, "run.bundle")
+	gitIn(t, root, "init", "-q", "-b", "main", work)
+	if err := base(work); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "init")
+	gitIn(t, work, "update-ref", "refs/remotes/origin/main", "main")
+	branch := runner.BranchName(prRecord.Ticket().BranchSegment(), "42-1")
+	gitIn(t, work, "checkout", "-q", "-b", branch)
+	if err := change(work); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-qm", "change")
+	gitIn(t, work, "bundle", "create", bundle, "origin/main.."+branch)
+	gitIn(t, work, "checkout", "-q", "main")
+	gitIn(t, work, "branch", "-q", "-D", branch)
+	t.Chdir(work)
+
+	dir := t.TempDir()
+	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
+		s.Ready, s.EditedFiles = true, []string{planned}
+	})
+	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
+		"-bundle", bundle, "-branch", branch, "-template", template}
+	if err := run(ctx, slog.New(slog.DiscardHandler), args, func(k string) string { return env[k] }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(env["GITHUB_OUTPUT"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "\n" + string(out)
+}
+
+// writeAll writes files, by path under work, making their directories.
+func writeAll(work string, files map[string]string) error {
+	for name, content := range files {
+		p := filepath.Join(work, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestPRMetaHoldsABranchThatPutsASymlinkAtTheChecksDirectory runs pr-meta over a
+// bundled branch: merged, that symlink would stop every later run as invalid.
+func TestPRMetaHoldsABranchThatPutsASymlinkAtTheChecksDirectory(t *testing.T) {
 	for _, tt := range []struct {
 		name, changed string
-		add           func(p string) error
+		add           func(work string) error
 		want          string
 	}{
-		{"a symlink at the directory", ".wingman", func(p string) error { return os.Symlink("elsewhere", p) }, "needs_owner=true\n"},
-		{"another file inside it", ".wingman/notes.md", func(p string) error { return os.WriteFile(p, []byte("x"), 0o600) }, "needs_owner=\n"},
+		{"a symlink at the directory", ".wingman", func(work string) error {
+			return os.Symlink("elsewhere", filepath.Join(work, ".wingman"))
+		}, "needs_owner=true\n"},
+		{"another file inside it", ".wingman/notes.md", func(work string) error {
+			return writeAll(work, map[string]string{".wingman/notes.md": "x"})
+		}, "needs_owner=\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			client, err := store.OpenFirestore(ctx, "p")
-			if err != nil {
-				t.Fatal(err)
-			}
-			runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-			t.Cleanup(func() {
-				_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
-				_ = client.Close()
-			})
-			records := store.NewRecords(client)
-			if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, prRecord.Ticket(), time.Now())); err != nil {
-				t.Fatal(err)
-			}
-			queueRunForScratch(t, client, runID)
-			if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{tt.changed}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
-				t.Fatal(err)
-			}
-
-			root := t.TempDir()
-			work, bundle := filepath.Join(root, "work"), filepath.Join(root, "run.bundle")
-			gitIn(t, root, "init", "-q", "-b", "main", work)
-			gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "init")
-			gitIn(t, work, "update-ref", "refs/remotes/origin/main", "main")
-			branch := runner.BranchName(prRecord.Ticket().BranchSegment(), "42-1")
-			gitIn(t, work, "checkout", "-q", "-b", branch)
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(work, tt.changed)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := tt.add(filepath.Join(work, tt.changed)); err != nil {
-				t.Fatal(err)
-			}
-			gitIn(t, work, "add", "-A")
-			gitIn(t, work, "commit", "-qm", "change")
-			gitIn(t, work, "bundle", "create", bundle, "origin/main.."+branch)
-			gitIn(t, work, "checkout", "-q", "main")
-			gitIn(t, work, "branch", "-q", "-D", branch)
-			t.Chdir(work)
-
-			dir := t.TempDir()
-			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
-				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
-			summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
-				s.Ready, s.EditedFiles = true, []string{tt.changed}
-			})
-			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
-				"-bundle", bundle, "-branch", branch, "-template", template}
-			if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
-				t.Fatal(err)
-			}
-			out, err := os.ReadFile(env["GITHUB_OUTPUT"])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains("\n"+string(out), "\n"+tt.want) {
+			out := prMetaOutput(t, tt.changed, func(string) error { return nil }, tt.add)
+			if !strings.Contains(out, "\n"+tt.want) {
 				t.Fatalf("GITHUB_OUTPUT = %q, want a %q line", out, tt.want)
+			}
+		})
+	}
+}
+
+// TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout runs pr-meta over bundled
+// branches, one of which also drops the path from its own copy of the list.
+func TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout(t *testing.T) {
+	const gates = `{"gates":[{"name":"a","argv":["true"]}]`
+	const changed, unread = "**Protected path changed:** the branch changes `infra`", "**Protected paths unread:**"
+	for _, tt := range []struct {
+		name, mainFile string
+		change         func(work string) error
+		note           string
+	}{
+		{"adds a file", gates + `,"protected":["infra"]}`, func(work string) error {
+			return writeAll(work, map[string]string{"infra/new.tf": "x"})
+		}, changed},
+		{"moves a file out", gates + `,"protected":["infra"]}`, func(work string) error {
+			return os.Rename(filepath.Join(work, "infra", "main.tf"), filepath.Join(work, "main.tf"))
+		}, changed},
+		{"edits a file and drops the path from the list", gates + `,"protected":["infra"]}`, func(work string) error {
+			return writeAll(work, map[string]string{"infra/main.tf": "x", runner.ChecksConfigPath: gates + `}`})
+		}, changed},
+		{"changes a sibling", gates + `,"protected":["infra"]}`, func(work string) error {
+			return writeAll(work, map[string]string{"infrastructure/main.tf": "x"})
+		}, ""},
+		{"no protected list", gates + `}`, func(work string) error {
+			return writeAll(work, map[string]string{"infra/main.tf": "x"})
+		}, ""},
+		{"an unreadable checks file", `{`, func(work string) error {
+			return writeAll(work, map[string]string{"b.go": "x"})
+		}, unread},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out := prMetaOutput(t, "infra/main.tf", func(work string) error {
+				return writeAll(work, map[string]string{"infra/main.tf": "resource {}\n", runner.ChecksConfigPath: tt.mainFile})
+			}, tt.change)
+			needsOwner := "\nneeds_owner=\n"
+			if tt.note != "" {
+				needsOwner = "\nneeds_owner=true\n"
+			}
+			if !strings.Contains(out, needsOwner) {
+				t.Errorf("GITHUB_OUTPUT = %q, want a %q line", out, needsOwner)
+			}
+			for _, note := range []string{changed, unread} {
+				if got := strings.Contains(out, note); got != (note == tt.note) {
+					t.Errorf("body holds %q = %v, want %v:\n%s", note, got, !got, out)
+				}
 			}
 		})
 	}
