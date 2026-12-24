@@ -116,7 +116,8 @@ type inboxChecks struct {
 // off, so a change to either shows without a new run. A PR marked for auto-merge
 // that names no reason is left out only while the settings allow the merge and
 // GitHub shows it requested, or the review that would request it still running;
-// one whose request was declined or withdrawn, or that was not read, is listed.
+// one whose request was declined or withdrawn, or that was not read, is listed,
+// and so is a requested one a conflict or a failed go or web check stops.
 func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, error) {
 	runs, err := d.Inbox.Inbox(ctx, now.Add(-runner.TrailingWindow), inboxLimit)
 	if err != nil {
@@ -156,7 +157,8 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 				if p.State == dispatcher.PullStateClosed || p.State == dispatcher.PullStateMerged {
 					continue
 				}
-				if r.AutoMerged && allowed && (p.AutoMergeRequested || p.ReviewRunning) {
+				merging := p.AutoMergeRequested && p.MergeState != dispatcher.MergeStateConflicting && !p.MergeCheckFailed
+				if r.AutoMerged && allowed && (merging || p.ReviewRunning) {
 					continue
 				}
 				row.Title, row.HeadSHA, row.Draft = p.Title, p.HeadSHA, &p.Draft

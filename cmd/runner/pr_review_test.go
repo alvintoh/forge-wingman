@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -750,7 +751,7 @@ func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 			return store.AutoMergeSetting{Enabled: true}, nil
 		}, dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off"},
 		"the settings cannot be read": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{}, errors.New(`the choice for "octo/private" is not a boolean`)
+			return store.AutoMergeSetting{}, fmt.Errorf(`%w: the choice for "octo/private" is not a boolean`, store.ErrAutoMergeMalformed)
 		}, "settings-unread", "settings could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -856,6 +857,19 @@ func TestPRReviewPostBoundsTheDecisionToOneWindow(t *testing.T) {
 	}
 	if !bounded || remaining <= 0 || remaining > prReviewRequestTimeout {
 		t.Fatalf("settings read saw bounded=%v, %s left, want a deadline within %s", bounded, remaining, prReviewRequestTimeout)
+	}
+}
+
+func TestAFailedSettingsReadKeepsItsCauseInTheLog(t *testing.T) {
+	refused := errors.New("reading the auto-merge settings: permission denied")
+	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r").logDetail(); !strings.Contains(got, "permission denied") {
+		t.Errorf("review detail = %q, want the cause", got)
+	}
+	var logs bytes.Buffer
+	decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), "run-abc-12", "o/r",
+		&fakeAutoMergeSwitchStore{readErr: refused}, fakeRecentRewrites{}, prRecord.Ticket(), runner.Summary{}, "", prCheck{})
+	if !strings.Contains(logs.String(), "permission denied") {
+		t.Errorf("pr-meta log = %q, want the cause", logs.String())
 	}
 }
 

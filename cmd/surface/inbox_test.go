@@ -376,7 +376,15 @@ func TestInboxListsAnEligiblePRNothingIsGoingToMerge(t *testing.T) {
 		pull *dispatcher.PullSummary
 		want []any
 	}{
-		"requested":                {summary(func(p *dispatcher.PullSummary) { p.AutoMergeRequested = true }), nil},
+		"requested":              {summary(func(p *dispatcher.PullSummary) { p.AutoMergeRequested = true }), nil},
+		"requested, conflicting": {summary(func(p *dispatcher.PullSummary) { p.AutoMergeRequested, p.MergeState = true, "DIRTY" }), []any{""}},
+		"requested, a merge check failed": {summary(func(p *dispatcher.PullSummary) {
+			p.AutoMergeRequested, p.MergeCheckFailed, p.Checks = true, true, dispatcher.CheckFailing
+		}), []any{"checks-not-green"}},
+		"requested, only the review's status failed": {summary(func(p *dispatcher.PullSummary) {
+			p.AutoMergeRequested, p.Checks = true, dispatcher.CheckFailing
+		}), nil},
+		"requested, behind":        {summary(func(p *dispatcher.PullSummary) { p.AutoMergeRequested, p.MergeState = true, "BEHIND" }), nil},
 		"review running":           {summary(func(p *dispatcher.PullSummary) { p.ReviewRunning = true }), nil},
 		"not requested":            {summary(func(*dispatcher.PullSummary) {}), []any{""}},
 		"not requested, red":       {summary(func(p *dispatcher.PullSummary) { p.Checks = dispatcher.CheckFailing }), []any{"checks-not-green"}},

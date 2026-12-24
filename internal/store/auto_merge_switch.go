@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,6 +57,10 @@ func (s AutoMergeSetting) AnyRepositoryOn() bool {
 	return false
 }
 
+// ErrAutoMergeMalformed is a stored auto-merge document that cannot be trusted. Its
+// text can name a repository, so a public log leaves it out.
+var ErrAutoMergeMalformed = errors.New("the stored document is malformed")
+
 // AutoMergeSwitches keeps the settings/auto-merge document the owner sets and every pr-meta and the surface read.
 type AutoMergeSwitches struct {
 	client *firestore.Client
@@ -84,7 +89,11 @@ func (a *AutoMergeSwitches) Read(ctx context.Context) (AutoMergeSetting, error) 
 	if err != nil {
 		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %w", err)
 	}
-	return decodeAutoMergeSetting(snap.Data())
+	setting, err := decodeAutoMergeSetting(snap.Data())
+	if err != nil {
+		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %w: %w", ErrAutoMergeMalformed, err)
+	}
+	return setting, nil
 }
 
 // decodeAutoMergeSetting reads a stored auto-merge document, or says why it cannot be trusted.
@@ -96,16 +105,16 @@ func decodeAutoMergeSetting(row map[string]any) (AutoMergeSetting, error) {
 	if raw, stored := row[enabledField]; stored {
 		enabled, ok := raw.(bool)
 		if !ok {
-			return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %q is not a boolean", enabledField)
+			return AutoMergeSetting{}, fmt.Errorf("%q is not a boolean", enabledField)
 		}
 		out.Enabled = enabled
 	} else if len(row) > 0 {
-		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %q is missing from a stored document", enabledField)
+		return AutoMergeSetting{}, fmt.Errorf("%q is missing from a stored document", enabledField)
 	}
 	out.Escaped = escapedOf(row)
 	repositories, err := repositoriesOf(row)
 	if err != nil {
-		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %w", err)
+		return AutoMergeSetting{}, err
 	}
 	out.Repositories = repositories
 	return out, nil

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -329,6 +330,9 @@ func TestSetRepositoryEnabledReportsAStoreFailure(t *testing.T) {
 	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true); err == nil {
 		t.Fatal("SetRepositoryEnabled succeeded on a cancelled context")
 	}
+	if _, err := a.Read(ctx); err == nil || errors.Is(err, ErrAutoMergeMalformed) {
+		t.Fatalf("Read = %v, want a failed read not called malformed", err)
+	}
 }
 
 // A document whose choices cannot be trusted reads as an error, and setting the
@@ -343,8 +347,8 @@ func TestSettingAChoiceRepairsADocumentThatReadsAsAnError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			storeAutoMergeDocument(t, client, map[string]any{enabledField: true, repositoriesField: choices})
-			if setting, err := a.Read(ctx); err == nil {
-				t.Fatalf("Read = %+v, want an error", setting)
+			if setting, err := a.Read(ctx); !errors.Is(err, ErrAutoMergeMalformed) {
+				t.Fatalf("Read = %+v, %v, want the document named malformed", setting, err)
 			}
 			if err := a.SetRepositoryEnabled(ctx, "octo/scratch", false); err != nil {
 				t.Fatal(err)

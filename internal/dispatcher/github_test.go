@@ -819,13 +819,46 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 	}
 	want := map[PullRef]PullSummary{
 		{"octo/scratch", 7}:  {Title: "feat: a", State: "OPEN", HeadSHA: "abc123", MergeState: "BEHIND", AutoMergeRequested: true, Checks: CheckGreen, ChecksSummary: "go and web"},
-		{"octo/scratch", 8}:  {Title: "fix: b", State: "OPEN", Draft: true, HeadSHA: "def456", MergeState: "CLEAN", Checks: CheckFailing, ChecksSummary: "web and lint"},
+		{"octo/scratch", 8}:  {Title: "fix: b", State: "OPEN", Draft: true, HeadSHA: "def456", MergeState: "CLEAN", MergeCheckFailed: true, Checks: CheckFailing, ChecksSummary: "web and lint"},
 		{"octo/scratch", 10}: {Title: "feat: d", State: "MERGED", HeadSHA: "9f9f9f", MergeState: "UNSTABLE", Checks: CheckPending, ChecksSummary: "go and lint"},
 		{"octo/other", 9}:    {Title: "chore: c", State: "CLOSED", HeadSHA: "0a0a0a", MergeState: "DIRTY", Checks: CheckPending, ChecksSummary: "no checks yet"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("summaries = %+v, want %+v", got, want)
 	}
+}
+
+func TestGitHubPullSummariesTellsAFailedMergeCheckFromAFailedReview(t *testing.T) {
+	for name, tt := range map[string]struct {
+		contexts string
+		want     bool
+	}{
+		"go failed":                {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE"}`, true},
+		"go still runs":            {`{"__typename":"CheckRun","name":"go","status":"IN_PROGRESS"}`, false},
+		"the review found defects": {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"wingman-review","state":"FAILURE"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := summaryOf(t, tt.contexts)
+			if got.MergeCheckFailed != tt.want {
+				t.Fatalf("summary = %+v, want a failed merge check %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// summaryOf reads one open pull request whose head carries contexts.
+func summaryOf(t *testing.T, contexts string) PullSummary {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":{"r0":{"pullRequest":{"state":"OPEN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[`+contexts+`]}}}}]}}}}}`)
+	}))
+	defer srv.Close()
+	ref := PullRef{"octo/scratch", 7}
+	got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).PullSummaries(context.Background(), []PullRef{ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got[ref]
 }
 
 func TestGitHubPullSummariesSaysWhetherTheReviewIsStillRunning(t *testing.T) {
@@ -840,14 +873,8 @@ func TestGitHubPullSummariesSaysWhetherTheReviewIsStillRunning(t *testing.T) {
 		"a pending status named review": {`{"__typename":"StatusContext","context":"review","state":"PENDING"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, `{"data":{"r0":{"pullRequest":{"state":"OPEN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[`+tt.contexts+`]}}}}]}}}}}`)
-			}))
-			defer srv.Close()
-			ref := PullRef{"octo/scratch", 7}
-			got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).PullSummaries(context.Background(), []PullRef{ref})
-			if err != nil || got[ref].ReviewRunning != tt.want {
-				t.Fatalf("summary = %+v, %v, want review running %v", got[ref], err, tt.want)
+			if got := summaryOf(t, tt.contexts); got.ReviewRunning != tt.want {
+				t.Fatalf("summary = %+v, want review running %v", got, tt.want)
 			}
 		})
 	}

@@ -689,6 +689,10 @@ const (
 // moved on since its head.
 const mergeStateBehind = "BEHIND"
 
+// MergeStateConflicting is GitHub's mergeStateStatus for a pull request that
+// conflicts with its base, which GitHub never merges.
+const MergeStateConflicting = "DIRTY"
+
 // PullSummary is what a list of pull requests shows of one: its title, whether
 // it is open and a draft, the commit its head is at, how that commit's checks
 // stand, and whether the pull request is behind its base or conflicts with it.
@@ -704,11 +708,14 @@ type PullSummary struct {
 	// ChecksSummary names the checks in that state, like "go and web".
 	ChecksSummary string
 	// MergeState is GitHub's mergeStateStatus: "BEHIND" when the base moved on,
-	// "DIRTY" when the branch conflicts with it.
+	// MergeStateConflicting when the branch conflicts with it.
 	MergeState string
 	// AutoMergeRequested is whether GitHub shows an auto-merge request standing,
 	// false when it does not say.
 	AutoMergeRequested bool
+	// MergeCheckFailed is whether a check of MergeChecks failed on the head commit,
+	// which Checks does not say: a review's failing status merges all the same.
+	MergeCheckFailed bool
 	// ReviewRunning is whether a job of the pr-review workflow is unfinished on the
 	// head commit. Its last job requests the merge.
 	ReviewRunning bool
@@ -811,6 +818,9 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 			rollup := pr.Commits.Nodes[0].Commit.Rollup
 			sum.Checks = rollupChecks(rollup.State)
 			sum.ChecksSummary = namesInState(rollup.Contexts.Nodes, sum.Checks)
+			sum.MergeCheckFailed = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
+				return c.state() == CheckFailing && slices.Contains(MergeChecks(), c.name())
+			})
 			sum.ReviewRunning = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
 				return c.Status != "COMPLETED" && slices.Contains(reviewJobs, c.Name)
 			})

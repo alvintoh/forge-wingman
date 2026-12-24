@@ -420,7 +420,7 @@ func TestDecideAutoMergeHoldsAnUnnamedRepositoryOff(t *testing.T) {
 }
 
 func TestDecideAutoMergeTreatsAMalformedSavedChoiceAsUnread(t *testing.T) {
-	malformed := errors.New(`reading the auto-merge settings: the choice for "octo/private" is not a boolean`)
+	malformed := fmt.Errorf(`%w: the choice for "octo/private" is not a boolean`, store.ErrAutoMergeMalformed)
 	var logs strings.Builder
 	got := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), "run-abc-12", "octo/scratch",
 		&fakeAutoMergeSwitchStore{readErr: malformed}, fakeRecentRewrites{}, prRecord.Ticket(),

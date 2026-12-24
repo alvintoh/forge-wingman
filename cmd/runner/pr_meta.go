@@ -535,7 +535,7 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository
 	hold := autoMergeHold{}
 	switch {
 	case err != nil:
-		logger.Warn("autoMergeSettingsUnread", "run", runID, "detail", settingsUnreadDetail)
+		logger.Warn("autoMergeSettingsUnread", "run", runID, "err", settingsUnreadDetail(err))
 		hold = autoMergeHold{runner.WaitAutoMergeUnread, "the auto-merge settings could not be read, so auto-merge is off"}
 	case setting.Escaped.PR > 0:
 		hold = autoMergeHold{runner.WaitEscapedPR, setting.Escaped.Words(repository)}

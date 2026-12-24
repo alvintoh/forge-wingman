@@ -350,7 +350,7 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 func settingsGate(setting store.AutoMergeSetting, err error, repository string) mergeNote {
 	switch {
 	case err != nil:
-		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: settingsUnreadDetail}
+		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: settingsUnreadDetail(err)}
 	case !setting.Enabled:
 		return mergeNote{Reason: dispatcher.AutoMergeReasonSwitchOff, Words: "the owner's auto-merge switch is off"}
 	case setting.Escaped.PR > 0:
@@ -361,9 +361,15 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string) 
 	return mergeNote{}
 }
 
-// settingsUnreadDetail stands in for the read's error in a CI job's log, which is
-// public: that error can name another repository.
-const settingsUnreadDetail = "run `runner auto-merge` to see why"
+// settingsUnreadDetail is what a CI job's log, which is public, says of a failed
+// settings read: the error, except a malformed document's, which can name
+// another repository.
+func settingsUnreadDetail(err error) string {
+	if errors.Is(err, store.ErrAutoMergeMalformed) {
+		return "the stored settings are malformed: run `runner auto-merge` to see why"
+	}
+	return err.Error()
+}
 
 // logDetail is what a decline logs: the evidence behind it, or its words when
 // there is none.
