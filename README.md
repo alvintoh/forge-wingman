@@ -245,6 +245,14 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   place, that gate fails.
 - A configured gate gets no formatter pass and no repair round, and a branch that changes the
   file waits for the owner.
+- `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
+  owner's review. A pull request that adds, edits, deletes or renames anything at or under one
+  waits for the owner and names it, and a fix round's commit that does is not pushed
+  (`protected-path`). The list on the starting commit applies, so a branch cannot lift it.
+  Entries are plain relative paths, matched byte for byte: `./infra/` means `infra`, `.` means
+  the whole repository, and a pattern such as `infra/*` is refused.
+- `"merge_checks": ["check"]`, beside `gates`, names the repository's required checks, 1 to 10
+  of them. It is only validated for now; auto-merge does not read it yet.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries
