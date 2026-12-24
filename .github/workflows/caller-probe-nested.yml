@@ -1,0 +1,38 @@
+# The nested half of caller-probe.yml: the claims and the environment secret two calls deep.
+name: caller-probe-nested
+
+on:
+  workflow_call:
+    secrets:
+      PROBE_VALUE:
+        description: a dummy value the caller keeps in its wingman environment
+        required: false
+
+permissions: {}
+
+jobs:
+  claims:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      # "probe" is no provider, so Google Cloud refuses the token this mints.
+      - uses: $/.github/actions/oidc-claims
+        with:
+          workload_identity_provider: probe
+          expected_job_workflow_ref: alvintoh/forge-wingman/.github/workflows/caller-probe-nested.yml@refs/heads/main
+
+  environment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    environment:
+      name: wingman
+      deployment: false
+    steps:
+      - name: Report whether the secret arrived
+        env:
+          PROBE_VALUE: ${{ secrets.PROBE_VALUE }}
+        run: |
+          if [ -n "$PROBE_VALUE" ]; then echo "PROBE_VALUE: set"; else echo "PROBE_VALUE: empty"; fi
