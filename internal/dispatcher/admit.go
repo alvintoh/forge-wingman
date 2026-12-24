@@ -42,6 +42,10 @@ const (
 	// could not be checked this poll. It records no hold: it is one failed read,
 	// not a limit the run waits on.
 	ConditionModelsUnchecked = "models-unchecked"
+	// ConditionDelegationUnread withholds a run whose ticket this poll could not
+	// tell is still delegated, or whose withdrawal failed. It records no hold,
+	// as ConditionModelsUnchecked records none.
+	ConditionDelegationUnread = "delegation-unread"
 )
 
 // largeSize is the ticket size whose concurrent runs are capped separately.

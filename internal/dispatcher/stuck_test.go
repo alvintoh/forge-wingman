@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
@@ -79,6 +80,28 @@ func TestNoticeStuckIDChangesWithTheReasonAndIsStableAcrossPolls(t *testing.T) {
 	}
 	if first == ids(changed) {
 		t.Error("a changed reason kept the id")
+	}
+}
+
+func TestNoticeStuckRaisesOneNoticePerWithdrawalOfARetry(t *testing.T) {
+	retry := Stuck{RunID: "ABC-7", Ticket: "ABC-7", State: "withdrawn", Reason: "undelegated", WithdrawnAt: pollAt.Add(-9 * time.Hour)}
+	again := retry
+	again.WithdrawnAt = pollAt.Add(-5 * time.Hour)
+	d, q, n := stuckDeps()
+	for _, run := range []Stuck{retry, retry, again, stoppedRun} {
+		q.stuck = []Stuck{run}
+		if err := noticeStuck(context.Background(), d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.raised) != 4 || n.raised[0].ID != n.raised[1].ID || n.raised[1].ID == n.raised[2].ID {
+		t.Fatalf("raised %+v, want one id across polls and a new one for the second withdrawal", n.raised)
+	}
+	if got, want := n.raised[3].ID, "stuck-ABC-7-stopped-agent-exit"; got != want {
+		t.Fatalf("stopped run's id = %q, want %q unchanged", got, want)
+	}
+	if got, want := n.raised[0].Detail, "withdrawn (undelegated); delegate the ticket to return it, or ignore this if the ticket is finished"; got != want {
+		t.Fatalf("detail = %q, want %q", got, want)
 	}
 }
 

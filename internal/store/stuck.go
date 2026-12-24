@@ -21,12 +21,15 @@ var noPROutcomes = []string{
 
 // StuckRuns lists a queued or planned run waiting since before before, and a
 // finished claim that opened no PR or a stopped or abandoned run that ended in
-// [since, before). It skips a run the owner cancelled and writes nothing.
+// [since, before). It also lists an owner's retry withdrawn in that window as
+// undelegated, which no other view shows. It skips a run the owner cancelled
+// and writes nothing.
 func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispatcher.Stuck, error) {
 	runs := q.client.Collection(runsCollection)
 	var out []dispatcher.Stuck
 	add := func(id string, row map[string]any, state, reason string) {
-		out = append(out, dispatcher.Stuck{RunID: id, Ticket: str(row, ticketIDField), State: state, Reason: reason})
+		withdrawnAt, _ := row[withdrawnAtField].(time.Time)
+		out = append(out, dispatcher.Stuck{RunID: id, Ticket: str(row, ticketIDField), State: state, Reason: reason, WithdrawnAt: withdrawnAt})
 	}
 	addEnded := func(id string, row map[string]any, state, reason string, at time.Time) {
 		if !at.IsZero() && !at.Before(since) && at.Before(before) {
@@ -82,6 +85,18 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing ended runs: %w", err)
+	}
+
+	withdrawn := runs.Where(stateField, "==", stateWithdrawn).Where(withdrawnReasonField, "==", dispatcher.WithdrawnUndelegated).
+		Select(ticketIDField, retriedByField, withdrawnAtField).Documents(ctx)
+	err = eachRow(withdrawn, func(id string, row map[string]any) {
+		at, _ := row[withdrawnAtField].(time.Time)
+		if str(row, retriedByField) != "" {
+			addEnded(id, row, dispatcher.StuckWithdrawn, dispatcher.WithdrawnUndelegated, at)
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing undelegated retries: %w", err)
 	}
 	return out, nil
 }

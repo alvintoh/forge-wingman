@@ -119,6 +119,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		logger.Warn("changedFilesUnread", "run", *runID, "err", err.Error())
 	}
 	check := prCheck{
+		Protected:           protectedChange(ctx, logger, *runID, changed),
 		Planned:             planRecorded(plan),
 		Changed:             changed,
 		Unread:              err != nil || unreadPlanned,
@@ -165,15 +166,15 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 		"draft":          strconv.FormatBool(draft),
 		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
-		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd() || check.checksConfigChanged()),
+		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd() || check.checksConfigChanged() || check.Protected.Held()),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
 		"superseded_by_retry": retriedOutput(check.Supersedes, check.Retried),
 	}
 }
 
 // needsOwnerOutput is the step output marking a PR for the owner's label: a
-// front-end change, a branch that changes the checks file, or a pre-open loop
-// that ended with a gate still failing. Empty when none holds.
+// front-end change, a branch that changes the checks file or a protected path,
+// or a pre-open loop that ended with a gate still failing. Empty when none holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
 		return "true"
@@ -205,6 +206,8 @@ type prCheck struct {
 	Planned bool
 	// Changed is the write set the branch carries, read out of its bundle.
 	Changed []string
+	// Protected is what Changed touches of the starting commit's protected paths.
+	Protected runner.ProtectedChange
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
 	// name, empty for a run no plan stage recorded.
 	OutOfPlan []string
@@ -273,6 +276,17 @@ func (c prCheck) frontEnd() bool {
 // waits for the owner whatever the run's own gates did.
 func (c prCheck) checksConfigChanged() bool {
 	return runner.ChangesChecksConfig(c.Changed)
+}
+
+// protectedChange is what changed touches of the paths the checkout's own commit
+// protects. A list that cannot be read is reported as Unread, never as empty.
+func protectedChange(ctx context.Context, logger *slog.Logger, runID string, changed []string) runner.ProtectedChange {
+	cfg, err := runner.LoadChecksConfig(ctx, workRepo)
+	if err != nil {
+		logger.Warn("protectedPathsUnread", "run", runID, "err", err.Error())
+		return runner.ProtectedChange{Unread: true}
+	}
+	return runner.ProtectedChange{Paths: cfg.ProtectedChanged(changed)}
 }
 
 // clear reports whether nothing about the run's write set holds the PR back.
@@ -386,7 +400,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
 // the run read it — failing a check gate, a pre-open loop that ended red for the
-// owner, changing front-end code, changing the checks file, holding a
+// owner, changing front-end code, changing the checks file or a protected path, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
 // recorded plan, or an auto-merge hold — the switch, its repository's choice,
 // its settings or the escape latch. A size-S run needs no plan: its write set
@@ -395,7 +409,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
-		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || (!check.Planned && t.Size != "S")
+		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || check.Protected.Held() || (!check.Planned && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
@@ -613,7 +627,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
-		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged())
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected)
 	if err != nil {
 		return "", "", err
 	}
