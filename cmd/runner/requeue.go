@@ -17,7 +17,7 @@ const pullReadTimeout = 15 * time.Second
 
 func init() {
 	registerCommand("requeue",
-		"-run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; with -replan a planned or queued run still to be dispatched is accepted too, the run is planned again from the ticket as it reads now, and a run naming a pull request is replanned only once GH_TOKEN reads it closed or merged",
+		"-run-id <id> [-replan]  return a stopped, abandoned or withdrawn run to the queue for another attempt; a requeued run whose ticket is not delegated to the runner is withdrawn again by the next poll, so delegate the ticket first; with -replan a planned or queued run still to be dispatched is accepted too, the run is planned again from the ticket as it reads now, and a run naming a pull request is replanned only once GH_TOKEN reads it closed or merged",
 		envProject, requeue)
 }
 

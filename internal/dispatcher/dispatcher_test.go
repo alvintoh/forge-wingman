@@ -46,18 +46,26 @@ type fakeTicketStates struct {
 	// startErr and restoreErr fail the write they belong to.
 	startErr   error
 	restoreErr error
-	// stateTypes is what a state read reports, and stateTypesErr fails it;
+	// stateTypes is what a state read reports, every ticket open and delegated
+	// where nil, and stateTypesErr fails it;
 	// stateReads records the tickets each read named.
-	stateTypes    map[string]string
+	stateTypes    map[string]TicketState
 	stateTypesErr error
 	stateReads    [][]string
 }
 
-func (s *fakeTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]string, error) {
+func (s *fakeTicketStates) TicketStateTypes(_ context.Context, tickets []string) (map[string]TicketState, error) {
 	if s.stateTypesErr != nil {
 		return nil, s.stateTypesErr
 	}
 	s.stateReads = append(s.stateReads, tickets)
+	if s.stateTypes == nil {
+		delegated := make(map[string]TicketState, len(tickets))
+		for _, ticket := range tickets {
+			delegated[ticket] = TicketState{StateType: "started", Delegated: true}
+		}
+		return delegated, nil
+	}
 	return s.stateTypes, nil
 }
 
@@ -211,6 +219,10 @@ type fakeQueue struct {
 	// toldsErr fails that write.
 	tolds    []deferralToldCall
 	toldsErr error
+	// waitingOn is the condition RecordWaitingOn recorded for each run, and
+	// waitingOnErr fails that write.
+	waitingOn    map[string]string
+	waitingOnErr error
 
 	// stageURLs records each Actions run a claim's dispatch recorded, and
 	// stageURLErr fails that write.
@@ -237,7 +249,14 @@ func (q *fakeQueue) UnclaimedTickets(context.Context) ([]string, error) {
 	if q.unclaimedErr != nil {
 		return nil, q.unclaimedErr
 	}
-	return q.unclaimed, nil
+	if q.unclaimed != nil {
+		return q.unclaimed, nil
+	}
+	var waiting []string
+	for _, c := range q.candidates {
+		waiting = append(waiting, c.RunID)
+	}
+	return waiting, nil
 }
 
 func (q *fakeQueue) WithdrawRuns(_ context.Context, reasons map[string]string, at time.Time) (int, error) {
@@ -350,6 +369,17 @@ func (q *fakeQueue) RecordDeferralTold(_ context.Context, runID, condition strin
 		return q.toldsErr
 	}
 	q.tolds = append(q.tolds, deferralToldCall{runID: runID, condition: condition})
+	return nil
+}
+
+func (q *fakeQueue) RecordWaitingOn(_ context.Context, runID, condition string) error {
+	if q.waitingOnErr != nil {
+		return q.waitingOnErr
+	}
+	if q.waitingOn == nil {
+		q.waitingOn = map[string]string{}
+	}
+	q.waitingOn[runID] = condition
 	return nil
 }
 
