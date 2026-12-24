@@ -389,6 +389,26 @@ func TestDecideAutoMergeHidesAnEscapedPRFromAnotherRepository(t *testing.T) {
 	}
 }
 
+// The run's record never keeps the repository's choice, which the owner may turn
+// on after; every other hold is kept with its words.
+func TestTheRecordedWaitLeavesTheRepositorysChoiceOut(t *testing.T) {
+	off := autoMergeHold{runner.WaitRepositoryOff, "the choice is off"}
+	latched := autoMergeHold{runner.WaitEscapedPR, "a PR escaped"}
+	for name, tt := range map[string]struct {
+		verdict    autoMergeVerdict
+		wantReason runner.WaitReason
+		wantDetail string
+	}{
+		"the choice alone":          {autoMergeVerdict{Hold: off, WaitReason: runner.WaitRepositoryOff}, "", ""},
+		"the choice on a front end": {autoMergeVerdict{Hold: off, WaitReason: runner.WaitFrontEnd}, runner.WaitFrontEnd, ""},
+		"an escaped PR":             {autoMergeVerdict{Hold: latched, WaitReason: runner.WaitEscapedPR}, runner.WaitEscapedPR, "a PR escaped"},
+	} {
+		if reason, detail := tt.verdict.recordedWait(); reason != tt.wantReason || detail != tt.wantDetail {
+			t.Errorf("%s: recorded %q, %q, want %q, %q", name, reason, detail, tt.wantReason, tt.wantDetail)
+		}
+	}
+}
+
 func TestDecideAutoMergeHoldsAnUnnamedRepositoryOff(t *testing.T) {
 	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
 	got := decideAutoMerge(context.Background(), quietLogger(), "run-abc-12", "", on,

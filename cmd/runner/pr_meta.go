@@ -141,7 +141,8 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		return err
 	}
 	draft := draftPR(sum, check)
-	if err := records.SetWaitReason(ctx, *runID, verdict.WaitReason, verdict.Hold.Detail); err != nil {
+	reason, detail := verdict.recordedWait()
+	if err := records.SetWaitReason(ctx, *runID, reason, detail); err != nil {
 		logger.Warn("waitReasonNotRecorded", "run", *runID, "err", err.Error())
 	}
 	logger.Info("autoMergeDecided", autoMergeDecidedAttrs(verdict, *runID, draft, check)...)
@@ -539,7 +540,7 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository
 	case setting.Escaped.PR > 0:
 		hold = autoMergeHold{runner.WaitEscapedPR, setting.Escaped.Words(repository)}
 	case setting.Enabled && !setting.RepositoryOn(repository):
-		hold = autoMergeHold{runner.WaitRepositoryOff, "the owner's auto-merge choice for this repository is off"}
+		hold = autoMergeHold{runner.WaitRepositoryOff, dispatcher.RepositoryOffWords}
 	}
 	switchOn := err == nil && setting.Enabled
 	rate := autoMergeRate(ctx, logger, runID, rewrites)
@@ -551,6 +552,19 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository
 		Hold:       hold,
 		WaitReason: waitReason(sum, check, hold.Reason),
 	}
+}
+
+// recordedWait is the wait reason and detail the run's record keeps. A
+// repository's choice being off is left out, as the switch being off is: the
+// inbox reads both live, and a stored copy would outlast the owner turning it on.
+func (v autoMergeVerdict) recordedWait() (runner.WaitReason, string) {
+	if v.Hold.Reason != runner.WaitRepositoryOff {
+		return v.WaitReason, v.Hold.Detail
+	}
+	if v.WaitReason == runner.WaitRepositoryOff {
+		return "", ""
+	}
+	return v.WaitReason, ""
 }
 
 // attrs are the verdict's log attributes: the rate's and the guideline, then

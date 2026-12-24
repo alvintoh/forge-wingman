@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/store"
@@ -30,7 +30,7 @@ const (
 type autoMergeSwitchStore interface {
 	Read(ctx context.Context) (store.AutoMergeSetting, error)
 	SetEnabled(ctx context.Context, enabled bool, at time.Time) error
-	SetRepositoryEnabled(ctx context.Context, repository string, enabled bool, at time.Time) error
+	SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error
 }
 
 // autoMergeSwitch prints the auto-merge settings, or with -mode sets the switch
@@ -76,16 +76,12 @@ func autoMergeSwitch(ctx context.Context, logger *slog.Logger, e env, args []str
 		return fmt.Errorf("firestore client: %w", err)
 	}
 	defer func() { _ = fsc.Close() }()
-	repository := ""
-	if repoGiven {
-		repository = *repo
-	}
-	return runAutoMergeSwitch(ctx, logger, os.Stdout, store.NewAutoMergeSwitches(fsc), *mode, modeGiven, time.Now(), repository)
+	return runAutoMergeSwitch(ctx, logger, os.Stdout, store.NewAutoMergeSwitches(fsc), *repo, *mode, modeGiven, time.Now())
 }
 
-// runAutoMergeSwitch sets the switch or one repository's choice when given, and
-// otherwise prints the settings as stored.
-func runAutoMergeSwitch(ctx context.Context, logger *slog.Logger, out io.Writer, s autoMergeSwitchStore, mode string, modeGiven bool, at time.Time, repository ...string) error {
+// runAutoMergeSwitch prints the settings as stored when no mode is given. A mode
+// sets repository's choice, or the switch when repository is empty.
+func runAutoMergeSwitch(ctx context.Context, logger *slog.Logger, out io.Writer, s autoMergeSwitchStore, repository, mode string, modeGiven bool, at time.Time) error {
 	if !modeGiven {
 		setting, err := s.Read(ctx)
 		if err != nil {
@@ -94,11 +90,11 @@ func runAutoMergeSwitch(ctx context.Context, logger *slog.Logger, out io.Writer,
 		_, err = fmt.Fprintln(out, autoMergeSettingWords(setting))
 		return err
 	}
-	if len(repository) > 0 && repository[0] != "" {
-		if err := s.SetRepositoryEnabled(ctx, repository[0], mode == modeOn, at); err != nil {
+	if repository != "" {
+		if err := s.SetRepositoryEnabled(ctx, repository, mode == modeOn); err != nil {
 			return err
 		}
-		logger.Info("autoMergeSwitchSet", "mode", mode, "repo", repository[0])
+		logger.Info("autoMergeSwitchSet", "mode", mode, "repo", repository)
 		return nil
 	}
 	if err := s.SetEnabled(ctx, mode == modeOn, at); err != nil {
@@ -117,27 +113,15 @@ func autoMergeSettingWords(s store.AutoMergeSetting) string {
 		word = modeOn
 	}
 	line := word
-	repositories := make([]string, 0, len(s.Repositories))
-	for repo := range s.Repositories {
-		repositories = append(repositories, repo)
-	}
-	slices.SortFunc(repositories, func(a, b string) int {
-		return strings.Compare(repositoryName(a), repositoryName(b))
-	})
-	for _, key := range repositories {
+	for _, repository := range slices.Sorted(maps.Keys(s.Repositories)) {
 		choice := modeOff
-		if s.Repositories[key] {
+		if s.Repositories[repository] {
 			choice = modeOn
 		}
-		line += fmt.Sprintf(", %s %s", repositoryName(key), choice)
+		line += fmt.Sprintf(", %s %s", repository, choice)
 	}
 	if s.Escaped.PR > 0 {
 		line += fmt.Sprintf(", escaped %s#%d until switched on again", s.Escaped.Repo, s.Escaped.PR)
 	}
 	return line
-}
-
-// repositoryName is a repository as the command prints it from its settings key.
-func repositoryName(key string) string {
-	return strings.ReplaceAll(key, "~", "/")
 }

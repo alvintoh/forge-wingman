@@ -261,7 +261,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 
 	settings := client.Collection("settings").Doc("auto-merge")
 	t.Cleanup(func() { _, _ = settings.Delete(context.Background()) })
-	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true, time.Now()); err != nil {
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,7 +291,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 		t.Fatalf("WaitReason = %q, want nothing holding the PR", got.WaitReason)
 	}
 
-	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", false, time.Now()); err != nil {
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", false); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Remove(env["GITHUB_OUTPUT"])
@@ -309,7 +309,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.WaitReason != runner.WaitRepositoryOff {
-		t.Fatalf("WaitReason = %q, want %q for the repository's choice off", got.WaitReason, runner.WaitRepositoryOff)
+	if got.WaitReason != "" || got.WaitDetail != "" {
+		t.Fatalf("stored %q, %q, want the choice left for the inbox to read live", got.WaitReason, got.WaitDetail)
 	}
 }

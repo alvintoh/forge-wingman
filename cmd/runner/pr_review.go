@@ -356,7 +356,7 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string) 
 	case setting.Escaped.PR > 0:
 		return mergeNote{Reason: dispatcher.AutoMergeReasonEscaped, Words: setting.Escaped.Words(repository)}
 	case !setting.RepositoryOn(repository):
-		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: "the owner's auto-merge choice for this repository is off"}
+		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: dispatcher.RepositoryOffWords}
 	}
 	return mergeNote{}
 }
@@ -394,7 +394,7 @@ type mergeNote struct {
 	// Detail is the evidence behind the refusal for the log line, empty when none holds.
 	Detail string
 	// Withdraw is set when auto-merge was already requested and a finding graded
-	// high asks for that request to be withdrawn.
+	// high, or the owner's settings, ask for that request to be withdrawn.
 	Withdraw bool
 }
 
@@ -407,10 +407,13 @@ type mergeNote struct {
 // held it, in the words the review comment carries.
 //
 // The settings are read before the label, so a switch turned off or an escape
-// latched before the PR opened still names its own cause.
+// latched before the PR opened still names its own cause. Settings that hold also
+// withdraw a request already made on an eligible PR; without the label the
+// request is the owner's own.
 func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings, repository string) mergeNote {
 	setting, err := read(ctx)
 	if hold := settingsGate(setting, err, repository); hold.Reason != "" {
+		hold.Withdraw = p.AutoMerge != nil && p.hasLabel(autoMergeEligibleLabel)
 		return hold
 	}
 	if !mergeReady(p, reviewedSHA) {
@@ -532,7 +535,8 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 // checks pass. Of what the review
 // reports, only a finding graded high holds the merge: it adds the needs-owner
 // label to a run's pull request at the reviewed head and writes
-// disable_auto_merge=true when auto-merge is already requested there. Findings
+// disable_auto_merge=true when auto-merge is already requested there, as the
+// owner's settings do when they hold it. Findings
 // graded med or low, a high risk, a specialist that did not review and a review
 // that returned no verdict all request the merge. A review that read nothing — a
 // skipped ticket or a failed context — requests nothing and changes no label,

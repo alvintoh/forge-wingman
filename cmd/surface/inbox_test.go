@@ -174,7 +174,7 @@ func TestInboxShowsAutoMergeOffOnlyWhereNoNamedReasonHoldsThePR(t *testing.T) {
 	}{
 		"switch off":                    {&stubAutoMerge{}, "front-end", "auto-merge-off"},
 		"switch unreadable":             {&stubAutoMerge{readErr: errors.New("unreachable")}, "front-end", "auto-merge-off"},
-		"malformed saved choice":        {&stubAutoMerge{readErr: errors.New(`reading the auto-merge settings: "repositories" for "octo/scratch" is not a boolean`)}, "front-end", "auto-merge-off"},
+		"malformed saved choice":        {&stubAutoMerge{readErr: errors.New(`reading the auto-merge settings: the choice for "octo/scratch" is not a boolean`)}, "front-end", "auto-merge-off"},
 		"switch on and repository on":   {&stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}}, "front-end", ""},
 		"repository choice off":         {&stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}, "front-end", "auto-merge-off"},
 		"repository choice never saved": {&stubAutoMerge{enabled: true}, "front-end", "auto-merge-off"},
@@ -287,21 +287,40 @@ func TestStoredDetailNamesEscapeOnlyWhenAnEscapeIsLatched(t *testing.T) {
 	}
 }
 
-func TestInboxListsAnEligiblePRWithRepoOffAsAutoMergeOffEvenWhenChecksFail(t *testing.T) {
+// A red check still names an eligible PR's row while only the switch is off; the
+// repository's own choice being off names it first.
+func TestInboxNamesTheRepositorysChoiceBeforeARedCheckOnAnEligiblePR(t *testing.T) {
 	const pr = "https://github.com/octo/scratch/pull/7"
-	ref := dispatcher.PullRef{Repo: "octo/scratch", Number: 7}
-	inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Ticket: "ABC-1", Repo: "octo/scratch", PRURL: pr, AutoMerged: true, UpdatedAt: measuredAt()}}}
-	pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{ref: {State: dispatcher.PullStateOpen, Checks: dispatcher.CheckFailing}}}
-	switches := &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}
-	rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: switches}))
-	var raw struct {
-		Runs []map[string]any `json:"runs"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Runs) != 1 {
-		t.Fatalf("body = %s, %v", rec.Body.String(), err)
-	}
-	if raw.Runs[0]["wait_reason"] != "auto-merge-off" {
-		t.Fatalf("wait_reason = %v, want auto-merge-off", raw.Runs[0]["wait_reason"])
+	const words = "the owner's auto-merge choice for this repository is off"
+	on := map[string]bool{"octo/scratch": true}
+	for name, tt := range map[string]struct {
+		repo       string
+		switches   *stubAutoMerge
+		wantReason string
+		wantDetail any
+	}{
+		"repository off":           {"octo/scratch", &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}, "auto-merge-off", words},
+		"another repository on":    {"octo/scratch", &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/other": true}}, "auto-merge-off", words},
+		"a run with no repository": {"", &stubAutoMerge{enabled: true, repositories: map[string]bool{"": true}}, "auto-merge-off", words},
+		"both off":                 {"octo/scratch", &stubAutoMerge{}, "auto-merge-off", nil},
+		"only the switch off":      {"octo/scratch", &stubAutoMerge{repositories: on}, "checks-not-green", nil},
+		"settings unread":          {"octo/scratch", &stubAutoMerge{readErr: errors.New("down")}, "checks-not-green", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref := dispatcher.PullRef{Repo: "octo/scratch", Number: 7}
+			inbox := &stubInbox{runs: []store.InboxRun{{Run: "eligible", Repo: tt.repo, PRURL: pr, AutoMerged: true, UpdatedAt: measuredAt()}}}
+			pulls := &stubPulls{summaries: map[dispatcher.PullRef]dispatcher.PullSummary{ref: {State: dispatcher.PullStateOpen, Checks: dispatcher.CheckFailing}}}
+			rec := getInbox(newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Inbox: inbox, Pulls: pulls, AutoMerge: tt.switches}))
+			var raw struct {
+				Runs []map[string]any `json:"runs"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil || len(raw.Runs) != 1 {
+				t.Fatalf("body = %s, %v", rec.Body.String(), err)
+			}
+			if raw.Runs[0]["wait_reason"] != tt.wantReason || raw.Runs[0]["wait_detail"] != tt.wantDetail {
+				t.Fatalf("row = %v, %v, want %s, %v", raw.Runs[0]["wait_reason"], raw.Runs[0]["wait_detail"], tt.wantReason, tt.wantDetail)
+			}
+		})
 	}
 }
 

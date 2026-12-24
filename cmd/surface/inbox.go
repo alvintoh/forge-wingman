@@ -73,9 +73,8 @@ type inboxRun struct {
 	// WaitReason is why the PR waits for the owner, empty for a PR nothing but a
 	// switch or a failed gate holds.
 	WaitReason string `json:"wait_reason"`
-	// WaitDetail names what holds auto-merge — the owner's switch, its repository's
-	// choice, its settings unread, or the escaped PR — in the run record's own
-	// words, absent when the reason needs none.
+	// WaitDetail names what holds auto-merge — its repository's choice, its settings
+	// unread, or the escaped PR — absent when the reason needs none.
 	WaitDetail string    `json:"wait_detail,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	// Attempt is the attempt the row is on, from 0, which a retry sends back to say
@@ -111,12 +110,12 @@ type inboxChecks struct {
 // closed or merged is left out, since the run's record can lag a PR closed or
 // merged outside the surface; one whose PR was not read stays. A PR whose checks
 // are not green shows checks-not-green unless a draft or an unconfirmed decision,
-// which block the merge first, names it, unless it was marked for auto-merge and
-// the switch or its repository's choice is off, which shows auto-merge-off; a run
-// whose PR no reason holds shows auto-merge-off while the switch or its
-// repository's choice is off, so a change to either shows without a new run. A PR
-// marked for auto-merge that names no reason is left out while the switch and its
-// repository's choice are on and no latch holds, and listed once either changes.
+// which block the merge first, names it; one marked for auto-merge whose
+// repository's choice is off shows auto-merge-off instead. A run whose PR no
+// reason holds shows auto-merge-off while the switch or its repository's choice is
+// off, so a change to either shows without a new run. A PR marked for auto-merge
+// that names no reason is left out while the switch and its repository's choice
+// are on and no latch holds, and listed once either changes.
 func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, error) {
 	runs, err := d.Inbox.Inbox(ctx, now.Add(-runner.TrailingWindow), inboxLimit)
 	if err != nil {
@@ -138,11 +137,11 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 	out := inboxResponse{Runs: make([]inboxRun, 0, len(runs))}
 	for _, r := range runs {
 		reason := r.WaitReason
-		repoOn := switchOn && setting.RepositoryOn(r.Repo)
+		repoOff := settingsRead && !setting.RepositoryOn(r.Repo)
 		// An auto-merging PR waits on nobody while auto-merge stands; once the switch
 		// or its repository's choice is off or a latch holds, pr-review-post declines
 		// its merge and the owner must see it.
-		if r.AutoMerged && repoOn && setting.Escaped.PR == 0 {
+		if r.AutoMerged && switchOn && !repoOff && setting.Escaped.PR == 0 {
 			continue
 		}
 		row := inboxRun{Run: r.Run, Ticket: r.Ticket, Repo: r.Repo, Size: r.Size,
@@ -174,11 +173,11 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 			switch {
 			case settingsRead && setting.Escaped.PR > 0:
 				reason = runner.WaitEscapedPR
-			case !repoOn:
+			case !switchOn || repoOff:
 				reason = runner.WaitAutoMergeOff
 			}
 		}
-		if r.AutoMerged && !repoOn && reason == runner.WaitChecksNotGreen {
+		if r.AutoMerged && repoOff && reason == runner.WaitChecksNotGreen {
 			reason = runner.WaitAutoMergeOff
 		}
 		row.WaitReason = string(reason)
@@ -186,6 +185,8 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 		// reading replaces it with carries no detail of its own.
 		if reason == r.WaitReason {
 			row.WaitDetail = r.WaitDetail
+		} else if switchOn && repoOff && reason == runner.WaitAutoMergeOff {
+			row.WaitDetail = dispatcher.RepositoryOffWords
 		}
 		// Every PR named while the latch holds says which PR escaped, whatever
 		// its row recorded when it was written. Another repository's row must not

@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -227,276 +227,178 @@ func TestSwitchingOnWithNothingLatchedClearsNothing(t *testing.T) {
 	}
 }
 
-func TestAutoMergeRepositoryChoiceIsOffUntilSavedAndMatchesCaseInsensitively(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	setting, err := a.Read(ctx)
-	if err != nil || !setting.Enabled || setting.RepositoryOn("octo/scratch") {
-		t.Fatalf("Read = %+v, %v, want the switch on and no repository choice", setting, err)
-	}
-	if err := a.SetRepositoryEnabled(ctx, "Octo/Scratch", true, noticeAt); err != nil {
+// storeAutoMergeDocument stores fields as the whole auto-merge document.
+func storeAutoMergeDocument(t *testing.T, client *firestore.Client, fields map[string]any) {
+	t.Helper()
+	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(context.Background(), fields); err != nil {
 		t.Fatal(err)
-	}
-	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := snap.Data(); got[enabledField] != true || !got[setAtField].(time.Time).Equal(noticeAt) {
-		t.Fatalf("stored = %v, want the missing document created with the switch on and set_at at %v", got, noticeAt)
-	}
-	setting, err = a.Read(ctx)
-	if err != nil || !setting.RepositoryOn("octo/scratch") || !setting.RepositoryOn("OCTO/SCRATCH") || setting.RepositoryOn("octo/other") {
-		t.Fatalf("Read = %+v, %v, want only octo/scratch on, matched without letter case", setting, err)
-	}
-	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", false, noticeAt); err != nil {
-		t.Fatal(err)
-	}
-	setting, err = a.Read(ctx)
-	if err != nil || setting.RepositoryOn("Octo/Scratch") || len(setting.Repositories) != 1 {
-		t.Fatalf("Read = %+v, %v, want one saved choice, off", setting, err)
 	}
 }
 
-func TestAutoMergeRepositoryChoiceLeavesTheSwitchOtherChoicesAndEscapeAlone(t *testing.T) {
+// storedAutoMergeDocument reads the auto-merge document's fields as stored.
+func storedAutoMergeDocument(t *testing.T, client *firestore.Client) map[string]any {
+	t.Helper()
+	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.Data()
+}
+
+func TestARepositorysChoiceIsOffUntilSaved(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	ctx := context.Background()
+	setting, err := a.Read(ctx)
+	if err != nil || !setting.Enabled || setting.RepositoryOn("octo/my.scratch") {
+		t.Fatalf("Read = %+v, %v, want the switch on and no repository on", setting, err)
+	}
+	if err := a.SetRepositoryEnabled(ctx, "Octo/My.Scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	// The missing document is created with the switch on, or it would read as an error.
+	want := map[string]any{enabledField: true, repositoriesField: map[string]any{"octo/my.scratch": true}}
+	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored = %v, want %v", got, want)
+	}
+	setting, err = a.Read(ctx)
+	if err != nil || !setting.RepositoryOn("octo/my.scratch") || !setting.RepositoryOn("OCTO/MY.SCRATCH") || setting.RepositoryOn("octo/other") {
+		t.Fatalf("Read = %+v, %v, want that repository alone on, in any letter case", setting, err)
+	}
+	if err := a.SetRepositoryEnabled(ctx, "octo/my.scratch", false); err != nil {
+		t.Fatal(err)
+	}
+	if setting, err = a.Read(ctx); err != nil || setting.RepositoryOn("octo/my.scratch") {
+		t.Fatalf("Read = %+v, %v, want the choice off", setting, err)
+	}
+}
+
+func TestSettingARepositorysChoiceChangesNothingElse(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
 	if err := a.SetEnabled(ctx, false, noticeAt); err != nil {
 		t.Fatal(err)
 	}
-	escaped := dispatcher.MergeEscape{Repo: "octo/other", PR: 9, By: 10, Reason: dispatcher.EscapeReverted, At: noticeAt}
-	if fresh, err := a.RecordEscape(ctx, escaped); err != nil || !fresh {
+	if fresh, err := a.RecordEscape(ctx, dispatcher.MergeEscape{Repo: "octo/other", PR: 9, By: 10, Reason: dispatcher.EscapeReverted, At: noticeAt}); err != nil || !fresh {
 		t.Fatalf("RecordEscape = %v, %v, want the latch recorded", fresh, err)
 	}
-	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true, noticeAt); err != nil {
+	if err := a.SetRepositoryEnabled(ctx, "octo/other", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetRepositoryEnabled(ctx, "octo/other", false, noticeAt); err != nil {
+	want := storedAutoMergeDocument(t, client)
+	if want[enabledField] != false {
+		t.Fatalf("stored = %v, want the first choice to leave the switch off", want)
+	}
+	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
 		t.Fatal(err)
 	}
-	setting, err := a.Read(ctx)
-	if err != nil || setting.Enabled || setting.Escaped != escaped || !setting.RepositoryOn("octo/scratch") || setting.RepositoryOn("octo/other") {
-		t.Fatalf("Read = %+v, %v, want the switch off, the latch and both saved choices kept", setting, err)
-	}
-	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := snap.Data(); got[enabledField] != false || got[escapedPRField] != int64(9) || got[escapedRepoField] != "octo/other" ||
-		!got[setAtField].(time.Time).Equal(noticeAt) {
-		t.Fatalf("stored = %v, want the switch and the escape latch untouched and set_at at %v", got, noticeAt)
+	want[repositoriesField] = map[string]any{"octo/other": true, "octo/scratch": true}
+	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored = %v, want %v: the switch, when it was set, the latch and the other choice as they were", got, want)
 	}
 }
 
-func TestAutoMergeSettingRepositoryChoiceLookupIsCaseInsensitiveAndPerRepository(t *testing.T) {
-	setting := AutoMergeSetting{Repositories: map[string]bool{
-		"octo#scratch": true,
-		"octo~other":   false,
-	}}
-	if !setting.RepositoryOn("Octo/Scratch") {
-		t.Fatal("RepositoryOn(Octo/Scratch) = false, want true for the saved octo#scratch choice")
-	}
-	if setting.RepositoryOn("octo/other") {
-		t.Fatal("RepositoryOn(octo/other) = true, want false for its saved off choice")
-	}
-	if setting.RepositoryOn("octo/missing") {
-		t.Fatal("RepositoryOn(octo/missing) = true, want false when no choice was saved")
-	}
-	if (AutoMergeSetting{Repositories: map[string]bool{"octo/scratch": true}}).RepositoryOn("octo/other") {
-		t.Fatal("RepositoryOn(octo/other) = true for a map holding only octo/scratch's on choice, want false")
-	}
-	if (AutoMergeSetting{}).RepositoryOn("octo/scratch") {
-		t.Fatal("RepositoryOn without saved choices = true, want false")
-	}
-}
-
-func TestAutoMergeSettingReadsNoChoicesWhenTheFieldIsAbsent(t *testing.T) {
+// Switching everything off and on again returns each repository to its own choice.
+func TestTheSwitchLeavesEveryRepositorysChoice(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
-		enabledField: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	setting, err := a.Read(ctx)
-	if err != nil || len(setting.Repositories) != 0 || setting.RepositoryOn("octo/scratch") {
-		t.Fatalf("Read = %+v, %v, want the switch on with no saved repository choice", setting, err)
-	}
-}
-
-func TestAutoMergeSettingRefusesARepositoriesFieldThatIsNotAMap(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
-		enabledField:      true,
-		repositoriesField: "octo/scratch",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if setting, err := a.Read(ctx); err == nil {
-		t.Fatalf("Read = %+v, want an error for a repositories field that is not a map", setting)
+	choices := map[string]any{"octo/scratch": true, "octo/other": false}
+	storeAutoMergeDocument(t, client, map[string]any{enabledField: true, repositoriesField: choices})
+	for _, on := range []bool{false, true} {
+		if err := a.SetEnabled(ctx, on, noticeAt); err != nil {
+			t.Fatal(err)
+		}
+		if got := storedAutoMergeDocument(t, client); got[enabledField] != on || !reflect.DeepEqual(got[repositoriesField], choices) {
+			t.Fatalf("stored = %v, want the switch %v and the choices %v", got, on, choices)
+		}
 	}
 }
 
-func TestAutoMergeSettingRefusesARepositoryChoiceThatIsNotABoolean(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
-		enabledField:      true,
-		repositoriesField: map[string]any{"octo/scratch": "on"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if setting, err := a.Read(ctx); err == nil {
-		t.Fatalf("Read = %+v, want an error for a choice that is not true or false", setting)
+func TestSetRepositoryEnabledRefusesANameThatIsNotARepository(t *testing.T) {
+	a := NewAutoMergeSwitches(nil)
+	for _, name := range []string{"", "octo", "octo/scratch/x"} {
+		if err := a.SetRepositoryEnabled(context.Background(), name, true); err == nil {
+			t.Errorf("SetRepositoryEnabled(%q) succeeded, want it refused", name)
+		}
 	}
 }
 
-func TestSetRepositoryEnabledRefusesACorruptRepositoriesFieldAndStoreFailure(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
-		enabledField:      true,
-		repositoriesField: "octo/scratch",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true, noticeAt); err == nil {
-		t.Fatal("SetRepositoryEnabled succeeded over a repositories field that is not a map")
-	}
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{enabledField: true}); err != nil {
-		t.Fatal(err)
-	}
-	cancelled, cancel := context.WithCancel(ctx)
+func TestSetRepositoryEnabledReportsAStoreFailure(t *testing.T) {
+	a, _ := autoMergeSwitchesOver(t)
+	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := a.SetRepositoryEnabled(cancelled, "octo/scratch", true, noticeAt); err == nil {
-		t.Fatal("SetRepositoryEnabled succeeded on a canceled context")
+	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true); err == nil {
+		t.Fatal("SetRepositoryEnabled succeeded on a cancelled context")
 	}
 }
 
-func TestDecodeAutoMergeSetting(t *testing.T) {
-	empty, err := decodeAutoMergeSetting(map[string]any{})
-	if err != nil || !empty.Enabled || len(empty.Repositories) != 0 {
-		t.Fatalf("decode empty = %+v, %v, want on with no saved choices", empty, err)
-	}
-	on, err := decodeAutoMergeSetting(map[string]any{
-		enabledField:      true,
-		repositoriesField: map[string]any{"Octo/Scratch": true},
-	})
-	if err != nil || !on.RepositoryOn("octo/scratch") || len(on.Repositories) != 1 {
-		t.Fatalf("decode with a choice = %+v, %v, want octo/scratch on", on, err)
-	}
-	for name, row := range map[string]map[string]any{
-		"missing switch beside another field": {setAtField: noticeAt},
-		"repositories field not a map":        {enabledField: true, repositoriesField: "octo/scratch"},
-		"choice not a boolean":                {enabledField: true, repositoriesField: map[string]any{"octo/scratch": "on"}},
+// A document whose choices cannot be trusted reads as an error, and setting the
+// repository's choice again repairs it.
+func TestSettingAChoiceRepairsADocumentThatReadsAsAnError(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	ctx := context.Background()
+	for name, choices := range map[string]any{
+		"two spellings of one repository": map[string]any{"Octo/Scratch": true, "octo/scratch": true, "octo/other": true},
+		"a choice that is not a boolean":  map[string]any{"octo/scratch": "on", "octo/other": true},
+		"choices that are not a map":      "octo/scratch",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := decodeAutoMergeSetting(row); err == nil {
-				t.Fatalf("decode = %+v, want an error", got)
+			storeAutoMergeDocument(t, client, map[string]any{enabledField: true, repositoriesField: choices})
+			if setting, err := a.Read(ctx); err == nil {
+				t.Fatalf("Read = %+v, want an error", setting)
+			}
+			if err := a.SetRepositoryEnabled(ctx, "octo/scratch", false); err != nil {
+				t.Fatal(err)
+			}
+			setting, err := a.Read(ctx)
+			if err != nil || setting.RepositoryOn("octo/scratch") {
+				t.Fatalf("Read = %+v, %v, want the repository off", setting, err)
 			}
 		})
 	}
 }
 
-func TestRepositoryChoiceWriteKeepsOtherChoicesAndDropsDuplicateSpellings(t *testing.T) {
-	write, err := repositoryChoiceWrite(map[string]any{
-		enabledField: false,
-		repositoriesField: map[string]any{
-			"octo/scratch": false,
-			"OCTO~SCRATCH": false,
-			"octo/other":   true,
-		},
-	}, true, "octo/scratch", true, noticeAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, has := write[enabledField]; has {
-		t.Fatalf("write = %v, want an existing document's switch untouched", write)
-	}
-	if !write[setAtField].(time.Time).Equal(noticeAt) {
-		t.Fatalf("write set_at = %v, want %v", write[setAtField], noticeAt)
-	}
-	repositories, ok := write[repositoriesField].(map[string]any)
-	if !ok || len(repositories) != 2 {
-		t.Fatalf("write repositories = %v, want the other choice and one spelled choice", write[repositoriesField])
-	}
-	if got := repositories[repositoryChoiceKey("octo/scratch")]; got != true {
-		t.Fatalf("scratch choice = %v, want true", got)
-	}
-	if got := repositories[repositoryChoiceKey("octo/other")]; got != true {
-		t.Fatalf("other choice = %v, want true", got)
-	}
-	created, err := repositoryChoiceWrite(nil, false, "octo/scratch", true, noticeAt)
-	if err != nil || created[enabledField] != true {
-		t.Fatalf("new document write = %v, %v, want the switch on", created, err)
-	}
-	if _, err := repositoryChoiceWrite(map[string]any{
-		repositoriesField: "octo/scratch",
-	}, true, "octo/scratch", true, noticeAt); err == nil {
-		t.Fatal("repositoryChoiceWrite accepted a repositories field that is not a map")
+func TestDecodeAutoMergeSetting(t *testing.T) {
+	for name, tt := range map[string]struct {
+		row     map[string]any
+		on      bool
+		wantErr bool
+	}{
+		"an empty document":                  {map[string]any{}, false, false},
+		"a document from before the choices": {map[string]any{enabledField: true, setAtField: noticeAt}, false, false},
+		"a choice in another letter case":    {map[string]any{enabledField: true, repositoriesField: map[string]any{"Octo/Scratch": true}}, true, false},
+		"another repository's choice":        {map[string]any{enabledField: true, repositoriesField: map[string]any{"octo/other": true}}, false, false},
+		"a choice without the switch":        {map[string]any{repositoriesField: map[string]any{"octo/scratch": true}}, false, true},
+		"choices that are not a map":         {map[string]any{enabledField: true, repositoriesField: "octo/scratch"}, false, true},
+		"choices that are null":              {map[string]any{enabledField: true, repositoriesField: nil}, false, true},
+		"a choice that is not a boolean":     {map[string]any{enabledField: true, repositoriesField: map[string]any{"octo/scratch": "on"}}, false, true},
+		"two spellings of one repository":    {map[string]any{enabledField: true, repositoriesField: map[string]any{"octo/scratch": true, "OCTO/scratch": true}}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeAutoMergeSetting(tt.row)
+			if (err != nil) != tt.wantErr || got.RepositoryOn("octo/scratch") != tt.on {
+				t.Fatalf("decode = %+v, %v, want on %v, error %v", got, err, tt.on, tt.wantErr)
+			}
+		})
 	}
 }
 
-func TestSetRepositoryEnabledReportsReadAndTransactionFailures(t *testing.T) {
-	readErr := errors.New("read denied")
-	a := &AutoMergeSwitches{}
-	a.snapshot = func(*firestore.Transaction) (map[string]any, bool, error) {
-		return nil, false, readErr
-	}
-	a.runTx = func(ctx context.Context, fn func(context.Context, *firestore.Transaction) error) error {
-		return fn(ctx, nil)
-	}
-	if err := a.SetRepositoryEnabled(context.Background(), "octo/scratch", true, noticeAt); !errors.Is(err, readErr) {
-		t.Fatalf("err = %v, want the snapshot read failure", err)
-	}
-	corrupt := &AutoMergeSwitches{}
-	corrupt.snapshot = func(*firestore.Transaction) (map[string]any, bool, error) {
-		return map[string]any{repositoriesField: "octo/scratch"}, true, nil
-	}
-	corrupt.runTx = func(ctx context.Context, fn func(context.Context, *firestore.Transaction) error) error {
-		return fn(ctx, nil)
-	}
-	if err := corrupt.SetRepositoryEnabled(context.Background(), "octo/scratch", true, noticeAt); err == nil {
-		t.Fatal("SetRepositoryEnabled accepted a corrupt repositories field")
-	}
-	txErr := errors.New("transaction failed")
-	a = &AutoMergeSwitches{}
-	a.snapshot = func(*firestore.Transaction) (map[string]any, bool, error) {
-		return nil, false, nil
-	}
-	a.runTx = func(context.Context, func(context.Context, *firestore.Transaction) error) error {
-		return txErr
-	}
-	if err := a.SetRepositoryEnabled(context.Background(), "octo/scratch", true, noticeAt); !errors.Is(err, txErr) {
-		t.Fatalf("err = %v, want the transaction failure", err)
+func TestABlankRepositoryIsNeverOn(t *testing.T) {
+	if (AutoMergeSetting{Repositories: map[string]bool{"": true}}).RepositoryOn("") {
+		t.Fatal(`RepositoryOn("") = true, want a run with no repository held`)
 	}
 }
 
-func TestSetRepositoryEnabledReplacesBothSpellingsWithOneChoice(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{
-		enabledField: true,
-		repositoriesField: map[string]any{
-			"octo/scratch": true,
-			"OCTO~SCRATCH": false,
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true, noticeAt); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields, ok := snap.Data()[repositoriesField].(map[string]any)
-	if !ok || len(fields) != 1 || fields[repositoryChoiceKey("octo/scratch")] != true {
-		t.Fatalf("stored repositories = %v, want one canonical choice on", snap.Data()[repositoriesField])
-	}
-	setting, err := a.Read(ctx)
-	if err != nil || !setting.RepositoryOn("Octo/Scratch") {
-		t.Fatalf("Read = %+v, %v, want octo/scratch on", setting, err)
+func TestAnyRepositoryOn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		choices map[string]bool
+		want    bool
+	}{
+		"none saved":    {nil, false},
+		"all off":       {map[string]bool{"octo/scratch": false}, false},
+		"one on of two": {map[string]bool{"octo/scratch": false, "octo/other": true}, true},
+	} {
+		if got := (AutoMergeSetting{Repositories: tt.choices}).AnyRepositoryOn(); got != tt.want {
+			t.Errorf("%s: AnyRepositoryOn = %v, want %v", name, got, tt.want)
+		}
 	}
 }

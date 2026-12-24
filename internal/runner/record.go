@@ -199,10 +199,10 @@ type WaitReason string
 //
 // The auto-merge holds are what the switch, each repository's choice and the
 // escape latch add to a PR that would otherwise merge itself; the wait detail
-// set beside them names the switch, its settings, the repository's choice or the
-// escaped PR. WaitFixRoundsStopped's detail names the stop
-// that ended the fix-round loop, a pull request that merged before the loop
-// finished included. The rewrite rate is a guideline: it is shown against a
+// set beside them names the unread settings or the escaped PR. WaitRepositoryOff
+// is only logged, never stored: the inbox reads the choice live. WaitFixRoundsStopped's
+// detail names the stop that ended the fix-round loop, a pull request that merged
+// before the loop finished included. The rewrite rate is a guideline: it is shown against a
 // fixed figure and holds nothing, so it names no wait reason.
 const (
 	WaitAutoMergeOff        WaitReason = "auto-merge-off"
@@ -317,9 +317,8 @@ type Record struct {
 	AutoMerge bool `firestore:"auto_merge"`
 	// WaitReason is why the PR waits for the owner, empty when none is named.
 	WaitReason WaitReason `firestore:"wait_reason"`
-	// WaitDetail names what holds auto-merge — the switch, its repository's choice,
-	// its settings unread, or the escaped PR — in words, empty when the reason
-	// needs none.
+	// WaitDetail names what holds auto-merge — its settings unread, or the escaped
+	// PR — in words, empty when the reason needs none.
 	WaitDetail string `firestore:"wait_detail"`
 	// MergedByOwnerAt and MergedSHA are when, and as what, the owner merged it.
 	MergedByOwnerAt time.Time `firestore:"merged_by_owner_at"`

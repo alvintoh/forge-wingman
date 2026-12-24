@@ -15,7 +15,8 @@ const (
 	// AutoMergeReasonSwitchOff is the owner's switch being off.
 	AutoMergeReasonSwitchOff = "switch-off"
 	// AutoMergeReasonRepositoryOff is the owner's choice for the repository
-	// being off or never saved, while the switch is on.
+	// being off or never saved, while the switch is on. The Autonomy view, which
+	// covers every repository, reports it when no repository's choice is on.
 	AutoMergeReasonRepositoryOff = "repository-off"
 	// AutoMergeReasonSwitchUnread is the owner's switch being unreadable. pr-meta
 	// takes the switch as a boolean and reports a failed read as a warning before
@@ -36,6 +37,10 @@ const (
 	// AutoMergeReasonEvidenceUnread is evidence that could not be read.
 	AutoMergeReasonEvidenceUnread = "evidence-unread"
 )
+
+// RepositoryOffWords says a repository's choice is off, in the PR body, the
+// review comment and the inbox alike.
+const RepositoryOffWords = "the owner's auto-merge choice for this repository is off"
 
 // AutoMergeDecision is the rewrite rate's standing over the trailing window:
 // where it sits against the guideline and what it was read from.

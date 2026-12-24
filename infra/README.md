@@ -376,7 +376,7 @@ the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updat
 and no approval is required. An auto-merge request waits on those checks; the
 runner only requests it and can change none of them.
 
-Auto-merge is off until both are set:
+Auto-merge is off for a repository until all three are set:
 
 | Setting | Value |
 |---|---|
@@ -387,7 +387,7 @@ Auto-merge is off until both are set:
 The switch and each repository's choice decide auto-merge: it is on for a PR exactly while
 the switch is on, that repository's choice is on and no escaped PR holds it, and a settings
 read that fails holds it off. Turning the switch off turns every repository off at once, and
-turning it on changes no repository whose choice is off or was unsaved; `runner auto-merge`
+turning it on changes no repository whose choice is off or unsaved; `runner auto-merge`
 alone prints the switch and every saved choice. The trailing rewrite rate is a guideline
 beside it, shown
 against a fixed 20% and holding nothing. It is taken over the thirty newest merged runner PRs,
@@ -405,7 +405,7 @@ authored as the runner (`github-actions[bot]`) counts as the agent's, every othe
 the owner's, and a merge whose account is a bot's merged itself.
 
 The `dispatch/autonomy` document and its history, and the `runner autonomy` and `runner cd`
-commands, were removed (`adr/0018`); eligibility now follows the switch above. Nothing reads
+commands, were removed (`adr/0018`); eligibility now follows the settings above. Nothing reads
 those documents or that field — they are left where they are, so a run row that carries an
 old `autonomy` field is read exactly as one that does not.
 
@@ -426,7 +426,8 @@ findings are all that is open (updated 2026-12-03).
 label and its head is still the commit it reviewed, requests a squash auto-merge
 pinned to that commit, and only on a run's `wingman/` branch, unless the review grades a finding
 high: then `pr-review-post` adds `wingman:needs-owner` and the post job withdraws a request
-already made (updated 2026-12-03). `pr-review-post` first reads
+already made (updated 2026-12-03). Settings that hold auto-merge withdraw one too, on a PR that
+carries the eligible label (updated 2026-12-23). `pr-review-post` first reads
 `settings/auto-merge` again and declines the request while the switch is off, the
 repository's choice is off or was never saved, an escaped PR holds it, or the document
 cannot be read, so its job needs the pr-review identity's credentials, the

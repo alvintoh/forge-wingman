@@ -412,10 +412,14 @@ prints the switch and every saved choice, and saving a choice when no document e
 it with the switch on. The switch still turns every repository off at once, and switching it
 on turns on no repository whose choice is off. A PR in a repository whose choice is off or
 unsaved is not marked eligible and reports `repository-off`; a settings read failure or a
-saved choice that is not true or false reports the unread reason. The escape latch stays
+saved choice that is not true or false reports the unread reason, as do two saved spellings
+of one repository. The escape latch stays
 global, while another repository's escaped PR is named only as another repository's pull
 request without its repository or PR number; one of the same repository is named as before.
-The inbox lists an auto-merging PR whose repository choice is off with `auto-merge-off`.
+The inbox reads the choice live and lists a PR whose repository choice is off with
+`auto-merge-off`; the Autonomy page reads `repository-off` while no repository is on. A
+review that finds the settings holding auto-merge withdraws a request already made on an
+eligible PR.
 After the merge the owner enables this repository with the new command; until then its pull
 requests wait.
 
