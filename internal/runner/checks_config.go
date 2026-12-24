@@ -60,10 +60,18 @@ type CheckGate struct {
 type ChecksConfig struct {
 	Gates    []CheckGate `json:"gates"`
 	Services []string    `json:"services,omitempty"`
+	// Setup is the command that runs once before the build agent, nil for none.
+	Setup *SetupCommand `json:"setup,omitempty"`
 	// Protected are the paths a run may change only with the owner's review.
 	Protected []string `json:"protected,omitempty"`
 	// MergeChecks are the names of the repository's required checks.
 	MergeChecks []string `json:"merge_checks,omitempty"`
+}
+
+// SetupCommand is the command a checks file runs with a network before the
+// build agent, to fetch what its gates need and no package manager covers.
+type SetupCommand struct {
+	Argv []string `json:"argv"`
 }
 
 func checksConfigErr(format string, args ...any) error {
@@ -165,7 +173,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		return nil, checksConfigErr("field %q is repeated", k)
 	}
 	for k := range top {
-		if k != "gates" && k != "services" && k != "protected" && k != "merge_checks" {
+		if k != "gates" && k != "services" && k != "setup" && k != "protected" && k != "merge_checks" {
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
@@ -210,22 +218,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
 		}
 		names[name] = true
-		var argv []string
-		if v, ok := fields["argv"]; ok {
-			if err := json.Unmarshal(v, &argv); err != nil {
-				return nil, checksConfigErr("gate %q: argv: %v", name, err)
-			}
-		}
-		if len(argv) < 1 || len(argv) > maxGateArgv {
-			return nil, checksConfigErr("gate %q argv holds %d strings, want 1 to %d", name, len(argv), maxGateArgv)
-		}
-		for j, a := range argv {
-			if n := utf8.RuneCountInString(a); n < 1 || n > maxGateArgChars {
-				return nil, checksConfigErr("gate %q argv[%d] is %d characters, want 1 to %d", name, j, n, maxGateArgChars)
-			}
-			if strings.ContainsRune(a, 0) {
-				return nil, checksConfigErr("gate %q argv[%d] holds a NUL character", name, j)
-			}
+		argv, err := parseArgv(fmt.Sprintf("gate %q", name), fields["argv"])
+		if err != nil {
+			return nil, err
 		}
 		dir := "."
 		if v, ok := fields["dir"]; ok {
@@ -250,6 +245,13 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		}
 		cfg.Services = services
 	}
+	if raw, ok := top["setup"]; ok {
+		setup, err := parseSetup(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Setup = setup
+	}
 	if raw, ok := top["protected"]; ok {
 		protected, err := parseProtected(raw)
 		if err != nil {
@@ -265,6 +267,49 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		cfg.MergeChecks = checks
 	}
 	return cfg, nil
+}
+
+// parseArgv reads owner's argv, whose absence, a nil raw, is an empty one.
+func parseArgv(owner string, raw json.RawMessage) ([]string, error) {
+	var argv []string
+	if raw != nil {
+		if err := json.Unmarshal(raw, &argv); err != nil {
+			return nil, checksConfigErr("%s: argv: %v", owner, err)
+		}
+	}
+	if len(argv) < 1 || len(argv) > maxGateArgv {
+		return nil, checksConfigErr("%s argv holds %d strings, want 1 to %d", owner, len(argv), maxGateArgv)
+	}
+	for j, a := range argv {
+		if n := utf8.RuneCountInString(a); n < 1 || n > maxGateArgChars {
+			return nil, checksConfigErr("%s argv[%d] is %d characters, want 1 to %d", owner, j, n, maxGateArgChars)
+		}
+		if strings.ContainsRune(a, 0) {
+			return nil, checksConfigErr("%s argv[%d] holds a NUL character", owner, j)
+		}
+	}
+	return argv, nil
+}
+
+// parseSetup reads a checks file's setup command, whose argv has a gate's limits.
+func parseSetup(raw json.RawMessage) (*SetupCommand, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, checksConfigErr("setup: %v", err)
+	}
+	if fields == nil {
+		return nil, checksConfigErr("setup must be an object")
+	}
+	for k := range fields {
+		if k != "argv" {
+			return nil, checksConfigErr("setup: unknown field %q", k)
+		}
+	}
+	argv, err := parseArgv("setup", fields["argv"])
+	if err != nil {
+		return nil, err
+	}
+	return &SetupCommand{Argv: argv}, nil
 }
 
 // parseServices reads a checks file's services list, which may hold postgres once.
