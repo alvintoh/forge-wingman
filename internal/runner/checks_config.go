@@ -60,9 +60,10 @@ type CheckGate struct {
 }
 
 // ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
-// before its pull request opens, in their own order.
+// before its pull request opens, in their own order, and the services they need.
 type ChecksConfig struct {
-	Gates []CheckGate `json:"gates"`
+	Gates    []CheckGate `json:"gates"`
+	Services []string    `json:"services,omitempty"`
 }
 
 func checksConfigErr(format string, args ...any) error {
@@ -161,7 +162,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		return nil, checksConfigErr("invalid JSON: the checks file must be an object")
 	}
 	for k := range top {
-		if k != "gates" {
+		if k != "gates" && k != "services" {
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
@@ -239,7 +240,34 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		}
 		cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
 	}
+	if raw, ok := top["services"]; ok {
+		services, err := parseServices(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Services = services
+	}
 	return cfg, nil
+}
+
+// parseServices reads a checks file's services list, which may hold postgres once.
+func parseServices(raw json.RawMessage) ([]string, error) {
+	var services []string
+	if err := json.Unmarshal(raw, &services); err != nil {
+		return nil, checksConfigErr("services: %v", err)
+	}
+	if services == nil {
+		return nil, checksConfigErr("services must be a list")
+	}
+	for i, s := range services {
+		if s != servicePostgres {
+			return nil, checksConfigErr("services holds %q, want only %q", s, servicePostgres)
+		}
+		if i > 0 {
+			return nil, checksConfigErr("services holds %q twice", s)
+		}
+	}
+	return services, nil
 }
 
 // checkGateDir validates a gate's dir as a relative path inside the repository

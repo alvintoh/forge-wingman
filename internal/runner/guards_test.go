@@ -237,6 +237,22 @@ func TestMutantScanLogsABreakThatDoesNotBuild(t *testing.T) {
 	}
 }
 
+func TestMutantScanLogsWhyTheRunnerFailed(t *testing.T) {
+	w := guardWorktree(t, "", guardedFile)
+	var logs strings.Builder
+	deps, sum := guardDeps(func(context.Context, string, string) (bool, string, error) {
+		return false, "", errors.New("postgres had exited " + strings.Repeat("x", 2*logErrorLimit))
+	})
+	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	if _, _, err := scanMutants(context.Background(), deps, w, sum.StartedAt, nfr1BuildBudget, nil, nil, maxMutantsPerScan); err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(logs.String(), "\n")
+	if !strings.Contains(line, "reason=runner") || !strings.Contains(line, "postgres had exited") || len(line) > 2*logErrorLimit {
+		t.Fatalf("log = %q, want the runner's own error, cut", line)
+	}
+}
+
 // TestMutantScanRestoresTheFileWhateverTheProbeAnswers covers the probe that
 // cannot run at all: the file must come back either way, since a mutation left
 // behind would corrupt everything the run does next.
