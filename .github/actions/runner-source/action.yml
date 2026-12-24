@@ -1,0 +1,19 @@
+name: runner-source
+description: Outputs the directory of forge-wingman's own source, which GitHub downloads with this action.
+outputs:
+  dir:
+    description: the absolute path of the source, outside the workspace
+    value: ${{ steps.source.outputs.dir }}
+runs:
+  using: composite
+  steps:
+    - id: source
+      shell: bash
+      run: |
+        dir=$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)
+        if ! grep -qx 'module github.com/alvintoh/forge-wingman' "$dir/go.mod"; then
+          echo "::error::${dir} is not forge-wingman's source"
+          exit 1
+        fi
+        echo "source: ${dir}"
+        echo "dir=${dir}" >> "$GITHUB_OUTPUT"

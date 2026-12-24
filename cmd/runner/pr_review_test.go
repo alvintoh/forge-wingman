@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -476,9 +477,9 @@ func TestPRReviewPost(t *testing.T) {
 	}
 }
 
-// switchedOn reads the owner's settings as on with nothing escaped.
+// switchedOn reads the owner's settings as on for o/r with nothing escaped.
 func switchedOn(context.Context) (store.AutoMergeSetting, error) {
-	return store.AutoMergeSetting{Enabled: true}, nil
+	return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}}, nil
 }
 
 // A review requests the merge in every state it can report short of a finding
@@ -740,11 +741,17 @@ func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 			return store.AutoMergeSetting{Enabled: false}, nil
 		}, dispatcher.AutoMergeReasonSwitchOff, "auto-merge switch is off"},
 		"an escaped PR holds it": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{Enabled: true,
+			return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true},
 				Escaped: dispatcher.MergeEscape{Repo: "o/r", PR: 5, By: 9, Reason: dispatcher.EscapeReverted}}, nil
 		}, dispatcher.AutoMergeReasonEscaped, "auto-merge is off until you switch it on again"},
+		"the repository's choice is off": {func(context.Context) (store.AutoMergeSetting, error) {
+			return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": false}}, nil
+		}, dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off"},
+		"the repository's choice was never saved": {func(context.Context) (store.AutoMergeSetting, error) {
+			return store.AutoMergeSetting{Enabled: true}, nil
+		}, dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off"},
 		"the settings cannot be read": {func(context.Context) (store.AutoMergeSetting, error) {
-			return store.AutoMergeSetting{}, errors.New("permission denied")
+			return store.AutoMergeSetting{}, fmt.Errorf(`%w: the choice for "octo/private" is not a boolean`, store.ErrAutoMergeMalformed)
 		}, "settings-unread", "settings could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -763,6 +770,9 @@ func TestPRReviewPostDeclinesTheMergeOnTheSettingsGate(t *testing.T) {
 			}
 			if got := logs.String(); !strings.Contains(got, "prReviewMergeDeclined") || !strings.Contains(got, "reason="+tt.reason) {
 				t.Fatalf("log = %q, want the decline and reason %s", got, tt.reason)
+			}
+			if strings.Contains(logs.String()+f.created[0], "octo/private") {
+				t.Fatalf("log = %q, comment = %q: another repository is named", logs.String(), f.created[0])
 			}
 		})
 	}
@@ -850,6 +860,19 @@ func TestPRReviewPostBoundsTheDecisionToOneWindow(t *testing.T) {
 	}
 }
 
+func TestAFailedSettingsReadKeepsItsCauseInTheLog(t *testing.T) {
+	refused := errors.New("reading the auto-merge settings: permission denied")
+	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r").logDetail(); !strings.Contains(got, "permission denied") {
+		t.Errorf("review detail = %q, want the cause", got)
+	}
+	var logs bytes.Buffer
+	decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), "run-abc-12", "o/r",
+		&fakeAutoMergeSwitchStore{readErr: refused}, fakeRecentRewrites{}, prRecord.Ticket(), runner.Summary{}, "", prCheck{})
+	if !strings.Contains(logs.String(), "permission denied") {
+		t.Errorf("pr-meta log = %q, want the cause", logs.String())
+	}
+}
+
 // An owner's switch that is off is named even where the PR also lacks the
 // eligibility label, because a switch turned off before the PR opened leaves no
 // label and the missing label would hide the cause.
@@ -865,6 +888,67 @@ func TestPRReviewPostNamesTheSwitchBeforeTheMissingLabel(t *testing.T) {
 	}
 	if len(f.created) != 1 || !strings.Contains(f.created[0], "auto-merge switch is off") {
 		t.Fatalf("comment = %v, want the switch named, not the missing label", f.created)
+	}
+}
+
+// An escaped PR of another repository holds auto-merge off without naming
+// either that repository or its PR in the comment or the decline log.
+func TestPRReviewPostHidesAnEscapedPRsRepositoryAndNumberFromAnotherRepository(t *testing.T) {
+	escaped := func(context.Context) (store.AutoMergeSetting, error) {
+		return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true},
+			Escaped: dispatcher.MergeEscape{Repo: "octo/other", PR: 5, By: 9, Reason: dispatcher.EscapeReverted}}, nil
+	}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel)}
+	getenv := f.start(t)
+	var logs bytes.Buffer
+	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, spentAllowance()), "-context-result", "success"}
+	if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), getenv, escaped, recordNothing, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") {
+		t.Fatalf("output = %q, want no merge requested", got)
+	}
+	if len(f.created) != 1 || !strings.Contains(f.created[0], "another repository's pull request") ||
+		strings.Contains(f.created[0], "octo/other") || strings.Contains(f.created[0], "#5") {
+		t.Fatalf("comment = %v, want another repository's escaped PR named without its repository or number", f.created)
+	}
+	if got := logs.String(); !strings.Contains(got, "another repository's pull request") ||
+		strings.Contains(got, "octo/other") {
+		t.Fatalf("log = %q, want another repository's escaped PR without naming it", got)
+	}
+}
+
+// The gate fails closed when no repository is named, and names repository-off
+// when the repository's saved choice is off.
+func TestSettingsGateRequiresAnEnabledRepositoryChoice(t *testing.T) {
+	for name, tt := range map[string]struct {
+		setting  store.AutoMergeSetting
+		repo     string
+		want     string
+		wantWord string
+	}{
+		"the repository's choice is off": {
+			store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": false}},
+			"o/r", dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off",
+		},
+		"no repository is named": {
+			store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}},
+			"", dispatcher.AutoMergeReasonRepositoryOff, "choice for this repository is off",
+		},
+		"the repository's choice is on": {
+			store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}},
+			"o/r", "", "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			note := settingsGate(tt.setting, nil, tt.repo)
+			if note.Reason != tt.want {
+				t.Fatalf("settingsGate = %+v, want reason %q", note, tt.want)
+			}
+			if tt.wantWord != "" && !strings.Contains(note.Words, tt.wantWord) {
+				t.Fatalf("settingsGate words = %q, want it to contain %q", note.Words, tt.wantWord)
+			}
+		})
 	}
 }
 

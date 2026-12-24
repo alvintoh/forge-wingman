@@ -689,6 +689,10 @@ const (
 // moved on since its head.
 const mergeStateBehind = "BEHIND"
 
+// MergeStateConflicting is GitHub's mergeStateStatus for a pull request that
+// conflicts with its base, which GitHub never merges.
+const MergeStateConflicting = "DIRTY"
+
 // PullSummary is what a list of pull requests shows of one: its title, whether
 // it is open and a draft, the commit its head is at, how that commit's checks
 // stand, and whether the pull request is behind its base or conflicts with it.
@@ -704,9 +708,21 @@ type PullSummary struct {
 	// ChecksSummary names the checks in that state, like "go and web".
 	ChecksSummary string
 	// MergeState is GitHub's mergeStateStatus: "BEHIND" when the base moved on,
-	// "DIRTY" when the branch conflicts with it.
+	// MergeStateConflicting when the branch conflicts with it.
 	MergeState string
+	// AutoMergeRequested is whether GitHub shows an auto-merge request standing,
+	// false when it does not say.
+	AutoMergeRequested bool
+	// MergeCheckFailed is whether a check of MergeChecks failed on the head commit,
+	// which Checks does not say: a review's failing status merges all the same.
+	MergeCheckFailed bool
+	// ReviewRunning is whether a job of the pr-review workflow is unfinished on the
+	// head commit. Its last job requests the merge.
+	ReviewRunning bool
 }
+
+// reviewJobs are the pr-review workflow's jobs, as their checks are named.
+var reviewJobs = []string{"context", "review", "post"}
 
 const (
 	// summaryContexts is how many checks of a head commit one read lists.
@@ -718,15 +734,15 @@ const (
 )
 
 // pullSummaryFields is read from every pull request of a batched read.
-var pullSummaryFields = fmt.Sprintf(`title state isDraft headRefOid mergeStateStatus
+var pullSummaryFields = fmt.Sprintf(`title state isDraft headRefOid mergeStateStatus autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: %d) { nodes {
 __typename
 ... on CheckRun { name status conclusion }
 ... on StatusContext { context state }
 } } } } } }`, summaryContexts)
 
-// PullSummaries reads title, state, draft, head, merge state and check state of
-// every pull request in refs with ONE GraphQL request. A pull request GitHub does
+// PullSummaries reads title, state, draft, head, merge state, auto-merge request
+// and check state of every pull request in refs with ONE GraphQL request. A pull request GitHub does
 // not return is absent from the result. It is a read for display and for the
 // branch update: a merge reads the pull request again.
 func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]PullSummary, error) {
@@ -759,11 +775,12 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 	var body struct {
 		Data map[string]*struct {
 			PullRequest *struct {
-				Title            string `json:"title"`
-				State            string `json:"state"`
-				IsDraft          bool   `json:"isDraft"`
-				HeadRefOid       string `json:"headRefOid"`
-				MergeStateStatus string `json:"mergeStateStatus"`
+				Title            string    `json:"title"`
+				State            string    `json:"state"`
+				IsDraft          bool      `json:"isDraft"`
+				HeadRefOid       string    `json:"headRefOid"`
+				MergeStateStatus string    `json:"mergeStateStatus"`
+				AutoMergeRequest *struct{} `json:"autoMergeRequest"`
 				Commits          struct {
 					Nodes []struct {
 						Commit struct {
@@ -795,11 +812,18 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 			continue
 		}
 		pr := repo.PullRequest
-		sum := PullSummary{Title: pr.Title, State: pr.State, Draft: pr.IsDraft, HeadSHA: pr.HeadRefOid, MergeState: pr.MergeStateStatus, Checks: CheckPending, ChecksSummary: "no checks yet"}
+		sum := PullSummary{Title: pr.Title, State: pr.State, Draft: pr.IsDraft, HeadSHA: pr.HeadRefOid, MergeState: pr.MergeStateStatus,
+			AutoMergeRequested: pr.AutoMergeRequest != nil, Checks: CheckPending, ChecksSummary: "no checks yet"}
 		if len(pr.Commits.Nodes) > 0 && pr.Commits.Nodes[0].Commit.Rollup != nil {
 			rollup := pr.Commits.Nodes[0].Commit.Rollup
 			sum.Checks = rollupChecks(rollup.State)
 			sum.ChecksSummary = namesInState(rollup.Contexts.Nodes, sum.Checks)
+			sum.MergeCheckFailed = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
+				return c.state() == CheckFailing && slices.Contains(MergeChecks(), c.name())
+			})
+			sum.ReviewRunning = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
+				return c.Status != "COMPLETED" && slices.Contains(reviewJobs, c.Name)
+			})
 		}
 		out[ref] = sum
 	}

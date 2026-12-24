@@ -115,8 +115,27 @@ type MergeEscape struct {
 }
 
 // Words names the escaped PR and how it escaped, as the run's wait reason and
-// its PR body word it.
-func (e MergeEscape) Words() string {
+// its PR body word it. repository is the repository of the PR reading the
+// words; an escape of another repository, or one with no repository named,
+// names neither that repository nor its PR.
+func (e MergeEscape) Words(repository string) string {
+	if repository == "" || !strings.EqualFold(e.Repo, repository) {
+		how := "escaped the owner's read"
+		switch e.Reason {
+		case EscapeRedMain:
+			how = "left main failing its required checks"
+		case EscapeReverted:
+			how = "was reverted"
+		case EscapeFixed:
+			how = "was named as fixed"
+		}
+		days := fmt.Sprintf(" within %d days of merging", int(EscapeWindow/(24*time.Hour)))
+		if e.Reason == EscapeRedMain {
+			days = ""
+		}
+		return fmt.Sprintf("auto-merge is off until you switch it on again: another repository's pull request holds it off; it %s%s",
+			how, days)
+	}
 	if e.Reason == EscapeRedMain {
 		// The first red commit on main's first-parent chain is read whenever main
 		// is red, so no window applies.

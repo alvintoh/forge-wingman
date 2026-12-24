@@ -1,0 +1,90 @@
+# Shows what a workflow of this repository sees when another repository calls it at main.
+# It signs in to nothing and reads no real key. Dispatch it on main, where the refs it expects hold.
+name: caller-probe
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      PROBE_VALUE:
+        description: a dummy value the caller keeps in its wingman environment
+        required: false
+
+permissions: {}
+
+jobs:
+  # Uses no action, so it still reports when a $/ reference stops the other jobs at set-up.
+  context:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report which repository and commit define this job
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          echo "job.workflow_repository: ${WORKFLOW_REPOSITORY}"
+          echo "job.workflow_sha: ${WORKFLOW_SHA}"
+          echo "GITHUB_REPOSITORY: ${GITHUB_REPOSITORY}"
+          echo "GITHUB_SHA: ${GITHUB_SHA}"
+          test "$WORKFLOW_REPOSITORY" = alvintoh/forge-wingman
+          test -n "$WORKFLOW_SHA"
+
+  claims:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      # "probe" is no provider, so Google Cloud refuses the token this mints.
+      - uses: $/.github/actions/oidc-claims
+        with:
+          workload_identity_provider: probe
+          expected_job_workflow_ref: alvintoh/forge-wingman/.github/workflows/caller-probe.yml@refs/heads/main
+
+      - id: source
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/runner-source
+
+      - if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
+          cache: false
+
+      - name: Build the runner from its own source
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "0"
+          DIR: ${{ steps.source.outputs.dir }}
+        run: |
+          go build -C "$DIR" -o "$RUNNER_TEMP/runner" ./cmd/runner
+          test -x "$RUNNER_TEMP/runner"
+          echo "runner: built"
+
+  no-permissions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report whether the checkout worked
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+          OUTCOME: ${{ steps.checkout.outcome }}
+        run: |
+          echo "private repository: ${PRIVATE}"
+          echo "checkout with no permissions: ${OUTCOME}"
+
+  nested:
+    uses: ./.github/workflows/caller-probe-nested.yml
+    permissions:
+      id-token: write
+    secrets:
+      PROBE_VALUE: ${{ secrets.PROBE_VALUE }}

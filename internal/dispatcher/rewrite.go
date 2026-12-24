@@ -12,8 +12,8 @@ import (
 )
 
 // The window the rewrite rate is measured over, and the guideline it is shown
-// against. The guideline blocks nothing: the owner's switch alone decides
-// auto-merge.
+// against. The guideline blocks nothing: the owner's switch and each
+// repository's choice decide auto-merge.
 const (
 	// TrailingPRs is the window the trailing rate covers.
 	TrailingPRs = 30
