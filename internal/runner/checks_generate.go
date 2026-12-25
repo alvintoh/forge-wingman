@@ -127,6 +127,14 @@ func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []st
 // matches is a StopFormatterOutsideDiff stop, however the command ended. The
 // gates' packages are fetched first, and what a fetch writes is not the command's.
 func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt Worktree) (gate, output string, err error) {
+	return runGenerateCompare(ctx, checks, cfg, cfg, wt, false)
+}
+
+// runGenerateCompare is runGenerate comparing before and after against allowed
+// instead of cfg, and when bounded is true judging the after read under ctx's
+// own deadline rather than WithoutCancel. The before snapshot is taken after
+// the gates' packages are fetched, so a fetch's writes are not generate's.
+func runGenerateCompare(ctx context.Context, checks CheckRunner, cfg, allowed *ChecksConfig, wt Worktree, bounded bool) (gate, output string, err error) {
 	var before map[string]fileState
 	only := *cfg
 	only.Gates = []CheckGate{{Name: gateGenerate, Argv: cfg.Generate.Argv, Dir: "."}}
@@ -149,15 +157,24 @@ func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt 
 		return gate, output, err // the command never started
 	}
 
-	// The command may have used up ctx, and its changes still have to be judged.
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compareTimeout)
+	// The command may have used up ctx, and its changes still have to be judged
+	// unless the caller's deadline must bound that read too.
+	parent := context.WithoutCancel(ctx)
+	if bounded {
+		parent = ctx
+	}
+	actx, cancel := context.WithTimeout(parent, compareTimeout)
 	defer cancel()
 	after, aerr := wt.fileStates(actx)
 	if aerr != nil {
 		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
 			fmt.Errorf("cannot tell which files generate changed: %w", aerr))
 	}
-	if outside := outsideGenerated(cfg, before, after); len(outside) > 0 {
+	if outside := outsideGenerated(allowed, before, after); len(outside) > 0 {
+		if allowed == nil {
+			return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+				fmt.Errorf("generate changed files: %s", namedFiles(outside)))
+		}
 		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
 			fmt.Errorf("generate changed files its generated list does not match: %s", namedFiles(outside)))
 	}

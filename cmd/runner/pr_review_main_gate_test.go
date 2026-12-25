@@ -22,7 +22,7 @@ import (
 const (
 	wingmanDir    = `{"path":".wingman","mode":"040000","type":"tree","sha":"d1"}`
 	checksBlob    = `{"path":"checks.json","mode":"100644","type":"blob","sha":"b1"}`
-	oneGate       = `"gates":[{"name":"check","argv":["make","check"]}]`
+	oneGate       = `"gates":[{"name":"make-check","argv":["make","check"]}]`
 	protectsInfra = `{` + oneGate + `,"protected":["infra","docs/adr"]}`
 	withdrawn     = "disable_auto_merge=true\n"
 	notWithdrawn  = "disable_auto_merge=\n"

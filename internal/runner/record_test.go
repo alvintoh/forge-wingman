@@ -250,6 +250,7 @@ func TestFinalizeRecordsTheFailedGateOfAnOpenedPR(t *testing.T) {
 		"none":          "",
 		"test":          "test",
 		"gofmt":         "gofmt",
+		"custom-gate":   "custom-gate",
 		"unfinished":    gateUnnamed,
 		"rm -rf":        gateUnnamed,
 		"golangci-lint": "golangci-lint",

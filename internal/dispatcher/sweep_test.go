@@ -10,9 +10,10 @@ import (
 	"time"
 )
 
-// The sums of timeout-minutes across each stage's workflow chain in run.yml.
+// The sums of timeout-minutes across each stage's workflow chain, with the
+// check job allowed 45 minutes.
 const (
-	buildChainTimeout = 190 * time.Minute
+	buildChainTimeout = 205 * time.Minute
 	planChainTimeout  = 140 * time.Minute
 )
 
