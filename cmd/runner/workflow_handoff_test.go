@@ -130,6 +130,17 @@ func TestTheCheckJobRestoresTheTicketJobsCheckout(t *testing.T) {
 	}
 }
 
+// git-lfs downloads a file as git writes it out unless this is set, and the job has no token to
+// download a private repository's with.
+func TestTheCheckJobDownloadsNoLFSFile(t *testing.T) {
+	job := workflowJob(t, "run.yml", "check")
+	for _, name := range []string{"Restore the checkout", "Check out the branch"} {
+		if !strings.Contains(stepText(t, job, "      - name: "+name+"\n"), "          GIT_LFS_SKIP_SMUDGE: \"1\"\n") {
+			t.Errorf("the check job's %q step may download LFS files", name)
+		}
+	}
+}
+
 // The artifact is readable by whoever can read the repository, and this one is public.
 func TestTheTicketJobSharesNoCheckoutThatMayHoldACredential(t *testing.T) {
 	for name, setup := range map[string]string{
@@ -342,6 +353,10 @@ func TestTheRebaseTrialHandsTheRepairTheMainItConflictedWith(t *testing.T) {
 			}
 			if !tt.conflict {
 				return
+			}
+			// Only what main gained since the run's commit, never the whole of main.
+			if header := mustRun(t, temp, "sed '/^$/q' main.bundle"); !strings.Contains(header, "\n-") {
+				t.Errorf("main's bundle builds on no commit: %q", header)
 			}
 			depth := "--depth 1 "
 			if strings.Contains(stepText(t, workflowJob(t, "rebase-repair.yml", "repair"), "      - uses: actions/checkout@"), "          fetch-depth: 0") {

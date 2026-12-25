@@ -328,6 +328,8 @@ jobs:
       - name: Restore the checkout
         env:
           BASE_SHA256: ${{ needs.ticket.outputs.base_sha256 }}
+          # As actions/checkout does: with no token here, downloading an LFS file would fail.
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           base="$RUNNER_TEMP/base.tar"
           echo "$BASE_SHA256  $base" | sha256sum --check --strict -
@@ -352,6 +354,7 @@ jobs:
       - name: Check out the branch
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
           git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"

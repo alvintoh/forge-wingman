@@ -1626,7 +1626,8 @@ jobs:
 
 A called run differs in two ways: it takes no screenshots, and it runs no fix rounds after the PR
 opens, because `pr-review.yml` reviews only this repository. Its `check` job runs the Go gates, so
-a repository with no `go.mod` reports `check` as failing on every PR.
+a repository with no `go.mod` reports `check` as failing on every PR. Leave its automatic merges
+off (`runner auto-merge -repo`) until it also calls `pr-review.yml`, which is what requests them.
 
 The run's artifacts belong to the second repository and are readable by whoever can read it. Two
 hold its code: `base`, the commit the run started from, and `main-bundle`, the commits `main`
