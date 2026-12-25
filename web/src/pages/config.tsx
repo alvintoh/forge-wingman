@@ -8,6 +8,8 @@ import { ConcurrencySection } from "../config/concurrency-section";
 import { isModelChoiceView } from "../config/model-choice";
 import type { ModelChoiceView } from "../config/model-choice";
 import { ModelsSection } from "../config/models-section";
+import { switchesOf } from "../config/project-switches";
+import { ProjectsSection } from "../config/projects-section";
 import { isRunsAtOnceView } from "../config/runs-at-once";
 import type { RunsAtOnceView } from "../config/runs-at-once";
 import { RunsAtOnceSection } from "../config/runs-at-once-section";
@@ -22,11 +24,14 @@ import {
 } from "../config/types";
 import type { ConfigView, PeakView, PollIntervalView, RunsPerRepoView } from "../config/types";
 import { pageTitleClass } from "../page-title";
+import { useProjects } from "../project-list";
+import type { ProjectsState } from "../project-list";
 import { useRead } from "../stats/use-read";
 import type { Read } from "../stats/use-read";
 
 type SettingsCardProps = {
   autonomy: Read<AutonomyView>;
+  projects: ProjectsState["status"];
   peak: Read<PeakView>;
   config: Read<ConfigView>;
   choice: Read<ModelChoiceView>;
@@ -49,6 +54,7 @@ type SettingsCardProps = {
 /** SettingsCard is the page's one card: each section, showing what form holds of its setting. */
 export function SettingsCard({
   autonomy,
+  projects,
   peak,
   config,
   choice,
@@ -72,6 +78,13 @@ export function SettingsCard({
         on={form.shown.autoMerge}
         disabled={form.saving}
         onToggle={toggleAutoMerge}
+      />
+      <ProjectsSection
+        status={projects}
+        projects={form.shown.projects}
+        mainOff={form.shown.autoMerge === false}
+        disabled={form.saving}
+        onToggle={form.toggle}
       />
       <ModelsSection
         config={config}
@@ -132,13 +145,15 @@ export function SavePair({ form, statusId, onBack, onSave }: SavePairProps) {
 
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
- * the model of each phase, chosen from a list, with the Avoid peak hours switch, runs at once
- * (N), then the concurrency limits: the Review WIP stepper and Poll every, which the page saves;
- * Runs per repo, saved in the owner database but read-only on this page; and the dispatcher's
- * GitHub job limit. One BACK / SAVE pair ends the page and saves whatever changed.
+ * each project's own auto-merge and Clear blockers automatically switches, the model of each phase,
+ * chosen from a list, with the Avoid peak hours switch, runs at once (N), then the concurrency
+ * limits: the Review WIP stepper and Poll every, which the page saves; Runs per repo, saved in the
+ * owner database but read-only on this page; and the dispatcher's GitHub job limit. One BACK / SAVE
+ * pair ends the page and saves whatever changed.
  */
 export function Configuration() {
   const autonomy = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");
+  const { state: projects } = useProjects();
   const peak = useRead("/api/peak", isPeakView, "peakNotRead");
   const config = useRead("/api/config", isConfigView, "configNotRead");
   const choice = useRead("/api/model-choice", isModelChoiceView, "modelChoiceNotRead");
@@ -148,6 +163,7 @@ export function Configuration() {
   const form = useConfigSave(
     {
       autoMerge: autonomy.status === "ready" ? autonomy.body.auto_merge.switch_on : null,
+      projects: projects.status === "ready" ? switchesOf(projects.projects) : null,
       avoidPeak: peak.status === "ready" ? avoidsPeak(peak.body.mode) : null,
       models: choice.status === "ready" ? choice.body : null,
       runsAtOnce: runsAtOnce.status === "ready" ? runsAtOnce.body : null,
@@ -182,6 +198,7 @@ export function Configuration() {
         </h1>
         <SettingsCard
           autonomy={autonomy}
+          projects={projects.status}
           peak={peak}
           config={config}
           choice={choice}
