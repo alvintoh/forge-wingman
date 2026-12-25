@@ -432,8 +432,20 @@ carries the eligible label (updated 2026-12-23). `pr-review-post` first reads
 repository's choice is off or was never saved, an escaped PR holds it, or the document
 cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch
-removes the label and withdraws any request (`automerge-withdraw.yml`). The request is made only while `main` requires `go`
-and `web`.
+removes the label and withdraws any request (`automerge-withdraw.yml`).
+
+For a PR with that label, `pr-review-post` also reads `main` through GitHub at that moment, and
+holds the merge, withdrawing a request already made, when any of these is true:
+
+- `main`'s rules do not require every check `merge_checks` names in `main`'s
+  `.wingman/checks.json`, or `go` and `web` when the file is absent or names none.
+- The PR changes a path that file protects, on either side of a rename, or the file itself. It
+  then also gets `wingman:needs-owner`, which later reviews of the same change leave on.
+- The file, the rules or the PR's list of files cannot be read in full, or the file is invalid.
+
+The review comment names each cause. The reads use the job's own token; in a private repository
+that needs `contents: read`, which the `post` job does not ask for. The workflow's own step
+still requests the merge only while `main` requires `go` and `web`.
 
 A front-end change is held for the owner, still as a ready PR: a ticket labelled
 `area:fe` in Linear, or a PR that changes a file under a path prefix the

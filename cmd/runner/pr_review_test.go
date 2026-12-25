@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,9 @@ type fakePulls struct {
 	pullDelay    time.Duration
 	// labelStatus answers every label request when set.
 	labelStatus int
+	// main answers the reads of main's gate, by request URI. start fills in what a
+	// test leaves out: rules requiring go and web, no checks file, no changed file.
+	main map[string]mainReply
 
 	mu       sync.Mutex
 	created  []string
@@ -57,11 +61,33 @@ type fakePulls struct {
 	// labelBodies the body of each.
 	labels      []string
 	labelBodies []string
+	// mainReads is every read of main's gate, in order.
+	mainReads []string
 }
+
+// mainReply is one answer to a read of main's gate; a zero status is 200.
+type mainReply struct {
+	status int
+	body   string
+}
+
+// The requests main's gate makes.
+const (
+	rulesURI     = "/repos/o/r/rules/branches/main"
+	mainTreeURI  = "/repos/o/r/git/trees/refs/heads/main"
+	wingmanURI   = "/repos/o/r/git/trees/d1"
+	checksURI    = "/repos/o/r/git/blobs/b1"
+	filesURI     = "/repos/o/r/pulls/7/files?per_page=100&page=1"
+	filesPage2   = "/repos/o/r/pulls/7/files?per_page=100&page=2"
+	goAndWebRule = `[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"go"},{"context":"web"}]}}]`
+	bareMainTree = `{"tree":[{"path":"README.md","mode":"100644","type":"blob","sha":"r1"}],"truncated":false}`
+)
 
 func (f *fakePulls) start(t *testing.T) func(string) string {
 	t.Helper()
 	f.edited, f.statuses = map[string]string{}, map[string]commitStatus{}
+	main := map[string]mainReply{rulesURI: {body: goAndWebRule}, mainTreeURI: {body: bareMainTree}, filesURI: {body: `[{"filename":"README.md"}]`}}
+	maps.Copy(main, f.main)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -69,6 +95,18 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]string
 		_ = json.Unmarshal(raw, &body)
+		if reply, ok := main[r.URL.RequestURI()]; ok && r.Method == http.MethodGet {
+			f.mainReads = append(f.mainReads, r.URL.RequestURI())
+			// GitHub answers a blob as JSON unless its raw content is asked for.
+			if r.URL.Path == checksURI && r.Header.Get("Accept") != "application/vnd.github.raw+json" {
+				reply.body = `{"encoding":"base64","content":"e30="}`
+			}
+			if reply.status != 0 {
+				w.WriteHeader(reply.status)
+			}
+			_, _ = io.WriteString(w, reply.body)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7":
 			if f.pullDelay > 0 {
@@ -134,8 +172,8 @@ func openPull(title, body, sha string, labels ...string) map[string]any {
 	for _, l := range labels {
 		ls = append(ls, map[string]string{"name": l})
 	}
-	return map[string]any{"title": title, "body": body, "state": "open", "draft": false, "labels": ls,
-		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA}}
+	return map[string]any{"title": title, "body": body, "state": "open", "draft": false, "labels": ls, "changed_files": 1,
+		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA, "ref": "main"}}
 }
 
 func readOutput(t *testing.T, getenv func(string) string) string {
