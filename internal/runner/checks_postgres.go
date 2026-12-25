@@ -36,6 +36,10 @@ const (
 	postgresReadyPoll    = 200 * time.Millisecond
 )
 
+// postgresSettleTimeout is how long a server may neither accept a connection nor
+// exit once a gate has failed.
+const postgresSettleTimeout = 30 * time.Second
+
 // postgresLogTail is how much of its output a server that failed reports.
 const postgresLogTail = 1 << 10
 
@@ -51,8 +55,8 @@ exec postgres -D /tmp/pg -c unix_socket_directories=/tmp -c listen_addresses=127
 
 // postgresOptions replaces the constants above where a field is set, for tests.
 type postgresOptions struct {
-	image                                               string
-	pullTimeout, pullPause, readyTimeout, removeTimeout time.Duration
+	image                                                              string
+	pullTimeout, pullPause, readyTimeout, settleTimeout, removeTimeout time.Duration
 }
 
 // withDefaults is o with every unset field at its constant.
@@ -68,6 +72,9 @@ func (o postgresOptions) withDefaults() postgresOptions {
 	}
 	if o.readyTimeout <= 0 {
 		o.readyTimeout = postgresReadyTimeout
+	}
+	if o.settleTimeout <= 0 {
+		o.settleTimeout = postgresSettleTimeout
 	}
 	if o.removeTimeout <= 0 {
 		o.removeTimeout = containerKillTimeout
@@ -177,40 +184,60 @@ func pullPostgres(ctx context.Context, opts postgresOptions) error {
 	}
 }
 
-// awaitPostgres probes p until it accepts a connection, exits or runs out of
-// time. A probe docker cannot start yet, since p's container is still being
-// created, is one more probe that found no server.
+// awaitPostgres waits until p accepts a connection, exits or runs out of time.
 func (c ContainerChecks) awaitPostgres(ctx context.Context, p *postgres) error {
-	rctx, cancel := context.WithTimeout(ctx, p.opts.readyTimeout)
+	if accepts, _ := c.postgresAccepts(ctx, p, p.opts.readyTimeout); accepts {
+		return nil
+	}
+	switch {
+	case p.hasExited():
+		return fmt.Errorf("postgres exited before it accepted a connection (%s)", exitText(p.exit))
+	case ctx.Err() != nil:
+		return fmt.Errorf("the round ended while postgres was starting: %w", ctx.Err())
+	default:
+		return fmt.Errorf("postgres accepted no connection within %s", p.opts.readyTimeout)
+	}
+}
+
+// postgresAccepts probes p until it accepts a connection, and is false once p
+// exits, ctx ends or limit runs out. A probe docker cannot start, as when p's
+// container is still being created or already gone, is one more that found no
+// server; err is what docker said of the last one.
+func (c ContainerChecks) postgresAccepts(ctx context.Context, p *postgres, limit time.Duration) (accepts bool, err error) {
+	pctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	go func() {
 		select {
 		case <-p.exited:
 			cancel()
-		case <-rctx.Done():
+		case <-pctx.Done():
 		}
 	}()
 	for {
-		_, _, failed, err := c.runContainer(rctx, "pg_isready", func(name string) hardenedRun {
+		_, _, failed, perr := c.runContainer(pctx, "pg_isready", func(name string) hardenedRun {
 			return postgresProbeRun(name, p.name, p.opts.image)
 		})
-		if err == nil && !failed {
-			return nil
+		if perr == nil && !failed {
+			return true, nil
+		}
+		if pctx.Err() == nil {
+			err = perr
 		}
 		select {
 		case <-time.After(postgresReadyPoll):
-			continue
-		case <-rctx.Done():
+		case <-pctx.Done():
+			return false, err
 		}
-		select {
-		case <-p.exited:
-			return fmt.Errorf("postgres exited before it accepted a connection (%s)", exitText(p.exit))
-		default:
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("the round ended while postgres was starting: %w", ctx.Err())
-		}
-		return fmt.Errorf("postgres accepted no connection within %s", p.opts.readyTimeout)
+	}
+}
+
+// hasExited reports whether p's container has ended, so exit may be read.
+func (p *postgres) hasExited() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -247,28 +274,26 @@ func (p *postgres) join(run hardenedRun) hardenedRun {
 	return run
 }
 
-// lost is an error when p is no longer running, for a caller whose gate failed.
+// lostPostgres is an error unless p still accepts connections, for a caller
+// whose gate failed. A server shutting down refuses them while docker still
+// lists its container, so a refusal is waited out until p accepts or exits.
 // What the server printed goes to the job log alone: a branch can write there,
 // and the text of an error decides whether a run is tried again.
-func (p *postgres) lost(ctx context.Context, gate string) error {
+func (c ContainerChecks) lostPostgres(ctx context.Context, p *postgres, gate string) error {
 	if p == nil {
 		return nil
 	}
-	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerKillTimeout)
-	defer cancel()
-	id, err := dockerOutput(lctx, "ps", "--quiet", "--filter", "name=^"+p.name+"$")
-	if err != nil {
-		return fmt.Errorf("checking postgres after gate %s: %w", gate, err)
-	}
-	if strings.TrimSpace(id) != "" {
+	accepts, err := c.postgresAccepts(context.WithoutCancel(ctx), p, p.opts.settleTimeout)
+	switch {
+	case accepts:
 		return nil
-	}
-	select {
-	case <-p.exited:
+	case p.hasExited():
 		p.logs.Warn("postgresExited", "gate", gate, "exit", exitText(p.exit), "output", strings.ToValidUTF8(p.output.String(), "\uFFFD"))
 		return fmt.Errorf("postgres had exited when gate %s failed (%s)", gate, exitText(p.exit))
-	case <-lctx.Done():
-		return fmt.Errorf("postgres had exited when gate %s failed", gate)
+	case err != nil:
+		return fmt.Errorf("postgres neither accepted a connection nor exited within %s after gate %s failed: %w", p.opts.settleTimeout, gate, err)
+	default:
+		return fmt.Errorf("postgres neither accepted a connection nor exited within %s after gate %s failed", p.opts.settleTimeout, gate)
 	}
 }
 
