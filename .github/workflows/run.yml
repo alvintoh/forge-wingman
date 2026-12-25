@@ -1,13 +1,13 @@
 # One run of the ticket in run record `run_id`, job by job: `ticket` reads it from the
 # record; `model` (model.yml) builds, holding no GitHub token and no credential that can
 # reach a run record; `check` runs the gates on the bundled branch with no token and no
-# secret; `pr-meta` renders the PR from the record under the runner identity, derives the
-# branch's write set from its bundle and decides draft and auto-merge eligibility; `shots`
-# screenshots the branch's web/ build with no token and no secret, only when it changes web/, and
-# fails its own job, after publishing the shots, when the ticket's quoted criteria strings are
-# missing from them or a card or table is wider than its box; `rebase-repair` (rebase-repair.yml)
-# gives a branch whose rebase onto current main conflicted in pr-meta's trial one agent round,
-# under the model identity and with no GitHub token, and hands the pr job the resolved bundle;
+# secret, over the checkout `ticket` packed; `pr-meta` renders the PR from the record under the
+# runner identity, derives the branch's write set from its bundle and decides draft and auto-merge
+# eligibility; `shots` screenshots the branch's web/ build with no token and no secret, only when it
+# changes web/, and fails its own job, after publishing the shots, when the ticket's quoted
+# criteria strings are missing from them or a card or table is wider than its box; `rebase-repair`
+# (rebase-repair.yml) gives a branch whose rebase onto current main conflicted in pr-meta's trial one
+# agent round, under the model identity and with no GitHub token, and hands the pr job the resolved bundle;
 # `pr` opens the PR with fixed steps, holding GitHub write and no GCP identity, then pushes
 # those screenshots under `pr-<n>/` of the `evidence` branch (evidence-cleanup.yml removes the
 # folder when the PR closes); `record` validates the model's summary and merges the outcome
@@ -89,10 +89,38 @@ jobs:
       override_plan_models: ${{ steps.read.outputs.override_plan_models }}
       # The checksum of the runner binary this job uploads, which the later jobs verify.
       runner_sha256: ${{ steps.runner.outputs.sha256 }}
+      # The checksum of the packed checkout, which the check job verifies.
+      base_sha256: ${{ steps.base.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The check job holds no token, so it cannot check out a private repository itself. The
+      # artifact is as readable as the repository, so it must hold no credential: config is the only
+      # git config packed, and any setting that could carry one fails the job before a model call.
+      - id: base
+        name: Pack the checkout
+        if: inputs.stage != 'plan'
+        run: |
+          base="$RUNNER_TEMP/base.tar"
+          tar --exclude=.git/config.worktree -cf "$base" .git
+          tar -xOf "$base" .git/config > "$RUNNER_TEMP/base.config"
+          keys="$(git config --file "$RUNNER_TEMP/base.config" --name-only --list)"
+          origin="$(git config --file "$RUNNER_TEMP/base.config" remote.origin.url)"
+          if grep -Eiq '^(credential|http|include|includeif|url)\.|^core\.(askpass|sshcommand)$' <<< "$keys" || [[ "$origin" == *@* ]]; then
+            echo "::error::the checkout's git config may hold a credential, so it is not shared"
+            exit 1
+          fi
+          echo "sha256=$(sha256sum "$base" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - if: inputs.stage != 'plan'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: base
+          path: ${{ runner.temp }}/base.tar
+          if-no-files-found: error
+          retention-days: 1
 
       # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
       - id: source
@@ -238,7 +266,7 @@ jobs:
   # a fixed step, so the branch cannot redefine one; a failing gate is named, not fatal.
   check:
     name: check ${{ inputs.run_id }}
-    needs: model
+    needs: [ticket, model]
     if: inputs.stage != 'plan' && needs.model.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -248,9 +276,21 @@ jobs:
     outputs:
       failed_gate: ${{ steps.gate.outputs.failed_gate }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          persist-credentials: false
+          name: base
+          path: ${{ runner.temp }}
+
+      # A missing or wrong base fails the job before a gate is named, which pr-meta reports as check.
+      - name: Restore the checkout
+        env:
+          BASE_SHA256: ${{ needs.ticket.outputs.base_sha256 }}
+        run: |
+          base="$RUNNER_TEMP/base.tar"
+          echo "$BASE_SHA256  $base" | sha256sum --check --strict -
+          tar -xf "$base"
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::the packed checkout is not at ${GITHUB_SHA}"; exit 1; }
+          git reset --quiet --hard
 
       # The target's go.mod, from the workspace: this job runs the target's own gates.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -397,13 +437,29 @@ jobs:
           if [[ -n "$files" ]]; then changed=true; else changed=false; fi
           echo "changed=${changed}" >> "$GITHUB_OUTPUT"
 
+      # The checkout keeps no credential, and a private repository's main cannot be read without one.
+      # The token reaches this step's git alone, through its environment.
+      - id: main
+        name: Fetch current main
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${auth}"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git -c core.hooksPath=/dev/null -c core.fsmonitor=false fetch --quiet origin main
+
       # The pr job's rebase, tried in a throwaway worktree with git alone, so a branch that
       # replays cleanly starts no repair round. Rebasing runs none of the branch's code. An error
       # leaves conflict unset: no round runs, and the pr job stops on a conflict as before. So
       # does main moving between this trial and the pr job's rebase so that a clean trial then
       # conflicts: no round ran, and the run stops on rebase-conflict as it would without one.
+      # On a conflict it bundles main for the repair round, which has no token to fetch it with. Only
+      # a main that moved can conflict, so the bundle is never the empty one git refuses to write.
       - id: trial
         name: Try the rebase onto current main
+        if: steps.main.outcome == 'success'
         continue-on-error: true
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
@@ -421,7 +477,6 @@ jobs:
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
           git -c transfer.fsckObjects=true fetch --quiet "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/trial/head"
-          git fetch --quiet origin main
           trial="$RUNNER_TEMP/trial"
           git worktree add --quiet --detach "$trial" refs/trial/head
           conflict=false
@@ -430,10 +485,21 @@ jobs:
             conflicted="$(git -C "$trial" diff --name-only --diff-filter=U)"
             git -C "$trial" rebase --abort
             [[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }
+            git bundle create --quiet "$RUNNER_TEMP/main.bundle" "${GITHUB_SHA}..refs/remotes/origin/main"
             conflict=true
           fi
           git worktree remove --force "$trial"
           echo "conflict=${conflict}" >> "$GITHUB_OUTPUT"
+
+      # Without this artifact the repair round fails and the pr job stops on the conflict.
+      - if: steps.trial.outputs.conflict == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: main-bundle
+          path: ${{ runner.temp }}/main.bundle
+          if-no-files-found: error
+          retention-days: 1
 
   # The branch's code is built and served here, so the job holds no token and no secret, and
   # Bun's cache stays off: this run is dispatched from main, so a cache it saved would be

@@ -443,6 +443,27 @@ func TestRebaseRepairRefusesBeforeFetching(t *testing.T) {
 	}
 }
 
+// TestRebaseRepairReadsMainFromABundle is the round as rebase-repair.yml runs it: the remote is
+// the bundle of main the pr-meta job uploaded, and the checkout's own origin cannot be read.
+func TestRebaseRepairReadsMainFromABundle(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
+	git := repairGit(t)
+	ran, meta := git(fix.repo, "rev-parse", "HEAD"), filepath.Join(t.TempDir(), "meta")
+	git(fix.repo, "clone", "-q", git(fix.repo, "remote", "get-url", "origin"), meta)
+	fix.in.Remote, fix.in.Base = filepath.Join(t.TempDir(), "main.bundle"), "refs/remotes/origin/main"
+	git(meta, "bundle", "create", "--quiet", fix.in.Remote, ran+"..refs/remotes/origin/main")
+	git(fix.repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	git(meta, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	if base, main := git(meta, "rev-parse", "repaired~1"), git(meta, "rev-parse", "origin/main"); base != main {
+		t.Errorf("the branch was replayed onto %s, want main at %s", base, main)
+	}
+}
+
 // TestRebaseRepairFailsWhenTheRefsCannotBeFetched is each fetch's failure as the
 // run sees it.
 func TestRebaseRepairFailsWhenTheRefsCannotBeFetched(t *testing.T) {
