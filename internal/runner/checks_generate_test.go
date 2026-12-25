@@ -810,7 +810,7 @@ func TestLiveGenerateRunsInAGatesContainer(t *testing.T) {
 	if gate, out, err := round("echo why; exit 3"); gate != "generate" || err != nil || !strings.Contains(out, "why") {
 		t.Errorf("a failing command = %q, %q, %v", gate, out, err)
 	}
-	c.GateTimeout = 3 * time.Second
+	c.GateTimeout = 10 * time.Second // the package fetch before the command gets it too
 	if gate, out, err := round("echo half > x_templ.go; sleep 60"); gate != "generate" || err != nil || !strings.Contains(out, "generate stopped") {
 		t.Errorf("a command that ran too long = %q, %q, %v", gate, out, err)
 	}
