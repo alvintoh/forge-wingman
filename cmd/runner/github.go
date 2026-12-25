@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +20,15 @@ const (
 	defaultGitHubAPI = "https://api.github.com"
 	maxPullBytes     = 1 << 20
 	maxCommentsBytes = 4 << 20
+	maxFilesBytes    = 8 << 20
+	maxTreeBytes     = 4 << 20
 	maxGitHubError   = 512
 	commentsPerPage  = 100
 	statusesPerPage  = 100
 	maxCommentPages  = 5
+	filesPerPage     = 100
+	// maxFilePages reaches the 3,000 files GitHub lists for one pull request.
+	maxFilePages = 30
 )
 
 // pullRequests calls GitHub's REST API for the pull requests of one repository.
@@ -54,6 +60,8 @@ type pull struct {
 	// AutoMerge is set when auto-merge is requested on the pull request; GitHub
 	// answers null when it is not.
 	AutoMerge *struct{} `json:"auto_merge"`
+	// ChangedFiles is how many files the pull request changes.
+	ChangedFiles int `json:"changed_files"`
 }
 
 // hasLabel reports whether the pull request carries label.
@@ -109,6 +117,57 @@ func (g pullRequests) comments(ctx context.Context, number int) ([]comment, erro
 		}
 	}
 	return all, nil
+}
+
+// changedFile is one file a pull request changes; Previous is its old path when
+// the change renames it.
+type changedFile struct {
+	Name     string `json:"filename"`
+	Previous string `json:"previous_filename"`
+}
+
+// files are the files the pull request changes, up to maxFilePages pages.
+func (g pullRequests) files(ctx context.Context, number int) ([]changedFile, error) {
+	var all []changedFile
+	for page := 1; page <= maxFilePages; page++ {
+		var batch []changedFile
+		path := fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=%d&page=%d", g.Repo, number, filesPerPage, page)
+		if err := g.call(ctx, http.MethodGet, path, "", nil, maxFilesBytes, &batch); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(batch, func(f changedFile) bool { return f.Name == "" }) {
+			return nil, fmt.Errorf("GitHub's listing of %s holds a file with no name", path)
+		}
+		all = append(all, batch...)
+		if len(batch) < filesPerPage {
+			break
+		}
+	}
+	return all, nil
+}
+
+// tree is what the git tree at ref, a ref or a sha, holds directly. A reply that
+// carries no listing, or one GitHub cut short, is an error, never an empty tree.
+func (g pullRequests) tree(ctx context.Context, ref string) ([]treeEntry, error) {
+	var listing struct {
+		Tree      []treeEntry `json:"tree"`
+		Truncated bool        `json:"truncated"`
+	}
+	path := fmt.Sprintf("/repos/%s/git/trees/%s", g.Repo, ref)
+	if err := g.call(ctx, http.MethodGet, path, "", nil, maxTreeBytes, &listing); err != nil {
+		return nil, err
+	}
+	if listing.Tree == nil || listing.Truncated {
+		return nil, fmt.Errorf("GitHub's listing of %s is missing or cut short", path)
+	}
+	return listing.Tree, nil
+}
+
+// blob is the content of the git blob sha, cut at maxPullBytes.
+func (g pullRequests) blob(ctx context.Context, sha string) ([]byte, error) {
+	var raw []byte
+	err := g.call(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/git/blobs/%s", g.Repo, sha), "application/vnd.github.raw+json", nil, maxPullBytes, &raw)
+	return raw, err
 }
 
 func (g pullRequests) createComment(ctx context.Context, number int, body string) error {
