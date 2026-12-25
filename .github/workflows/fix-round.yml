@@ -211,11 +211,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Removes any egress network or proxy a killed job left behind.
+      # Removes any container or egress network a killed round left behind, containers first: a network in use cannot be removed.
       - if: always()
         run: |
-          docker ps --all --quiet --filter name=wingman-egress-proxy- | xargs -r docker rm --force
-          docker network ls --quiet --filter name=wingman-egress-net- | xargs -r docker network rm
+          docker ps --all --quiet --filter name=^wingman-agent- --filter name=^wingman-egress-proxy- \
+            | xargs -r docker rm --force || echo "::warning::could not remove every container this job left behind"
+          docker network ls --quiet --filter name=^wingman-egress-net- | xargs -r docker network rm || echo "::warning::could not remove every network this job left behind"
 
   push:
     needs: round

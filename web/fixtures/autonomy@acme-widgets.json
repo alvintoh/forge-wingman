@@ -13,6 +13,10 @@
     "escaped_reason": "",
     "escape_days": 7
   },
+  "auto_merge_projects": [
+    { "repository": "acme/gadgets", "effective": false, "reason": "repository-off" },
+    { "repository": "acme/widgets", "effective": true, "reason": "on" }
+  ],
   "rewrite": {
     "open": [
       {

@@ -459,8 +459,8 @@ func TestModelWorkflowPassesTheAgentImageVariableToTheBuild(t *testing.T) {
 		"AGENT_EGRESS: ${{ vars.WINGMAN_AGENT_EGRESS }}":            2,
 		`if: vars.WINGMAN_AGENT_IMAGE != ''`:                        0,
 		`docker pull "$AGENT_IMAGE"`:                                1,
-		"--filter name=" + egressProxyPrefix:                        1,
-		"--filter name=" + egressNetworkPrefix:                      1,
+		"--filter name=^" + egressProxyPrefix:                       1,
+		"--filter name=^" + egressNetworkPrefix:                     1,
 		"./cmd/runner":                                              0,
 	} {
 		if got := strings.Count(yml, want); got != count {
@@ -479,12 +479,16 @@ case "$1" in
 ps) shift; filters=(); while (( $# )); do [[ "$1" != --filter ]] || filters+=(-e "${2#name=}"); shift; done
   grep -E "${filters[@]}" "$DOCKER_NAMES" ;;
 rm) exit "$DOCKER_RM_EXIT" ;;
-network) [[ "$2" != ls ]] || echo ` + egressNetworkPrefix + `1 ;;
+network) if [[ "$2" == ls ]]; then echo ` + egressNetworkPrefix + `1; else exit "$DOCKER_RM_EXIT"; fi ;;
 esac
 `
-	names := []string{checksContainerPrefix + "1", postgresPrefix + "1", egressProxyPrefix + "1"}
+	joined := []string{agentContainerPrefix + "1", egressProxyPrefix + "1"}
 	others := []string{"other", "x-" + checksContainerPrefix + "1", "x-" + postgresPrefix + "1"}
-	for _, file := range []string{"model.yml", "rebase-repair.yml"} {
+	for file, names := range map[string][]string{
+		"model.yml":         slices.Concat(joined, []string{checksContainerPrefix + "1", postgresPrefix + "1"}),
+		"rebase-repair.yml": slices.Concat(joined, []string{checksContainerPrefix + "1", postgresPrefix + "1"}),
+		"fix-round.yml":     joined,
+	} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
 		if err != nil {
 			t.Fatal(err)
@@ -494,6 +498,7 @@ esac
 			t.Fatalf("%s ends with no step that always runs", file)
 		}
 		_, script, _ := strings.Cut(string(raw)[at:], "run: |\n")
+		script, _, _ = strings.Cut(script, "\n\n")
 		for _, rmExit := range []string{"0", "1"} {
 			t.Run(file+"/rm exits "+rmExit, func(t *testing.T) {
 				dir := t.TempDir()
@@ -510,8 +515,12 @@ esac
 				if err != nil {
 					t.Fatalf("%v: %s", err, out)
 				}
-				if warned := strings.Contains(string(out), "::warning::"); warned != (rmExit == "1") {
-					t.Errorf("printed %q with docker rm exiting %s", out, rmExit)
+				want := 0
+				if rmExit == "1" {
+					want = 2
+				}
+				if warned := strings.Count(string(out), "::warning::"); warned != want {
+					t.Errorf("printed %q with docker rm exiting %s, want %d warnings", out, rmExit, want)
 				}
 				calls, err := os.ReadFile(log)
 				if err != nil {

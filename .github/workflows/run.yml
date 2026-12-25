@@ -19,8 +19,8 @@
 # Needs the GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_MODEL_SERVICE_ACCOUNT and
 # WINGMAN_ACCOUNT variables and the wingman environment's keys (infra/README.md). pr-meta marks
 # a PR eligible for auto-merge, and pr-review.yml requests it for an eligible PR at the
-# reviewed commit unless the review grades a finding high; a front-end PR waits for the
-# owner, and neither the run's size nor the review sample holds a PR.
+# reviewed commit unless the review grades a finding high or the owner's settings hold it; a
+# front-end PR waits for the owner, and neither the run's size nor the review sample holds a PR.
 # Workload Identity Federation trusts main only, so dispatch from main.
 # A calling repository runs it through a wrapper of its own (infra/README.md, "A second
 # repository"): every checkout, variable, environment and run URL is then the caller's.
@@ -875,8 +875,8 @@ jobs:
           fi
 
       # The label only marks the PR eligible: pr-review.yml requests auto-merge at the
-      # commit it reviewed unless its review grades a finding high. A failed label leaves
-      # the PR for the owner.
+      # commit it reviewed unless its review grades a finding high or the owner's settings
+      # hold it. A failed label leaves the PR for the owner.
       - id: eligible
         name: Mark the PR eligible for auto-merge
         if: needs.pr-meta.outputs.auto_merge == 'true'

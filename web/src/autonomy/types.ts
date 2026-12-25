@@ -1,8 +1,7 @@
 // MergeState is the auto-merge state the endpoint serves: the owner's switch, the
 // trailing rewrite rate over the merged PRs, the guideline it is shown
 // against, the escaped PR that holds auto-merge off and the reason the endpoint
-// gives for both. The rate is a guideline and holds nothing: the switch alone
-// decides.
+// gives for both. The rate is a guideline and holds nothing.
 export type MergeState = {
   switch_on: boolean;
   rate_value: string;
@@ -13,8 +12,8 @@ export type MergeState = {
   window: number;
   effective: boolean;
   // Reason is the endpoint's own stable token for what turns auto-merge off,
-  // which reasonText words: an unreadable switch, the switch off, an escaped PR,
-  // or "on".
+  // which rateLine words: an unreadable switch, the switch off, an escaped PR,
+  // no project's own choice being on, or "on".
   reason: string;
   // RateReason is the rate's own token, which reason replaces while the switch is off or
   // a latch holds: it says whether a rate exists to show and where it sits against the
@@ -28,6 +27,13 @@ export type MergeState = {
   escaped_reason: string;
   // EscapeDays is how many days after an auto-merge a revert or a fix still counts as an escape.
   escape_days: number;
+};
+
+// ProjectMerge is auto-merge's state for one project, with MergeState's reason tokens.
+export type ProjectMerge = {
+  repository: string;
+  effective: boolean;
+  reason: string;
 };
 
 export type TrendDirection = "up" | "down" | "flat";
@@ -158,9 +164,10 @@ export type RewriteScope = {
 };
 
 // AutonomyView is what the autonomy page reads from the endpoint: the auto-merge
-// state, and the rewrite figures behind it, which are checked on their own so a
-// document without them still shows the state.
+// state, each project's own, and the rewrite figures behind it. The last two are
+// checked on their own, so a document without them still shows the state.
 export type AutonomyView = {
   auto_merge: MergeState;
+  auto_merge_projects?: unknown;
   rewrite?: unknown;
 };
