@@ -49,10 +49,10 @@ locals {
   runner_workflows   = toset(["run.yml", "infra-smoke.yml"])
   model_workflows    = toset(["model.yml", "model-smoke.yml", "fix-round.yml", "rebase-repair.yml"])
 
-  # The files a caller repository's run gets an identity from: run.yml and the files it
-  # calls that sign in. The bindings above match on the file alone, whoever calls it, so
+  # The files a caller repository gets an identity from: run.yml, the files it calls that
+  # sign in, and pr-review.yml. The bindings match on the file alone, whoever calls it, so
   # the provider's condition is what keeps a caller out of every other bound file.
-  caller_workflows = toset(["run.yml", "model.yml", "fix-round.yml", "rebase-repair.yml"])
+  caller_workflows = toset(["run.yml", "model.yml", "fix-round.yml", "rebase-repair.yml", "pr-review.yml"])
 
   caller_ids  = var.caller_repository_ids == null ? toset([]) : var.caller_repository_ids
   has_callers = nonsensitive(length(local.caller_ids) > 0)

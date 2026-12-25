@@ -25,11 +25,22 @@ on:
     # synchronize re-reviews a run's PR at each new head, which a fix round waits on;
     # the context job limits it to wingman/ branches.
     types: [opened, ready_for_review, reopened, synchronize]
+  # A calling repository's own pull_request_target workflow calls this file at main, and
+  # the event, variables, environment and token are then that repository's (infra/README.md,
+  # "Calling the pull request workflows"). required checks that the caller passes the name,
+  # not that it has a value; each job's environment supplies that.
+  workflow_call:
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+      WINGMAN_APP_PRIVATE_KEY:
+        required: true
 
 permissions: {}
 
+# In a call github.workflow is the caller's name, so the group names this file itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: pr-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
