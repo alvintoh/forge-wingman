@@ -219,11 +219,11 @@ const (
 	WaitUnconfirmedDecision WaitReason = "unconfirmed-decision"
 )
 
-// gates are the gates run.yml's check job runs on the branch, in order. It
-// runs the Go gates alone: the web job's steps RunChecks runs when a run's
-// diff touches webDir, and a starting commit's .wingman/checks.json gates, are
-// the pre-PR loop's, ahead of the CI that would report them. FailedGate accepts
-// any name matching gateNamePattern, not only these four.
+// gates are the Go gates run.yml's check job runs on the branch, in order, when
+// the starting commit has no .wingman/checks.json. With one, the job runs that
+// file's gates instead, so FailedGate accepts any name matching gateNamePattern.
+// The web job's steps, which RunChecks runs when a diff touches webDir, are the
+// pre-PR loop's alone, ahead of the CI that would report them.
 var gates = []string{checkGofmt, checkVet, checkLint, checkTest}
 
 // gateUnnamed is the failed gate of a check job that did not name one it runs.

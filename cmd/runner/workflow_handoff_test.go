@@ -14,10 +14,14 @@ import (
 
 const originToken = "ghs_test"
 
+// testGitConfig is the only git config these tests read. A fetch or a push otherwise starts
+// maintenance that outlives it and races the removal of a test's directory.
+var testGitConfig, _ = filepath.Abs("testdata/gitconfig")
+
 // handoffEnv is the environment the hand-off scripts run in: a git with an identity and no
 // configuration or credential of this machine's.
 func handoffEnv(extra ...string) []string {
-	return append([]string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "no_proxy=*",
+	return append([]string{"GIT_CONFIG_GLOBAL=" + testGitConfig, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "no_proxy=*",
 		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}, extra...)
 }
 
@@ -39,7 +43,7 @@ func privateOrigin(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	backend := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
-		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}}
+		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=" + testGitConfig, "GIT_CONFIG_NOSYSTEM=1"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, token, ok := r.BasicAuth(); !ok || user != "x-access-token" || token != originToken {
 			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)
@@ -134,8 +138,8 @@ func TestTheCheckJobRestoresTheTicketJobsCheckout(t *testing.T) {
 // download a private repository's with.
 func TestTheCheckJobDownloadsNoLFSFile(t *testing.T) {
 	job := workflowJob(t, "run.yml", "check")
-	for _, name := range []string{"Restore the checkout", "Check out the branch"} {
-		if !strings.Contains(stepText(t, job, "      - name: "+name+"\n"), "          GIT_LFS_SKIP_SMUDGE: \"1\"\n") {
+	for _, name := range []string{"name: Restore the checkout", "name: Check out the branch"} {
+		if !strings.Contains(stepText(t, job, "      - "+name+"\n"), "          GIT_LFS_SKIP_SMUDGE: \"1\"\n") {
 			t.Errorf("the check job's %q step may download LFS files", name)
 		}
 	}
@@ -178,14 +182,6 @@ func TestACheckWithoutItsBaseNamesNoGate(t *testing.T) {
 		if !strings.Contains(check, want) {
 			t.Errorf("the check job lacks %q", want)
 		}
-	}
-	before, _, _ := strings.Cut(check, "      - id: gofmt\n")
-	_, steps, _ := strings.Cut(before, "    steps:\n")
-	if strings.Contains(steps, "continue-on-error") || strings.Contains(steps, "if:") {
-		t.Error("a step before the gates may fail or be skipped without stopping the job")
-	}
-	if gate := stepText(t, check, "      - id: gate\n"); strings.Contains(gate, "if:") {
-		t.Errorf("the gate is named after a failed step: %s", gate)
 	}
 	for job, want := range map[string]string{
 		"pr-meta": "FAILED_GATE: ${{ needs.check.outputs.failed_gate || 'unfinished' }}\n",

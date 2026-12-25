@@ -48,8 +48,8 @@ func TestPRBodyRendersTheRepositoryTemplate(t *testing.T) {
 	for _, want := range []string{
 		"**Ticket:** ref ABC-12\n",
 		"-->\n`ABC-12`: " + testTicket.Title + "\n",
-		"| Check | What it proves | Result |\n|---|---|---|\n| `make check` |",
-		"the check job reports every gate passing, by the branch's own config: not proof | ✅ |",
+		"| Check | What it proves | Result |\n|---|---|---|\n| `check` job |",
+		"the check job reports every gate passing, over the branch's own code: not proof | ✅ |",
 		"## Screenshots (fixture data)\nNo screenshots: this run captured none.\n",
 		"## Notes\nBuilt unattended by forge-wingman. Run: " + testRunURL,
 		"```\n" + testTicket.Body + "\n```\n",
@@ -70,7 +70,7 @@ func TestPRBodyNamesTheReportedFailedGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "| `make check` · test | the check job reports the test gate failing, by the branch's own config: not proof | ❌ |"
+	want := "| `check` job · test | the check job reports the test gate failing, over the branch's own code: not proof | ❌ |"
 	if !strings.Contains(body, want) {
 		t.Fatalf("body does not name the gate:\n%s", body)
 	}
@@ -81,7 +81,7 @@ func TestPRBodyCountsTheOpenFindingsInTheVerificationRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "| `make check` | the check job reports every gate passing, by the branch's own config: not proof; review findings still open: 2 | ⏳ 2 |"
+	want := "| `check` job | the check job reports every gate passing, over the branch's own code: not proof; review findings still open: 2 | ⏳ 2 |"
 	if !strings.Contains(body, want) {
 		t.Fatalf("body lacks the row with the count:\n%s", body)
 	}
@@ -95,7 +95,7 @@ func TestPRBodyCountsTheOpenFindingsInAFailingGateRowToo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "| `make check` · test | the check job reports the test gate failing, by the branch's own config: not proof; review findings still open: 2 | ❌ |"
+	want := "| `check` job · test | the check job reports the test gate failing, over the branch's own code: not proof; review findings still open: 2 | ❌ |"
 	if !strings.Contains(body, want) {
 		t.Fatalf("body lacks the failing gate row:\n%s", body)
 	}
@@ -121,7 +121,7 @@ func TestPRBodyRendersTheGatesFileChangeAndLeavesTheLoopGateToTheNotes(t *testin
 	if !strings.Contains(body, "Gates file changed") || !strings.Contains(body, ChecksConfigPath) {
 		t.Fatalf("body lacks the gates file change note:\n%s", body)
 	}
-	if want := "| `make check` | the check job reports every gate passing, by the branch's own config: not proof | ✅ |"; !strings.Contains(body, want) {
+	if want := "| `check` job | the check job reports every gate passing, over the branch's own code: not proof | ✅ |"; !strings.Contains(body, want) {
 		t.Fatalf("body lacks the check job's own row %q:\n%s", want, body)
 	}
 	if strings.Contains(body, "[a](b)") {

@@ -180,6 +180,105 @@ What this does not stop: a workflow change that merges into `main` runs with the
 the App has no Workflows permission (step 7 below), a merge is the point where one is trusted;
 until then a branch's own workflow could pass the checks and merge itself.
 
+### One key per use
+
+Keep one current key for each use, and copy it rather than making another. Before creating a key,
+look in the table above for the one that does the job already; its value is in Secret Manager, so
+a place that needs it gets a copy from there.
+
+- Another project the runner builds needs copies, never new keys
+  ([Adding a project](#adding-a-project-in-order)).
+- Create a second key for the same use only to replace the first, and finish by deleting the old
+  one everywhere it was made or saved: the console that issued it, Secret Manager and your
+  downloads.
+
+### Replacing a key
+
+One OpenCode key serves every project the runner builds. It is the runner's alone: the owner's
+interactive tools and a product's own service each use a key of their own, so replacing or
+cancelling one stops nothing else. Every project uses the one GitHub App too ([the App
+key](#the-app-key)).
+
+Secret Manager holds the value and each repository's `wingman` environment holds a copy, so a
+replacement goes to Secret Manager first and then to every listed repository. Run each block in
+your own terminal, never in a chat or an agent's session, with `gh auth status` naming the
+repositories' owner.
+
+1. Create the new key in the OpenCode console. Keep the old one until step 5.
+2. Save it. Run the first block alone: it waits for the paste and shows nothing. Press Enter after
+   pasting, then run the second.
+
+```sh
+read -rs K
+```
+
+```sh
+printf %s "$K" | gcloud secrets versions add opencode-api-key --project=forge-wingman --data-file=-
+unset K
+```
+
+3. Check that OpenCode accepts it. This prints a status, never the key: `200` is accepted, `401`
+   means the paste was wrong, so repeat step 2.
+
+```sh
+printf 'header = "Authorization: Bearer %s"\n' "$(gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman)" \
+  | curl -s -K - -o /dev/null -w '%{http_code}\n' https://opencode.ai/inference/go/v1/models
+```
+
+4. Copy it to this repository and to every other listed one, by running this once per repository
+   with `R` changed. The list shows names and dates; the date must be today's.
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman | gh secret set OPENCODE_API_KEY --env wingman -R "$R"
+gh secret list --env wingman -R "$R"
+```
+
+5. Delete the old key in the OpenCode console once no run that started before step 4 is left: a
+   run may still hold the old value.
+
+6. Destroy the older versions in Secret Manager, so it holds one key. The first command lists the
+   versions; keep the highest number and run the second for each of the others. A destroyed version
+   cannot be brought back.
+
+```sh
+gcloud secrets versions list opencode-api-key --project=forge-wingman
+```
+
+```sh
+gcloud secrets versions destroy <number> --secret=opencode-api-key --project=forge-wingman
+```
+
+#### The App key
+
+The App needs one private key. GitHub lets it hold several so that a new one can be put in place
+before the old one goes, and no key expires; outside a replacement, a second one is left over.
+
+1. On GitHub, open Settings, Developer settings, GitHub Apps, Edit beside the App, then
+   Credentials, Key pairs. Generate a private key; the browser downloads a `.pem` file.
+2. Save it, with the file's own path:
+
+```sh
+gcloud secrets versions add github-app-private-key --project=forge-wingman --data-file=<file>.pem
+```
+
+3. Copy it to every listed repository, `R` changed each time:
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | gh secret set WINGMAN_APP_PRIVATE_KEY --env wingman -R "$R"
+```
+
+4. Print the fingerprint of the key in use. Key pairs shows the same value beside the key to
+   keep. A fingerprint is not a secret.
+
+```sh
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | openssl rsa -pubout -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64
+```
+
+5. Once no run that started before step 3 is left, delete every other key under Key pairs,
+   the downloaded files, and the older versions in Secret Manager as in step 6 above.
+
 ### Moving the keys (once, by the owner)
 
 Only the repository's owner can configure an environment, so check `gh auth status` names that
@@ -1559,6 +1658,30 @@ error: compare the two conditions below before every apply. The guard is part of
 configuration and the state, so plan from an up-to-date `main` (a checkout from before it was
 added has no guard), and a restored state that lacks the guard loses the protection too.
 
+### Adding a project, in order
+
+Each step links to its detail. No step needs a new key, but step 2 widens what one existing token
+may reach.
+
+1. Set up the repository: everything in [What it must hold](#what-it-must-hold), including the
+   `wingman` environment and the two keys copied from Secret Manager
+   ([Replacing a key](#replacing-a-key), step 4, and [The App key](#the-app-key), step 3).
+2. Install the runner's GitHub App on it, and give the dispatcher's `github-token` the same
+   permissions there as on the other listed repositories ([Dispatcher](#dispatcher)). Without them
+   GitHub refuses to start its runs.
+3. If it is not a Go module, or needs a database or generated code, put its checks in
+   `.wingman/checks.json` on its `main`.
+4. Copy in the wrappers: `run.yml` below, and `pr-review.yml` and `automerge-withdraw.yml` from
+   [Calling the pull request workflows](#calling-the-pull-request-workflows), which also names the
+   variable and the settings those two need.
+5. [Admit it](#admit-it) to Google Cloud, then [read it back](#read-it-back-1).
+6. Leave its automatic merges off, which is how a repository starts.
+7. [List it](#list-a-project), last: from the next poll the dispatcher can start runs on it.
+8. Run one small ticket. After `pr-review.yml` has posted a real verdict, automatic merges can go
+   on: `runner auto-merge -mode on -repo <owner>/<repository>`. Keep them off for a private
+   repository: the dispatcher cannot read its checks after a merge ([Dispatcher](#dispatcher)), so
+   it would not notice one that broke `main`.
+
 ### What it must hold
 
 GitHub gives a called workflow the caller's checkout, `GITHUB_TOKEN`, variables and environment, so
@@ -1638,8 +1761,9 @@ jobs:
   dispatcher's call answers 422 for an input the wrapper does not declare.
 
 A called run differs in two ways: it takes no screenshots, and it runs no fix rounds after the PR
-opens (`run.yml` limits both to this repository). Its `check` job runs the Go gates, so
-a repository with no `go.mod` reports `check` as failing on every PR. Leave its automatic merges
+opens (`run.yml` limits both to this repository). Its `check` job runs the gates
+`.wingman/checks.json` names, or four Go steps where `main` has no such file, so a repository with
+neither that file nor a `go.mod` reports `check` as failing on every PR. Leave its automatic merges
 off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real verdict.
 
 The run's artifacts belong to the second repository and are readable by whoever can read it. Two
