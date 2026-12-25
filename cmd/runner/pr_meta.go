@@ -137,7 +137,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		TicketChanged:       ticketChanged,
 		TicketChangedUnread: ticketChangedUnread,
 	}
-	verdict := decideAutoMerge(ctx, logger, *runID, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
+	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, runner.FailedGate(*checkReport), check)
 	check.Hold = verdict.Hold
 	check.Rate = verdict.RateWords
@@ -146,7 +146,8 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		return err
 	}
 	draft := draftPR(sum, check)
-	if err := records.SetWaitReason(ctx, *runID, verdict.WaitReason, verdict.Hold.Detail); err != nil {
+	reason, detail := verdict.recordedWait()
+	if err := records.SetWaitReason(ctx, *runID, reason, detail); err != nil {
 		logger.Warn("waitReasonNotRecorded", "run", *runID, "err", err.Error())
 	}
 	logger.Info("autoMergeDecided", autoMergeDecidedAttrs(verdict, *runID, draft, check)...)
@@ -231,8 +232,8 @@ type prCheck struct {
 	Supersedes int
 	// Retried is set when the owner replaced it by retrying the run with a note.
 	Retried bool
-	// Hold is what keeps auto-merge off — the switch, its settings unread, or
-	// the escaped PR — with the words the PR body carries.
+	// Hold is what keeps auto-merge off — the switch, its repository's choice, its
+	// settings unread, or the escaped PR — with the words the PR body carries.
 	Hold autoMergeHold
 	// Rate is the trailing rewrite rate's standing against the guideline, in the
 	// words the PR body carries. The rate is a guideline: it holds nothing.
@@ -404,10 +405,11 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // the run read it — failing a check gate, a pre-open loop that ended red for the
 // owner, changing front-end code, changing the checks file or a protected path, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
-// recorded plan, or an auto-merge hold — the switch, its settings or the escape
-// latch. A size-S run needs no plan: its write set is never trusted, so the
-// absence of one holds nothing. Neither the size nor the review sample holds a
-// PR, and the rewrite rate is a guideline and holds nothing.
+// recorded plan, or an auto-merge hold — the switch, its repository's choice,
+// its settings or the escape latch. A size-S run needs no plan: its write set
+// is never trusted, so the absence of one holds nothing. Neither the size nor
+// the review sample holds a PR, and the rewrite rate is a guideline and holds
+// nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
 		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || check.Protected.Held() || (!check.Planned && t.Size != "S")
@@ -431,8 +433,8 @@ func waitReason(sum runner.Summary, check prCheck, hold runner.WaitReason) runne
 }
 
 // autoMergeHold is what holds every runner PR from merging itself, with the
-// words naming the switch, its settings or the escaped PR, which the run's wait
-// reason and its PR body carry.
+// words naming the switch, its settings, the repository's choice or the escaped
+// PR, which the run's wait reason and its PR body carry.
 type autoMergeHold struct {
 	Reason runner.WaitReason
 	Detail string
@@ -516,8 +518,8 @@ func fixRoundsEligible(t runner.Ticket, sum runner.Summary, failedGate string, c
 
 // autoMerge reports whether the run's PR is marked eligible for auto-merge,
 // which pr-review.yml acts on unless its review grades a finding high: the
-// owner's switch is on and readable, and neither the run nor an
-// auto-merge hold needs the owner.
+// owner's switch is on and readable, its repository's choice is on, and neither
+// the run nor an auto-merge hold needs the owner.
 func autoMerge(switchOn bool, t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return switchOn && !ownerAttention(t, sum, failedGate, check, hold)
 }
@@ -538,21 +540,24 @@ type autoMergeVerdict struct {
 	WaitReason runner.WaitReason
 }
 
-// decideAutoMerge reads the owner's settings — the switch and the escape latch
-// — and the rewrite rate, and decides whether the run's PR is marked eligible
-// for auto-merge. The switch alone decides it: a switch that cannot be read and
-// an escaped PR each hold auto-merge off with their own words, and the rate is
-// read for the PR body's own line and holds nothing.
-func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID string, switches autoMergeSwitchStore, rewrites recentRewrites,
+// decideAutoMerge reads the owner's settings — the switch, each repository's
+// choice and the escape latch — and the rewrite rate, and decides whether the
+// run's PR in repository is marked eligible for auto-merge. The switch and the
+// repository's choice alone decide it: a settings read that fails, an escaped
+// PR and a repository choice that is off each hold auto-merge off with their
+// own words, and the rate is read for the PR body's own line and holds nothing.
+func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository string, switches autoMergeSwitchStore, rewrites recentRewrites,
 	t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) autoMergeVerdict {
 	setting, err := switches.Read(ctx)
 	hold := autoMergeHold{}
 	switch {
 	case err != nil:
-		logger.Warn("autoMergeSettingsUnread", "run", runID, "err", err.Error())
+		logger.Warn("autoMergeSettingsUnread", "run", runID, "err", settingsUnreadDetail(err))
 		hold = autoMergeHold{runner.WaitAutoMergeUnread, "the auto-merge settings could not be read, so auto-merge is off"}
 	case setting.Escaped.PR > 0:
-		hold = autoMergeHold{runner.WaitEscapedPR, setting.Escaped.Words()}
+		hold = autoMergeHold{runner.WaitEscapedPR, setting.Escaped.Words(repository)}
+	case setting.Enabled && !setting.RepositoryOn(repository):
+		hold = autoMergeHold{runner.WaitRepositoryOff, dispatcher.RepositoryOffWords}
 	}
 	switchOn := err == nil && setting.Enabled
 	rate := autoMergeRate(ctx, logger, runID, rewrites)
@@ -564,6 +569,19 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID string, swi
 		Hold:       hold,
 		WaitReason: waitReason(sum, check, hold.Reason),
 	}
+}
+
+// recordedWait is the wait reason and detail the run's record keeps. A
+// repository's choice being off is left out, as the switch being off is: the
+// inbox reads both live, and a stored copy would outlast the owner turning it on.
+func (v autoMergeVerdict) recordedWait() (runner.WaitReason, string) {
+	if v.Hold.Reason != runner.WaitRepositoryOff {
+		return v.WaitReason, v.Hold.Detail
+	}
+	if v.WaitReason == runner.WaitRepositoryOff {
+		return "", ""
+	}
+	return v.WaitReason, ""
 }
 
 // attrs are the verdict's log attributes: the rate's and the guideline, then

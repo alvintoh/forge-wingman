@@ -198,15 +198,17 @@ type WaitReason string
 // the live switch and WaitChecksNotGreen from GitHub's check state; the merge
 // refuses on WaitChecksNotGreen, WaitDraft and WaitUnconfirmedDecision.
 //
-// The auto-merge holds are what the switch and the escape latch add to a PR that
-// would otherwise merge itself; the wait detail set beside them names the switch,
-// its settings or the escaped PR. WaitFixRoundsStopped's detail names the stop
-// that ended the fix-round loop, a pull request that merged before the loop
-// finished included. The rewrite rate is a guideline: it is shown against a
+// The auto-merge holds are what the switch, each repository's choice and the
+// escape latch add to a PR that would otherwise merge itself; the wait detail
+// set beside them names the unread settings or the escaped PR. WaitRepositoryOff
+// is only logged, never stored: the inbox reads the choice live. WaitFixRoundsStopped's
+// detail names the stop that ended the fix-round loop, a pull request that merged
+// before the loop finished included. The rewrite rate is a guideline: it is shown against a
 // fixed figure and holds nothing, so it names no wait reason.
 const (
 	WaitAutoMergeOff        WaitReason = "auto-merge-off"
 	WaitAutoMergeUnread     WaitReason = "auto-merge-unread"
+	WaitRepositoryOff       WaitReason = "repository-off"
 	WaitChecksNotGreen      WaitReason = "checks-not-green"
 	WaitDraft               WaitReason = "draft"
 	WaitEscapedPR           WaitReason = "escaped-pr"
@@ -316,8 +318,8 @@ type Record struct {
 	AutoMerge bool `firestore:"auto_merge"`
 	// WaitReason is why the PR waits for the owner, empty when none is named.
 	WaitReason WaitReason `firestore:"wait_reason"`
-	// WaitDetail names what holds auto-merge — the rate against the bar, or the
-	// escaped PR — in words, empty when the reason needs none.
+	// WaitDetail names what holds auto-merge — its settings unread, or the escaped
+	// PR — in words, empty when the reason needs none.
 	WaitDetail string `firestore:"wait_detail"`
 	// MergedByOwnerAt and MergedSHA are when, and as what, the owner merged it.
 	MergedByOwnerAt time.Time `firestore:"merged_by_owner_at"`

@@ -113,11 +113,16 @@ func repositoriesMerges(n int) []dispatcher.Sample {
 	return merges
 }
 
+// autoMergeOn is settings with the switch and one repository's choice on.
+func autoMergeOn() *stubAutoMerge {
+	return &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}}
+}
+
 // autonomyBody serves target over merges with the auto-merge switch on and
 // returns the body of the 200 it answers.
 func autonomyBody(t *testing.T, merges []dispatcher.Sample, target string) string {
 	t.Helper()
-	return getAutonomyAt(t, &stubMeasured{merges: merges}, &stubAutoMerge{enabled: true}, target).Body.String()
+	return getAutonomyAt(t, &stubMeasured{merges: merges}, autoMergeOn(), target).Body.String()
 }
 
 // autonomyBlocks is the two blocks of an autonomy answer as served.
@@ -143,7 +148,7 @@ func TestAutonomyWithoutARepoIsTheWholeAnswer(t *testing.T) {
 	merges := twoRepositories()
 	var want strings.Builder
 	if err := json.NewEncoder(&want).Encode(autonomyResponse{
-		AutoMerge: renderAutoMerge(merges, store.AutoMergeSetting{Enabled: true}, nil),
+		AutoMerge: renderAutoMerge(merges, store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, nil),
 		Rewrite:   renderRewrite(merges, nil),
 	}); err != nil {
 		t.Fatal(err)
@@ -266,7 +271,7 @@ func figuresOf(t *testing.T, body string) scopedFigures {
 // read.
 func TestAutonomyScopedToARepositoryServesItsOwnFigures(t *testing.T) {
 	reader := &stubMeasured{merges: repositoriesMerges(64)}
-	rec := getAutonomyAt(t, reader, &stubAutoMerge{enabled: true}, "/api/autonomy?repo=octo/scratch")
+	rec := getAutonomyAt(t, reader, autoMergeOn(), "/api/autonomy?repo=octo/scratch")
 	if reader.limit != measuredShown {
 		t.Errorf("limit asked = %d, want %d", reader.limit, measuredShown)
 	}
@@ -415,7 +420,7 @@ func TestAutonomyRefusesAMalformedRepository(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := &stubMeasured{merges: twoRepositories()}
-			rec := serveAutonomy(reader, &stubAutoMerge{enabled: true}, "/api/autonomy?"+tt.query)
+			rec := serveAutonomy(reader, autoMergeOn(), "/api/autonomy?"+tt.query)
 			if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != tt.want {
 				t.Errorf("answer = %d %q, want %d %q", rec.Code, rec.Body.String(), http.StatusBadRequest, tt.want)
 			}
@@ -454,7 +459,7 @@ func TestAutonomyCountsThePRsThatMergedThemselvesInTheRate(t *testing.T) {
 		PR: 150, MergedAt: measuredAt().Add(time.Hour), MergedBy: "wingman[bot]",
 		Rewrite: dispatcher.Rewrite{AgentLines: 1_000, OwnerLines: 9_000},
 	}}, ratedMerges(measuredAt(), 0)...)
-	state := readAutoMerge(t, merges, &stubAutoMerge{enabled: true})
+	state := readAutoMerge(t, merges, autoMergeOn())
 	if state["rate_value"] != "30.0%" || state["rate_reason"] != "above-guideline" {
 		t.Fatalf("auto_merge = %v, want the self-merged PR counted in the rate", state)
 	}
@@ -489,7 +494,7 @@ func readAutoMerge(t *testing.T, merges []dispatcher.Sample, switches AutoMergeS
 // view carries the owner's switch beside the rate's standing, with the fixed 20%
 // guideline and the escape latch beside it (AC2, AC4, AC7).
 func TestAutonomyReportsTheAutoMergeSettingsAndTheRatesVerdict(t *testing.T) {
-	state := readAutoMerge(t, ratedMerges(measuredAt(), 98), &stubAutoMerge{enabled: true})
+	state := readAutoMerge(t, ratedMerges(measuredAt(), 98), autoMergeOn())
 
 	want := []string{"effective", "escape_days", "escaped_by", "escaped_pr", "escaped_reason", "escaped_repo",
 		"guideline", "rate_reason", "rate_value", "reason", "switch_on", "window"}
@@ -505,17 +510,17 @@ func TestAutonomyReportsTheAutoMergeSettingsAndTheRatesVerdict(t *testing.T) {
 	}
 }
 
-// TestAutonomyEffectiveIsTheSwitchAndTheLatch asserts the endpoint decides
-// auto-merge from the switch and the escape latch alone: every rate the window
+// TestAutonomyEffectiveIsTheOwnersSettings asserts the endpoint decides
+// auto-merge from the switch, the repositories' choices and the escape latch alone: every rate the window
 // can report is shown beside it and holds nothing (AC1, AC4).
-func TestAutonomyEffectiveIsTheSwitchAndTheLatch(t *testing.T) {
+func TestAutonomyEffectiveIsTheOwnersSettings(t *testing.T) {
 	at := measuredAt()
 	noAgentLines := make([]dispatcher.Sample, dispatcher.TrailingPRs)
 	for i := range noAgentLines {
 		noAgentLines[i] = dispatcher.Sample{PR: 140 - i, MergedAt: at.Add(-time.Duration(i) * time.Hour), MergedBy: "alvintoh"}
 	}
 	unreadable := errors.New("firestore unreachable")
-	escaped := &stubAutoMerge{enabled: true, escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}
+	escaped := &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}, escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}
 	for name, tt := range map[string]struct {
 		merges    []dispatcher.Sample
 		switches  AutoMergeStore
@@ -524,19 +529,21 @@ func TestAutonomyEffectiveIsTheSwitchAndTheLatch(t *testing.T) {
 		rateState string
 		reason    string
 	}{
-		"under the guideline":        {ratedMerges(at, 98), &stubAutoMerge{enabled: true}, true, "9.8%", "on", "on"},
-		"exactly at the guideline":   {ratedMerges(at, 200), &stubAutoMerge{enabled: true}, true, "20.0%", "on", "on"},
-		"above the guideline":        {ratedMerges(at, 250), &stubAutoMerge{enabled: true}, true, "25.0%", "above-guideline", "on"},
-		"fewer than thirty measured": {ratedMerges(at, 0)[:29], &stubAutoMerge{enabled: true}, true, "0.0%", "too-few-measured", "on"},
-		"no agent lines":             {noAgentLines, &stubAutoMerge{enabled: true}, true, "no agent lines", "no-agent-lines", "on"},
+		"under the guideline":        {ratedMerges(at, 98), autoMergeOn(), true, "9.8%", "on", "on"},
+		"exactly at the guideline":   {ratedMerges(at, 200), autoMergeOn(), true, "20.0%", "on", "on"},
+		"above the guideline":        {ratedMerges(at, 250), autoMergeOn(), true, "25.0%", "above-guideline", "on"},
+		"fewer than thirty measured": {ratedMerges(at, 0)[:29], autoMergeOn(), true, "0.0%", "too-few-measured", "on"},
+		"no agent lines":             {noAgentLines, autoMergeOn(), true, "no agent lines", "no-agent-lines", "on"},
 		"an escaped PR":              {ratedMerges(at, 0), escaped, false, "0.0%", "on", "escaped"},
 		"the switch off with an escaped PR": {
 			ratedMerges(at, 250),
 			&stubAutoMerge{escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}},
 			false, "25.0%", "above-guideline", "escaped",
 		},
-		"the switch off above the guideline": {ratedMerges(at, 250), &stubAutoMerge{}, false, "25.0%", "above-guideline", "switch-off"},
-		"a switch that cannot be read":       {ratedMerges(at, 250), &stubAutoMerge{enabled: true, readErr: unreadable}, false, "25.0%", "above-guideline", "switch-unread"},
+		"the switch off above the guideline":   {ratedMerges(at, 250), &stubAutoMerge{repositories: map[string]bool{"octo/scratch": true}}, false, "25.0%", "above-guideline", "switch-off"},
+		"no repository's choice is on":         {ratedMerges(at, 98), &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": false}}, false, "9.8%", "on", "repository-off"},
+		"the switch off with no repository on": {ratedMerges(at, 98), &stubAutoMerge{}, false, "9.8%", "on", "switch-off"},
+		"a switch that cannot be read":         {ratedMerges(at, 250), &stubAutoMerge{enabled: true, repositories: map[string]bool{"octo/scratch": true}, readErr: unreadable}, false, "25.0%", "above-guideline", "switch-unread"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := readAutoMerge(t, tt.merges, tt.switches)
@@ -609,7 +616,7 @@ func TestAutonomyReportsASwitchItCannotReadAsOff(t *testing.T) {
 // that could not be read are off even where the value they were read as is on.
 func TestRenderAutoMergeReportsUnreadSettingsOffWhateverTheyHold(t *testing.T) {
 	got := renderAutoMerge(ratedMerges(measuredAt(), 0),
-		store.AutoMergeSetting{Enabled: true}, errors.New("firestore unreachable"))
+		store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, errors.New("firestore unreachable"))
 	want := autoMergeState{RateValue: "0.0%", Guideline: "20.0%", Window: 30, Reason: "switch-unread", RateReason: "on", EscapeDays: 7}
 	if got != want {
 		t.Fatalf("auto_merge = %+v, want %+v", got, want)
@@ -641,7 +648,7 @@ func postAutoMerge(t *testing.T, mux *http.ServeMux, contentType, body string) *
 // TestAutoMergeSetsTheSwitchItIsGiven asserts the endpoint sets the switch its
 // store holds and answers the state it set (AC2).
 func TestAutoMergeSetsTheSwitchItIsGiven(t *testing.T) {
-	stored := &stubAutoMerge{enabled: true}
+	stored := autoMergeOn()
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), AutoMerge: stored})
 	rec := postAutoMerge(t, mux, "application/json", `{"enabled":false}`)
 	if rec.Code != http.StatusOK {
@@ -659,7 +666,7 @@ func TestAutoMergeSetsTheSwitchItIsGiven(t *testing.T) {
 // whether auto-merge is enabled is refused, so a body naming nothing never reads
 // as off (AC3).
 func TestAutoMergeRefusesABodyNamingNoSetting(t *testing.T) {
-	stored := &stubAutoMerge{enabled: true}
+	stored := autoMergeOn()
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), AutoMerge: stored})
 	for _, body := range []string{`{}`, `not json`, `{"autoMerge":false}`} {
 		if rec := postAutoMerge(t, mux, "application/json", body); rec.Code != http.StatusBadRequest {

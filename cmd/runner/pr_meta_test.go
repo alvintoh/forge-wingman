@@ -156,11 +156,11 @@ func TestASampledRunIsDecidedLikeAnyOther(t *testing.T) {
 	for i := range window {
 		window[i] = dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 100}, MergedBy: "alvintoh"}
 	}
-	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}}
 	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
 	tk := prRecord.Ticket()
 	check := prCheck{Planned: true}
-	verdict := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), sampled,
+	verdict := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), sampled, "octo/scratch",
 		on, fakeRecentRewrites{samples: window}, tk, sum, "", check)
 	if !verdict.Merge || verdict.WaitReason != "" {
 		t.Fatalf("verdict = %+v, want a sampled run's PR to merge itself with no wait reason", verdict)
@@ -185,13 +185,13 @@ func TestTheSampleIsReportedAndHoldsNothing(t *testing.T) {
 	if !runner.Sampled(sampled) {
 		t.Fatalf("Sampled(%q) = false, want the run the sample selects", sampled)
 	}
-	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}}
 	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true, ReviewFindingsOpen: 2}
 	tk := prRecord.Ticket()
 	check := prCheck{Planned: true}
 	decide := func(runID string) (autoMergeVerdict, map[string]string, string) {
 		var logs bytes.Buffer
-		v := decideAutoMerge(context.Background(), quietLogger(), runID, on, fakeRecentRewrites{}, tk, sum, "", check)
+		v := decideAutoMerge(context.Background(), quietLogger(), runID, "octo/scratch", on, fakeRecentRewrites{}, tk, sum, "", check)
 		slog.New(slog.NewTextHandler(&logs, nil)).Info("autoMergeDecided", autoMergeDecidedAttrs(v, runID, false, check)...)
 		return v, prOutputs("t", tk, sum, "", v.Merge, false, check), logs.String()
 	}
@@ -319,10 +319,12 @@ func TestAutoMergeIsDecidedByTheSwitchAndTheLatch(t *testing.T) {
 		noAgentLines[i] = dispatcher.Sample{MergedBy: "alvintoh"}
 	}
 	unreadable := errors.New("firestore is unreachable")
-	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
-	off := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: false}}
-	escaped := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}}
+	off := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: false, Repositories: map[string]bool{"octo/scratch": true}}}
+	escaped := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}}
 	escaped.setting.Escaped = dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}
+	repoOff := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": false}}}
+	unsaved := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
 	for name, tt := range map[string]struct {
 		store    *fakeAutoMergeSwitchStore
 		rewrites fakeRecentRewrites
@@ -341,13 +343,16 @@ func TestAutoMergeIsDecidedByTheSwitchAndTheLatch(t *testing.T) {
 		"the switch on with an escaped PR":              {escaped, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitEscapedPR, false},
 		"an escaped PR above the guideline":             {escaped, fakeRecentRewrites{samples: rated(250)}, false, true, "above-guideline", runner.WaitEscapedPR, false},
 		"the switch off above the guideline":            {off, fakeRecentRewrites{samples: rated(250)}, false, false, "above-guideline", "", false},
+		"the repository choice off":                     {repoOff, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitRepositoryOff, false},
+		"the repository choice never saved":             {unsaved, fakeRecentRewrites{samples: rated(0)}, false, true, "on", runner.WaitRepositoryOff, false},
+		"the switch and the choice both off":            {&fakeAutoMergeSwitchStore{}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", "", false},
 		"a settings read that fails":                    {&fakeAutoMergeSwitchStore{readErr: unreadable}, fakeRecentRewrites{samples: rated(0)}, false, false, "on", runner.WaitAutoMergeUnread, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs strings.Builder
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
 			sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
-			got := decideAutoMerge(context.Background(), logger, "run-abc-12", tt.store, tt.rewrites, prRecord.Ticket(), sum, "", prCheck{Planned: true})
+			got := decideAutoMerge(context.Background(), logger, "run-abc-12", "octo/scratch", tt.store, tt.rewrites, prRecord.Ticket(), sum, "", prCheck{Planned: true})
 			if got.Merge != tt.merge || got.SwitchOn != tt.switchOn || got.Rate.Reason != tt.reason || got.Hold.Reason != tt.hold {
 				t.Fatalf("verdict = %+v, want merge %v, switch %v, the rate's reason %q and the hold %q", got, tt.merge, tt.switchOn, tt.reason, tt.hold)
 			}
@@ -361,16 +366,87 @@ func TestAutoMergeIsDecidedByTheSwitchAndTheLatch(t *testing.T) {
 	}
 }
 
+// Another repository's escaped PR, or a row with no repository named, holds
+// auto-merge off without naming the escaped PR's repository or number.
+func TestDecideAutoMergeHidesAnEscapedPRFromAnotherRepository(t *testing.T) {
+	for name, repository := range map[string]string{
+		"another repository": "octo/other",
+		"no repository":      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			escaped := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true,
+				Repositories: map[string]bool{"octo/other": true},
+				Escaped:      dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}}
+			got := decideAutoMerge(context.Background(), quietLogger(), "run-abc-12", repository, escaped,
+				fakeRecentRewrites{}, prRecord.Ticket(), runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}, "", prCheck{Planned: true})
+			if got.Merge || got.Hold.Reason != runner.WaitEscapedPR || got.WaitReason != runner.WaitEscapedPR {
+				t.Fatalf("verdict = %+v, want the escaped hold", got)
+			}
+			if !strings.Contains(got.Hold.Detail, "another repository's pull request") ||
+				strings.Contains(got.Hold.Detail, "octo/scratch") || strings.Contains(got.Hold.Detail, "#341") {
+				t.Fatalf("detail = %q, want another repository's escaped PR without its repository or number", got.Hold.Detail)
+			}
+		})
+	}
+}
+
+// The run's record never keeps the repository's choice, which the owner may turn
+// on after; every other hold is kept with its words.
+func TestTheRecordedWaitLeavesTheRepositorysChoiceOut(t *testing.T) {
+	off := autoMergeHold{runner.WaitRepositoryOff, "the choice is off"}
+	latched := autoMergeHold{runner.WaitEscapedPR, "a PR escaped"}
+	for name, tt := range map[string]struct {
+		verdict    autoMergeVerdict
+		wantReason runner.WaitReason
+		wantDetail string
+	}{
+		"the choice alone":          {autoMergeVerdict{Hold: off, WaitReason: runner.WaitRepositoryOff}, "", ""},
+		"the choice on a front end": {autoMergeVerdict{Hold: off, WaitReason: runner.WaitFrontEnd}, runner.WaitFrontEnd, ""},
+		"an escaped PR":             {autoMergeVerdict{Hold: latched, WaitReason: runner.WaitEscapedPR}, runner.WaitEscapedPR, "a PR escaped"},
+	} {
+		if reason, detail := tt.verdict.recordedWait(); reason != tt.wantReason || detail != tt.wantDetail {
+			t.Errorf("%s: recorded %q, %q, want %q, %q", name, reason, detail, tt.wantReason, tt.wantDetail)
+		}
+	}
+}
+
+func TestDecideAutoMergeHoldsAnUnnamedRepositoryOff(t *testing.T) {
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+	got := decideAutoMerge(context.Background(), quietLogger(), "run-abc-12", "", on,
+		fakeRecentRewrites{}, prRecord.Ticket(), runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}, "", prCheck{Planned: true})
+	if got.Merge || got.Hold.Reason != runner.WaitRepositoryOff || got.WaitReason != runner.WaitRepositoryOff {
+		t.Fatalf("verdict = %+v, want repository-off for an unnamed repository", got)
+	}
+}
+
+func TestDecideAutoMergeTreatsAMalformedSavedChoiceAsUnread(t *testing.T) {
+	malformed := fmt.Errorf(`%w: the choice for "octo/private" is not a boolean`, store.ErrAutoMergeMalformed)
+	var logs strings.Builder
+	got := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), "run-abc-12", "octo/scratch",
+		&fakeAutoMergeSwitchStore{readErr: malformed}, fakeRecentRewrites{}, prRecord.Ticket(),
+		runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}, "", prCheck{Planned: true})
+	if got.Merge || got.Hold.Reason != runner.WaitAutoMergeUnread || got.WaitReason != runner.WaitAutoMergeUnread {
+		t.Fatalf("verdict = %+v, want the unread hold", got)
+	}
+	if strings.Contains(logs.String(), "octo/private") {
+		t.Fatalf("log %q names another repository", logs.String())
+	}
+	if !strings.Contains(logs.String(), "msg=autoMergeSettingsUnread") {
+		t.Fatalf("log = %q, want the unread settings warned", logs.String())
+	}
+}
+
 // The latch holds auto-merge off and the rate is still worded beside it, so the
 // PR body and the run's log carry both facts without the rate holding anything.
 func TestDecideAutoMergeHoldsForTheLatchAndStillWordsTheRate(t *testing.T) {
 	escaped := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true,
-		Escaped: dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}}
+		Repositories: map[string]bool{"octo/scratch": true},
+		Escaped:      dispatcher.MergeEscape{Repo: "octo/scratch", PR: 341, Reason: dispatcher.EscapeReverted}}}
 	rated := make([]dispatcher.Sample, 0, dispatcher.TrailingPRs)
 	for range dispatcher.TrailingPRs {
 		rated = append(rated, dispatcher.Sample{Rewrite: dispatcher.Rewrite{AgentLines: 1_000, OwnerLines: 250}, MergedBy: "alvintoh"})
 	}
-	got := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), "run-abc-12",
+	got := decideAutoMerge(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), "run-abc-12", "octo/scratch",
 		escaped, fakeRecentRewrites{samples: rated}, prRecord.Ticket(), runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}, "", prCheck{Planned: true})
 	if got.Merge || got.Hold.Reason != runner.WaitEscapedPR {
 		t.Fatalf("verdict = %+v, want the latch holding auto-merge off", got)
@@ -991,9 +1067,9 @@ func TestPROutputsMarkAFrontEndPROrARedLoopForTheOwner(t *testing.T) {
 		})
 	}
 	t.Run("a front-end PR's auto-merge decision", func(t *testing.T) {
-		on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true}}
+		on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}}
 		sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
-		v := decideAutoMerge(context.Background(), quietLogger(), "run-1", on, fakeRecentRewrites{}, tk, sum, "", frontEnd)
+		v := decideAutoMerge(context.Background(), quietLogger(), "run-1", "octo/scratch", on, fakeRecentRewrites{}, tk, sum, "", frontEnd)
 		if v.Merge || v.WaitReason != runner.WaitFrontEnd {
 			t.Fatalf("verdict = %+v, want no merge and the front-end wait", v)
 		}

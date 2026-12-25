@@ -433,24 +433,44 @@ func TestMeasureFailsWhenNoRepositoryCanBeListed(t *testing.T) {
 }
 
 // TestMergeEscapeWordsNamesTheEscapedPR asserts the words the wait reason and
-// the PR body carry name the PR that escaped and how (AC8).
+// the PR body carry name the PR that escaped and how (AC8), while another
+// repository's PR is named without its repository or number.
 func TestMergeEscapeWordsNamesTheEscapedPR(t *testing.T) {
 	for name, tt := range map[string]struct {
 		escape MergeEscape
+		repo   string
 		want   string
+		not    []string
 	}{
-		"reverted": {MergeEscape{Repo: "octo/scratch", PR: 341, Reason: EscapeReverted},
-			"octo/scratch#341 was reverted within 7 days of merging"},
-		"fixed": {MergeEscape{Repo: "octo/scratch", PR: 344, By: 350, Reason: EscapeFixed},
-			"octo/scratch#344 was named as fixed by #350 within 7 days of merging"},
+		"reverted": {MergeEscape{Repo: "octo/scratch", PR: 341, Reason: EscapeReverted}, "octo/scratch",
+			"octo/scratch#341 was reverted within 7 days of merging", nil},
+		"fixed": {MergeEscape{Repo: "octo/scratch", PR: 344, By: 350, Reason: EscapeFixed}, "Octo/Scratch",
+			"octo/scratch#344 was named as fixed by #350 within 7 days of merging", nil},
+		"another repository's reverted PR": {MergeEscape{Repo: "octo/scratch", PR: 341, Reason: EscapeReverted}, "octo/other",
+			"another repository's pull request holds it off; it was reverted within 7 days of merging",
+			[]string{"octo/scratch#341", "#341"}},
+		"another repository's fixed PR": {MergeEscape{Repo: "octo/scratch", PR: 344, By: 350, Reason: EscapeFixed}, "octo/other",
+			"another repository's pull request holds it off; it was named as fixed within 7 days of merging",
+			[]string{"octo/scratch#344", "#344", "#350"}},
+		"another repository's red main": {MergeEscape{Repo: "octo/scratch", PR: 7, By: 12, Reason: EscapeRedMain}, "octo/other",
+			"another repository's pull request holds it off; it left main failing its required checks",
+			[]string{"octo/scratch#7", "#7", "#12"}},
+		"no repository named": {MergeEscape{Repo: "octo/scratch", PR: 341, Reason: EscapeReverted}, "",
+			"another repository's pull request holds it off; it was reverted within 7 days of merging",
+			[]string{"octo/scratch#341", "#341"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := tt.escape.Words()
+			got := tt.escape.Words(tt.repo)
 			if !strings.Contains(got, tt.want) {
 				t.Fatalf("Words = %q, want it to name %q", got, tt.want)
 			}
 			if !strings.Contains(got, "until you switch it on again") {
 				t.Fatalf("Words = %q, want it to say the owner must switch auto-merge on again", got)
+			}
+			for _, not := range tt.not {
+				if strings.Contains(got, not) {
+					t.Fatalf("Words = %q, want it not to name %q", got, not)
+				}
 			}
 		})
 	}
