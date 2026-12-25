@@ -181,8 +181,10 @@ jobs:
       name: wingman
       deployment: false
     timeout-minutes: 10
+    # contents: read is for main's checks file, which a private repository gives only with it.
     permissions:
       checks: read
+      contents: read
       id-token: write
       pull-requests: write
       statuses: write
@@ -233,12 +235,12 @@ jobs:
             -skip-reason "$SKIP_REASON" -context-result "$CONTEXT_RESULT" -run-url "$RUN_URL"
 
       # The App token makes the merge's push start downstream workflows. Branch protection's
-      # required checks hold the merge, so the request is made only while main requires go
-      # and web; pinning the reviewed head means a later push cannot ride on it. A failed
+      # required checks hold the merge, so the request is made only while main requires every
+      # check the review named; pinning the reviewed head means a later push cannot ride on it. A failed
       # request leaves the PR for the owner. The App opened the PR, so the same token may
-      # withdraw a request the review asks to withdraw.
+      # withdraw a request the review asks to withdraw, even when posting the review failed.
       - id: app-token
-        if: steps.post.outputs.merge == 'true' || steps.post.outputs.disable_auto_merge == 'true'
+        if: ${{ !cancelled() && (steps.post.outputs.disable_auto_merge == 'true' || (success() && steps.post.outputs.merge == 'true')) }}
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
@@ -254,10 +256,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           REVIEWED_SHA: ${{ needs.context.outputs.head_sha }}
+          CHECKS: ${{ steps.post.outputs.merge_checks }}
         run: |
-          required="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main" \
-            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | any(. == "go") and any(. == "web")')"
-          [[ "$required" == true ]] || { echo "::warning::main does not require the go and web checks; auto-merge not requested"; exit 0; }
+          rules="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main")"
+          missing="$(jq -r --argjson want "$CHECKS" '$want - [.[] | select(.type == "required_status_checks")
+            | .parameters.required_status_checks[].context] | if ($want | length) == 0 then "any check" else join(", ") end' <<<"$rules")"
+          [[ -z "$missing" ]] || { echo "::warning::main does not require ${missing}; auto-merge not requested"; exit 0; }
           gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"
 
       # A finding graded high, or settings that hold auto-merge, on a PR already set to
@@ -265,9 +269,9 @@ jobs:
       # also adds wingman:needs-owner. A request already gone (withdrawn by
       # automerge-withdraw.yml, or the PR merged) is skipped. As in automerge-withdraw.yml a
       # failed withdrawal fails the job, so the run shows red, because the request would
-      # otherwise merge the PR once go and web pass.
+      # otherwise merge the PR once its checks pass.
       - name: Withdraw auto-merge
-        if: steps.post.outputs.disable_auto_merge == 'true'
+        if: ${{ !cancelled() && steps.post.outputs.disable_auto_merge == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}

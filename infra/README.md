@@ -443,9 +443,9 @@ holds the merge, withdrawing a request already made, when any of these is true:
   then also gets `wingman:needs-owner`, which later reviews of the same change leave on.
 - The file, the rules or the PR's list of files cannot be read in full, or the file is invalid.
 
-The review comment names each cause. The reads use the job's own token; in a private repository
-that needs `contents: read`, which the `post` job does not ask for. The workflow's own step
-still requests the merge only while `main` requires `go` and `web`.
+The review comment names each cause. The reads use the job's own token, whose `contents: read` a
+private repository needs. The workflow's own step looks at `main`'s rules once more, for the same
+checks, before it requests the merge.
 
 A front-end change is held for the owner, still as a ready PR: a ticket labelled
 `area:fe` in Linear, or a PR that changes a file under a path prefix the
@@ -1699,9 +1699,10 @@ jobs:
 - Keep this repository public: the `review` job holds no permission, so it could not download
   the actions of a private one.
 
-A merge is requested only while the calling repository's `main` requires checks named exactly
-`go` and `web`, and GitHub accepts the request only while that repository allows auto-merge.
-Without either the step warns or fails, the job stays green and nothing merges.
+A merge is requested only while the calling repository's `main` requires every check
+`merge_checks` names in its `.wingman/checks.json`, or `go` and `web` when it names none, and
+GitHub accepts the request only while that repository allows auto-merge. Without either the job
+stays green and nothing merges.
 
 An `OPENCODE_API_KEY` with no value there posts as `No verdict`, which does not hold an eligible
 pull request: it merges unreviewed. See one real verdict before turning the repository's choice on

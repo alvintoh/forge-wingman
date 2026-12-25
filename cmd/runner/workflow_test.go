@@ -142,7 +142,7 @@ func TestPRReviewWorkflowWithdrawsAutoMergeWhenThePostAsks(t *testing.T) {
 		t.Fatal("pr-review.yml mints no App token")
 	}
 	mint, _, _ = strings.Cut(mint, "\n\n")
-	if !strings.Contains(mint, "        if: steps.post.outputs.merge == 'true' || steps.post.outputs.disable_auto_merge == 'true'\n") {
+	if !strings.Contains(mint, "        if: ${{ !cancelled() && (steps.post.outputs.disable_auto_merge == 'true' || (success() && steps.post.outputs.merge == 'true')) }}\n") {
 		t.Errorf("the App token is not minted for a withdrawal:\n%s", mint)
 	}
 	if n := strings.Count(s, "actions/create-github-app-token@"); n != 1 {
@@ -154,7 +154,7 @@ func TestPRReviewWorkflowWithdrawsAutoMergeWhenThePostAsks(t *testing.T) {
 	}
 	step, _, _ = strings.Cut(step, "\n\n")
 	for _, want := range []string{
-		"        if: steps.post.outputs.disable_auto_merge == 'true'\n",
+		"        if: ${{ !cancelled() && steps.post.outputs.disable_auto_merge == 'true' }}\n",
 		"GH_TOKEN: ${{ steps.app-token.outputs.token }}",
 		"PR: ${{ github.event.pull_request.number }}",
 		// A request already gone (withdrawn on a push, or merged) is skipped, not failed.
