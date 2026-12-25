@@ -110,7 +110,7 @@ jobs:
         with:
           sha256: ${{ inputs.runner_sha256 }}
 
-      # The pre-PR loop (FR-28) runs the same four gates as run.yml's check job, in-job, first.
+      # The pre-PR loop (FR-28) runs the same gates as run.yml's check job, in-job, first.
       - uses: $/.github/actions/golangci-lint
 
       # WINGMAN_AGENT_IMAGE is the agent image, pinned by digest. The build and plan stages

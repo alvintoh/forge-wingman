@@ -33,7 +33,7 @@ func TestTheCheckJobNamesAGateOnlyFromAFinishedStep(t *testing.T) {
 			t.Errorf("a step before the gates runs only if %s", m[1])
 		}
 	}
-	if strings.Contains(before+own, "continue-on-error") || condition.MatchString("        "+own) {
+	if strings.Contains(before+own, "continue-on-error") || strings.Contains("\n"+own, "\n        if:") {
 		t.Error("a step up to the repository's own gates may fail or be skipped without stopping the job")
 	}
 	if strings.Contains(before, "git checkout") || strings.Contains(before, "go-version-file") {
@@ -62,7 +62,7 @@ func TestTheCheckJobGivesTheGatesWhatTheBuildDoes(t *testing.T) {
 		"    timeout-minutes: 45\n",
 		"      - " + "if: " + hasFile + "\n        run: docker pull \"$CHECKS_IMAGE\"\n",
 		"      - " + "if: " + hasFile + "\n        uses: oven-sh/setup-bun@",
-		`"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE"`,
+		`        run: '"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE"'` + "\n",
 		"          sha256: ${{ needs.ticket.outputs.runner_sha256 }}\n",
 	} {
 		if !strings.Contains(job, want) {
@@ -94,6 +94,28 @@ func TestTheCheckJobLooksForTheStartingCommitsChecksFile(t *testing.T) {
 				t.Fatalf("outputs = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Every fixed gate may fail without stopping the job, so only its outcome, never its conclusion,
+// says that it did.
+func TestTheFixedGatesRunOnTheBranchAndReportTheirOutcomes(t *testing.T) {
+	job := workflowJob(t, "run.yml", "check")
+	for marker, want := range map[string]string{
+		"name: Check out the branch": "        run: git checkout -q \"$BRANCH\"\n",
+		"id: gofmt":                  "        run: test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; }\n",
+		"id: vet":                    "        run: go vet ./...\n",
+		"id: lint":                   "        run: golangci-lint run\n",
+		"id: test":                   "        run: go test -race -shuffle=on -cover ./...\n",
+		"id: gate": `          GOFMT: ${{ steps.gofmt.outcome }}
+          VET: ${{ steps.vet.outcome }}
+          LINT: ${{ steps.lint.outcome }}
+          TEST: ${{ steps.test.outcome }}
+`,
+	} {
+		if !strings.Contains(stepText(t, job, "      - "+marker+"\n")+"\n", want) {
+			t.Errorf("the step %q lacks %q", marker, want)
+		}
 	}
 }
 

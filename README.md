@@ -293,9 +293,13 @@ within five minutes, and a failed pull stops the run with `checks-run`. If the s
 no connection within 60 seconds, or has exited when a gate fails, the run stops with
 `checks-run` and names Postgres, and the agent is not told a gate failed. The database lives in
 memory: its files share `/tmp`, which holds at most half the host's memory, and `/dev/shm`,
-which parallel queries use, holds 64 MB. The rebase repair gates, the `check` job and the web
-guard probes get no Postgres. A runner killed outright leaves its `wingman-postgres-*`
+which parallel queries use, holds 64 MB. The rebase repair gates and the web guard probes get no
+Postgres. A runner killed outright leaves its `wingman-postgres-*`
 container running until the host goes or someone removes it.
+
+The run's `check` job runs the same file once more on the finished branch, services included, with
+40 minutes for all of it. There `generate` fails if it changes any file, a listed one too, since the
+branch must already hold what it writes.
 
 `setup` runs in a hardened container of the checks image on Docker's default network, over a
 read-only copy of the starting commit's files, as committed: a submodule is an empty directory

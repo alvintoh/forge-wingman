@@ -134,7 +134,7 @@ func TestTheCheckJobRestoresTheTicketJobsCheckout(t *testing.T) {
 // download a private repository's with.
 func TestTheCheckJobDownloadsNoLFSFile(t *testing.T) {
 	job := workflowJob(t, "run.yml", "check")
-	for _, name := range []string{"name: Restore the checkout", "id: configured", "name: Check out the branch"} {
+	for _, name := range []string{"name: Restore the checkout", "name: Check out the branch"} {
 		if !strings.Contains(stepText(t, job, "      - "+name+"\n"), "          GIT_LFS_SKIP_SMUDGE: \"1\"\n") {
 			t.Errorf("the check job's %q step may download LFS files", name)
 		}

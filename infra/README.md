@@ -1660,21 +1660,27 @@ added has no guard), and a restored state that lacks the guard loses the protect
 
 ### Adding a project, in order
 
-Each step links to its detail. No step needs a new key.
+Each step links to its detail. No step needs a new key, but step 2 widens what one existing token
+may reach.
 
 1. Set up the repository: everything in [What it must hold](#what-it-must-hold), including the
    `wingman` environment and the two keys copied from Secret Manager
    ([Replacing a key](#replacing-a-key), step 4, and [The App key](#the-app-key), step 3).
-2. Install the runner's GitHub App on it.
+2. Install the runner's GitHub App on it, and give the dispatcher's `github-token` the same
+   permissions there as on the other listed repositories ([Dispatcher](#dispatcher)). Without them
+   GitHub refuses to start its runs.
 3. If it is not a Go module, or needs a database or generated code, put its checks in
    `.wingman/checks.json` on its `main`.
 4. Copy in the wrappers: `run.yml` below, and `pr-review.yml` and `automerge-withdraw.yml` from
-   [Calling the pull request workflows](#calling-the-pull-request-workflows).
+   [Calling the pull request workflows](#calling-the-pull-request-workflows), which also names the
+   variable and the settings those two need.
 5. [Admit it](#admit-it) to Google Cloud, then [read it back](#read-it-back-1).
 6. Leave its automatic merges off, which is how a repository starts.
 7. [List it](#list-a-project), last: from the next poll the dispatcher can start runs on it.
 8. Run one small ticket. After `pr-review.yml` has posted a real verdict, automatic merges can go
-   on: `runner auto-merge -mode on -repo <owner>/<repository>`.
+   on: `runner auto-merge -mode on -repo <owner>/<repository>`. Keep them off for a private
+   repository: the dispatcher cannot read its checks after a merge ([Dispatcher](#dispatcher)), so
+   it would not notice one that broke `main`.
 
 ### What it must hold
 

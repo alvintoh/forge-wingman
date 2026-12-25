@@ -517,10 +517,10 @@ func gateRow(failedGate string, findingsOpen OpenFindings) string {
 	}
 	switch {
 	case failedGate != "":
-		return "| `make check` · " + failedGate + " | the check job reports the " + failedGate +
-			" gate failing, by the branch's own config: not proof" + open + " | ❌ |"
+		return "| `check` job · " + failedGate + " | the check job reports the " + failedGate +
+			" gate failing, over the branch's own code: not proof" + open + " | ❌ |"
 	case findingsOpen > 0:
-		return fmt.Sprintf("| `make check` | the check job reports every gate passing, by the branch's own config: not proof%s | ⏳ %d |", open, findingsOpen)
+		return fmt.Sprintf("| `check` job | the check job reports every gate passing, over the branch's own code: not proof%s | ⏳ %d |", open, findingsOpen)
 	}
-	return "| `make check` | the check job reports every gate passing, by the branch's own config: not proof | ✅ |"
+	return "| `check` job | the check job reports every gate passing, over the branch's own code: not proof | ✅ |"
 }

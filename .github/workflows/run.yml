@@ -314,7 +314,8 @@ jobs:
     needs: [ticket, model]
     if: inputs.stage != 'plan' && needs.model.outputs.changed == 'true'
     runs-on: ubuntu-latest
-    # Five minutes past check-gates' own 40, which then still names the gate it stopped in.
+    # check-gates stops itself at 40 minutes and names the gate it was in; the other five are for
+    # the steps before it. A job stopped here names no gate, which reads as unfinished.
     timeout-minutes: 45
     env:
       # model.yml's CHECKS_IMAGE: these gates run in the image the build's checks do.
@@ -389,7 +390,6 @@ jobs:
         name: Run the repository's own gates
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
-          GIT_LFS_SKIP_SMUDGE: "1"
         run: '"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE"'
 
       # The target's go.mod, from the workspace: this job runs the target's own gates.
