@@ -22,11 +22,11 @@ const (
 
 // ownerPosted runs pr-review-post on the verdict file at verdictPath for f's
 // pull request 7, returning the step outputs and the log.
-func ownerPosted(t *testing.T, f *fakePulls, verdictPath string) (output, logs string) {
+func ownerPosted(t *testing.T, f *fakePulls, verdictPath string, extra ...string) (output, logs string) {
 	t.Helper()
 	getenv := f.start(t)
 	var buf bytes.Buffer
-	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", verdictPath, "-context-result", "success"}
+	args := append([]string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", verdictPath, "-context-result", "success"}, extra...)
 	if err := prReviewPostWith(context.Background(), slog.New(slog.NewTextHandler(&buf, nil)), getenv, switchedOn, recordNothing, args); err != nil {
 		t.Fatal(err)
 	}

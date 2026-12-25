@@ -197,7 +197,8 @@ func writePRReviewContext(ctx context.Context, logger *slog.Logger, gh pullReque
 		return fmt.Errorf("writing the review context: %w", err)
 	}
 	logger.Info("prReviewContext", "pr", number, "ticket", id, "headSHA", p.Head.SHA, "diffBytes", len(diff), "generatedLeftOut", generatedLeftOut)
-	return writeOutputs(output, map[string]string{"skip": "false", "head_sha": p.Head.SHA})
+	return writeOutputs(output, map[string]string{"skip": "false", "head_sha": p.Head.SHA,
+		"generated_left_out": strconv.Itoa(generatedLeftOut)})
 }
 
 // skipReview reports a pull request that is not reviewed, and why.
@@ -514,15 +515,16 @@ func highHeld(p pull, reviewedSHA string, g reviewGrades) bool {
 // change to a protected path, whatever the review graded, unless p carries it
 // already. Otherwise a review that graded its findings at that head takes it off
 // one pr-meta marked eligible, except while what p changes of the protected paths
-// is unknown. A pull request without the eligible label keeps it, so a front-end
-// PR still waits for the owner.
-func needsOwnerAction(p pull, reviewedSHA string, g reviewGrades, gate mainGate) labelAction {
+// is unknown or generated files were left out of the diff, since the finding that
+// added it may be in one of them. A pull request without the eligible label keeps
+// it, so a front-end PR still waits for the owner.
+func needsOwnerAction(p pull, reviewedSHA string, g reviewGrades, gate mainGate, generatedLeftOut int) labelAction {
 	switch {
 	case highHeld(p, reviewedSHA, g):
 		return labelAdd
 	case len(gate.Protected) > 0 && !p.hasLabel(needsOwnerLabel):
 		return labelAdd
-	case len(gate.Protected) > 0 || gate.ProtectedUnread:
+	case len(gate.Protected) > 0 || gate.ProtectedUnread || generatedLeftOut > 0:
 		return labelKeep
 	case g.graded && g.High == 0 && p.Head.SHA == reviewedSHA && p.hasLabel(autoMergeEligibleLabel) && p.hasLabel(needsOwnerLabel):
 		return labelRemove
@@ -583,7 +585,7 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 			gate.hold(baseNotMainReason, "it does not target `"+mainBranch+"`, whose rules decide a merge", nil)
 		}
 	}
-	if action := needsOwnerAction(p, reviewedSHA, g, gate); action != labelKeep {
+	if action := needsOwnerAction(p, reviewedSHA, g, gate, generatedLeftOut); action != labelKeep {
 		if err := applyNeedsOwner(ctx, gh, number, action); err != nil {
 			logger.Warn("needsOwnerLabelFailed", "pr", number, "action", string(action), "err", err.Error())
 			note = mergeNote{Reason: labelFailedReason, Words: "the needs-owner label could not be updated", Detail: err.Error(), Withdraw: note.Withdraw}
@@ -622,6 +624,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	verdictPath := fs.String("verdict", "", "the verdict pr-review wrote; absent when the review did not finish")
 	skipReason := fs.String("skip-reason", "", "why pr-review-context skipped the review, empty when it did not")
 	contextResult := fs.String("context-result", "", "the result of the context job")
+	generatedLeftOut := fs.Int("generated-left-out", 0, "how many generated files the context job left out of the diff")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -636,6 +639,8 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	if verdictErr != nil {
 		logger.Warn("prReviewVerdictRejected", "pr", *number, "err", verdictErr)
 	}
+	// The context job's own count, so a review job that left no verdict still holds the merge.
+	v.GeneratedLeftOut = max(v.GeneratedLeftOut, *generatedLeftOut)
 	gh := pullRequests{API: getenv("GITHUB_API_URL"), Token: getenv("GH_TOKEN"), Repo: getenv("GITHUB_REPOSITORY"),
 		Client: &http.Client{Timeout: prReviewRequestTimeout}}
 	// The comment and the status both state the decision, so the decision comes
@@ -743,7 +748,7 @@ func planPost(skipReason, contextResult string, v runner.PRVerdict, verdictErr e
 		return postPlan{status: status("error", "Not reviewed: the pull request or its ticket could not be read")}
 	}
 	if verdictErr != nil {
-		v = runner.PRVerdict{Outcome: runner.PRReviewNoVerdict}
+		v = runner.PRVerdict{Outcome: runner.PRReviewNoVerdict, GeneratedLeftOut: v.GeneratedLeftOut}
 	}
 	comment := renderReviewComment(v, sha, runURL, note)
 	specialists := specialistsWithFindings(v)
