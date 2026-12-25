@@ -104,11 +104,14 @@ type stubAutoMerge struct {
 	repositories map[string]bool
 	readErr      error
 	setErr       error
+	// reads is how many times the settings were read.
+	reads int
 	// setAt is when the last write happened, zero while none did.
 	setAt time.Time
 }
 
 func (s *stubAutoMerge) Read(context.Context) (store.AutoMergeSetting, error) {
+	s.reads++
 	if s.readErr != nil {
 		return store.AutoMergeSetting{}, s.readErr
 	}

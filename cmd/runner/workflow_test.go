@@ -578,9 +578,9 @@ func TestRunWorkflowPushesARepairedBundleOnlyWithinTheBuiltWriteSet(t *testing.T
 		// main first: the repaired bundle's base is a main this checkout lacks.
 		"set -o pipefail\n          git fetch --quiet origin main\n          bundle=\"$RUNNER_TEMP/wingman.bundle\"",
 		`&& git merge-base --is-ancestor HEAD "$base" \`,
-		`git diff --no-renames --name-only HEAD...refs/repair/built`,
-		`git diff --no-renames --name-only "$base" refs/repair/resolved`,
-		`git log --format= --name-only --no-renames "$base"..refs/repair/resolved`,
+		`git diff --no-renames --ignore-submodules=none --name-only HEAD...refs/repair/built`,
+		`git diff --no-renames --ignore-submodules=none --name-only "$base" refs/repair/resolved`,
+		`git log --format= --name-only --no-renames --ignore-submodules=none "$base"..refs/repair/resolved`,
 		`&& widened="$(comm -13 "$files.built" "$files.resolved")" \`,
 		`&& widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \`,
 		`&& [[ -z "$widened$widened_commits" ]]; then`,
@@ -720,6 +720,84 @@ func TestRunWorkflowPushStepNamesGitHubsWorkflowRefusal(t *testing.T) {
 			}
 			if strings.TrimSpace(string(got)) != tt.want {
 				t.Fatalf("outputs = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// stepText returns the step of text that begins with marker, up to the blank line that ends it.
+func stepText(t *testing.T, text, marker string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(text, marker)
+	if !ok {
+		t.Fatalf("no step %q", marker)
+	}
+	step, _, _ := strings.Cut(rest, "\n\n")
+	return marker + step
+}
+
+// runIn runs a step's script in dir, as the runner does, with fakes ahead of PATH.
+func runIn(t *testing.T, dir, script, fakes string, env ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", "-e", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+fakes+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestRunWorkflowRebaseStepRefusesARepairThatMovesASubmodule runs run.yml's own rebase script over a
+// repository whose .gitmodules tells git to ignore its submodule. The repair may move it only where
+// the build did, whether the move shows in the net change, in one commit or in a merge alone.
+func TestRunWorkflowRebaseStepRefusesARepairThatMovesASubmodule(t *testing.T) {
+	const branch = "wingman/x-1-1"
+	_, script, ok := strings.Cut(stepText(t, workflowJob(t, "run.yml", "pr"), "      - id: rebase\n"), "        run: |\n")
+	if !ok {
+		t.Fatal("run.yml's rebase step has no script")
+	}
+	const (
+		pin      = `pin() { git update-index --add --cacheinfo "160000,$(printf "$1%.0s" {1..40}),sub"; }` + "\n"
+		commit   = "git add a && git commit -qm x\n"
+		resolve  = "echo both > a && " + commit
+		rejected = "rebase_repair=rejected\nstop_reason=rebase-conflict\n"
+	)
+	for name, tt := range map[string]struct{ built, repaired, want string }{
+		"no submodule moved":           {"", resolve, "rebase_repair=resolved\nrepair_base=MAIN\n"},
+		"moved by both":                {"pin 2\n", "pin 2\n" + resolve, "rebase_repair=resolved\nrepair_base=MAIN\n"},
+		"moved by the repair":          {"", "pin 2\n" + resolve, rejected},
+		"moved and moved back":         {"", "pin 2\n" + resolve + "pin 1\ngit commit -qm x\n", rejected},
+		"moved in a merge commit only": {"", resolve + "pin 2\ngit reset -q --hard \"$(git commit-tree -p HEAD -p main -m x \"$(git write-tree)\")\"\n", rejected},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "output")
+			env := []string{"BRANCH=" + branch, "SEGMENT=x", "CONFLICT=true", "GITHUB_RUN_ID=1", "RUNNER_TEMP=" + dir, "GITHUB_OUTPUT=" + output,
+				"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com",
+				"GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}
+			setup := pin + "git init -q -b main origin && cd origin\n" +
+				"printf '[submodule \"sub\"]\\n\\tpath = sub\\n\\turl = ./sub\\n\\tignore = all\\n' > .gitmodules\n" +
+				"echo base > a && git add . && pin 1 && " + commit +
+				"git clone -q . ../work\n" +
+				"git checkout -q -b " + branch + "\n" + tt.built + "echo built > a && " + commit +
+				"git bundle create -q ../wingman.bundle main.." + branch + "\n" +
+				"git checkout -q main && echo moved > a && " + commit +
+				"git checkout -q -B " + branch + " main\n" + tt.repaired +
+				"mkdir ../rebase-repair && git bundle create -q ../rebase-repair/rebase-repair.bundle main.." + branch + "\n" +
+				"git checkout -q main && git branch -qD " + branch + "\n"
+			if out, err := runIn(t, dir, setup, "", env...); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			out, err := runIn(t, filepath.Join(dir, "work"), script, "", env...)
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := regexp.MustCompile(`[0-9a-f]{40}`).ReplaceAllString(string(got), "MAIN"); text != tt.want {
+				t.Errorf("outputs = %q, want %q: %s", text, tt.want, out)
 			}
 		})
 	}

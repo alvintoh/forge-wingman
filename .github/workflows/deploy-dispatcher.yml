@@ -24,8 +24,8 @@ permissions: {}
 # group is this workflow's own: GitHub keeps one pending run per group, so
 # sharing deploy-surface.yml's group would let a later surface deploy replace a
 # queued dispatcher deploy and drop it without a run. Dispatcher and surface
-# deploys share infra's state; -lock-timeout below waits on the lock, and a wait
-# that runs out fails the run visibly.
+# deploys share infra's state: infra/apply-image.sh waits for the lock and plans
+# again when the other's apply made its plan stale.
 concurrency:
   group: deploy-dispatcher
   cancel-in-progress: false
@@ -41,7 +41,8 @@ jobs:
     # The identity provider admits main alone; a run from another branch stops here.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Three attempts may each wait 5 minutes for the state lock twice.
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
@@ -102,23 +103,7 @@ jobs:
             exit 1
           fi
 
-      # An older commit never overwrites a newer image: when main has moved on and
-      # the newer commits change the dispatcher too, their own run deploys them.
-      - id: latest
-        env:
-          SHA: ${{ github.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin main
-          head=$(git rev-parse FETCH_HEAD)
-          if [ "$head" != "$SHA" ] && [ -n "$(git diff --name-only "$SHA" "$head" -- cmd/dispatcher internal Dockerfile go.mod go.sum)" ]; then
-            echo "main is at $head, which changes the dispatcher again; its run deploys it" >> "$GITHUB_STEP_SUMMARY"
-            echo "superseded=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "superseded=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.latest.outputs.superseded == 'false'
-        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: 1.12.6
           tofu_wrapper: false
@@ -127,7 +112,6 @@ jobs:
       # change to the env and the image-only check refuses it.
       - id: delegate
         name: Read the live Linear delegate
-        if: steps.latest.outputs.superseded == 'false'
         run: |
           delegate=$(gcloud run jobs describe "$JOB" --region="$REGION" --project="$PROJECT" --format=json \
             | jq -r '.spec.template.spec.template.spec.containers[0].env[] | select(.name == "LINEAR_DELEGATE") | .value')
@@ -139,64 +123,19 @@ jobs:
 
       # The variables the dispatcher job does not use take placeholders, as in
       # infra/README.md; dispatcher_settings comes from settings.auto.tfvars.
-      - name: Plan the dispatcher job
-        if: steps.latest.outputs.superseded == 'false'
-        working-directory: infra
+      - id: apply
+        name: Plan, check and apply the dispatcher job
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
           DELEGATE: ${{ steps.delegate.outputs.value }}
         run: |
-          tofu init -input=false -lockfile=readonly
-          tofu plan -input=false -lock-timeout=5m -target=google_cloud_run_v2_job.dispatcher -out=plan \
+          bash infra/apply-image.sh dispatcher \
             -var="dispatcher_image=${IMAGE}" -var="linear_delegate=${DELEGATE}" \
             -var=webhook_image=x -var=surface_image=x -var=surface_owner_email=x@example.com
 
-      # The plan may change one resource, the dispatcher job, in place, and only
-      # its container image; an attribute unknown until apply is not a change. No
-      # change at all is a re-run of a digest already applied: nothing to apply,
-      # read it back.
-      - id: check
-        name: Check the plan changes the image alone
-        if: steps.latest.outputs.superseded == 'false'
-        working-directory: infra
-        run: |
-          tofu show -json plan > plan.json
-          if jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 0' plan.json >/dev/null; then
-            echo "apply=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "apply=true" >> "$GITHUB_OUTPUT"
-          jq -e '
-            def unknown($u; $p): any(range(0; ($p | length) + 1) as $i | (try ($u | getpath($p[0:$i])) catch null); . == true);
-            [.resource_changes[] | select(.change.actions != ["no-op"])] as $changes
-            | ($changes | length) == 1
-            and $changes[0].address == "google_cloud_run_v2_job.dispatcher"
-            and $changes[0].change.actions == ["update"]
-            and ($changes[0].change as $c
-              # A value unknown until apply is ignored only outside template: the
-              # computed fields (generation, etag, conditions) sit at the top level, while
-              # an unknown under template may be an env var, a secret reference or an
-              # account. No apostrophe in this comment: the filter is single-quoted shell.
-              | ([$c.after_unknown | paths(. == true) | select(.[0] == "template")] | length) == 0
-              and ([($c.before, $c.after) | paths(type != "object" and type != "array")] | unique
-                | map(select(
-                    (. as $p | ($c.before | try getpath($p) catch null)) != (. as $p | ($c.after | try getpath($p) catch null))
-                    and (unknown($c.after_unknown; .) | not)))
-                | . == [["template", 0, "template", 0, "containers", 0, "image"]]))
-          ' plan.json || {
-            echo "the plan changes more than the dispatcher's image:"
-            jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address, actions: .change.actions}]' plan.json
-            exit 1
-          }
-
-      - name: Apply
-        if: steps.latest.outputs.superseded == 'false' && steps.check.outputs.apply == 'true'
-        working-directory: infra
-        run: tofu apply -input=false -lock-timeout=5m plan
-
       # The job must run the digest just applied.
       - name: Read the job back
-        if: steps.latest.outputs.superseded == 'false'
+        if: steps.apply.outputs.superseded != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |
