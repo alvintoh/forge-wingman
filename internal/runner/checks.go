@@ -29,8 +29,8 @@ const checkBuild = "build"
 // checkWebInstall, checkWebLint, checkWebFmtCheck and checkWebBuild name the
 // web job's steps (ci.yml), in its order. RunChecks runs them after the Go
 // gates when the run's diff touches webDir, and names a failing one as it names
-// a Go gate. They are deliberately not in record.go's gates, which are the
-// gates run.yml's check job runs: that job runs the Go gates alone.
+// a Go gate. They are deliberately not in record.go's gates: run.yml's
+// check job does not run them.
 const (
 	checkWebInstall  = "web-install"
 	checkWebLint     = "web-lint"
@@ -167,13 +167,12 @@ type WebBunRunner func(ctx context.Context, dir string, args ...string) (stdout,
 // and failed. When the context carries the starting commit's checks file, only
 // its gates run, in its order, with argv executed as a list and no shell.
 //
-// This in-job pass and run.yml's separate check job run these same default Go
-// gates: deliberately, not redundantly — this one gives the pre-PR loop fast,
-// cheap feedback to rebuild against, while the separate job (no secrets, its
-// own runner) stays the trusted, final gate before merge. A run whose starting
-// commit carries .wingman/checks.json runs those configured gates instead of
-// the defaults here; the check job keeps the default Go gates until it is
-// changed. The web job's steps are this pass's alone: run.yml's check job does
+// This in-job pass and run.yml's separate check job run the same gates:
+// deliberately, not redundantly — this one gives the pre-PR loop fast, cheap
+// feedback to rebuild against, while the separate job (no secrets, its own
+// runner) stays the trusted, final gate before merge. In both, a starting commit
+// that carries .wingman/checks.json has those gates run instead of the defaults
+// here. The web job's steps are this pass's alone: run.yml's check job does
 // not run them, so a web failure caught here is one the PR's own CI would
 // otherwise be the first to report.
 func RunChecks(ctx context.Context, dir string, changed []string) (string, string, error) {
