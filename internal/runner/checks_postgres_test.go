@@ -27,7 +27,11 @@ import (
 //	DOCKER_PG_ABSENT   the image is not on the host
 //	DOCKER_PG_PULL     what docker pull does: fail or hang
 //	DOCKER_PG_STUCK    rm fails and the container stays
-//	DOCKER_GATE        what a gate does: fail, hang, or take Postgres with it (kill)
+//	DOCKER_PS_FAIL     docker ps fails
+//	DOCKER_GATE        what a gate does: fail, hang, take Postgres with it (kill),
+//	                   or fail and leave it refusing connections: until the third
+//	                   probe, when it exits (closing), for good (wedged), or with
+//	                   docker unable to run a probe (unprobed)
 func fakePostgresDocker(t *testing.T) (logFile string) {
 	t.Helper()
 	bin, state := t.TempDir(), t.TempDir()
@@ -55,7 +59,17 @@ ps) [ -n "$DOCKER_PS_FAIL" ] && { echo "daemon busy"; exit 1; }
 	for f in "$state"/*; do [ -e "$f" ] && case "$all" in *"$(basename "$f")"*) echo id ;; esac; done; exit 0 ;;
 esac
 case "$all" in
-*pg_isready*) [ -z "$DOCKER_PG_UNREADY" ]; exit ;;
+*pg_isready*)
+	[ -n "$DOCKER_PG_UNREADY" ] && exit 1
+	set -- "$state"/*; [ -e "$1" ] || exit 1 # the server's own run has not begun
+	case "$(cat "$1")" in
+	closing) echo closing1 > "$1"; exit 1 ;;
+	closing1) echo closing2 > "$1"; exit 1 ;;
+	closing2) /bin/rm -f "$1"; exit 1 ;;
+	wedged) exit 1 ;;
+	unprobed) echo "daemon busy" >&2; exit 125 ;;
+	esac
+	exit 0 ;;
 *initdb*)
 	[ -n "$DOCKER_PG_DIES" ] && { echo "$DOCKER_PG_DIES"; exit 1; }
 	echo "written by the branch"
@@ -67,6 +81,9 @@ case "$all" in
 	case "$DOCKER_GATE" in
 	fail) echo "gate output"; exit 1 ;;
 	hang) exec sleep 30 ;;
+	closing|wedged|unprobed)
+		for f in "$state"/*; do echo "$DOCKER_GATE" > "$f"; done
+		echo "the database system is shutting down"; exit 1 ;;
 	kill) /bin/rm -f "$state"/*; echo "connection refused"; exit 1 ;;
 	gone) /bin/rm -f "$state"/*
 		echo "docker: Error response from daemon: cannot join network namespace of a non running container" >&2
@@ -169,8 +186,8 @@ func TestPostgresRunsHardenedWithNoMountNetworkOrJobValue(t *testing.T) {
 	}
 	calls := dockerCalls(t, logFile)
 	servers, probes := callsRunning(calls, "initdb"), callsRunning(calls, "pg_isready")
-	if len(servers) != 1 || len(probes) != 1 {
-		t.Fatalf("docker ran %d Postgres servers and %d probes, want one of each", len(servers), len(probes))
+	if len(servers) != 1 || len(probes) == 0 {
+		t.Fatalf("docker ran %d Postgres servers and %d probes, want one server and a probe", len(servers), len(probes))
 	}
 	server, probe := servers[0], probes[0]
 	name := flagValues(server, "--name")[0]
@@ -345,7 +362,10 @@ func TestPostgresFailuresStopTheRoundAndNeverNameAGate(t *testing.T) {
 		{"pull hangs", map[string]string{"DOCKER_PG_ABSENT": "1", "DOCKER_PG_PULL": "hang"}, postgresOptions{pullTimeout: 300 * time.Millisecond}, []string{"image", "within 300ms"}},
 		{"exits while a gate runs", map[string]string{"DOCKER_GATE": "kill"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
 		{"has gone before a gate joins it", map[string]string{"DOCKER_GATE": "gone"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
-		{"cannot be looked up", map[string]string{"DOCKER_GATE": "fail", "DOCKER_PS_FAIL": "1"}, postgresOptions{removeTimeout: 300 * time.Millisecond}, []string{"checking postgres after gate", "daemon busy"}},
+		{"is shutting down while docker lists it", map[string]string{"DOCKER_GATE": "closing"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
+		{"neither accepts nor exits", map[string]string{"DOCKER_GATE": "wedged"}, postgresOptions{settleTimeout: 300 * time.Millisecond}, []string{"neither accepted a connection nor exited within 300ms after gate"}},
+		{"cannot be probed after a gate", map[string]string{"DOCKER_GATE": "unprobed"}, postgresOptions{settleTimeout: time.Second}, []string{"neither accepted a connection nor exited within 1s after gate", "daemon busy"}},
+		{"cannot be listed", map[string]string{"DOCKER_GATE": "fail", "DOCKER_PS_FAIL": "1"}, postgresOptions{removeTimeout: 300 * time.Millisecond}, []string{"not removed", "daemon busy"}},
 		{"cannot be removed", map[string]string{"DOCKER_PG_STUCK": "1"}, postgresOptions{removeTimeout: time.Second}, []string{"not removed", "device busy"}},
 	}
 	for _, tt := range tests {
@@ -375,6 +395,29 @@ func TestPostgresFailuresStopTheRoundAndNeverNameAGate(t *testing.T) {
 						t.Errorf("err = %v, want it naming %q", err, want)
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestAFailedGateIsStillAFailureWithItsDatabaseUp also covers a round with no
+// service, whose failed gate must start no probe.
+func TestAFailedGateIsStillAFailureWithItsDatabaseUp(t *testing.T) {
+	for _, services := range [][]string{{servicePostgres}, nil} {
+		t.Run(fmt.Sprint(services), func(t *testing.T) {
+			logFile := fakePostgresDocker(t)
+			t.Setenv("DOCKER_GATE", "fail")
+			c, dir := testContainerChecks(t), initModule(t)
+			cfg := &ChecksConfig{Services: services, Gates: []CheckGate{{Name: "one", Argv: []string{"gate-cmd"}, Dir: "."}}}
+			ctx := withChecksConfig(context.Background(), cfg)
+			if gate, output, err := c.Run(ctx, dir, nil); err != nil || gate != "one" || !strings.Contains(output, "gate output") {
+				t.Errorf("Run = %q, %q, %v; want gate one failing", gate, output, err)
+			}
+			if failed, output, err := c.RunPackageTest(ctx, dir, "./x"); err != nil || !failed || !strings.Contains(output, "gate output") {
+				t.Errorf("RunPackageTest = %v, %q, %v; want a failed test", failed, output, err)
+			}
+			if probes := callsRunning(dockerCalls(t, logFile), "pg_isready"); services == nil && len(probes) != 0 {
+				t.Errorf("%d database probes with no service listed", len(probes))
 			}
 		})
 	}

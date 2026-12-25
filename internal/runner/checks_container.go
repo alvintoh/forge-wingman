@@ -324,7 +324,7 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 		}
 		output, failed, err := c.runConfigGate(ctx, dir, cache, pg, g)
 		if err != nil || failed {
-			if lost := pg.lost(ctx, g.Name); lost != nil {
+			if lost := c.lostPostgres(ctx, pg, g.Name); lost != nil {
 				return "", "", lost
 			}
 		}
@@ -378,7 +378,7 @@ func (c ContainerChecks) RunPackageTest(ctx context.Context, dir, pkg string) (f
 		return pg.join(c.withSetup(ctx, c.gateRun(name, dir, cache, []string{"go", "test", pkg})))
 	})
 	if err != nil || failed {
-		if lost := pg.lost(ctx, pkg); lost != nil {
+		if lost := c.lostPostgres(ctx, pg, pkg); lost != nil {
 			return false, "", lost
 		}
 	}
