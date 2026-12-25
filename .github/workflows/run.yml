@@ -940,8 +940,9 @@ jobs:
   # Post-PR fix rounds: await the review of the opened PR, then up to three
   # rounds, each a round, a push and an await of the re-review (fix-round.yml). A round
   # runs only while the review before it reported findings; a round with no commit, a
-  # refused push or a review that never posts ends the chain. Only this repository runs
-  # pr-review.yml, so anywhere else the wait would time out and the chain is skipped whole.
+  # refused push or a review that never posts ends the chain. The chain is
+  # skipped whole anywhere else: no calling repository has yet shown its review posting, and
+  # without one the wait would time out.
   await-0:
     name: await-0 ${{ inputs.run_id }}
     needs: [ticket, pr-meta, pr]
