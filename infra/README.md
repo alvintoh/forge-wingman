@@ -180,6 +180,18 @@ What this does not stop: a workflow change that merges into `main` runs with the
 the App has no Workflows permission (step 7 below), a merge is the point where one is trusted;
 until then a branch's own workflow could pass the checks and merge itself.
 
+### One key per use
+
+Keep one current key for each use, and copy it rather than making another. Before creating a key,
+look in the table above for the one that does the job already; its value is in Secret Manager, so
+a place that needs it gets a copy from there.
+
+- Another project the runner builds needs copies, never new keys
+  ([Adding a project](#adding-a-project-in-order)).
+- Create a second key for the same use only to replace the first, and finish by deleting the old
+  one everywhere it was made or saved: the console that issued it, Secret Manager and your
+  downloads.
+
 ### Replacing a key
 
 One OpenCode key serves every project the runner builds. It is the runner's alone: the owner's
