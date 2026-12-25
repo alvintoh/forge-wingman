@@ -1,30 +1,32 @@
 import { Link } from "@tanstack/react-router";
 import { captionClass } from "../caption";
 import { StatusMark } from "../status-mark";
+import type { ChosenProject } from "./chosen-project";
 import { projectRateLine, rateLine, widestProjectLine } from "./format";
-import type { MergeState, Tile } from "./types";
+import type { MergeState } from "./types";
 
 const ON_WORD = "Auto-merge is on";
 const OFF_WORD = "Auto-merge is off";
 
-// Status is auto-merge's effectiveness as a shape and a word: the owner's switch
-// and the escape latch enter it, and the rate, a guideline, does not.
-function Status({ merge }: { merge: MergeState }) {
-  const on = merge.effective;
+// Status is auto-merge's effectiveness as a shape and a word.
+function Status({ on }: { on: boolean }) {
   return (
     <>
       <StatusMark kind={on ? "on" : "off"} />
-      <p
-        role="status"
-        className={`text-title leading-6 font-semibold ${on ? "text-ok" : "text-ink"}`}
-      >
-        {on ? ON_WORD : OFF_WORD}
-      </p>
+      <div className="grid text-title leading-6 font-semibold">
+        <p role="status" className={`col-start-1 row-start-1 ${on ? "text-ok" : "text-ink"}`}>
+          {on ? ON_WORD : OFF_WORD}
+        </p>
+        {/* The wider word sits invisible in the same cell, so both states wrap alike. */}
+        <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+          {OFF_WORD}
+        </span>
+      </div>
     </>
   );
 }
 
-// Rules says who merges what: the switch is the only thing that stops auto-merge.
+// Rules says who merges what while auto-merge is on.
 function Rules() {
   return (
     <ul className="mt-3 list-disc space-y-1.5 pl-3.5 text-label leading-4.5 text-ink2 marker:text-ink">
@@ -55,32 +57,52 @@ function SettingsPill() {
 
 export type MergeStatusCardProps = {
   merge: MergeState;
-  // A chosen project's name and trailing-30 tile, whose rate replaces the pooled one in the line.
-  project?: { name: string; tile: Tile };
+  // The chosen project, whose own state and rate the card shows in place of the pooled ones.
+  project?: ChosenProject & { name: string };
 };
+
+const CAPTION = `${captionClass} text-ink2`;
+
+// Caption names the card's scope on one line: only a project's name is cut, never its brackets.
+function Caption({ id, name }: { id: string; name: string | undefined }) {
+  if (name === undefined) {
+    return (
+      <h2 id={id} className={CAPTION}>
+        auto-merge (all projects)
+      </h2>
+    );
+  }
+  return (
+    <h2 id={id} aria-label={`auto-merge (${name})`} className={`${CAPTION} flex whitespace-nowrap`}>
+      <span>auto-merge (</span>
+      <span title={name} className="min-w-0 truncate">
+        {name}
+      </span>
+      <span>)</span>
+    </h2>
+  );
+}
 
 /**
  * MergeStatusCard is the Autonomy page's auto-merge card: the caption and the settings pill, the
- * state as a shape and a word, the rate against the 20% guideline it is measured by, and who merges
- * what. The page draws it once the state has been read; the wait and the failure are page text, not
- * this card.
+ * state as a shape and a word, the rate, and who merges what, for all projects or the chosen one.
+ * The page draws it once the state has been read; the wait and the failure are page text, not this
+ * card.
  */
 export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
   return (
     <section aria-labelledby="auto-merge-card" className="card-frame py-4 max-sm:-mx-2.5">
-      <h2 id="auto-merge-card" className={`${captionClass} text-ink2`}>
-        auto-merge
-      </h2>
+      <Caption id="auto-merge-card" name={project?.name} />
       <div className="mt-1 flex min-h-11 items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <Status merge={merge} />
+          <Status on={(project ?? merge).effective} />
         </div>
         <SettingsPill />
       </div>
-      {/* Both lines the card can draw sit invisible in the same cell, so it is as tall in every state. */}
+      {/* The longest lines sit invisible in the same cell, so no choice of project changes the height. */}
       <p className="mt-1 grid grid-cols-1 text-body leading-5.5 text-ink2">
         <span className="col-start-1 row-start-1 min-w-0 wrap-anywhere">
-          {project === undefined ? rateLine(merge) : projectRateLine(project.name, project.tile)}
+          {project === undefined ? rateLine(merge) : projectRateLine(merge, project, project.tile)}
         </span>
         <span
           aria-hidden="true"
@@ -92,7 +114,7 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
           aria-hidden="true"
           className="invisible col-start-1 row-start-1 min-w-0 wrap-anywhere"
         >
-          {widestProjectLine(merge, project?.tile.asked ?? 0)}
+          {widestProjectLine(merge)}
         </span>
       </p>
       <Rules />

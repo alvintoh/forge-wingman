@@ -148,8 +148,9 @@ func TestAutonomyWithoutARepoIsTheWholeAnswer(t *testing.T) {
 	merges := twoRepositories()
 	var want strings.Builder
 	if err := json.NewEncoder(&want).Encode(autonomyResponse{
-		AutoMerge: renderAutoMerge(merges, store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, nil),
-		Rewrite:   renderRewrite(merges, nil),
+		AutoMerge:         renderAutoMerge(merges, store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, nil),
+		AutoMergeProjects: []projectAutoMerge{{Repository: "octo/scratch", Effective: true, Reason: "on"}},
+		Rewrite:           renderRewrite(merges, nil),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestAutonomyScopedAnswerServesTheRepositorysOwnRate(t *testing.T) {
 	if err := json.Unmarshal([]byte(autonomyBody(t, repositoriesMerges(64), "/api/autonomy")), &whole); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := slices.Sorted(maps.Keys(whole)), []string{"auto_merge", "rewrite"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(whole)), []string{"auto_merge", "auto_merge_projects", "rewrite"}; !slices.Equal(got, want) {
 		t.Errorf("keys = %v, want %v: no repository, no repository rate", got, want)
 	}
 }
@@ -553,6 +554,59 @@ func TestAutonomyEffectiveIsTheOwnersSettings(t *testing.T) {
 					state, tt.effective, tt.rateValue, tt.rateState, tt.reason)
 			}
 		})
+	}
+}
+
+// TestAutonomyServesEachProjectsOwnAutoMerge asserts the endpoint serves each
+// saved repository's own state whatever the others' choices are, that a hold on
+// every repository is each one's reason too, and that one settings read serves
+// them, with and without a repo parameter.
+func TestAutonomyServesEachProjectsOwnAutoMerge(t *testing.T) {
+	choices := map[string]bool{"octo/scratch": true, "acme/widgets": false}
+	each := func(widgets, scratch string) string {
+		return fmt.Sprintf(`[{"repository":"acme/widgets",%s},{"repository":"octo/scratch",%s}]`, widgets, scratch)
+	}
+	off := func(reason string) string { return `"effective":false,"reason":"` + reason + `"` }
+	escape := dispatcher.MergeEscape{Repo: "octo/other", PR: 341, Reason: dispatcher.EscapeReverted}
+	for name, tt := range map[string]struct {
+		switches *stubAutoMerge
+		want     string
+	}{
+		"the switch on":                     {&stubAutoMerge{enabled: true, repositories: choices}, each(off("repository-off"), `"effective":true,"reason":"on"`)},
+		"the switch off":                    {&stubAutoMerge{repositories: choices}, each(off("switch-off"), off("switch-off"))},
+		"an escaped PR":                     {&stubAutoMerge{enabled: true, repositories: choices, escaped: escape}, each(off("escaped"), off("escaped"))},
+		"an escaped PR with the switch off": {&stubAutoMerge{repositories: choices, escaped: escape}, each(off("escaped"), off("escaped"))},
+		"no saved choice":                   {&stubAutoMerge{enabled: true}, `[]`},
+		"settings that cannot be read":      {&stubAutoMerge{enabled: true, repositories: choices, readErr: errors.New("firestore unreachable")}, `[]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, target := range []string{"/api/autonomy", "/api/autonomy?repo=octo/scratch"} {
+				tt.switches.reads = 0
+				var body struct {
+					Projects json.RawMessage `json:"auto_merge_projects"`
+				}
+				rec := getAutonomyAt(t, &stubMeasured{}, tt.switches, target)
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(body.Projects); got != tt.want {
+					t.Errorf("%s auto_merge_projects = %s, want %s", target, got, tt.want)
+				}
+				if tt.switches.reads != 1 {
+					t.Errorf("%s read the settings %d times, want once", target, tt.switches.reads)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderProjectAutoMergeReportsUnreadSettingsOff asserts a repository is off
+// when the settings could not be read, even where the value they were read as is on.
+func TestRenderProjectAutoMergeReportsUnreadSettingsOff(t *testing.T) {
+	got := renderProjectAutoMerge(store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, errors.New("firestore unreachable"))
+	want := []projectAutoMerge{{Repository: "octo/scratch", Reason: "switch-unread"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("auto_merge_projects = %+v, want %+v", got, want)
 	}
 }
 

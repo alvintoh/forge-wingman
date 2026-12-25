@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { LabelledSection } from "../labelled-section";
+import { chosenProject } from "../autonomy/chosen-project";
 import { DataSection } from "../autonomy/data-table";
 import { isAutonomy, isRewrite } from "../autonomy/guard";
 import { RewriteFigures } from "../autonomy/rewrite-section";
@@ -29,8 +29,7 @@ const POOLED = "all";
 // the trailing window, the rate behind it and the reason, then the rewrite rate
 // as charts, then the Data section listing every figure they draw. The switch is
 // the owner's setting, set with `runner auto-merge`. A project chosen in the
-// filter narrows the rewrite rate and the Data section to it; the state stays
-// pooled.
+// filter narrows every block to it, the state included.
 export function Autonomy() {
   const read = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");
   const { state: list, retry } = useProjects();
@@ -49,13 +48,11 @@ export function Autonomy() {
   ) {
     setReleased(true);
   }
-  // Label and line both come from the figures on screen, so they name one scope, also while the next is read.
-  const figures = shown?.figures;
-  const trailing = isRewrite(figures) ? figures.tiles[0] : undefined;
-  const projectTile =
-    shown?.repo != null && trailing !== undefined
-      ? { name: displayName(shown.repo, list.projects), tile: trailing }
-      : undefined;
+  // The card reads the pooled answer alone, so it follows the filter at once.
+  const project =
+    pooled === null || chosen === null
+      ? undefined
+      : { ...chosenProject(pooled, chosen), name: displayName(chosen, list.projects) };
   const mounted = released && pooled !== null && shown !== null;
 
   return (
@@ -76,7 +73,7 @@ export function Autonomy() {
       <div
         className={`${read.status === "error" ? "mt-6" : "mt-4 @[51.25rem]:mt-6"} grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto_auto] @[51.25rem]:gap-x-8`}
       >
-        <div className={mounted ? STATUS_CELL : `pb-[13.5px] ${STATUS_CELL}`}>
+        <div className={STATUS_CELL}>
           {!released && (
             <p role="status">
               {read.status === "loading"
@@ -85,11 +82,7 @@ export function Autonomy() {
             </p>
           )}
           {read.status === "error" && <p role="alert">The auto-merge state could not be read.</p>}
-          {mounted && (
-            <LabelledSection id="autonomy-all-projects" label={projectTile?.name ?? "all projects"}>
-              <MergeStatusCard merge={pooled.auto_merge} project={projectTile} />
-            </LabelledSection>
-          )}
+          {mounted && <MergeStatusCard merge={pooled.auto_merge} project={project} />}
         </div>
         {mounted && (
           <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">
@@ -111,8 +104,8 @@ export function Autonomy() {
               captionAbove
             />
           ) : (
-            <div className={`mt-[26.5px] ${COLUMN}`}>
-              <ProjectsPanels state={list} retry={retry}>
+            <div className={COLUMN}>
+              <ProjectsPanels state={list} retry={retry} className="">
                 {null}
               </ProjectsPanels>
             </div>
