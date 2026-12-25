@@ -63,6 +63,8 @@ type PhaseProject struct {
 	LinearProject string
 	AddedAt       time.Time
 	Paused        bool
+	// ClearBlockers is the owner's clear-blockers setting, true when none was ever saved.
+	ClearBlockers bool
 	// StartPhase and StartRequestedAt are the owner's pending request to start a
 	// phase, zero when none is pending; StartRefusal is why the last one was not
 	// carried out.

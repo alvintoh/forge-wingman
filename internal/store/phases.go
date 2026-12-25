@@ -17,12 +17,13 @@ import (
 const (
 	pausedField           = "paused"
 	pausedAtField         = "paused_at"
+	clearBlockersField    = "clear_blockers"
 	startPhaseField       = "start_phase"
 	startRequestedAtField = "start_requested_at"
 	startRefusalField     = "start_refusal"
 )
 
-// ErrRepositoryNotListed reports a pause of a repository no listed project names.
+// ErrRepositoryNotListed reports a write to a repository no listed project names.
 var ErrRepositoryNotListed = errors.New("repository not listed")
 
 // phaseDoc is the part of a project document that holds the owner's pause, a
@@ -86,7 +87,35 @@ func (p *Phases) Set(ctx context.Context, repository string, paused bool, at tim
 	return nil
 }
 
-// Listed returns every listed project with its pause and start request.
+// SetClearBlockers records repository's clear-blockers setting. It updates that
+// field alone, and a repository no project lists is ErrRepositoryNotListed with
+// nothing written.
+func (p *Phases) SetClearBlockers(ctx context.Context, repository string, clearBlockers bool) error {
+	_, err := p.client.Collection(projectsCollection).Doc(projectDocID(repository)).Update(ctx, []firestore.Update{
+		{Path: clearBlockersField, Value: clearBlockers},
+	})
+	switch {
+	case status.Code(err) == codes.NotFound:
+		return fmt.Errorf("%w: %s", ErrRepositoryNotListed, repository)
+	case err != nil:
+		return fmt.Errorf("setting whether the blockers of %s are cleared: %w", repository, err)
+	}
+	return nil
+}
+
+// clearBlockersOf reads a project document's clear-blockers setting: true while
+// none is stored, and false for a stored value that is not a boolean. It is read
+// apart from phaseDoc, whose decoding such a value would fail.
+func clearBlockersOf(row map[string]any) bool {
+	raw, stored := row[clearBlockersField]
+	if !stored {
+		return true
+	}
+	on, _ := raw.(bool)
+	return on
+}
+
+// Listed returns every listed project with its pause, settings and start request.
 func (p *Phases) Listed(ctx context.Context) ([]dispatcher.PhaseProject, error) {
 	docs, err := p.client.Collection(projectsCollection).Documents(ctx).GetAll()
 	if err != nil {
@@ -100,7 +129,8 @@ func (p *Phases) Listed(ctx context.Context) ([]dispatcher.PhaseProject, error) 
 		}
 		projects = append(projects, dispatcher.PhaseProject{
 			Repository: d.Repository, LinearProject: d.LinearProject, AddedAt: d.AddedAt, Paused: d.Paused,
-			StartPhase: d.StartPhase, StartRequestedAt: d.StartRequestedAt, StartRefusal: d.StartRefusal,
+			ClearBlockers: clearBlockersOf(doc.Data()),
+			StartPhase:    d.StartPhase, StartRequestedAt: d.StartRequestedAt, StartRefusal: d.StartRefusal,
 		})
 	}
 	return projects, nil

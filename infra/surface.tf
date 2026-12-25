@@ -3,8 +3,8 @@
 # pages act on — `settings/auto-merge`, `settings/peak-mode` beside it, the wake
 # request on `settings/poll` when Refresh wakes the dispatcher, a run's merge
 # mark and, on a retry, the run row, its archived attempt and the ledger
-# reservations; and in the owner database a project's pause and start request and
-# the project it adds.
+# reservations; and in the owner database a project's pause, start request and
+# clear-blockers setting and the project it adds.
 resource "google_service_account" "surface" {
   account_id   = "surface"
   display_name = "Forge Wingman surface"

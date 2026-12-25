@@ -88,11 +88,12 @@ type ProjectStores struct {
 	Adds      ProjectAdder
 	Removes   ProjectRemover
 	Names     LinearNameReader
+	Blockers  ClearBlockersSetter
 }
 
 func (p ProjectStores) ready() bool {
 	return p.Projects != nil && p.Snapshots != nil && p.Reaches != nil && p.Loads != nil && p.Activity != nil &&
-		p.Starts != nil && p.Pauses != nil && p.Adds != nil && p.Removes != nil && p.Names != nil
+		p.Starts != nil && p.Pauses != nil && p.Adds != nil && p.Removes != nil && p.Names != nil && p.Blockers != nil
 }
 
 type projectReach struct {
@@ -107,10 +108,14 @@ type projectQueue struct {
 }
 
 type projectEntry struct {
-	Repository    string                    `json:"repository"`
-	LinearProject string                    `json:"linear_project"`
-	AddedAt       time.Time                 `json:"added_at"`
-	Paused        bool                      `json:"paused"`
+	Repository    string    `json:"repository"`
+	LinearProject string    `json:"linear_project"`
+	AddedAt       time.Time `json:"added_at"`
+	Paused        bool      `json:"paused"`
+	// AutoMerge is the project's saved choice, whatever the main switch or an
+	// escaped pull request holds, and null when the choices cannot be read.
+	AutoMerge     *bool                     `json:"auto_merge"`
+	ClearBlockers bool                      `json:"clear_blockers"`
 	Reach         projectReach              `json:"reach"`
 	Snapshot      *dispatcher.PhaseSnapshot `json:"snapshot"`
 	Queue         projectQueue              `json:"queue"`
@@ -162,6 +167,7 @@ func (d Deps) readProjects(ctx context.Context) (projectsResponse, error) {
 	if err != nil {
 		return projectsResponse{}, err
 	}
+	setting, settingErr := d.autoMergeReading(ctx)
 	out := projectsResponse{Total: len(listed), Projects: make([]projectEntry, 0, len(listed))}
 	for _, p := range listed {
 		key := strings.ToLower(p.Repository)
@@ -171,6 +177,7 @@ func (d Deps) readProjects(ctx context.Context) (projectsResponse, error) {
 		}
 		entry := projectEntry{
 			Repository: p.Repository, LinearProject: p.LinearProject, AddedAt: p.AddedAt, Paused: p.Paused,
+			AutoMerge: autoMergeChoice(setting, settingErr, p.Repository), ClearBlockers: p.ClearBlockers,
 			Reach: reachOf(reaches, key, p.AddedAt), LastActivity: activity,
 			Queue:      projectQueue{InFlight: loads[key].InFlight, Held: loads[key].Held},
 			SortKey:    later(activity, p.AddedAt),
@@ -448,7 +455,7 @@ func (d Deps) addProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // removeProject serves POST /api/projects/remove. It unlists the project as
-// `runner project-remove` does, and its pause goes with it; the dispatcher then
+// `runner project-remove` does, and its pause and clear-blockers setting go with it; the dispatcher then
 // holds the project's queued runs until it is listed again, and a run already
 // claimed runs to its end.
 func (d Deps) removeProject(w http.ResponseWriter, r *http.Request) {

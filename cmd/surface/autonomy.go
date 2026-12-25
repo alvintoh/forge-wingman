@@ -30,12 +30,13 @@ type OpenRewriteReader interface {
 }
 
 // AutoMergeStore reads and sets the auto-merge settings: the settings/auto-merge
-// document the runner's pr-meta reads and the runner auto-merge command sets.
-// Like the peak mode's, the Configuration page's switch sets it and the service
-// sits behind IAP, whose only authorised principal is the owner.
+// document the runner's pr-meta reads and the runner auto-merge command sets. The
+// Configuration page sets the switch and a project's settings its repository's
+// choice; the service sits behind IAP, whose only authorised principal is the owner.
 type AutoMergeStore interface {
 	Read(ctx context.Context) (store.AutoMergeSetting, error)
 	SetEnabled(ctx context.Context, enabled bool, at time.Time) error
+	SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error
 }
 
 // autonomy serves GET /api/autonomy: the auto-merge state, and the rewrite

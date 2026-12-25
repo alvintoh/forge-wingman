@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -104,6 +105,9 @@ type stubAutoMerge struct {
 	repositories map[string]bool
 	readErr      error
 	setErr       error
+	// choices is each repository choice a write saved, as repository:choice.
+	choices   []string
+	choiceErr error
 	// reads is how many times the settings were read.
 	reads int
 	// setAt is when the last write happened, zero while none did.
@@ -126,6 +130,19 @@ func (s *stubAutoMerge) SetEnabled(_ context.Context, enabled bool, at time.Time
 	if enabled {
 		s.escaped = dispatcher.MergeEscape{}
 	}
+	return nil
+}
+
+// SetRepositoryEnabled saves the choice under the lower-case repository, as the store does.
+func (s *stubAutoMerge) SetRepositoryEnabled(_ context.Context, repository string, enabled bool) error {
+	if s.choiceErr != nil {
+		return s.choiceErr
+	}
+	if s.repositories == nil {
+		s.repositories = map[string]bool{}
+	}
+	s.repositories[strings.ToLower(repository)] = enabled
+	s.choices = append(s.choices, fmt.Sprintf("%s:%t", repository, enabled))
 	return nil
 }
 

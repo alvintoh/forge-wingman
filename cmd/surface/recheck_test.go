@@ -50,7 +50,7 @@ func unreachableProjects() *stubProjects {
 func serveRecheck(s *stubProjects, recheck Recheck, contentType string) (*httptest.ResponseRecorder, *strings.Builder) {
 	logger, logs := captureLogger()
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: logger, Recheck: recheck, Projects: ProjectStores{
-		Projects: s, Snapshots: s, Reaches: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s, Names: s,
+		Projects: s, Snapshots: s, Reaches: s, Blockers: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s, Names: s,
 	}})
 	req := httptest.NewRequest(http.MethodPost, "/api/projects/recheck", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", contentType)

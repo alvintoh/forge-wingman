@@ -129,7 +129,12 @@ delegates nothing. The same poll writes the names of the Linear projects it read
 `linear_projects/current` in that database, so the dialog that adds a project offers
 them without a Linear credential; a read that fails leaves the last record in place.
 `GET /api/projects` lists the projects newest-activity first, each
-with its snapshot, reach, queue load and last activity; `POST /api/projects/start`
+with its snapshot, reach, queue load, last activity and two settings: `auto_merge`, the
+project's saved choice (`null` when the choices cannot be read), and `clear_blockers`, true
+until the owner saves it off. `POST /api/projects/settings`
+`{repository, auto_merge?, clear_blockers?}` saves the settings it names and answers with
+both: the auto-merge choice where `runner auto-merge -repo` saves it, and `clear_blockers`
+on the project's owner-database document. Nothing acts on `clear_blockers`. `POST /api/projects/start`
 `{repository, phase}` records a start request on the project's owner-database document
 (`start_phase`, `start_requested_at`) and delegates nothing. The next poll delegates the
 eligible tickets of the current phase, only if it is still the phase named, and clears the
@@ -140,7 +145,7 @@ lists a project by creating its document in the owner database, which is all it 
 repository already listed, or a Linear project that already has one, is refused with 409. The
 project reads `checking` until the dispatcher's next poll has tried to read the repository.
 `POST /api/projects/remove` `{repository}` unlists the project as `runner project-remove` does,
-deleting its document and so its pause, and answers 404 when no listed project names the
+deleting its document and so its pause and `clear_blockers`, and answers 404 when no listed project names the
 repository. Each poll holds a queued run whose repository is no longer listed (logged as
 `runHeldUnlisted`) until the project is added again. A run already claimed runs to its end, as
 does the build of a ticket planned as its own stage; a run sent back to the queue (a retry, or a
