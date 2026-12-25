@@ -70,6 +70,11 @@ type ChecksConfig struct {
 	Generated []string `json:"generated,omitempty"`
 	// MergeChecks are the names of the repository's required checks.
 	MergeChecks []string `json:"merge_checks,omitempty"`
+
+	// fetchFor are gates that do not run but whose packages are fetched.
+	fetchFor []CheckGate
+	// beforeGates runs after the fetches, just before the first gate, if set.
+	beforeGates func(context.Context) error
 }
 
 // SetupCommand is the command a checks file runs with a network before the

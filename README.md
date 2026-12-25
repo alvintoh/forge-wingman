@@ -321,14 +321,18 @@ the folder comes from the starting commit.
 
 `generate` runs before every round of gates, in a container that gets what a gate's gets and
 nothing more, so it has no network either: a tool it needs comes from `setup` or the package
-fetches. What it wrote is what the gates check and the run commits. It shares the round's 22
-minutes. If it fails or times out, no gate runs and the build agent gets its output as a failed
-gate named `generate`; half-written files stay for the next round to rewrite. If it creates,
-changes or deletes a file its list does not match, even one the agent had already edited, the run
-stops with `formatter-outside-diff` and names the file. A git repository it leaves behind always
-counts, and a file git ignores never does, because the commit would not take it. A plan need not
-name a file `generated` matches, but one that is also protected still waits for the owner. The
-guard probes, a rebase repair and a fix round after the pull request opens do not run it.
+fetches. The packages the gates need are fetched before it runs, so it can use a tool one of
+them installs. What it wrote is what the gates check and the run commits. A round with
+`generate` starts Postgres and fetches packages twice, once for the command and once for the
+gates, all within the same 22 minutes. If it fails or times out, no gate runs and the build
+agent gets its output as a failed gate named `generate`; half-written files stay for the next
+round to rewrite. If it creates, changes or deletes a file its list does not match, even one the
+agent had already edited, the run stops with `formatter-outside-diff` and names the file. A git
+repository it leaves behind always counts, and a file git ignores never does, because the commit
+would not take it. A plan need not name a file `generated` matches: the pull request lists such
+files, matched by name only, and does not wait for them. One that is also protected still waits
+for the owner. The guard probes, a rebase repair and a fix round after the pull request opens do
+not run it.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries

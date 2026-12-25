@@ -23,7 +23,7 @@ const (
 	maxGeneratedEntryChars = 200
 	// maxNamedOutside is how many files one stop's detail names.
 	maxNamedOutside = 10
-	// compareTimeout bounds reading the worktree after the command.
+	// compareTimeout bounds one reading of the worktree's files.
 	compareTimeout = 2 * time.Minute
 )
 
@@ -37,6 +37,12 @@ type GenerateCommand struct {
 // A nil config matches none.
 func (c *ChecksConfig) OutOfPlanFiles(edited, planned []string) []string {
 	return slices.DeleteFunc(OutOfPlanFiles(edited, planned), c.isGenerated)
+}
+
+// UnplannedGenerated is what OutOfPlanFiles leaves out: the edited files absent
+// from the plan that a generated entry matches.
+func (c *ChecksConfig) UnplannedGenerated(edited, planned []string) []string {
+	return slices.DeleteFunc(OutOfPlanFiles(edited, planned), func(name string) bool { return !c.isGenerated(name) })
 }
 
 // isGenerated reports whether a generated entry matches name, a path as git
@@ -118,15 +124,30 @@ func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []st
 
 // runGenerate runs cfg's generate command on wt as checks runs a gate, and
 // returns what checks does. A file the command changed that no generated entry
-// matches is a StopFormatterOutsideDiff stop, however the command ended.
+// matches is a StopFormatterOutsideDiff stop, however the command ended. The
+// gates' packages are fetched first, and what a fetch writes is not the command's.
 func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt Worktree) (gate, output string, err error) {
-	before, err := wt.fileStates(ctx)
-	if err != nil {
-		return "", "", fmt.Errorf("reading the worktree before generate: %w", err)
-	}
+	var before map[string]fileState
 	only := *cfg
 	only.Gates = []CheckGate{{Name: gateGenerate, Argv: cfg.Generate.Argv, Dir: "."}}
+	only.fetchFor = cfg.Gates
+	only.beforeGates = func(ctx context.Context) error {
+		bctx, cancel := context.WithTimeout(ctx, compareTimeout)
+		defer cancel()
+		states, err := wt.fileStates(bctx)
+		if err != nil {
+			return fmt.Errorf("reading the worktree before generate: %w", err)
+		}
+		before = states
+		return nil
+	}
 	gate, output, err = checks(withChecksConfig(ctx, &only), wt.Dir, nil)
+	if before == nil {
+		if gate == "" && err == nil {
+			err = errors.New("generate ran with the worktree unread")
+		}
+		return gate, output, err // the command never started
+	}
 
 	// The command may have used up ctx, and its changes still have to be judged.
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compareTimeout)
@@ -144,11 +165,13 @@ func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt 
 }
 
 // outsideGenerated is every path that differs between before and after and is
-// not cfg's generated output, sorted. A new git repository never is.
+// not cfg's generated output, sorted. A new git repository never is, and a file
+// after could not read counts as different.
 func outsideGenerated(cfg *ChecksConfig, before, after map[string]fileState) []string {
 	var outside []string
 	for name, now := range after {
-		if now != before[name] && (now.kind == kindRepository || !cfg.isGenerated(name)) {
+		changed := now != before[name] || now.kind == kindUnreadable
+		if changed && (now.kind == kindRepository || !cfg.isGenerated(name)) {
 			outside = append(outside, name)
 		}
 	}
@@ -210,44 +233,82 @@ func (w Worktree) fileStates(ctx context.Context) (map[string]fileState, error) 
 	defer func() { _ = root.Close() }()
 	states := map[string]fileState{}
 	for _, name := range splitNUL(out) {
-		if err := ctx.Err(); err != nil {
+		name = strings.TrimSuffix(name, "/")
+		if states[name], err = readFileState(ctx, root, name); err != nil {
 			return nil, err
 		}
-		name = strings.TrimSuffix(name, "/")
-		states[name] = readFileState(root, name)
 	}
 	return states, nil
 }
 
-func readFileState(root *os.Root, name string) fileState {
+// readFileState is name's state in root. Its only error is ctx's own.
+func readFileState(ctx context.Context, root *os.Root, name string) (fileState, error) {
+	if err := ctx.Err(); err != nil {
+		return fileState{}, err
+	}
 	info, err := root.Lstat(name)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return fileState{kind: kindMissing}
+	case errors.Is(err, os.ErrNotExist), parentReplaced(root, name):
+		return fileState{kind: kindMissing}, nil
 	case err != nil:
-		return fileState{kind: kindUnreadable}
+		return fileState{kind: kindUnreadable}, nil
 	case info.Mode()&os.ModeSymlink != 0:
 		target, err := root.Readlink(name)
 		if err != nil {
-			return fileState{kind: kindUnreadable}
+			return fileState{kind: kindUnreadable}, nil
 		}
-		return fileState{kind: kindSymlink, content: target}
+		return fileState{kind: kindSymlink, content: target}, nil
 	case info.IsDir():
 		if _, err := root.Lstat(name + "/.git"); err == nil {
-			return fileState{kind: kindRepository}
+			return fileState{kind: kindRepository}, nil
 		}
-		return fileState{kind: kindDirectory}
+		return fileState{kind: kindDirectory}, nil
 	case !info.Mode().IsRegular():
-		return fileState{kind: kindOther}
+		return fileState{kind: kindOther}, nil
 	}
-	f, err := root.Open(name)
+	return hashRegular(ctx, root, name, info)
+}
+
+// parentReplaced reports whether a symlink or a file stands where one of name's
+// directories was: git then holds name deleted, whatever a link leads to.
+func parentReplaced(root *os.Root, name string) bool {
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// hashRegular is the state of the regular file info describes. One swapped for
+// anything else since is unreadable.
+func hashRegular(ctx context.Context, root *os.Root, name string, info os.FileInfo) (fileState, error) {
+	f, err := openInRoot(root, name)
 	if err != nil {
-		return fileState{kind: kindUnreadable}
+		return fileState{kind: kindUnreadable}, nil
 	}
 	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fileState{kind: kindUnreadable}
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return fileState{kind: kindUnreadable}, nil
 	}
-	return fileState{kind: kindRegular, exec: info.Mode()&0o100 != 0, content: string(h.Sum(nil))}
+	h := sha256.New()
+	if _, err := io.Copy(h, ctxReader{ctx, f}); ctx.Err() != nil {
+		return fileState{}, ctx.Err()
+	} else if err != nil {
+		return fileState{kind: kindUnreadable}, nil
+	}
+	return fileState{kind: kindRegular, exec: info.Mode()&0o100 != 0, content: string(h.Sum(nil))}, nil
+}
+
+// ctxReader is r until ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }

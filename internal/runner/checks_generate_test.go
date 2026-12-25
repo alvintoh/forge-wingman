@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -36,7 +37,13 @@ type checkCalls struct {
 }
 
 func (c *checkCalls) run(ctx context.Context, dir string, _ []string) (string, string, error) {
-	for _, g := range checksConfigFrom(ctx).Gates {
+	cfg := checksConfigFrom(ctx)
+	if cfg.beforeGates != nil {
+		if err := cfg.beforeGates(ctx); err != nil {
+			return "", "", err
+		}
+	}
+	for _, g := range cfg.Gates {
 		c.gates = append(c.gates, g.Name)
 		if g.Name != "generate" {
 			if c.gate != nil && c.gate(dir) {
@@ -147,6 +154,9 @@ func TestOutOfPlanFilesLeavesOutGeneratedOnes(t *testing.T) {
 	if got := cfg.OutOfPlanFiles(edited, []string{"planned.go"}); !slices.Equal(got, kept) {
 		t.Errorf("out of plan = %q, want %q", got, kept)
 	}
+	if got := cfg.UnplannedGenerated(edited, []string{"planned.go", "gen.go"}); !slices.Equal(got, exempt[:len(exempt)-1]) {
+		t.Errorf("unplanned generated = %q, want %q", got, exempt[:len(exempt)-1])
+	}
 	var none *ChecksConfig
 	if got := none.OutOfPlanFiles([]string{"a_templ.go"}, nil); !slices.Equal(got, []string{"a_templ.go"}) {
 		t.Errorf("with no checks file = %q, want the file", got)
@@ -215,6 +225,27 @@ func TestGenerateMayChangeOnlyWhatItsListMatches(t *testing.T) {
 			remove(t, filepath.Join(dir, "infra"))
 			link(t, outside, filepath.Join(dir, "infra"))
 		}, want: []string{"infra", "infra/main.tf"}},
+		{name: "a directory swapped for a link to an ignored copy", command: func(t *testing.T, dir string) {
+			writeRepoFile(t, dir, "bin/copy/main.tf", "one\n")
+			remove(t, filepath.Join(dir, "infra"))
+			link(t, "bin/copy", filepath.Join(dir, "infra"))
+		}, agent: func(t *testing.T, dir string) { writeRepoFile(t, dir, ".gitignore", "bin/\ninfra\n") }, want: []string{"infra/main.tf"}},
+		{name: "a directory the agent swapped for a link", agent: func(t *testing.T, dir string) {
+			remove(t, filepath.Join(dir, "infra"))
+			link(t, t.TempDir(), filepath.Join(dir, "infra"))
+		}},
+		{name: "a directory the agent swapped for a file", agent: func(t *testing.T, dir string) {
+			remove(t, filepath.Join(dir, "infra"))
+			writeRepoFile(t, dir, "infra", "x")
+		}},
+		{name: "a file nobody can read", agent: func(t *testing.T, dir string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			if err := os.Chmod(filepath.Join(dir, "README.md"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, want: []string{"README.md"}},
 		{name: "the checks file and a protected path", command: func(t *testing.T, dir string) {
 			writeRepoFile(t, dir, ChecksConfigPath, "{}")
 			writeRepoFile(t, dir, "infra/main.tf", "two")
@@ -293,6 +324,60 @@ func TestGenerateStopsWhenItsChangesCannotBeRead(t *testing.T) {
 	}}
 	if _, _, err := runGenerate(t.Context(), checks.run, generateConfig(t), wt); !outsideDiff(err) || !strings.Contains(err.Error(), "cannot tell") {
 		t.Fatalf("runGenerate = %v, want a formatter-outside-diff stop", err)
+	}
+}
+
+func TestGenerateFailsWhenTheRunnerNeverReadTheWorktree(t *testing.T) {
+	passes := func(context.Context, string, []string) (string, string, error) { return "", "", nil }
+	if gate, _, err := runGenerate(t.Context(), passes, generateConfig(t), generateWorktree(t)); gate != "" || err == nil {
+		t.Errorf("runGenerate = %q, %v, want an error", gate, err)
+	}
+}
+
+// TestReadingAHugeFileStopsAtTheDeadline reads a sparse file whose content takes
+// far longer to hash than the deadline allows.
+func TestReadingAHugeFileStopsAtTheDeadline(t *testing.T) {
+	wt := generateWorktree(t)
+	writeRepoFile(t, wt.Dir, "huge", "")
+	if err := os.Truncate(filepath.Join(wt.Dir, "huge"), 1<<38); err != nil {
+		t.Skipf("no sparse file here: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := wt.fileStates(ctx); err == nil {
+		t.Error("fileStates passed, want the deadline")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("fileStates took %s with a 1s deadline", took)
+	}
+
+	root, err := os.OpenRoot(wt.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if got, err := readFileState(ctx, root, "huge"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("readFileState = %+v, %v, want the deadline rather than an unreadable file", got, err)
+	}
+}
+
+func TestReadFileStateReturnsAnEndedContext(t *testing.T) {
+	dir := t.TempDir()
+	writeRepoFile(t, dir, "a", "x")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, name := range []string{"a", "missing"} {
+		if got, err := readFileState(ctx, root, name); !errors.Is(err, context.Canceled) {
+			t.Errorf("readFileState(%s) = %+v, %v, want the context's error", name, got, err)
+		}
 	}
 }
 
@@ -545,6 +630,82 @@ func TestGenerateGetsAGatesDockerCommand(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// fetchWrites makes each bun install fakeDocker logs leave an unignored
+// node_modules in the worktree's web directory first.
+func fetchWrites(t *testing.T, dir string) {
+	t.Helper()
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in *" install "*) mkdir -p "` + dir + `/web/node_modules" && date > "` + dir + `/web/node_modules/tool";; esac
+exec "` + docker + `" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestGenerateGetsTheGatesPackages runs a generate that needs a package only a
+// gate's directory installs, in a repository that does not ignore node_modules.
+func TestGenerateGetsTheGatesPackages(t *testing.T) {
+	const install = "/usr/local/bin/bun install --config=/dev/null --frozen-lockfile --ignore-scripts --cache-dir /cache/bun"
+	for name, tt := range map[string]struct {
+		env      map[string]string
+		wantRuns []string
+		wantGate string
+		wantOut  string
+	}{
+		"fetched first": {nil, []string{install, "gen-cmd", install, "gate-cmd", "bun test", "bun lint"}, "", ""},
+		"a failed fetch is named to a failed generate": {map[string]string{"DOCKER_FAKE_FAIL_FETCH": "1", "DOCKER_FAKE_FAIL": "gen-cmd"},
+			[]string{install, "gen-cmd"}, "generate", "bun install failed before this gate"},
+		"a fetch that hangs": {map[string]string{"DOCKER_FAKE_HANG": "install"}, []string{install}, "web", "bun install: stopped after 1s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wt := generateWorktree(t)
+			writeRepoFile(t, wt.Dir, "web/package.json", "{}")
+			logFile := fakeDocker(t)
+			fetchWrites(t, wt.Dir)
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			c := testContainerChecks(t)
+			if tt.env["DOCKER_FAKE_HANG"] != "" {
+				c.GateTimeout = time.Second
+			}
+			cfg := generateConfig(t)
+			cfg.Gates = []CheckGate{{Name: "one", Argv: []string{"gate-cmd"}, Dir: "."}, {Name: "web", Argv: []string{"bun", "test"}, Dir: "web"},
+				{Name: "lint", Argv: []string{"bun", "lint"}, Dir: "web"}}
+			d := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Checks: c.Run, ChecksConfig: cfg}
+			gate, out, err := timedChecks(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, wt, 1)
+			if gate != tt.wantGate || err != nil || !strings.Contains(out, tt.wantOut) {
+				t.Errorf("timedChecks = %q, %q, %v, want %q with %q", gate, out, err, tt.wantGate, tt.wantOut)
+			}
+			if got := imageCommands(t, packageCalls(t, logFile), c.Image); !slices.Equal(got, tt.wantRuns) {
+				t.Errorf("containers ran\n%q\nwant\n%q", got, tt.wantRuns)
+			}
+			if readIfAny(filepath.Join(wt.Dir, "web/node_modules/tool")) == "" {
+				t.Error("the fetch wrote nothing, so the test proves nothing about it")
+			}
+		})
+	}
+}
+
+func TestNoGateRunsWhenTheStepBeforeThemFails(t *testing.T) {
+	logFile, cfg, failed := fakeDocker(t), generateConfig(t), errors.New("unread")
+	cfg.beforeGates = func(context.Context) error { return failed }
+	gate, _, err := testContainerChecks(t).Run(withChecksConfig(t.Context(), cfg), initModule(t), nil)
+	if gate != "" || !errors.Is(err, failed) {
+		t.Errorf("Run = %q, %v, want the step's error", gate, err)
+	}
+	if got := gateCalls(t, logFile); len(got) != 0 {
+		t.Errorf("ran %v", got)
 	}
 }
 

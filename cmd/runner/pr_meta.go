@@ -128,6 +128,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		Changed:             changed,
 		Unread:              err != nil || unreadPlanned,
 		OutOfPlan:           outOfPlan(checks, plan, changed),
+		UnplannedGenerated:  unplannedGenerated(checks, plan, changed),
 		Overlap:             planOverlap(rec.Ticket().Size, *repository, changed, planned),
 		FrontEnd:            frontEnd(logger, rec.Ticket().FrontEnd, *repository, *frontEndPaths, changed),
 		Provisional:         provisional,
@@ -215,6 +216,9 @@ type prCheck struct {
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
 	// name and no generated entry matches, empty for a run no plan stage recorded.
 	OutOfPlan []string
+	// UnplannedGenerated is what OutOfPlan leaves out for a generated entry. The
+	// PR body names it and it holds nothing.
+	UnplannedGenerated []string
 	// FrontEnd names what marks the change as front-end work: the ticket's label
 	// and each declared path prefix the write set falls under.
 	FrontEnd []string
@@ -349,6 +353,15 @@ func outOfPlan(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []st
 		return nil
 	}
 	return checks.OutOfPlanFiles(changed, plan.Files)
+}
+
+// unplannedGenerated is what outOfPlan leaves out because checks lists it as
+// generated.
+func unplannedGenerated(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []string) []string {
+	if len(plan.Files) == 0 {
+		return nil
+	}
+	return checks.UnplannedGenerated(changed, plan.Files)
 }
 
 // planOverlap names the in-flight run whose planned write set the branch's
@@ -630,7 +643,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
-		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected)
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated)
 	if err != nil {
 		return "", "", err
 	}

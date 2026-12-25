@@ -234,14 +234,15 @@ func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
 		name, mainFile string
 		change         map[string]string
 		draft, owner   bool
+		named          string
 	}{
-		{"a generated file", generated, map[string]string{"a_templ.go": "x"}, false, false},
-		{"another file beside it", generated, map[string]string{"a_templ.go": "x", "stray.go": "x"}, true, false},
-		{"a list only the branch has", gates + `}`, map[string]string{"a_templ.go": "x", runner.ChecksConfigPath: generated}, true, true},
-		{"a file that cannot be read", `{`, map[string]string{"a_templ.go": "x"}, true, true},
-		{"a protected generated file", gates + `,"generated":["infra"],"protected":["infra"]}`, map[string]string{"infra/main.tf": "x"}, false, true},
+		{"a generated file", generated, map[string]string{"a_templ.go": "x"}, false, false, "`a_templ.go`"},
+		{"another file beside it", generated, map[string]string{"a_templ.go": "x", "stray.go": "x"}, true, false, "`a_templ.go`"},
+		{"a list only the branch has", gates + `}`, map[string]string{"a_templ.go": "x", runner.ChecksConfigPath: generated}, true, true, ""},
+		{"a file that cannot be read", `{`, map[string]string{"a_templ.go": "x"}, true, true, ""},
+		{"a protected generated file", gates + `,"generated":["infra"],"protected":["infra"]}`, map[string]string{"infra/main.tf": "x"}, false, true, "`infra/main.tf`"},
 		{"the checks file, listed as generated", gates + `,"generated":[".wingman"]}`,
-			map[string]string{runner.ChecksConfigPath: generated}, false, true},
+			map[string]string{runner.ChecksConfigPath: generated}, false, true, "`.wingman/checks.json`"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string]string{"planned.go": "x"}
@@ -257,6 +258,10 @@ func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
 				if !strings.Contains(out, want) {
 					t.Errorf("GITHUB_OUTPUT = %q, want a %q line", out, want)
 				}
+			}
+			_, named, _ := strings.Cut(out, "**Generated files the plan does not name**, matched by file name only: ")
+			if named, _, _ = strings.Cut(named, "\n"); named != tt.named {
+				t.Errorf("the body names %q as generated, want %q", named, tt.named)
 			}
 		})
 	}
