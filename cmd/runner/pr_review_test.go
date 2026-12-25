@@ -173,7 +173,7 @@ func openPull(title, body, sha string, labels ...string) map[string]any {
 		ls = append(ls, map[string]string{"name": l})
 	}
 	return map[string]any{"title": title, "body": body, "state": "open", "draft": false, "labels": ls, "changed_files": 1,
-		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA}}
+		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA, "ref": "main"}}
 }
 
 func readOutput(t *testing.T, getenv func(string) string) string {

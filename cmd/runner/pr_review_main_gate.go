@@ -29,6 +29,7 @@ const (
 	checksConfigUnreadReason  = "checks-config-unread"
 	rulesUnreadReason         = "rules-unread"
 	checksNotRequiredReason   = "checks-not-required"
+	baseNotMainReason         = "base-not-main"
 )
 
 // mainGate is what main's checks file and rules say about merging a pull

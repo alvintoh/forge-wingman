@@ -357,8 +357,25 @@ func TestMainIsReadOnceAndOnlyForAnEligiblePullRequestAtTheReviewedHead(t *testi
 	}
 }
 
-// hangingMain answers the pull request and a label request, and never answers a
-// read of main's gate.
+// Main's rules say nothing about a merge into another branch, which a pull
+// request can be moved to while its review runs.
+func TestAPullRequestThatLeftMainIsHeld(t *testing.T) {
+	for _, base := range []string{"release", ""} {
+		p := autoMergeRequested(eligible())
+		p["base"] = map[string]string{"sha": baseSHA, "ref": base}
+		f := &fakePulls{pull: p}
+		out, logs := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))
+		if !strings.Contains(out, "merge=false\n") || !strings.Contains(out, withdrawn) || !strings.Contains(logs, "reason="+baseNotMainReason) {
+			t.Errorf("base %q: output = %q, log = %q, want the merge held and withdrawn", base, out, logs)
+		}
+	}
+}
+
+// slowPull is under the pull request's own window, and is not the gate's to spend.
+const slowPull = 20 * time.Second
+
+// hangingMain answers the pull request slowly and a label request at once, and
+// never answers a read of main's gate.
 type hangingMain struct {
 	pull   map[string]any
 	labels int
@@ -368,6 +385,7 @@ func (h *hangingMain) RoundTrip(r *http.Request) (*http.Response, error) {
 	body := []byte("[]")
 	switch {
 	case r.URL.Path == "/repos/o/r/pulls/7":
+		time.Sleep(slowPull)
 		body, _ = json.Marshal(h.pull)
 	case strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/7/labels"):
 		h.labels++
@@ -389,8 +407,8 @@ func TestReadsOfMainEndAtTheirOwnWindow(t *testing.T) {
 		started := time.Now()
 		g := reviewGrades{graded: true, FindingGrades: runner.FindingGrades{High: 1}}
 		note := reviewDecision(ctx, quietLogger(), gh, 7, headSHA, g, switchedOn)
-		if took := time.Since(started); took != mainGateTimeout {
-			t.Fatalf("the decision took %s, want %s", took, mainGateTimeout)
+		if took := time.Since(started); took != slowPull+mainGateTimeout {
+			t.Fatalf("the decision took %s, want %s", took, slowPull+mainGateTimeout)
 		}
 		if note.Requested || !note.Withdraw || h.labels != 1 {
 			t.Fatalf("note = %+v after %d label requests, want a withdrawn hold and one", note, h.labels)

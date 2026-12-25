@@ -56,6 +56,7 @@ type pull struct {
 	} `json:"head"`
 	Base struct {
 		SHA string `json:"sha"`
+		Ref string `json:"ref"`
 	} `json:"base"`
 	// AutoMerge is set when auto-merge is requested on the pull request; GitHub
 	// answers null when it is not.

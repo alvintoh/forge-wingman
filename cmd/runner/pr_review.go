@@ -541,6 +541,9 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
 		gate = readMainGate(ctx, gh, number, p.ChangedFiles)
+		if p.Base.Ref != mainBranch {
+			gate.hold(baseNotMainReason, "it does not target `"+mainBranch+"`, whose rules decide a merge", nil)
+		}
 	}
 	if action := needsOwnerAction(p, reviewedSHA, g, gate); action != labelKeep {
 		if err := applyNeedsOwner(ctx, gh, number, action); err != nil {
