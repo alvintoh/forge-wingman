@@ -51,7 +51,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ inputs.runner_sha256 }}
 

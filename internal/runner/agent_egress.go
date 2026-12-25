@@ -22,6 +22,8 @@ const (
 	// proxy container a run creates, so a sweep can remove what a killed job left.
 	egressNetworkPrefix = "wingman-egress-net-"
 	egressProxyPrefix   = "wingman-egress-proxy-"
+	// agentContainerPrefix begins the name of every container the agent runs in.
+	agentContainerPrefix = "wingman-agent-"
 
 	egressProxyPort = "3128"
 	// egressRelayLines and egressRelayBytes bound what a teardown reads from the

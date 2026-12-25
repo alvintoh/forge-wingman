@@ -97,17 +97,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
+      - id: source
+        uses: $/.github/actions/runner-source
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
-      - uses: ./.github/actions/runner-binary
+      - uses: $/.github/actions/runner-binary
         with:
           sha256: ${{ inputs.runner_sha256 }}
 
       # The pre-PR loop (FR-28) runs the same four gates as run.yml's check job, in-job, first.
-      - uses: ./.github/actions/golangci-lint
+      - uses: $/.github/actions/golangci-lint
 
       # WINGMAN_AGENT_IMAGE is the agent image, pinned by digest. The build and plan stages
       # refuse to start without it. The two pulls overlap; a failed pull fails the step.
@@ -130,10 +134,13 @@ jobs:
           no-cache: true
 
       - name: Install omp
+        env:
+          SOURCE: ${{ steps.source.outputs.dir }}
         run: |
-          bun install --frozen-lockfile --cwd tools/omp
-          echo "$GITHUB_WORKSPACE/tools/omp/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(tools/omp/node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' tools/omp/package.json)"
+          cd "${SOURCE:?}/tools/omp"
+          bun install --frozen-lockfile
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' package.json)"
 
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -206,8 +213,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Removes any egress network or proxy a killed job left behind.
+      # Removes any container or egress network a killed job left behind, containers first: a network in use cannot be removed.
       - if: always()
         run: |
-          docker ps --all --quiet --filter name=wingman-egress-proxy- | xargs -r docker rm --force
-          docker network ls --quiet --filter name=wingman-egress-net- | xargs -r docker network rm
+          docker ps --all --quiet --filter name=^wingman-agent- --filter name=^wingman-egress-proxy- --filter name=^wingman-checks- --filter name=^wingman-postgres- \
+            | xargs -r docker rm --force || echo "::warning::could not remove every container this job left behind"
+          docker network ls --quiet --filter name=^wingman-egress-net- | xargs -r docker network rm || echo "::warning::could not remove every network this job left behind"

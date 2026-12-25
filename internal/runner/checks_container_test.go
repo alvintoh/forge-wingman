@@ -740,7 +740,7 @@ func TestModelWorkflowRunsTheChecksInGoModsToolchainImage(t *testing.T) {
 	if pull < 0 || build < pull {
 		t.Errorf("model.yml pulls the checks image at %d and passes it to the build at %d, want the pull first", pull, build)
 	}
-	if !strings.Contains(yml, "uses: ./.github/actions/golangci-lint\n") {
+	if !strings.Contains(yml, "uses: $/.github/actions/golangci-lint\n") {
 		t.Error("model.yml does not install golangci-lint through the pinned action the checks container mounts it from")
 	}
 	action, err := os.ReadFile(filepath.Join("..", "..", ".github", "actions", "golangci-lint", "action.yml"))

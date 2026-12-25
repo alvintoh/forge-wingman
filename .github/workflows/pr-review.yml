@@ -1,12 +1,13 @@
 # Reviews a ready pull request against the acceptance criteria of the Linear ticket it
 # names, posts one review comment and the wingman-review status, and requests auto-merge
 # for a PR the run marked eligible, at the head it reviewed, unless the review grades a
-# finding high (a finding with no grade counts as high). Then pr-review-post adds
-# wingman:needs-owner and this file withdraws a request already made. Of what the
-# review reports, only that grade holds the merge: a finding below high, a high risk
-# and a specialist that did not review do not, and a finding disputing the ticket
-# holds it only when graded high. pr-meta never marks a front-end PR eligible. Main's
-# rules hold a requested merge until go and web pass.
+# finding high (a finding with no grade counts as high) or the owner's settings hold
+# auto-merge. Either way this file withdraws a request already made; for a high finding
+# pr-review-post also adds wingman:needs-owner. Of what the review reports, only that
+# grade holds the merge: a finding below high, a high risk and a specialist that did not
+# review do not, and a finding disputing the ticket holds it only when graded high.
+# pr-meta never marks a front-end PR eligible. Main's rules hold a requested merge until
+# go and web pass.
 # pull_request_target runs this file as it is on main and never checks out or runs the
 # PR's code: the diff comes from the API and is data to the reviewer. Each job holds
 # one credential: `context` the pr-review identity and a read token, `review` the model
@@ -235,11 +236,12 @@ jobs:
           [[ "$required" == true ]] || { echo "::warning::main does not require the go and web checks; auto-merge not requested"; exit 0; }
           gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"
 
-      # A finding graded high on a PR already set to auto-merge: pr-review-post holds the
-      # PR for the owner with wingman:needs-owner, and this withdraws the request. A request
-      # already gone (withdrawn by automerge-withdraw.yml, or the PR merged) is skipped. As
-      # in automerge-withdraw.yml a failed withdrawal fails the job, so the run shows red,
-      # because the request would otherwise merge the PR once go and web pass.
+      # A finding graded high, or settings that hold auto-merge, on a PR already set to
+      # auto-merge: pr-review-post asks for the request to be withdrawn, and for a finding
+      # also adds wingman:needs-owner. A request already gone (withdrawn by
+      # automerge-withdraw.yml, or the PR merged) is skipped. As in automerge-withdraw.yml a
+      # failed withdrawal fails the job, so the run shows red, because the request would
+      # otherwise merge the PR once go and web pass.
       - name: Withdraw auto-merge
         if: steps.post.outputs.disable_auto_merge == 'true'
         env:

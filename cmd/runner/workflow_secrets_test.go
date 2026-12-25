@@ -19,6 +19,7 @@ var (
 	workflowComment = regexp.MustCompile(`(?m)^\s*#.*\n`)
 	workflowJobKey  = regexp.MustCompile(`^  ([A-Za-z_][\w-]*):\s*$`)
 	workflowCall    = regexp.MustCompile(`(?m)^    ["']?uses["']?:\s*["']?([^"'\s#]+)`)
+	ownAction       = regexp.MustCompile(`^[.$]/\.github/actions/(.+)$`)
 	stepUses        = regexp.MustCompile(`(?m)^\s*["']?uses["']?:\s*["']?([^"'\s#]+)`)
 	stepList        = regexp.MustCompile(`(?m)^\s*steps:\s*\n(\s*)- `)
 	tokenPermission = regexp.MustCompile(`(?m)^\s*["']?permission-([\w-]+)["']?:\s*["']?(\w*)`)
@@ -102,9 +103,9 @@ func stepProblems(text string, actions map[string]string) []string {
 		if uses == nil {
 			continue
 		}
-		if name, local := strings.CutPrefix(uses[1], "./.github/actions/"); local {
-			for _, p := range stepProblems(workflowComment.ReplaceAllString(actions[name], ""), actions) {
-				add("uses %s, which %s", name, p)
+		if own := ownAction.FindStringSubmatch(uses[1]); own != nil {
+			for _, p := range stepProblems(workflowComment.ReplaceAllString(actions[own[1]], ""), actions) {
+				add("uses %s, which %s", own[1], p)
 			}
 			continue
 		}
@@ -320,6 +321,9 @@ func TestWorkflowSecretProblemsNamesEachUnsafeRead(t *testing.T) {
 		"an action not listed":         {withStep("      - uses: actions/cache@v5\n"), "w.yml/a: uses actions/cache, which may restore a shared cache"},
 		"a local action without cache": {withStep("      - uses: ./.github/actions/clean\n"), ""},
 		"a local action with a cache":  {withStep("      - uses: ./.github/actions/cached\n"), "w.yml/a: uses cached, which uses actions/setup-go without cache: false"},
+		"a $/ action without cache":    {withStep("      - uses: $/.github/actions/clean\n"), ""},
+		"a $/ action with a cache":     {withStep("      - uses: $/.github/actions/cached\n"), "w.yml/a: uses cached, which uses actions/setup-go without cache: false"},
+		"a $/ action not found":        {withStep("      - uses: $/.github/actions/gone\n"), "w.yml/a: uses gone, which has no steps"},
 		"a local action not found":     {withStep("      - uses: ./.github/actions/gone\n"), "w.yml/a: uses gone, which has no steps"},
 		"a step written inline":        {withStep("      - {uses: actions/cache@v5}\n"), "w.yml/a: has a step this check cannot read"},
 		"an App token for contents":    {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          permission-contents: write\n"), ""},
