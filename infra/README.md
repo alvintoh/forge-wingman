@@ -184,7 +184,8 @@ until then a branch's own workflow could pass the checks and merge itself.
 
 One OpenCode key serves every project the runner builds. It is the runner's alone: the owner's
 interactive tools and a product's own service each use a key of their own, so replacing or
-cancelling one stops nothing else. The same holds for the App key: every project uses the one App.
+cancelling one stops nothing else. Every project uses the one GitHub App too ([the App
+key](#the-app-key)).
 
 Secret Manager holds the value and each repository's `wingman` environment holds a copy, so a
 replacement goes to Secret Manager first and then to every listed repository. Run each block in
@@ -224,10 +225,46 @@ gh secret list --env wingman -R "$R"
 5. Delete the old key in the OpenCode console once no run that started before step 4 is left: a
    run may still hold the old value.
 
-The App key is replaced the same way: generate it in the App's settings on GitHub, add the
-downloaded file with `gcloud secrets versions add github-app-private-key --project=forge-wingman --data-file=<file>.pem`,
-copy it as `WINGMAN_APP_PRIVATE_KEY` in step 4, and delete the downloaded file. An App key does not
-expire; delete the old one on GitHub only when every copy is the new one.
+6. Destroy the older versions in Secret Manager, so it holds one key. The first command lists the
+   versions; keep the highest number and run the second for each of the others. A destroyed version
+   cannot be brought back.
+
+```sh
+gcloud secrets versions list opencode-api-key --project=forge-wingman
+```
+
+```sh
+gcloud secrets versions destroy <number> --secret=opencode-api-key --project=forge-wingman
+```
+
+#### The App key
+
+The App needs one private key. GitHub lets it hold several so that a new one can be put in place
+before the old one goes, and no key expires; outside a replacement, a second one is left over.
+
+1. In the App's settings on GitHub, generate a private key. The browser downloads a `.pem` file.
+2. Save it, with the file's own path:
+
+```sh
+gcloud secrets versions add github-app-private-key --project=forge-wingman --data-file=<file>.pem
+```
+
+3. Copy it to every listed repository, `R` changed each time:
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | gh secret set WINGMAN_APP_PRIVATE_KEY --env wingman -R "$R"
+```
+
+4. Print the fingerprint of the key in use. The App's settings show the same value, after
+   `SHA256:`, beside the key to keep. A fingerprint is not a secret.
+
+```sh
+gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | openssl rsa -pubout -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64
+```
+
+5. Once no run that started before step 3 is left, delete every other key in the App's settings,
+   the downloaded files, and the older versions in Secret Manager as in step 6 above.
 
 ### Moving the keys (once, by the owner)
 
@@ -1614,7 +1651,7 @@ Each step links to its detail. No step needs a new key.
 
 1. Set up the repository: everything in [What it must hold](#what-it-must-hold), including the
    `wingman` environment and the two keys copied from Secret Manager
-   ([Replacing a key](#replacing-a-key), step 4, and the App key the same way).
+   ([Replacing a key](#replacing-a-key), step 4, and [The App key](#the-app-key), step 3).
 2. Install the runner's GitHub App on it.
 3. If it is not a Go module, or needs a database or generated code, put its checks in
    `.wingman/checks.json` on its `main`.
