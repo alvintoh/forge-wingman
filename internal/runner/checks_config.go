@@ -64,8 +64,17 @@ type ChecksConfig struct {
 	Setup *SetupCommand `json:"setup,omitempty"`
 	// Protected are the paths a run may change only with the owner's review.
 	Protected []string `json:"protected,omitempty"`
+	// Generate runs before each round of gates, nil for none.
+	Generate *GenerateCommand `json:"generate,omitempty"`
+	// Generated match the files Generate may change and a plan need not name.
+	Generated []string `json:"generated,omitempty"`
 	// MergeChecks are the names of the repository's required checks.
 	MergeChecks []string `json:"merge_checks,omitempty"`
+
+	// fetchFor are gates that do not run but whose packages are fetched.
+	fetchFor []CheckGate
+	// beforeGates runs after the fetches, just before the first gate, if set.
+	beforeGates func(context.Context) error
 }
 
 // SetupCommand is the command a checks file runs with a network before the
@@ -173,7 +182,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		return nil, checksConfigErr("field %q is repeated", k)
 	}
 	for k := range top {
-		if k != "gates" && k != "services" && k != "setup" && k != "protected" && k != "merge_checks" {
+		switch k {
+		case "gates", "services", "setup", "protected", "merge_checks", "generate", "generated":
+		default:
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
@@ -214,6 +225,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		if !gateNamePattern.MatchString(name) {
 			return nil, checksConfigErr("gate %d name %q must match ^[a-z0-9-]{1,40}$", i, name)
 		}
+		if name == gateGenerate {
+			return nil, checksConfigErr("gate %d is named %q, which is the generate command's name", i, name)
+		}
 		if names[name] {
 			return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
 		}
@@ -246,11 +260,28 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		cfg.Services = services
 	}
 	if raw, ok := top["setup"]; ok {
-		setup, err := parseSetup(raw)
+		argv, err := parseCommand("setup", raw)
 		if err != nil {
 			return nil, err
 		}
-		cfg.Setup = setup
+		cfg.Setup = &SetupCommand{Argv: argv}
+	}
+	if raw, ok := top["generate"]; ok {
+		argv, err := parseCommand("generate", raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Generate = &GenerateCommand{Argv: argv}
+	}
+	if raw, ok := top["generated"]; ok {
+		generated, err := parseGenerated(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Generated = generated
+	}
+	if cfg.Generate != nil && len(cfg.Generated) == 0 {
+		return nil, checksConfigErr("generate needs a generated list naming what it may change")
 	}
 	if raw, ok := top["protected"]; ok {
 		protected, err := parseProtected(raw)
@@ -291,25 +322,21 @@ func parseArgv(owner string, raw json.RawMessage) ([]string, error) {
 	return argv, nil
 }
 
-// parseSetup reads a checks file's setup command, whose argv has a gate's limits.
-func parseSetup(raw json.RawMessage) (*SetupCommand, error) {
+// parseCommand reads owner's command, an object whose argv has a gate's limits.
+func parseCommand(owner string, raw json.RawMessage) ([]string, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, checksConfigErr("setup: %v", err)
+		return nil, checksConfigErr("%s: %v", owner, err)
 	}
 	if fields == nil {
-		return nil, checksConfigErr("setup must be an object")
+		return nil, checksConfigErr("%s must be an object", owner)
 	}
 	for k := range fields {
 		if k != "argv" {
-			return nil, checksConfigErr("setup: unknown field %q", k)
+			return nil, checksConfigErr("%s: unknown field %q", owner, k)
 		}
 	}
-	argv, err := parseArgv("setup", fields["argv"])
-	if err != nil {
-		return nil, err
-	}
-	return &SetupCommand{Argv: argv}, nil
+	return parseArgv(owner, fields["argv"])
 }
 
 // parseServices reads a checks file's services list, which may hold postgres once.

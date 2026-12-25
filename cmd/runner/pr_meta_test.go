@@ -616,7 +616,7 @@ func TestRenderPRNamesWhatPRMetaComputedNotWhatTheModelClaimed(t *testing.T) {
 	planned := []string{"widget.go", "extra.go"}
 	check := prCheck{
 		Changed:   planned,
-		OutOfPlan: outOfPlan(runner.PlanRecord{Files: planned}, planned),
+		OutOfPlan: outOfPlan(nil, runner.PlanRecord{Files: planned}, planned),
 		Overlap:   "M-2",
 	}
 	title, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
@@ -722,10 +722,10 @@ func TestPlanOverlapNamesTheRunWhosePlanTheseFilesTouch(t *testing.T) {
 // trusted list to be outside of; autoMerge refuses such a run on its own.
 func TestOutOfPlanNeedsARecordedPlan(t *testing.T) {
 	changed := []string{"a.go", "b.go"}
-	if got := outOfPlan(runner.PlanRecord{}, changed); got != nil {
+	if got := outOfPlan(nil, runner.PlanRecord{}, changed); got != nil {
 		t.Fatalf("outOfPlan with no recorded plan = %q, want nothing", got)
 	}
-	if got := outOfPlan(runner.PlanRecord{Files: []string{"a.go"}}, changed); !slices.Equal(got, []string{"b.go"}) {
+	if got := outOfPlan(nil, runner.PlanRecord{Files: []string{"a.go"}}, changed); !slices.Equal(got, []string{"b.go"}) {
 		t.Fatalf("outOfPlan = %q, want the unplanned file", got)
 	}
 }

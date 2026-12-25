@@ -291,7 +291,8 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 		return "", "", err
 	}
 	bunNotes := make(map[string]string)
-	for _, g := range cfg.Gates {
+	fetchNotes := goNote
+	for _, g := range slices.Concat(cfg.Gates, cfg.fetchFor) {
 		if _, fetched := bunNotes[g.Dir]; fetched || !gateRunsBun(g) {
 			continue
 		}
@@ -305,12 +306,18 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 			return "", "", err
 		}
 		bunNotes[g.Dir] = note
+		fetchNotes += note
 	}
 	cache, cleanup, err := c.gateCache()
 	if err != nil {
 		return "", "", err
 	}
 	defer cleanup()
+	if cfg.beforeGates != nil {
+		if err := cfg.beforeGates(ctx); err != nil {
+			return "", "", err
+		}
+	}
 	for _, g := range cfg.Gates {
 		if _, err := safeGateDir(dir, g.Dir); err != nil {
 			return g.Name, err.Error(), nil
@@ -325,6 +332,9 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 			return "", "", err
 		}
 		if failed {
+			if cfg.fetchFor != nil { // it may use any of their packages
+				return g.Name, fetchNotes + output, nil
+			}
 			return g.Name, goNote + bunNotes[g.Dir] + output, nil
 		}
 	}

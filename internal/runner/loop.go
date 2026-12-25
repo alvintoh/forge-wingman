@@ -317,7 +317,7 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 	return false, checkGiveUpDetail(lastGate, lastOutput, round), session, round, nil
 }
 
-// timedChecks runs d.Checks once against the build round's work, adding its
+// timedChecks runs generatedChecks once against the build round's work, adding its
 // time to the run's checks duration and logging the round. The worktree's
 // changed paths travel with it, so a check that only applies to part of the
 // repository — the web job's steps — knows whether it applies to this run. A
@@ -340,7 +340,7 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 		defer cancel()
 	}
 	start := d.Now()
-	gate, output, err = d.Checks(cctx, wt.Dir, changed)
+	gate, output, err = generatedChecks(cctx, d, wt, changed)
 	elapsed := d.Now().Sub(start).Milliseconds()
 	sum.DurationsMS[checksDuration] += elapsed
 	// The checks run the branch's own tests, which can leave a repository behind.
@@ -380,6 +380,9 @@ func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree
 	formatted := map[string]bool{}
 	for {
 		gate, output, err = timedChecks(ctx, d, sum, wt, round)
+		if outsideDiff(err) {
+			return "", "", err
+		}
 		if err != nil {
 			return "", "", stopWith(OutcomeInfraFailure, StopChecksRun, err)
 		}
@@ -421,12 +424,12 @@ func formatInPlace(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, 
 // checksWithin runs the checks on what round changed under deadline — what the
 // budget that paid for round leaves from now — so a round started near its
 // budget's end cannot run them past it. A budget that ran out under the checks
-// is spent, never an infrastructure failure.
+// is spent, never an infrastructure failure, unless outsideDiff stopped them.
 func checksWithin(ctx context.Context, d BuildDeps, wt Worktree, sum *Summary, deadline time.Time, round int, spent error) (gate, output string, err error) {
 	cctx, cancel := context.WithTimeout(ctx, deadline.Sub(d.Now()))
 	defer cancel()
 	gate, output, err = checksFormatted(cctx, d, sum, wt, round)
-	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && !outsideDiff(err) {
 		return "", "", spent
 	}
 	return gate, output, err
@@ -454,6 +457,13 @@ func gateNote(failing gateFailure, rounds int, why string) string {
 	}
 	return fmt.Sprintf("checks: %s failing after %d fix %s (%s)\n\n%s", failing.gate, rounds, noun, why,
 		truncate(failing.output, checkFeedbackLimit))
+}
+
+// outsideDiff reports whether err stopped on a formatter or the generate command
+// changing a file it may not, which nothing after it may commit.
+func outsideDiff(err error) bool {
+	var s *StopError
+	return errors.As(err, &s) && s.Reason == StopFormatterOutsideDiff
 }
 
 // budgetSpent reports whether err stopped on a budget running out under it: the
