@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,8 +42,14 @@ type fakePulls struct {
 	checksStatus int
 	pullStatus   int
 	pullDelay    time.Duration
+	// commentsStatus answers the listing of comments, and postStatus a commit
+	// status, when set.
+	commentsStatus, postStatus int
 	// labelStatus answers every label request when set.
 	labelStatus int
+	// main answers the reads of main's gate, by request URI. start fills in what a
+	// test leaves out: rules requiring go and web, no checks file, no changed file.
+	main map[string]mainReply
 
 	mu       sync.Mutex
 	created  []string
@@ -57,11 +64,33 @@ type fakePulls struct {
 	// labelBodies the body of each.
 	labels      []string
 	labelBodies []string
+	// mainReads is every read of main's gate, in order.
+	mainReads []string
 }
+
+// mainReply is one answer to a read of main's gate; a zero status is 200.
+type mainReply struct {
+	status int
+	body   string
+}
+
+// The requests main's gate makes.
+const (
+	rulesURI     = "/repos/o/r/rules/branches/main"
+	mainTreeURI  = "/repos/o/r/git/trees/refs/heads/main"
+	wingmanURI   = "/repos/o/r/git/trees/d1"
+	checksURI    = "/repos/o/r/git/blobs/b1"
+	filesURI     = "/repos/o/r/pulls/7/files?per_page=100&page=1"
+	filesPage2   = "/repos/o/r/pulls/7/files?per_page=100&page=2"
+	goAndWebRule = `[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"go"},{"context":"web"}]}}]`
+	bareMainTree = `{"tree":[{"path":"README.md","mode":"100644","type":"blob","sha":"r1"}],"truncated":false}`
+)
 
 func (f *fakePulls) start(t *testing.T) func(string) string {
 	t.Helper()
 	f.edited, f.statuses = map[string]string{}, map[string]commitStatus{}
+	main := map[string]mainReply{rulesURI: {body: goAndWebRule}, mainTreeURI: {body: bareMainTree}, filesURI: {body: `[{"filename":"README.md"}]`}}
+	maps.Copy(main, f.main)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -69,6 +98,18 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]string
 		_ = json.Unmarshal(raw, &body)
+		if reply, ok := main[r.URL.RequestURI()]; ok && r.Method == http.MethodGet {
+			f.mainReads = append(f.mainReads, r.URL.RequestURI())
+			// GitHub answers a blob as JSON unless its raw content is asked for.
+			if r.URL.Path == checksURI && r.Header.Get("Accept") != "application/vnd.github.raw+json" {
+				reply.body = `{"encoding":"base64","content":"e30="}`
+			}
+			if reply.status != 0 {
+				w.WriteHeader(reply.status)
+			}
+			_, _ = io.WriteString(w, reply.body)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/pulls/7":
 			if f.pullDelay > 0 {
@@ -83,6 +124,10 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 			f.diffPath = r.URL.Path
 			_, _ = io.WriteString(w, f.diff)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/issues/7/comments":
+			if f.commentsStatus != 0 {
+				w.WriteHeader(f.commentsStatus)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(f.comments)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs"):
 			if f.checksStatus != 0 {
@@ -110,6 +155,10 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/comments/"):
 			f.edited[strings.TrimPrefix(r.URL.Path, "/repos/o/r/issues/comments/")] = body["body"]
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/o/r/statuses/"):
+			if f.postStatus != 0 {
+				w.WriteHeader(f.postStatus)
+				return
+			}
 			var s commitStatus
 			_ = json.Unmarshal(raw, &s)
 			f.statuses[strings.TrimPrefix(r.URL.Path, "/repos/o/r/statuses/")] = s
@@ -134,8 +183,8 @@ func openPull(title, body, sha string, labels ...string) map[string]any {
 	for _, l := range labels {
 		ls = append(ls, map[string]string{"name": l})
 	}
-	return map[string]any{"title": title, "body": body, "state": "open", "draft": false, "labels": ls,
-		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA}}
+	return map[string]any{"title": title, "body": body, "state": "open", "draft": false, "labels": ls, "changed_files": 1,
+		"head": map[string]string{"sha": sha, "ref": "wingman/abc-12-1-1"}, "base": map[string]string{"sha": baseSHA, "ref": "main"}}
 }
 
 func readOutput(t *testing.T, getenv func(string) string) string {
@@ -1118,9 +1167,9 @@ func TestPRReviewWorkflow(t *testing.T) {
 		}
 	}
 	for job, want := range map[string]string{
-		"context": "    permissions:\n      id-token: write\n      pull-requests: read\n    outputs:",
+		"context": "    permissions:\n      contents: read\n      id-token: write\n      pull-requests: read\n    outputs:",
 		"review":  "    permissions: {}\n",
-		"post":    "    permissions:\n      checks: read\n      id-token: write\n      pull-requests: write\n      statuses: write\n    steps:",
+		"post":    "    permissions:\n      contents: read\n      id-token: write\n      pull-requests: write\n      statuses: write\n    steps:",
 	} {
 		if !strings.Contains(jobs[job], want) {
 			t.Errorf("the %s job's permissions are not %q", job, want)
@@ -1147,14 +1196,13 @@ func TestPRReviewWorkflow(t *testing.T) {
 	// The head's ref is read once, in the context job's condition, and never checked out.
 	if strings.Count(yml, "github.event.pull_request.head.ref") != 1 ||
 		strings.Count(jobs["context"], "startsWith(github.event.pull_request.head.ref, 'wingman/')") != 1 ||
-		strings.Contains(yml, "\n          ref:") ||
-		strings.Count(yml, "persist-credentials: false") != strings.Count(yml, "actions/checkout@") {
-		t.Error("pr-review.yml checks out something other than the base branch, or keeps a checkout's token")
+		strings.Contains(yml, "\n          ref:") || strings.Contains(yml, "actions/checkout") {
+		t.Error("pr-review.yml checks something out, or reads the head's ref outside the context job's condition")
 	}
 	for _, want := range []string{
 		"if: steps.post.outputs.merge == 'true'",
 		"continue-on-error: true",
-		`any(. == "go") and any(. == "web")`,
+		"CHECKS: ${{ steps.post.outputs.merge_checks }}",
 		`gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"`,
 		"GH_TOKEN: ${{ steps.app-token.outputs.token }}",
 		// The settings re-read signs in as the pr-review identity, and a failed sign-in must not

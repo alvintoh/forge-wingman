@@ -17,6 +17,15 @@ const sourceAction = "      - id: source\n        uses: $/.github/actions/runner
 // runnerSourced is what builds or reads forge-wingman's own files.
 var runnerSourced = regexp.MustCompile(`\bgo build\b|\./cmd/|models\.json|tools/omp|\bbun install\b`)
 
+// ownSourceWorkflows is every workflow file that builds the runner from its own source: a run's
+// and the review's.
+func ownSourceWorkflows(t *testing.T) map[string]string {
+	t.Helper()
+	files := runWorkflows(t)
+	files["pr-review.yml"] = readRepoFile(t, ".github", "workflows", "pr-review.yml")
+	return files
+}
+
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -40,7 +49,7 @@ func realTempDir(t *testing.T) string {
 // A ./ step action is read from the workspace, which a caller fills with its own code.
 func TestARunTakesItsOwnActionsFromItsOwnSource(t *testing.T) {
 	uses := regexp.MustCompile(`(?m)^( +)(?:- )?uses: ([.$])/(\S+)$`)
-	for file, yml := range runWorkflows(t) {
+	for file, yml := range ownSourceWorkflows(t) {
 		own := 0
 		for _, m := range uses.FindAllStringSubmatch(yml, -1) {
 			if strings.HasPrefix(m[3], ".github/workflows/") {
@@ -69,7 +78,7 @@ func TestARunTakesItsOwnActionsFromItsOwnSource(t *testing.T) {
 // Every line that builds or reads forge-wingman's own files names the source, and an empty one
 // stops the step, since go build -C "" would build the workspace.
 func TestARunReadsItsOwnFilesFromItsOwnSource(t *testing.T) {
-	texts := runWorkflows(t)
+	texts := ownSourceWorkflows(t)
 	texts["runner-binary"] = readRepoFile(t, ".github", "actions", "runner-binary", "action.yml")
 	var workspaceToolchains []string
 	sourced := map[string]int{}
@@ -111,7 +120,7 @@ func TestARunReadsItsOwnFilesFromItsOwnSource(t *testing.T) {
 	if !slices.Equal(workspaceToolchains, []string{"run.yml"}) || !strings.Contains(workflowJob(t, "run.yml", "check"), "          go-version-file: go.mod\n") {
 		t.Errorf("the workspace's go.mod sets the toolchain in %v, want run.yml's check job alone", workspaceToolchains)
 	}
-	for file, want := range map[string]int{"run.yml": 2, "model.yml": 1, "fix-round.yml": 1, "rebase-repair.yml": 1, "runner-binary": 1} {
+	for file, want := range map[string]int{"run.yml": 2, "model.yml": 1, "fix-round.yml": 1, "rebase-repair.yml": 1, "pr-review.yml": 4, "runner-binary": 1} {
 		if sourced[file] != want {
 			t.Errorf("%s reads its own source in %d steps, want %d", file, sourced[file], want)
 		}
@@ -162,7 +171,7 @@ func TestOmpIsInstalledFromForgeWingmansOwnLockfile(t *testing.T) {
 	// The fake installs the version the lockfile beside it names, as bun does.
 	const bun = "#!/bin/bash\n[ \"$*\" = \"install --frozen-lockfile\" ] || exit 9\nmkdir -p node_modules/.bin\n" +
 		"printf '#!/bin/sh\\necho omp/%s\\n' \"$(cat bun.lock)\" > node_modules/.bin/omp\nchmod +x node_modules/.bin/omp\n"
-	for file, job := range map[string]string{"model.yml": "build", "fix-round.yml": "round", "rebase-repair.yml": "repair"} {
+	for file, job := range map[string]string{"model.yml": "build", "fix-round.yml": "round", "rebase-repair.yml": "repair", "pr-review.yml": "review"} {
 		_, script, _ := strings.Cut(stepText(t, workflowJob(t, file, job), "      - name: Install omp\n"), "run: |\n")
 		for name, tt := range map[string]struct {
 			locked  string

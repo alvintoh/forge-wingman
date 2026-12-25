@@ -7,12 +7,13 @@
 # grade holds the merge: a finding below high, a high risk and a specialist that did not
 # review do not, and a finding disputing the ticket holds it only when graded high.
 # pr-meta never marks a front-end PR eligible. Main's rules hold a requested merge until
-# go and web pass.
-# pull_request_target runs this file as it is on main and never checks out or runs the
-# PR's code: the diff comes from the API and is data to the reviewer. Each job holds
-# one credential: `context` the pr-review identity and a read token, `review` the model
-# key alone, `post` comment and status writes, check reads and the App token for the
-# merge request and its withdrawal.
+# the checks main's checks file names pass, or go and web when it names none.
+# pull_request_target runs this file as it is on main. No job checks anything out: each
+# builds the runner from the source GitHub downloads with this file's own actions, and the
+# PR's diff comes from the API and is data to the reviewer. `context` holds the pr-review
+# identity and a read token, `review` the model key alone, and `post` comment and status
+# writes, reads of main's files, the pr-review identity for the owner's settings and the
+# App token for the merge request and its withdrawal.
 # Needs the GCP_WIF_PROVIDER and GCP_PR_REVIEW_SERVICE_ACCOUNT variables, the
 # wingman environment's OPENCODE_API_KEY and App key, and the App's client id
 # (infra/README.md). The environment admits main only, which is this event's ref;
@@ -24,11 +25,22 @@ on:
     # synchronize re-reviews a run's PR at each new head, which a fix round waits on;
     # the context job limits it to wingman/ branches.
     types: [opened, ready_for_review, reopened, synchronize]
+  # A calling repository's own pull_request_target workflow calls this file at main, and
+  # the event, variables, environment and token are then that repository's (infra/README.md,
+  # "Calling the pull request workflows"). required checks that the caller passes the name,
+  # not that it has a value; each job's environment supplies that.
+  workflow_call:
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+      WINGMAN_APP_PRIVATE_KEY:
+        required: true
 
 permissions: {}
 
+# In a call github.workflow is the caller's name, so the group names this file itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: pr-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +52,10 @@ jobs:
       (github.event.action != 'synchronize' || startsWith(github.event.pull_request.head.ref, 'wingman/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # contents: read is for the diff, which GitHub's compare call gives only with it on a
+    # private repository.
     permissions:
+      contents: read
       id-token: write
       pull-requests: read
     outputs:
@@ -48,14 +63,13 @@ jobs:
       skip_reason: ${{ steps.context.outputs.skip_reason }}
       head_sha: ${{ steps.context.outputs.head_sha }}
     steps:
-      # The base branch's code, never the PR's.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # forge-wingman's own files are read from here, never from the workspace: no job checks anything out.
+      - id: source
+        uses: $/.github/actions/runner-source
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
       - id: auth
@@ -64,7 +78,9 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_PR_REVIEW_SERVICE_ACCOUNT }}
 
-      - run: go build -o "$RUNNER_TEMP/runner" ./cmd/runner
+      - env:
+          SOURCE: ${{ steps.source.outputs.dir }}
+        run: go build -C "${SOURCE:?}" -o "$RUNNER_TEMP/runner" ./cmd/runner
 
       - id: context
         name: Read the diff and the ticket it names
@@ -93,17 +109,17 @@ jobs:
     timeout-minutes: 45
     permissions: {}
     steps:
-      # The base branch's code, never the PR's.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - id: source
+        uses: $/.github/actions/runner-source
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
-      - run: go build -o "$RUNNER_TEMP/runner" ./cmd/runner
+      - env:
+          SOURCE: ${{ steps.source.outputs.dir }}
+        run: go build -C "${SOURCE:?}" -o "$RUNNER_TEMP/runner" ./cmd/runner
 
       # WINGMAN_AGENT_IMAGE is the agent image, pinned by digest. Unset, the agent runs on the
       # runner as before.
@@ -121,16 +137,21 @@ jobs:
           no-cache: true
 
       - name: Install omp
+        env:
+          SOURCE: ${{ steps.source.outputs.dir }}
         run: |
-          bun install --frozen-lockfile --cwd tools/omp
-          echo "$GITHUB_WORKSPACE/tools/omp/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(tools/omp/node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' tools/omp/package.json)"
+          cd "${SOURCE:?}/tools/omp"
+          bun install --frozen-lockfile
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(node_modules/.bin/omp --version)" = "omp/$(jq -r '.dependencies["@oh-my-pi/pi-coding-agent"]' package.json)"
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pr-review-context
           path: ${{ runner.temp }}
 
+      # The agent container mounts the git directory of the repository it starts in, so the
+      # review starts in an empty one.
       - name: Review the diff against the ticket
         env:
           # The fallback for an unset variable has to stay a usable review list:
@@ -138,7 +159,10 @@ jobs:
           MODELS: ${{ vars.WINGMAN_PR_REVIEW_MODELS || 'opencode-go/muse-ember-1.1' }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
-        run: '"$RUNNER_TEMP/runner" pr-review -context "$RUNNER_TEMP/context.json" -out "$RUNNER_TEMP/verdict.json" -models "$MODELS" -agent-image "$AGENT_IMAGE"'
+        run: |
+          git init -q "$RUNNER_TEMP/empty"
+          cd "$RUNNER_TEMP/empty"
+          "$RUNNER_TEMP/runner" pr-review -context "$RUNNER_TEMP/context.json" -out "$RUNNER_TEMP/verdict.json" -models "$MODELS" -agent-image "$AGENT_IMAGE"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -157,20 +181,19 @@ jobs:
       name: wingman
       deployment: false
     timeout-minutes: 10
+    # contents: read is for main's checks file, which a private repository gives only with it.
     permissions:
-      checks: read
+      contents: read
       id-token: write
       pull-requests: write
       statuses: write
     steps:
-      # The base branch's code, never the PR's.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - id: source
+        uses: $/.github/actions/runner-source
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ steps.source.outputs.dir }}/go.mod
           cache: false
 
       # Read-only Firestore access, for the last look at the owner's auto-merge settings. A
@@ -183,7 +206,9 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_PR_REVIEW_SERVICE_ACCOUNT }}
 
-      - run: go build -o "$RUNNER_TEMP/runner" ./cmd/runner
+      - env:
+          SOURCE: ${{ steps.source.outputs.dir }}
+        run: go build -C "${SOURCE:?}" -o "$RUNNER_TEMP/runner" ./cmd/runner
 
       # Absent when the review did not finish, which posts as no verdict.
       - if: needs.review.result == 'success'
@@ -209,12 +234,12 @@ jobs:
             -skip-reason "$SKIP_REASON" -context-result "$CONTEXT_RESULT" -run-url "$RUN_URL"
 
       # The App token makes the merge's push start downstream workflows. Branch protection's
-      # required checks hold the merge, so the request is made only while main requires go
-      # and web; pinning the reviewed head means a later push cannot ride on it. A failed
+      # required checks hold the merge, so the request is made only while main requires every
+      # check the review named; pinning the reviewed head means a later push cannot ride on it. A failed
       # request leaves the PR for the owner. The App opened the PR, so the same token may
-      # withdraw a request the review asks to withdraw.
+      # withdraw a request the review asks to withdraw, even when posting the review failed.
       - id: app-token
-        if: steps.post.outputs.merge == 'true' || steps.post.outputs.disable_auto_merge == 'true'
+        if: ${{ !cancelled() && (steps.post.outputs.disable_auto_merge == 'true' || (success() && steps.post.outputs.merge == 'true')) }}
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
@@ -230,10 +255,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           REVIEWED_SHA: ${{ needs.context.outputs.head_sha }}
+          CHECKS: ${{ steps.post.outputs.merge_checks }}
         run: |
-          required="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main" \
-            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | any(. == "go") and any(. == "web")')"
-          [[ "$required" == true ]] || { echo "::warning::main does not require the go and web checks; auto-merge not requested"; exit 0; }
+          rules="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main")"
+          # Only the word "all" asks for the merge, so an empty answer from GitHub does not.
+          answer="$(jq -r --argjson want "$CHECKS" '$want - [.[] | select(.type == "required_status_checks")
+            | .parameters.required_status_checks[].context]
+            | if ($want | length) == 0 then "missing any check" elif length == 0 then "all" else "missing " + join(", ") end' <<<"$rules")"
+          [[ "$answer" == all ]] || { echo "::warning::main does not require every check (${answer:-no answer}); auto-merge not requested"; exit 0; }
           gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"
 
       # A finding graded high, or settings that hold auto-merge, on a PR already set to
@@ -241,9 +270,9 @@ jobs:
       # also adds wingman:needs-owner. A request already gone (withdrawn by
       # automerge-withdraw.yml, or the PR merged) is skipped. As in automerge-withdraw.yml a
       # failed withdrawal fails the job, so the run shows red, because the request would
-      # otherwise merge the PR once go and web pass.
+      # otherwise merge the PR once its checks pass.
       - name: Withdraw auto-merge
-        if: steps.post.outputs.disable_auto_merge == 'true'
+        if: ${{ !cancelled() && steps.post.outputs.disable_auto_merge == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}

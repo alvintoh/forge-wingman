@@ -333,15 +333,17 @@ request. It posts one marked comment and the `wingman-review` status, and reques
 auto-merge for an eligible PR at the reviewed head once the owner's switch and that
 repository's choice are on with no escaped PR, pinned to that head (`FR-16`), unless
 the review graded a finding high,
-which adds `wingman:needs-owner` and holds the merge; med and low findings merge. Branch
-protection requires the `go` and `web` checks and no approval.
+which adds `wingman:needs-owner` and holds the merge; med and low findings merge. Main's own
+checks file and rules can hold it too (below). Branch protection requires the `go` and `web`
+checks and no approval.
 
 *Updated (2026-12-01), `FRG-387`: the review reports and no longer holds.* The request is
 decided by `pr-review-post` from the pull request's own state — the switch, the latch and
 eligibility at the reviewed head (`open`, not a draft, a run's branch, labelled, head
-unchanged since the review read it). It reads no check: the review often posts before
-`go` and `web` finish, and branch protection holds the requested merge until both pass,
-so a check read would only leave the PR waiting for the owner. A clean review, general or
+unchanged since the review read it), and from main's gate below. It reads no check's
+result: the review often posts before the checks finish, and branch protection holds the
+requested merge until they pass, so reading one would only leave the PR waiting for the
+owner. A clean review, general or
 specialist findings, a `ticket:` finding, a high risk, a specialist that did not review,
 an exhausted allowance and a review whose verdict could not be read all request it. The
 rewrite rate is read at `pr-meta` for the PR body's line and nowhere else. Every refusal
@@ -354,6 +356,22 @@ that grades a finding high adds `wingman:needs-owner` and requests no merge, and
 that label gets no merge from a review that graded nothing (timed out, or unreadable); a newer
 head's review that grades none high takes the label off an eligible PR. Med and low findings,
 a `ticket:` finding and the other cases above still request it.
+
+*Added (2026-12-25), `FRG-529`: main's gate.* For an eligible run's PR at the reviewed head,
+`pr-review-post` reads main through GitHub once per post, in a 30-second window of its own,
+never from the job's checkout or the PR's copy. It holds the merge, and withdraws one
+already requested, when any of these is true:
+
+- Main's rules do not require every check `merge_checks` names in main's
+  `.wingman/checks.json`, or `go` and `web` when there is no file or it names none.
+- The PR changes a path that file protects, on either side of a rename, or the file itself.
+  It also gets `wingman:needs-owner`, which later reviews of the same change leave on.
+- The PR targets another branch when the review ends, which main's rules do not govern.
+- The file, the rules or the full list of changed files cannot be read, or the file is
+  invalid. The label is then never taken off. Only a listing of main's files without the
+  checks file counts as no file; a 404 does not.
+
+A hold made earlier keeps its reason, and the comment names the gate's causes after it.
 
 **Auto-merge — *Updated (2026-10-19)*, `adr/0018`.** Whether an eligible PR may merge at
 all is ~~one metric-gated rule and~~ the owner's switch: the switch is stored at
@@ -451,7 +469,7 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 |---|---|---|
 | clean | auto-merge requested | unchanged |
 | findings | waits for the owner | requests auto-merge on the same gates as a clean review (FRG-387). *Updated (2026-12-01):* open findings alone no longer make the PR a draft either: it opens ready with each finding listed (FRG-386) |
-| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch and its repository's choice are on with no escaped PR; branch protection holds it until `go` and `web` pass |
+| no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch and its repository's choice are on with no escaped PR, and main's gate holds nothing (FRG-529); branch protection holds it until the checks main requires pass |
 | no verdict — **failed or timed out** | waits for the owner | requests auto-merge on the same gates as an exhausted allowance (FRG-387) |
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
@@ -489,8 +507,9 @@ every model reported it, *no verdict: failed* otherwise — so a spent allowance
 different from a broken reviewer, and `fix-await` still stops the loop on either. The
 merge request is the one decision `pr-review-post` makes for every review alike, and
 *Updated (2026-12-01), `FRG-387`* it is no longer an exhausted allowance's own: the switch
-on with no escaped PR and the PR eligible at the reviewed head, with branch protection
-holding the merge until `go` and `web` pass there. The rewrite rate
+on with no escaped PR, the PR eligible at the reviewed head and main's gate holding nothing
+(`FRG-529`), with branch protection holding the merge until the checks main requires pass
+there. The rewrite rate
 gates nothing here; it is quoted on the PR body and on the Autonomy page against its
 guideline. Every refusal names the gate that held it in the comment, and a review that
 returns no verdict says in the comment and the status whether the PR is to be merged

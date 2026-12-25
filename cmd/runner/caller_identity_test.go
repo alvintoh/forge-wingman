@@ -35,11 +35,21 @@ func runWorkflows(t *testing.T) map[string]string {
 	return files
 }
 
-// signingWorkflows is the files of a run that sign in to Google Cloud.
+// callableWorkflows is every workflow file a calling repository's jobs come from, by name.
+func callableWorkflows(t *testing.T) map[string]string {
+	t.Helper()
+	files := runWorkflows(t)
+	for _, file := range reviewWorkflows {
+		files[file] = readRepoFile(t, ".github", "workflows", file)
+	}
+	return files
+}
+
+// signingWorkflows is the callable files that sign in to Google Cloud.
 func signingWorkflows(t *testing.T) []string {
 	t.Helper()
 	var signing []string
-	for file, yml := range runWorkflows(t) {
+	for file, yml := range callableWorkflows(t) {
 		if strings.Contains(yml, "service_account: ${{") {
 			signing = append(signing, file)
 		}
@@ -48,9 +58,9 @@ func signingWorkflows(t *testing.T) []string {
 	return signing
 }
 
-// A file missing here fails a caller's run at sign-in; one too many lets a
+// A file missing here fails a caller's job at sign-in; one too many lets a
 // caller choose the inputs of a workflow it has no reason to run.
-func TestACallerRepositoryIsAdmittedToTheFilesARunSignsInFromAndNoOther(t *testing.T) {
+func TestACallerRepositoryIsAdmittedToTheCallableFilesThatSignInAndNoOther(t *testing.T) {
 	tf := readRepoFile(t, "infra", "identity.tf")
 	list := regexp.MustCompile(`(?m)^ +caller_workflows += toset\(\[(.*)\]\)$`).FindStringSubmatch(tf)
 	if list == nil {
@@ -62,7 +72,7 @@ func TestACallerRepositoryIsAdmittedToTheFilesARunSignsInFromAndNoOther(t *testi
 	}
 	slices.Sort(got)
 	if want := signingWorkflows(t); !slices.Equal(got, want) {
-		t.Errorf("caller_workflows is %v, but a run signs in from %v", got, want)
+		t.Errorf("caller_workflows is %v, but a caller's jobs sign in from %v", got, want)
 	}
 }
 
