@@ -133,7 +133,7 @@ func (c AgentContainer) command(ctx context.Context, s agentSpec) (*exec.Cmd, er
 			return nil, err
 		}
 	}
-	name, err := containerName("wingman-agent-")
+	name, err := containerName(agentContainerPrefix)
 	if err != nil {
 		return nil, err
 	}

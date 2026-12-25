@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -99,10 +100,13 @@ func TestARunReadsItsOwnFilesFromItsOwnSource(t *testing.T) {
 			if !strings.Contains(step, "${SOURCE:?}") || !strings.Contains(step, "SOURCE: ${{ steps.source.outputs.dir }}") {
 				t.Errorf("%s reads forge-wingman's own files without naming its source:\n%s", file, step)
 			}
-			if !strings.Contains(file, "runner-binary") && strings.Index(code, sourceAction) > strings.Index(code, step) {
-				t.Errorf("%s names its source before it is found:\n%s", file, step)
-			}
 		}
+		if file != "runner-binary" && strings.Index(code, sourceAction) > strings.Index(code, "steps.source.outputs.dir") {
+			t.Errorf("%s names its source before it is found", file)
+		}
+	}
+	if action := readRepoFile(t, ".github", "actions", "runner-source", "action.yml"); !strings.Contains(action, "outputs:\n  dir:\n") {
+		t.Error("runner-source has no dir output, which every step above reads")
 	}
 	if !slices.Equal(workspaceToolchains, []string{"run.yml"}) || !strings.Contains(workflowJob(t, "run.yml", "check"), "          go-version-file: go.mod\n") {
 		t.Errorf("the workspace's go.mod sets the toolchain in %v, want run.yml's check job alone", workspaceToolchains)
@@ -117,7 +121,19 @@ func TestARunReadsItsOwnFilesFromItsOwnSource(t *testing.T) {
 	}
 }
 
+// requireJQ skips where the runner's own checks run, in an image without jq. CI has it.
+func requireJQ(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("jq is not installed")
+		}
+		t.Skip("jq is not installed")
+	}
+}
+
 func TestTheDefaultModelIsForgeWingmansOwn(t *testing.T) {
+	requireJQ(t)
 	step := stepText(t, workflowJob(t, "run.yml", "ticket"), "      - id: model\n")
 	_, script, _ := strings.Cut(step, "run: |\n")
 	workspace, source := t.TempDir(), t.TempDir()
@@ -141,6 +157,7 @@ func TestTheDefaultModelIsForgeWingmansOwn(t *testing.T) {
 }
 
 func TestOmpIsInstalledFromForgeWingmansOwnLockfile(t *testing.T) {
+	requireJQ(t)
 	const manifest = `{"dependencies": {"@oh-my-pi/pi-coding-agent": "1.2.3"}}`
 	// The fake installs the version the lockfile beside it names, as bun does.
 	const bun = "#!/bin/bash\n[ \"$*\" = \"install --frozen-lockfile\" ] || exit 9\nmkdir -p node_modules/.bin\n" +
