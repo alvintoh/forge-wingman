@@ -31,7 +31,8 @@ import (
 //	DOCKER_GATE        what a gate does: fail, hang, take Postgres with it (kill),
 //	                   or fail and leave it refusing connections: until the third
 //	                   probe, when it exits (closing), for good (wedged), or with
-//	                   docker unable to run a probe (unprobed)
+//	                   docker unable to run a probe (unprobed), or unable once
+//	                   and every later probe hanging (stalled)
 func fakePostgresDocker(t *testing.T) (logFile string) {
 	t.Helper()
 	bin, state := t.TempDir(), t.TempDir()
@@ -68,6 +69,8 @@ case "$all" in
 	closing2) /bin/rm -f "$1"; exit 1 ;;
 	wedged) exit 1 ;;
 	unprobed) echo "daemon busy" >&2; exit 125 ;;
+	stalled) echo stalled1 > "$1"; echo "daemon busy" >&2; exit 125 ;;
+	stalled1) exec sleep 30 ;;
 	esac
 	exit 0 ;;
 *initdb*)
@@ -81,7 +84,7 @@ case "$all" in
 	case "$DOCKER_GATE" in
 	fail) echo "gate output"; exit 1 ;;
 	hang) exec sleep 30 ;;
-	closing|wedged|unprobed)
+	closing|wedged|unprobed|stalled)
 		for f in "$state"/*; do echo "$DOCKER_GATE" > "$f"; done
 		echo "the database system is shutting down"; exit 1 ;;
 	kill) /bin/rm -f "$state"/*; echo "connection refused"; exit 1 ;;
@@ -365,6 +368,7 @@ func TestPostgresFailuresStopTheRoundAndNeverNameAGate(t *testing.T) {
 		{"is shutting down while docker lists it", map[string]string{"DOCKER_GATE": "closing"}, postgresOptions{}, []string{"postgres had exited when gate", "exit status 137"}},
 		{"neither accepts nor exits", map[string]string{"DOCKER_GATE": "wedged"}, postgresOptions{settleTimeout: 300 * time.Millisecond}, []string{"neither accepted a connection nor exited within 300ms after gate"}},
 		{"cannot be probed after a gate", map[string]string{"DOCKER_GATE": "unprobed"}, postgresOptions{settleTimeout: time.Second}, []string{"neither accepted a connection nor exited within 1s after gate", "daemon busy"}},
+		{"cannot be probed, then hangs a probe", map[string]string{"DOCKER_GATE": "stalled"}, postgresOptions{settleTimeout: time.Second}, []string{"neither accepted a connection nor exited within 1s after gate", "daemon busy"}},
 		{"cannot be listed", map[string]string{"DOCKER_GATE": "fail", "DOCKER_PS_FAIL": "1"}, postgresOptions{removeTimeout: 300 * time.Millisecond}, []string{"not removed", "daemon busy"}},
 		{"cannot be removed", map[string]string{"DOCKER_PG_STUCK": "1"}, postgresOptions{removeTimeout: time.Second}, []string{"not removed", "device busy"}},
 	}
@@ -463,6 +467,9 @@ func TestARoundKeepsAWholeGatesTimeAfterTheSlowestPostgresStart(t *testing.T) {
 	}
 	if postgresReadyTimeout != time.Minute {
 		t.Errorf("ready timeout = %s, want 1m", postgresReadyTimeout)
+	}
+	if postgresSettleTimeout != 30*time.Second {
+		t.Errorf("settle timeout = %s, want 30s", postgresSettleTimeout)
 	}
 }
 
