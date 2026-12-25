@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"cloud.google.com/go/firestore"
@@ -60,15 +61,19 @@ const (
 
 // The reasons a pull request is not reviewed.
 const (
-	skipNoTicketID     = "no-ticket-id"
-	skipTicketNotFound = "ticket-not-found"
-	skipDiffTooLarge   = "diff-too-large"
+	skipNoTicketID        = "no-ticket-id"
+	skipTicketNotFound    = "ticket-not-found"
+	skipDiffTooLarge      = "diff-too-large"
+	skipDiffOnlyGenerated = "diff-only-generated"
+	skipDiffStillTooLarge = "diff-still-too-large"
 )
 
 var skipDescriptions = map[string]string{
-	skipNoTicketID:     "Not reviewed: no ticket id in the title or a ref/closes line",
-	skipTicketNotFound: "Not reviewed: Linear has no issue for the ticket id",
-	skipDiffTooLarge:   "Not reviewed: the diff is too large to review",
+	skipNoTicketID:        "Not reviewed: no ticket id in the title or a ref/closes line",
+	skipTicketNotFound:    "Not reviewed: Linear has no issue for the ticket id",
+	skipDiffTooLarge:      "Not reviewed: the diff is too large to review",
+	skipDiffOnlyGenerated: "Not reviewed: the diff changes only generated files",
+	skipDiffStillTooLarge: "Not reviewed: the diff is still too large after leaving out generated files",
 }
 
 // The descriptions a review posts with its status. fix-await classifies a status
@@ -136,12 +141,37 @@ func writePRReviewContext(ctx context.Context, logger *slog.Logger, gh pullReque
 	if !ok {
 		return skipReview(logger, output, number, skipNoTicketID)
 	}
-	diff, tooLarge, err := gh.diff(ctx, p.Base.SHA, p.Head.SHA, runner.MaxPRReviewDiffBytes)
+	diff, tooLarge, err := gh.diff(ctx, p.Base.SHA, p.Head.SHA, runner.MaxPRReviewRawDiffBytes)
 	if err != nil {
 		return err
 	}
 	if tooLarge {
 		return skipReview(logger, output, number, skipDiffTooLarge)
+	}
+	generatedLeftOut := 0
+	var generatedNames []string
+	if len(diff) > runner.MaxPRReviewDiffBytes {
+		cfg, cfgErr := mainChecksConfig(ctx, gh)
+		if cfgErr != nil {
+			logger.Warn("prReviewChecksConfigUnread", "pr", number, "path", runner.ChecksConfigPath, "err", cfgErr.Error())
+			return skipReview(logger, output, number, skipDiffTooLarge)
+		}
+		if cfg == nil || len(cfg.Generated) == 0 {
+			return skipReview(logger, output, number, skipDiffTooLarge)
+		}
+		filtered, omitted := runner.FilterGeneratedDiff(diff, cfg)
+		if len(omitted) == 0 {
+			return skipReview(logger, output, number, skipDiffTooLarge)
+		}
+		switch {
+		case strings.TrimSpace(filtered) == "":
+			return skipReview(logger, output, number, skipDiffOnlyGenerated)
+		case len(filtered) > runner.MaxPRReviewDiffBytes:
+			return skipReview(logger, output, number, skipDiffStillTooLarge)
+		}
+		diff = filtered
+		generatedLeftOut = len(omitted)
+		generatedNames = runner.CapGeneratedNames(omitted)
 	}
 	ticket, err := issue(ctx, id)
 	if errors.Is(err, linear.ErrIssueNotFound) {
@@ -154,7 +184,8 @@ func writePRReviewContext(ctx context.Context, logger *slog.Logger, gh pullReque
 		return err
 	}
 	c := runner.PRReviewContext{PR: number, HeadSHA: p.Head.SHA, Diff: diff,
-		Ticket: runner.PRReviewTicket(id, ticket.Title, ticket.Description, ticket.Labels)}
+		Ticket:           runner.PRReviewTicket(id, ticket.Title, ticket.Description, ticket.Labels),
+		GeneratedLeftOut: generatedLeftOut, GeneratedNames: generatedNames}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -165,7 +196,7 @@ func writePRReviewContext(ctx context.Context, logger *slog.Logger, gh pullReque
 	if err := os.WriteFile(out, raw, 0o600); err != nil {
 		return fmt.Errorf("writing the review context: %w", err)
 	}
-	logger.Info("prReviewContext", "pr", number, "ticket", id, "headSHA", p.Head.SHA, "diffBytes", len(diff))
+	logger.Info("prReviewContext", "pr", number, "ticket", id, "headSHA", p.Head.SHA, "diffBytes", len(diff), "generatedLeftOut", generatedLeftOut)
 	return writeOutputs(output, map[string]string{"skip": "false", "head_sha": p.Head.SHA})
 }
 
@@ -383,12 +414,13 @@ func (n mergeNote) logDetail() string {
 // The decline reasons pr-review-post logs for a gate of its own; the others are
 // the dispatcher's auto-merge tokens.
 const (
-	settingsUnreadReason = "settings-unread"
-	pullUnreadReason     = "pull-unread"
-	notEligibleReason    = "not-eligible"
-	highFindingReason    = "high-finding"
-	labelFailedReason    = "needs-owner-label-failed"
-	needsOwnerHeldReason = "needs-owner"
+	settingsUnreadReason   = "settings-unread"
+	pullUnreadReason       = "pull-unread"
+	notEligibleReason      = "not-eligible"
+	highFindingReason      = "high-finding"
+	labelFailedReason      = "needs-owner-label-failed"
+	needsOwnerHeldReason   = "needs-owner"
+	generatedLeftOutReason = "generated-left-out"
 )
 
 // mergeNote is what a review decided about the merge, and what its comment says
@@ -404,7 +436,8 @@ type mergeNote struct {
 	// Detail is the evidence behind the refusal for the log line, empty when none holds.
 	Detail string
 	// Withdraw is set when auto-merge was already requested and a finding graded
-	// high, the owner's settings or main's gate ask for that request to be withdrawn.
+	// high, generated files left out of the reviewed diff, the owner's settings or
+	// main's gate ask for that request to be withdrawn.
 	Withdraw bool
 	// Checks are the checks a requested merge waits for.
 	Checks []string
@@ -514,15 +547,17 @@ func applyNeedsOwner(ctx context.Context, gh pullRequests, number int, action la
 // already requested. A review that graded nothing requests no merge of a pull
 // request carrying the label, which it leaves in place. Any other review decides
 // the merge by mergeDecision, which gates it on the owner's switch, the
-// repository's choice and the escape latch. A label request that fails requests
-// no merge. An eligible run's pull request at the reviewed head then passes
-// main's gate, which can hold the merge and add the label but never requests one.
-// One prReviewRequestTimeout window covers the pull request and the settings;
-// main's gate and the label request each have their own. A step that cannot
-// finish inside its window fails, which is a refusal, never a merge. A pull
-// request that cannot be read requests nothing and changes no label, so the
-// review still posts.
-func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings) mergeNote {
+// repository's choice and the escape latch. When generatedLeftOut is positive,
+// a merge that would otherwise be requested is held with a generated-left-out
+// note, and an already requested merge is withdrawn; it adds no needs-owner
+// label. A label request that fails requests no merge. An eligible run's pull
+// request at the reviewed head then passes main's gate, which can hold the merge
+// and add the label but never requests one. One prReviewRequestTimeout window
+// covers the pull request and the settings; main's gate and the label request
+// each have their own. A step that cannot finish inside its window fails, which
+// is a refusal, never a merge. A pull request that cannot be read requests
+// nothing and changes no label, so the review still posts.
+func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings, generatedLeftOut int) mergeNote {
 	readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
 	defer cancel()
 	p, err := gh.pull(readCtx, number)
@@ -537,6 +572,9 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 		note = mergeNote{Reason: needsOwnerHeldReason, Words: "it carries `" + needsOwnerLabel + "` and this review graded no findings"}
 	default:
 		note = mergeDecision(readCtx, p, reviewedSHA, read, gh.Repo)
+	}
+	if generatedLeftOut > 0 && note.Requested {
+		note = mergeNote{Reason: generatedLeftOutReason, Words: runner.GeneratedLeftOutPhrase(generatedLeftOut), Withdraw: p.AutoMerge != nil}
 	}
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
@@ -561,15 +599,16 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 // reviewed sha, the owner's switch and repository's choice are on with no
 // escaped PR holding it, and main's gate holds nothing; main's rules then hold
 // the merge until the checks main's gate names pass. Of what the review reports,
-// only a finding graded high holds the merge: it adds the needs-owner label to a
-// run's pull request at the reviewed head and writes disable_auto_merge=true when
-// auto-merge is already requested there, as the owner's settings and main's gate
-// do when they hold it. Findings graded med or low, a high risk, a specialist
-// that did not review and a review that returned no verdict all request the
-// merge. A review that read nothing — a skipped ticket or a failed context —
-// requests nothing and changes no label, because no review saw the head. A review
-// whose verdict was read then has its calls and cost recorded, which never
-// changes what was posted or decided.
+// a finding graded high and generated files left out of the reviewed diff hold
+// the merge: the high finding adds the needs-owner label to a run's pull request
+// at the reviewed head, while the generated hold adds no label; either writes
+// disable_auto_merge=true when auto-merge is already requested there, as the
+// owner's settings and main's gate do when they hold it. Findings graded med or
+// low, a high risk, a specialist that did not review and a review that returned
+// no verdict all request the merge. A review that read nothing — a skipped
+// ticket or a failed context — requests nothing and changes no label, because no
+// review saw the head. A review whose verdict was read then has its calls and
+// cost recorded, which never changes what was posted or decided.
 func prReviewPost(ctx context.Context, logger *slog.Logger, getenv func(string) string, args []string) error {
 	return prReviewPostWith(ctx, logger, getenv, storedAutoMergeSettings(getenv), storedReviewRecorder(getenv), args)
 }
@@ -604,7 +643,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	note := mergeNote{}
 	if *skipReason == "" && *contextResult == "success" {
 		g := gradesOf(v, verdictErr)
-		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings)
+		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings, v.GeneratedLeftOut)
 		if !note.Requested {
 			logger.Warn("prReviewMergeDeclined", "pr", *number, "reason", note.Reason, "detail", note.logDetail(), "ungraded", g.Ungraded)
 		}
@@ -779,6 +818,7 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 	var b strings.Builder
 	b.WriteString(prReviewMarker + "\n")
 	risk := riskLine(v.Risk())
+	generated := generatedLeftOutNote(v)
 	footer := "\n<sub>" + verdictFooter(v)
 	if runURL != "" {
 		footer += " · [run](" + runURL + ")"
@@ -788,12 +828,18 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 	case runner.PRReviewClean:
 		opening := "No findings against the ticket's acceptance criteria at `" + shortSHA(sha) + "`."
 		fmt.Fprintf(&b, "### Wingman review: clean\n\n%s\n\n%s\n", risk, sentence(opening, mergeWords(note, true)))
+		if generated != "" {
+			b.WriteString("\n" + generated + "\n")
+		}
 	case runner.PRReviewFindings:
 		paragraph := mergeWords(note, true)
 		if paragraph != "" {
 			paragraph = "\n\n" + paragraph
 		}
 		fmt.Fprintf(&b, "### Wingman review: findings\n\n%s%s\n\n", risk, paragraph)
+		if generated != "" {
+			b.WriteString(generated + "\n\n")
+		}
 		// The specialist sections keep at least their headings and figures, which
 		// they write whatever room is left them.
 		least := renderSpecialists(v, sha, 0)
@@ -805,6 +851,9 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 			opening = "No review model returned a verdict at `" + shortSHA(sha) + "`: every one reported its plan's allowance spent."
 		}
 		fmt.Fprintf(&b, "### Wingman review: %s\n\n%s\n\n%s\n", heading, risk, sentence(opening, mergeWords(note, false)))
+		if generated != "" {
+			b.WriteString("\n" + generated + "\n")
+		}
 		for _, a := range v.Attempts {
 			fmt.Fprintf(&b, "\n- `%s`: %s", a.Model, a.Outcome)
 		}
@@ -812,6 +861,52 @@ func renderReviewComment(v runner.PRVerdict, sha, runURL string, note mergeNote)
 	}
 	b.WriteString(renderSpecialists(v, sha, max(0, maxReviewCommentChars-utf8.RuneCountInString(b.String()+footer))))
 	b.WriteString(footer)
+	return b.String()
+}
+
+// generatedLeftOutNote is the one line a review comment carries for the
+// generated files left out of the diff: how many, their names in code spans
+// with control characters escaped, and that their absence is not a finding.
+func generatedLeftOutNote(v runner.PRVerdict) string {
+	if v.GeneratedLeftOut <= 0 {
+		return ""
+	}
+	pronoun := "Their"
+	if v.GeneratedLeftOut == 1 {
+		pronoun = "Its"
+	}
+	note := runner.GeneratedLeftOutPhrase(v.GeneratedLeftOut)
+	if len(v.GeneratedNames) > 0 {
+		spans := make([]string, len(v.GeneratedNames))
+		for i, name := range v.GeneratedNames {
+			spans[i] = codeSpan(escapeControl(name))
+		}
+		note += ": " + strings.Join(spans, ", ")
+		if more := v.GeneratedLeftOut - len(spans); more > 0 {
+			note += fmt.Sprintf(" and %d more", more)
+		}
+	}
+	return note + ". " + pronoun + " absence is not a finding."
+}
+
+// escapeControl renders every control character and line break visibly, so a
+// name never starts a new line in the comment.
+func escapeControl(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
 	return b.String()
 }
 

@@ -56,6 +56,52 @@ func (c *ChecksConfig) isGenerated(name string) bool {
 	})
 }
 
+// FilterGeneratedDiff returns diff without the sections that change only files
+// cfg lists as generated, and the names of those sections' files in diff order.
+// It keeps a section whose names cannot be read and one whose old or new name is
+// not generated, a rename included. A nil config or an empty generated list
+// leaves diff whole.
+func FilterGeneratedDiff(diff string, cfg *ChecksConfig) (string, []string) {
+	var kept strings.Builder
+	var omitted []string
+	for _, part := range splitDiffParts(diff) {
+		if part.file != nil {
+			if name, ok := part.file.generatedOmittedName(cfg); ok {
+				omitted = append(omitted, name)
+				continue
+			}
+		}
+		kept.WriteString(part.text)
+	}
+	return kept.String(), omitted
+}
+
+// generatedOmittedName reports the name a section left out because cfg lists
+// it as generated. A move needs both its old and its new name read and
+// generated; a part with a name that cannot be read or an empty name is kept.
+func (f diffFile) generatedOmittedName(cfg *ChecksConfig) (string, bool) {
+	if f.unreadable {
+		return "", false
+	}
+	if len(f.moved) > 0 {
+		if len(f.moved) != 2 || f.moved[0] == "" || f.moved[1] == "" {
+			return "", false
+		}
+		if cfg.isGenerated(f.moved[0]) && cfg.isGenerated(f.moved[1]) {
+			return f.moved[1], true
+		}
+		return "", false
+	}
+	paths := f.paths()
+	if len(paths) == 0 || slices.Contains(paths, "") {
+		return "", false
+	}
+	if slices.ContainsFunc(paths, func(p string) bool { return !cfg.isGenerated(p) }) {
+		return "", false
+	}
+	return paths[0], true
+}
+
 // parseGenerated reads a checks file's generated list, its paths cleaned as
 // protected ones are.
 func parseGenerated(raw json.RawMessage) ([]string, error) {

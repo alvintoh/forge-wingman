@@ -97,7 +97,7 @@ func TestReviewPRWithSpecialistsMakesTheGeneralCallsAloneForADiffTouchingNoArea(
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(prompts) != 1 || prompts[0] != PRReviewPrompt(c.Diff, c.Ticket) {
+			if len(prompts) != 1 || prompts[0] != PRReviewPromptWithGenerated(c.Diff, c.Ticket, 0, nil) {
 				t.Fatalf("prompts = %q, want the general prompt alone", prompts)
 			}
 			if got := string(encodeJSON(t, v)); got != tt.golden {
@@ -120,7 +120,7 @@ func TestReviewPRWithSpecialistsRunsATouchedAreaOnceAfterTheGeneralReview(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prompts) != 2 || prompts[0] != PRReviewPrompt(c.Diff, c.Ticket) {
+	if len(prompts) != 2 || prompts[0] != PRReviewPromptWithGenerated(c.Diff, c.Ticket, 0, nil) {
 		t.Fatalf("prompts = %q, want the general prompt then one specialist's", prompts)
 	}
 	got := prompts[1]
@@ -735,13 +735,16 @@ func TestParsePRVerdictRefusesASpecialistWithAKeyMissing(t *testing.T) {
 
 // TestParsePRVerdictAcceptsTheWorstVerdictTheRunnerWrites: the general findings
 // and those of every configured area, each at its cap and made of the characters
-// JSON escapes longest, with a full set of attempts each, still fit the cap the
-// reader enforces. It fails when the configured areas outgrow that cap.
+// JSON escapes longest, with a full set of attempts each, plus the generated
+// files' names at their caps, still fit the cap the reader enforces. It fails
+// when the configured areas outgrow that cap.
 func TestParsePRVerdictAcceptsTheWorstVerdictTheRunnerWrites(t *testing.T) {
 	// < & and NUL each encode to six bytes; the remainder is quotes, two bytes each.
 	escaped := func(n int) string { return strings.Repeat("<&\x00", n/3) + strings.Repeat(`"`, n%3) }
 	general := slices.Repeat([]PRReviewAttempt{{Model: "opencode-go/claude-haiku-5-5", Outcome: AttemptTimedOut, Cost: 1}}, maxPRReviewAttempts)
-	v := PRVerdict{Outcome: PRReviewFindings, Findings: escaped(maxPRFindingsBytes), Model: freeReviewModel, Attempts: general}
+	names := slices.Repeat([]string{escaped(MaxPRReviewGeneratedNameChars)}, MaxPRReviewGeneratedNames)
+	v := PRVerdict{Outcome: PRReviewFindings, Findings: escaped(maxPRFindingsBytes), Model: freeReviewModel, Attempts: general,
+		GeneratedLeftOut: MaxPRReviewGeneratedNames + 1000, GeneratedNames: names}
 	for _, a := range ReviewAreas() {
 		attempts := append(slices.Repeat([]PRReviewAttempt{{Model: specModelB, Outcome: AttemptTimedOut, Cost: 1}}, maxPRReviewAttempts-1),
 			PRReviewAttempt{Model: specModelA, Outcome: AttemptReviewed, Cost: 1})
@@ -760,7 +763,7 @@ func TestParsePRVerdictAcceptsTheWorstVerdictTheRunnerWrites(t *testing.T) {
 func TestSpecialistPromptMarksTheDiffAndTicketAsDataBeforeTheLens(t *testing.T) {
 	area := areaOf(t, "data", specModelA)
 	c := validPRContext()
-	got := PRSpecialistPrompt(area, c.Diff, c.Ticket)
+	got := PRSpecialistPromptWithGenerated(area, c.Diff, c.Ticket, 0, nil)
 	lens := strings.Index(got, area.Prompt)
 	if !strings.HasPrefix(got, prReviewPreamble) || lens < strings.Index(got, c.Diff) || lens < strings.Index(got, c.Ticket.Text()) ||
 		!strings.Contains(got, "empty if you found nothing in this lens") {

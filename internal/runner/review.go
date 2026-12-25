@@ -159,7 +159,15 @@ func fixReviewPrompt(diff string, t Ticket) string {
 
 // reviewPrompt is the diff under review and the ticket, then instruction.
 func reviewPrompt(diff string, t Ticket, instruction string) string {
-	return "## Diff under review\n\n```diff\n" + diff + "\n```\n\n## Ticket\n\n" + t.Text() + "\n\n" + instruction
+	return reviewPromptWithGenerated(diff, t, instruction, 0, nil)
+}
+
+// reviewPromptWithGenerated is reviewPrompt with the generated files left out
+// of the diff between the diff and the ticket.
+func reviewPromptWithGenerated(diff string, t Ticket, instruction string, generatedLeftOut int, generatedNames []string) string {
+	return "## Diff under review\n\n```diff\n" + diff + "\n```\n\n" +
+		generatedPromptSection(generatedLeftOut, generatedNames) +
+		"## Ticket\n\n" + t.Text() + "\n\n" + instruction
 }
 
 // errReviewFindings reports a review agent's final message that carries no

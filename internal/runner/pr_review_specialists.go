@@ -115,7 +115,8 @@ func ReviewPRWithSpecialists(ctx context.Context, agent Agent, models []string, 
 // deadline and with parent. When parent is done the specialist is cancelled; when
 // only stop is, or mayStart says the deadline has passed, it reached the deadline.
 func reviewSpecialist(parent, stop context.Context, agent Agent, area ReviewArea, timeout time.Duration, c PRReviewContext, secrets []string, mayStart func() bool) SpecialistVerdict {
-	ans, err := reviewOnModels(stop, agent, area.Models, timeout, PRSpecialistPrompt(area, c.Diff, c.Ticket), secrets, mayStart)
+	ans, err := reviewOnModels(stop, agent, area.Models, timeout,
+		PRSpecialistPromptWithGenerated(area, c.Diff, c.Ticket, c.GeneratedLeftOut, c.GeneratedNames), secrets, mayStart)
 	sv := SpecialistVerdict{Name: area.Name, Outcome: SpecialistNotReviewed, Cost: attemptsCost(ans.attempts),
 		Attempts: append([]PRReviewAttempt{}, ans.attempts...)}
 	switch {
@@ -167,11 +168,13 @@ const specialistLensInstruction = "Report only findings that fall in this lens a
 	"Leave the review-findings block empty if you found nothing in this lens.\n\n" + reviewFindingsBlockInstruction +
 	"\n\n" + findingGradesInstruction
 
-// PRSpecialistPrompt is a specialist's prompt: the general review's preamble and
-// its diff and ticket, all data to review, then the area's own prompt as the
-// lens and the review-findings format.
-func PRSpecialistPrompt(area ReviewArea, diff string, t Ticket) string {
-	return prReviewPreamble + reviewPrompt(diff, t, strings.TrimSpace(area.Prompt)+"\n\n"+specialistLensInstruction)
+// PRSpecialistPromptWithGenerated is a specialist's prompt: the general review's
+// preamble and its diff and ticket, all data to review, with the count and names
+// of generated files left out, then the area's own prompt as the lens and the
+// review-findings format.
+func PRSpecialistPromptWithGenerated(area ReviewArea, diff string, t Ticket, generatedLeftOut int, generatedNames []string) string {
+	instruction := strings.TrimSpace(area.Prompt) + "\n\n" + specialistLensInstruction
+	return prReviewPreamble + reviewPromptWithGenerated(diff, t, instruction, generatedLeftOut, generatedNames)
 }
 
 // specialistKeys are the keys every specialist entry carries: the writer emits

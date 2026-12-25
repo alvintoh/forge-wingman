@@ -618,7 +618,7 @@ func RunFixRounds(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 	}
 	for n := 1; n <= capped; n++ {
 		issued := withoutDeclined(open, declined)
-		// Post-open findings are ungraded by design (PRSpecialistPrompt), so the texts carry no grade to keep.
+		// Post-open findings are ungraded by design (the specialist prompt), so the texts carry no grade to keep.
 		round, sha, err := RunFixRound(ctx, d, c, wt, &sum, FixRound{
 			Branch: r.Branch, Head: expected, Session: session, Rules: r.Rules,
 			Findings: findingTexts(issued), Calls: calls, StartedAt: sum.StartedAt,

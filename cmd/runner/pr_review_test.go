@@ -206,10 +206,10 @@ func TestWritePRReviewContext(t *testing.T) {
 		issue       func(context.Context, string) (linear.Issue, error)
 		wantOutput  string
 	}{
-		"a ticket in the title":   {"feat(x): ABC-12 add x", "+x", found, "skip=false"},
-		"no ticket id":            {"tidy the docs", "+x", found, "skip_reason=no-ticket-id"},
-		"a ticket Linear lacks":   {"feat: ABC-12 add x", "+x", missing, "skip_reason=ticket-not-found"},
-		"a diff over the ceiling": {"feat: ABC-12 add x", strings.Repeat("x", runner.MaxPRReviewDiffBytes+1), found, "skip_reason=diff-too-large"},
+		"a ticket in the title":                     {"feat(x): ABC-12 add x", "+x", found, "skip=false"},
+		"no ticket id":                              {"tidy the docs", "+x", found, "skip_reason=no-ticket-id"},
+		"a ticket Linear lacks":                     {"feat: ABC-12 add x", "+x", missing, "skip_reason=ticket-not-found"},
+		"a diff over the limit with no checks file": {"feat: ABC-12 add x", strings.Repeat("x", runner.MaxPRReviewDiffBytes+1), found, "skip_reason=diff-too-large"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakePulls{pull: openPull(tt.title, "", headSHA), diff: tt.diff}
@@ -877,7 +877,7 @@ func TestReviewDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read)
+	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read, 0)
 	if note.Requested || note.Reason != "pull-unread" {
 		t.Fatalf("note = %+v, want a refusal on the pull request the window closed on", note)
 	}
