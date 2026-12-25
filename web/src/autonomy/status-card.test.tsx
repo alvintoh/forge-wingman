@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { renderToString } from "react-dom/server";
 import { MergeStatusCard, type MergeStatusCardProps } from "./status-card";
-import type { MergeState } from "./types";
+import type { MergeState, Tile } from "./types";
 
 const merge: MergeState = {
   switch_on: true,
@@ -34,36 +34,84 @@ async function card(props: Partial<MergeStatusCardProps> = {}): Promise<string> 
   return renderToString(<RouterProvider router={router} />);
 }
 
+const tile: Tile = {
+  prs: [],
+  asked: 30,
+  agent_lines: 10,
+  owner_lines: 1,
+  rate: "11.8%",
+  rate_value: 0.118,
+  previous_rate_value: null,
+  trend: "flat",
+};
+
+const on = { name: "widgets", effective: true, reason: "on", tile };
+const off = { ...on, effective: false, reason: "repository-off" };
+
+// shownLine is the rate line a reader sees, not the invisible ones that size the card.
+function shownLine(markup: string): string | undefined {
+  return /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">([^<]*)</.exec(markup)?.[1];
+}
+
+function stateWord(markup: string): string | undefined {
+  return /role="status"[^>]*>([^<]*)</.exec(markup)?.[1];
+}
+
 describe("MergeStatusCard", () => {
-  it("states the pooled rate with no all-projects label", async () => {
+  it("captions the pooled state with all projects and states the pooled rate", async () => {
     const markup = await card();
-    expect(markup).toContain(
+    expect(markup).toMatch(/<h2 id="auto-merge-card"[^>]*>auto-merge \(all projects\)<\/h2>/);
+    expect(stateWord(markup)).toBe("Auto-merge is on");
+    expect(shownLine(markup)).toBe(
       "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
-    expect(markup).not.toContain('<h2 id="autonomy-all-projects"');
   });
 
-  it("keeps the pooled line in the sizer when a project's own line is shown", async () => {
-    const markup = await card({
-      project: {
-        name: "widgets",
-        tile: {
-          prs: [],
-          asked: 30,
-          agent_lines: 10,
-          owner_lines: 1,
-          rate: "7.5%",
-          rate_value: 0.075,
-          previous_rate_value: null,
-          trend: "flat",
-        },
-      },
-    });
-    const sizers = markup.split('aria-hidden="true"').slice(1);
-    expect(
-      sizers.some((s) => s.includes("On: 12.2% rewrite rate over the last 30 merged PRs")),
-    ).toBe(true);
-    expect(sizers.some((s) => s.includes("WWWWWWWWWWWWWWWWWWWWWWWW"))).toBe(true);
+  it("captions a chosen project, cutting only its name and naming it whole", async () => {
+    const name = "a-repository-with-a-very-long-name";
+    const markup = await card({ project: { ...on, name } });
+    const caption = /<h2 id="auto-merge-card".*?<\/h2>/s.exec(markup)?.[0] ?? "";
+    expect(caption).toContain(`aria-label="auto-merge (${name})"`);
+    expect(caption.replace(/<[^>]*>/g, "")).toBe(`auto-merge (${name})`);
+    expect(caption).toMatch(new RegExp(`<span [^>]*class="min-w-0 truncate"[^>]*>${name}</span>`));
+    expect(caption.match(/truncate/g)).toHaveLength(1);
+    expect(caption).toMatch(/<h2[^>]*class="[^"]*\bflex whitespace-nowrap\b/);
+  });
+
+  it("shows a project's own state and rate while its choice is on", async () => {
+    const markup = await card({ project: on });
+    expect(stateWord(markup)).toBe("Auto-merge is on");
+    expect(shownLine(markup)).toBe("On: 11.8% rewrite rate over its last 30 merged PRs");
+  });
+
+  it("reads off for a project whose choice is off while another project's is on", async () => {
+    const markup = await card({ project: off });
+    expect(stateWord(markup)).toBe("Auto-merge is off");
+    expect(shownLine(markup)).toBe(
+      "Off: not switched on for this project; 11.8% rewrite rate over its last 30 merged PRs",
+    );
+  });
+
+  it("reserves the wider state word while auto-merge is on, out of reach of a screen reader", async () => {
+    expect(await card()).toContain(
+      '<span aria-hidden="true" class="invisible col-start-1 row-start-1">Auto-merge is off</span>',
+    );
+  });
+
+  it("reserves the same lines whichever project is chosen", async () => {
+    const sizers = (markup: string) =>
+      markup
+        .split('<p class="mt-1 grid')[1]
+        ?.split("invisible col-start-1")
+        .slice(1)
+        .map((part) => /^[^>]*>([^<]*)</.exec(part)?.[1]);
+    const lines = sizers(await card());
+    expect(lines).toEqual([
+      "On: 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
+      "Off: not switched on for this project; 100.0% rewrite rate over its last 30 merged PRs",
+    ]);
+    expect(sizers(await card({ project: on }))).toEqual(lines);
+    expect(sizers(await card({ project: off }))).toEqual(lines);
   });
 
   it("says who merges what as drawn", async () => {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,6 +143,8 @@ const measuredShown = 200
 type autonomyResponse struct {
 	// AutoMerge is the owner's settings, which gate auto-merge, beside the rate, which does not.
 	AutoMerge autoMergeState `json:"auto_merge"`
+	// AutoMergeProjects is auto-merge's state for each repository with a saved choice, by name; one it leaves out is off.
+	AutoMergeProjects []projectAutoMerge `json:"auto_merge_projects"`
 	// Rewrite is the measured merges' own figures and the open PRs', the rates a
 	// page draws, or one repository's alone when the request names it.
 	Rewrite rewriteView `json:"rewrite"`
@@ -166,7 +170,10 @@ type repoRate struct {
 // open PRs included, to that repository and adds its own rate, and never scopes
 // the auto-merge rate, which reads every merge given.
 func renderAutonomy(samples []dispatcher.Sample, open []dispatcher.OpenRewrite, repo string, setting store.AutoMergeSetting, readErr error) autonomyResponse {
-	out := autonomyResponse{AutoMerge: renderAutoMerge(samples, setting, readErr)}
+	out := autonomyResponse{
+		AutoMerge:         renderAutoMerge(samples, setting, readErr),
+		AutoMergeProjects: renderProjectAutoMerge(setting, readErr),
+	}
 	shown, shownOpen := samples, open
 	if repo != "" {
 		shown, shownOpen = dispatcher.ForRepo(samples, repo), openRewritesOfRepo(open, repo)
@@ -222,15 +229,14 @@ type autoMergeState struct {
 // nothing.
 func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting, readErr error) autoMergeState {
 	rate := dispatcher.AutoMergeOn(dispatcher.Evidence{Trailing: samples})
-	read := readErr == nil
-	on := setting.Enabled && read
-	out := autoMergeState{
-		SwitchOn:      on,
+	effective, reason := autoMergeEffective(setting, readErr, setting.AnyRepositoryOn())
+	return autoMergeState{
+		SwitchOn:      setting.Enabled && readErr == nil,
 		RateValue:     rate.RateText(),
 		Guideline:     rateText(dispatcher.RateGuideline),
 		Window:        dispatcher.TrailingPRs,
-		Effective:     on && setting.Escaped.PR == 0 && setting.AnyRepositoryOn(),
-		Reason:        dispatcher.AutoMergeReasonOn,
+		Effective:     effective,
+		Reason:        reason,
 		RateReason:    rate.Reason,
 		EscapedPR:     setting.Escaped.PR,
 		EscapedRepo:   setting.Escaped.Repo,
@@ -238,18 +244,44 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		EscapedReason: setting.Escaped.Reason,
 		EscapeDays:    int(dispatcher.EscapeWindow / (24 * time.Hour)),
 	}
+}
+
+// autoMergeEffective reports whether auto-merge is on where chosen is whether the
+// repositories asked about have their choice on, and the first thing that turns it off.
+func autoMergeEffective(setting store.AutoMergeSetting, readErr error, chosen bool) (bool, string) {
 	// The escape latch is named before the switch, as pr-meta and the inbox
 	// name it: the latch is the fact that holds auto-merge off until the owner
 	// switches it on again, whether or not the switch is already off.
 	switch {
 	case readErr != nil:
-		out.Reason = dispatcher.AutoMergeReasonSwitchUnread
+		return false, dispatcher.AutoMergeReasonSwitchUnread
 	case setting.Escaped.PR > 0:
-		out.Reason = dispatcher.AutoMergeReasonEscaped
+		return false, dispatcher.AutoMergeReasonEscaped
 	case !setting.Enabled:
-		out.Reason = dispatcher.AutoMergeReasonSwitchOff
-	case !setting.AnyRepositoryOn():
-		out.Reason = dispatcher.AutoMergeReasonRepositoryOff
+		return false, dispatcher.AutoMergeReasonSwitchOff
+	case !chosen:
+		return false, dispatcher.AutoMergeReasonRepositoryOff
+	}
+	return true, dispatcher.AutoMergeReasonOn
+}
+
+// projectAutoMerge is auto-merge's state for one repository.
+type projectAutoMerge struct {
+	// Repository is the lower-case owner/name.
+	Repository string `json:"repository"`
+	// Effective is whether this repository's pull requests can merge themselves.
+	Effective bool `json:"effective"`
+	// Reason is autoMergeState's Reason read for this repository alone.
+	Reason string `json:"reason"`
+}
+
+// renderProjectAutoMerge renders the state of every repository with a saved
+// choice, in name order, and an empty list when there is none.
+func renderProjectAutoMerge(setting store.AutoMergeSetting, readErr error) []projectAutoMerge {
+	out := make([]projectAutoMerge, 0, len(setting.Repositories))
+	for _, repository := range slices.Sorted(maps.Keys(setting.Repositories)) {
+		effective, reason := autoMergeEffective(setting, readErr, setting.RepositoryOn(repository))
+		out = append(out, projectAutoMerge{Repository: repository, Effective: effective, Reason: reason})
 	}
 	return out
 }

@@ -1,3 +1,4 @@
+import { type ProjectState, unlistedProject } from "./chosen-project";
 import type { Group, MergeState, OpenPR, Phase, Point, PR, Tile } from "./types";
 
 // The model the endpoint names a phase that ran none, or more than one.
@@ -186,53 +187,72 @@ function rateAgainstGuideline(merge: MergeState): string {
   return `${merge.rate_value} rewrite rate over the last ${merge.window} merged PRs, ${place} the ${guideline} guideline`;
 }
 
-const MAX_NAME = 24;
-
-function projectLine(name: string, rate: string, window: number): string {
-  const short = name.length > MAX_NAME ? `${name.slice(0, MAX_NAME - 1)}…` : name;
-  return `${short}: ${rate} rewrite rate over its last ${window} merged PRs. One switch for all projects.`;
-}
-
-/** projectRateLine words a chosen project's trailing rate beside the one switch all projects share, its name cut to MAX_NAME. */
-export function projectRateLine(name: string, tile: Tile): string {
-  return projectLine(name, tile.rate_value === null ? "no" : tile.rate, tile.asked);
-}
-
-/** widestProjectLine is the longest project line the card can draw, whatever window the tile asked for. */
-export function widestProjectLine(merge: MergeState, asked: number): string {
-  return projectLine("W".repeat(MAX_NAME), "100.0%", Math.max(merge.window, asked));
-}
-
-/**
- * rateLine words the auto-merge state the card draws: what holds auto-merge, and the trailing rate
- * beside where it sits against the guideline. Only the switch and an escaped PR turn auto-merge off;
- * the rate is a guideline and holds nothing.
- */
-export function rateLine(merge: MergeState): string {
-  const rate = rateAgainstGuideline(merge);
-  switch (merge.reason) {
+// offCause words what turns auto-merge off for scope, or null for a reason it does not know.
+function offCause(
+  merge: MergeState,
+  reason: string,
+  scope: "any project" | "this project",
+): string | null {
+  switch (reason) {
     case "switch-unread":
-      return `Off: the auto-merge settings could not be read; ${rate}`;
+      return "the auto-merge settings could not be read";
     case "switch-off":
-      return `Off: switched off by you; ${rate}`;
+      return "switched off by you";
+    case "repository-off":
+      return `not switched on for ${scope}`;
     case "escaped": {
+      const until = "auto-merge is off until you switch it on again";
       // "red-main" matches the Go constant EscapeRedMain in internal/dispatcher/measure.go.
       if (merge.escaped_reason === "red-main") {
         // The first red commit on main's first-parent chain is read whenever main is red, so no window applies.
         const revert = merge.escaped_by > 0 ? `; revert #${merge.escaped_by} waits for you` : "";
-        return `Off: ${merge.escaped_repo}#${merge.escaped_pr} left main failing its required checks${revert}; auto-merge is off until you switch it on again; ${rate}`;
+        return `${merge.escaped_repo}#${merge.escaped_pr} left main failing its required checks${revert}; ${until}`;
       }
       const how =
         merge.escaped_reason === "fixed"
           ? `was named as fixed by #${merge.escaped_by}`
           : "was reverted";
-      return `Off: ${merge.escaped_repo}#${merge.escaped_pr} ${how} within ${merge.escape_days} days of merging; auto-merge is off until you switch it on again; ${rate}`;
+      return `${merge.escaped_repo}#${merge.escaped_pr} ${how} within ${merge.escape_days} days of merging; ${until}`;
     }
-    case "on":
-      return `On: ${rate}`;
     default:
-      return reasonText(merge.reason);
+      return null;
   }
+}
+
+/**
+ * rateLine words the auto-merge state over all projects: what holds auto-merge, and the trailing
+ * rate beside where it sits against the guideline. The rate is a guideline and holds nothing.
+ */
+export function rateLine(merge: MergeState): string {
+  const rate = rateAgainstGuideline(merge);
+  if (merge.reason === "on") {
+    return `On: ${rate}`;
+  }
+  const cause = offCause(merge, merge.reason, "any project");
+  return cause === null ? reasonText(merge.reason) : `Off: ${cause}; ${rate}`;
+}
+
+function projectLine(merge: MergeState, own: ProjectState, rateText: string): string {
+  const rate = `${rateText} rewrite rate over its last ${merge.window} merged PRs`;
+  if (own.effective) {
+    return `On: ${rate}`;
+  }
+  const cause = offCause(merge, own.reason, "this project");
+  return cause === null ? `Off: ${rate}` : `Off: ${cause}; ${rate}`;
+}
+
+/** projectRateLine words a chosen project's own state and trailing rate, never the pooled rate. */
+export function projectRateLine(
+  merge: MergeState,
+  own: ProjectState,
+  tile: Tile | undefined,
+): string {
+  return projectLine(merge, own, tile === undefined || tile.rate_value === null ? "no" : tile.rate);
+}
+
+/** widestProjectLine is the longest line any project can show in this state: its off line at a three-digit rate. */
+export function widestProjectLine(merge: MergeState): string {
+  return projectLine(merge, unlistedProject(merge), "100.0%");
 }
 
 // isRed is whether a rate is strictly above the guideline, which the page draws in red
