@@ -204,9 +204,9 @@ func rebaseRepairTimeout(configured time.Duration, started, now time.Time) (time
 
 // fetchRepairRefs fetches the run's bundle and the remote's base into repo, and
 // returns the base's commit and the branch's head. The bundle and the branch name
-// both come from the model job, which is untrusted, so the fetched objects are
-// checked as they arrive and the branch was checked against the run before this
-// runs.
+// both come from the model job, which is untrusted, and the remote may be a
+// bundle another job uploaded, so both fetches check objects as they arrive. The
+// branch was checked against the run before this runs.
 func fetchRepairRefs(ctx context.Context, repo string, in RebaseRepairInput) (base, head string, err error) {
 	bin, err := exec.LookPath("git")
 	if err != nil {
@@ -218,7 +218,7 @@ func fetchRepairRefs(ctx context.Context, repo string, in RebaseRepairInput) (ba
 	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", in.Bundle, ref+":"+ref); err != nil {
 		return "", "", fmt.Errorf("fetching the run's bundle: %s", detail(err))
 	}
-	if _, err := runGit(fetchCtx, bin, repo, nil, "fetch", "--quiet", in.Remote, in.Base); err != nil {
+	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", in.Remote, in.Base); err != nil {
 		return "", "", fmt.Errorf("fetching %s %s: %s", in.Remote, in.Base, detail(err))
 	}
 	return resolveFetchedRefs(fetchCtx, bin, repo, "FETCH_HEAD", ref)

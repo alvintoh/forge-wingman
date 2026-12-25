@@ -6851,6 +6851,7 @@ func TestPRMetaTrialRebaseReportsOnlyAConflict(t *testing.T) {
 			git(other, "add", tc.mainFile)
 			git(other, "commit", "-q", "-m", "main moved")
 			git(other, "push", "-q", "origin", "HEAD:main")
+			git(work, "fetch", "-q", "origin", "main")
 			head := git(work, "rev-parse", "HEAD")
 
 			output := filepath.Join(dir, "github_output")
@@ -6858,7 +6859,7 @@ func TestPRMetaTrialRebaseReportsOnlyAConflict(t *testing.T) {
 			cmd.Dir = work
 			cmd.Env = append(os.Environ(), "HOME="+dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.useConfigOnly", "GIT_CONFIG_VALUE_0=true",
-				"BRANCH=wingman/x-1-1", "GITHUB_RUN_ID=1", "GITHUB_OUTPUT="+output, "RUNNER_TEMP="+temp)
+				"BRANCH=wingman/x-1-1", "GITHUB_RUN_ID=1", "GITHUB_SHA="+head, "GITHUB_OUTPUT="+output, "RUNNER_TEMP="+temp)
 			if !tc.noIdentity {
 				cmd.Env = append(cmd.Env, "GIT_COMMITTER_NAME="+CommitAuthorName, "GIT_COMMITTER_EMAIL="+CommitAuthorEmail)
 			}
