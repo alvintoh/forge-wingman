@@ -1,0 +1,314 @@
+package runner
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// gateGenerate names the generate command when it fails, so no gate may use it.
+const gateGenerate = "generate"
+
+const (
+	maxGeneratedEntries    = 50
+	maxGeneratedEntryChars = 200
+	// maxNamedOutside is how many files one stop's detail names.
+	maxNamedOutside = 10
+	// compareTimeout bounds one reading of the worktree's files.
+	compareTimeout = 2 * time.Minute
+)
+
+// GenerateCommand is the command a checks file runs before each round of gates,
+// in a gate's container, to rewrite the generated files the repository commits.
+type GenerateCommand struct {
+	Argv []string `json:"argv"`
+}
+
+// OutOfPlanFiles is OutOfPlanFiles without the files a generated entry matches.
+// A nil config matches none.
+func (c *ChecksConfig) OutOfPlanFiles(edited, planned []string) []string {
+	return slices.DeleteFunc(OutOfPlanFiles(edited, planned), c.isGenerated)
+}
+
+// UnplannedGenerated is what OutOfPlanFiles leaves out: the edited files absent
+// from the plan that a generated entry matches.
+func (c *ChecksConfig) UnplannedGenerated(edited, planned []string) []string {
+	return slices.DeleteFunc(OutOfPlanFiles(edited, planned), func(name string) bool { return !c.isGenerated(name) })
+}
+
+// isGenerated reports whether a generated entry matches name, a path as git
+// names it: "*_templ.go" by its ending, "web/static" as itself or a parent.
+func (c *ChecksConfig) isGenerated(name string) bool {
+	return c != nil && slices.ContainsFunc(c.Generated, func(entry string) bool {
+		if suffix, ok := strings.CutPrefix(entry, "*"); ok {
+			return strings.HasSuffix(path.Base(name), suffix)
+		}
+		return name == entry || strings.HasPrefix(name, entry+"/")
+	})
+}
+
+// parseGenerated reads a checks file's generated list, its paths cleaned as
+// protected ones are.
+func parseGenerated(raw json.RawMessage) ([]string, error) {
+	var entries []string
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, checksConfigErr("generated: %v", err)
+	}
+	if entries == nil {
+		return nil, checksConfigErr("generated must be a list")
+	}
+	if len(entries) > maxGeneratedEntries {
+		return nil, checksConfigErr("generated holds %d entries, want at most %d", len(entries), maxGeneratedEntries)
+	}
+	var out []string
+	for i, e := range entries {
+		clean, err := cleanGenerated(e)
+		if err != nil {
+			return nil, checksConfigErr("generated[%d] %v", i, err)
+		}
+		if !slices.Contains(out, clean) {
+			out = append(out, clean)
+		}
+	}
+	return out, nil
+}
+
+// cleanGenerated validates and cleans one generated entry. One that matches the
+// whole repository is refused, since it would exempt every file.
+func cleanGenerated(entry string) (string, error) {
+	suffix, isSuffix := strings.CutPrefix(entry, "*")
+	if !isSuffix {
+		clean, err := cleanListedPath(entry, maxGeneratedEntryChars)
+		if err == nil && clean == "." {
+			err = fmt.Errorf("%q matches the whole repository", entry)
+		}
+		return clean, err
+	}
+	if err := checkListed(entry, maxGeneratedEntryChars); err != nil {
+		return "", err
+	}
+	switch {
+	case suffix == "":
+		return "", fmt.Errorf("%q matches the whole repository", entry)
+	case strings.TrimSpace(suffix) != suffix:
+		return "", fmt.Errorf("%q has whitespace after the * or at the end", entry)
+	case strings.ContainsAny(suffix, `\*?/`):
+		return "", fmt.Errorf("%q must be one leading * and the end of a file name", entry)
+	}
+	return entry, nil
+}
+
+// generatedChecks runs d's checks on wt after the starting commit's generate
+// command, if it has one. A command that failed is the failing gate, and the
+// checks do not run.
+func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []string) (gate, output string, err error) {
+	if cfg := d.ChecksConfig; cfg != nil && cfg.Generate != nil {
+		start := d.Now()
+		gate, output, err = runGenerate(ctx, d.Checks, cfg, wt)
+		d.Logger.Info("generateRan", "failed", gate != "", "durationMS", d.Now().Sub(start).Milliseconds(), "ran", err == nil)
+		if gate != "" || err != nil {
+			return gate, output, err
+		}
+	}
+	return d.Checks(ctx, wt.Dir, changed)
+}
+
+// runGenerate runs cfg's generate command on wt as checks runs a gate, and
+// returns what checks does. A file the command changed that no generated entry
+// matches is a StopFormatterOutsideDiff stop, however the command ended. The
+// gates' packages are fetched first, and what a fetch writes is not the command's.
+func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt Worktree) (gate, output string, err error) {
+	var before map[string]fileState
+	only := *cfg
+	only.Gates = []CheckGate{{Name: gateGenerate, Argv: cfg.Generate.Argv, Dir: "."}}
+	only.fetchFor = cfg.Gates
+	only.beforeGates = func(ctx context.Context) error {
+		bctx, cancel := context.WithTimeout(ctx, compareTimeout)
+		defer cancel()
+		states, err := wt.fileStates(bctx)
+		if err != nil {
+			return fmt.Errorf("reading the worktree before generate: %w", err)
+		}
+		before = states
+		return nil
+	}
+	gate, output, err = checks(withChecksConfig(ctx, &only), wt.Dir, nil)
+	if before == nil {
+		if gate == "" && err == nil {
+			err = errors.New("generate ran with the worktree unread")
+		}
+		return gate, output, err // the command never started
+	}
+
+	// The command may have used up ctx, and its changes still have to be judged.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compareTimeout)
+	defer cancel()
+	after, aerr := wt.fileStates(actx)
+	if aerr != nil {
+		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+			fmt.Errorf("cannot tell which files generate changed: %w", aerr))
+	}
+	if outside := outsideGenerated(cfg, before, after); len(outside) > 0 {
+		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+			fmt.Errorf("generate changed files its generated list does not match: %s", namedFiles(outside)))
+	}
+	return gate, output, err
+}
+
+// outsideGenerated is every path that differs between before and after and is
+// not cfg's generated output, sorted. A new git repository never is, and a file
+// after could not read counts as different.
+func outsideGenerated(cfg *ChecksConfig, before, after map[string]fileState) []string {
+	var outside []string
+	for name, now := range after {
+		changed := now != before[name] || now.kind == kindUnreadable
+		if changed && (now.kind == kindRepository || !cfg.isGenerated(name)) {
+			outside = append(outside, name)
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok && !cfg.isGenerated(name) {
+			outside = append(outside, name)
+		}
+	}
+	slices.Sort(outside)
+	return outside
+}
+
+// namedFiles is names quoted for a stop detail, cut to maxNamedOutside.
+func namedFiles(names []string) string {
+	quoted := make([]string, 0, maxNamedOutside)
+	for _, n := range names[:min(len(names), maxNamedOutside)] {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	list := strings.Join(quoted, ", ")
+	if more := len(names) - len(quoted); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return breakTransientMarkers(list)
+}
+
+type fileKind int
+
+const (
+	_ fileKind = iota
+	kindMissing
+	kindRegular
+	kindSymlink
+	kindDirectory
+	kindRepository
+	kindOther
+	kindUnreadable
+)
+
+// fileState is what a commit would hold for one path: a regular file's exec bit
+// and content hash, or a symlink's target.
+type fileState struct {
+	kind    fileKind
+	exec    bool
+	content string
+}
+
+// fileStates is the state of every path a commit of w could take: tracked, or
+// untracked and not ignored. A nested repository is one path, its files unread.
+func (w Worktree) fileStates(ctx context.Context) (map[string]fileState, error) {
+	out, err := w.git(ctx, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	// The command may leave a symlink that points outside; a Root never follows it there.
+	root, err := os.OpenRoot(w.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	states := map[string]fileState{}
+	for _, name := range splitNUL(out) {
+		name = strings.TrimSuffix(name, "/")
+		if states[name], err = readFileState(ctx, root, name); err != nil {
+			return nil, err
+		}
+	}
+	return states, nil
+}
+
+// readFileState is name's state in root. Its only error is ctx's own.
+func readFileState(ctx context.Context, root *os.Root, name string) (fileState, error) {
+	if err := ctx.Err(); err != nil {
+		return fileState{}, err
+	}
+	info, err := root.Lstat(name)
+	switch {
+	case errors.Is(err, os.ErrNotExist), parentReplaced(root, name):
+		return fileState{kind: kindMissing}, nil
+	case err != nil:
+		return fileState{kind: kindUnreadable}, nil
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := root.Readlink(name)
+		if err != nil {
+			return fileState{kind: kindUnreadable}, nil
+		}
+		return fileState{kind: kindSymlink, content: target}, nil
+	case info.IsDir():
+		if _, err := root.Lstat(name + "/.git"); err == nil {
+			return fileState{kind: kindRepository}, nil
+		}
+		return fileState{kind: kindDirectory}, nil
+	case !info.Mode().IsRegular():
+		return fileState{kind: kindOther}, nil
+	}
+	return hashRegular(ctx, root, name, info)
+}
+
+// parentReplaced reports whether a symlink or a file stands where one of name's
+// directories was: git then holds name deleted, whatever a link leads to.
+func parentReplaced(root *os.Root, name string) bool {
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// hashRegular is the state of the regular file info describes. One swapped for
+// anything else since is unreadable.
+func hashRegular(ctx context.Context, root *os.Root, name string, info os.FileInfo) (fileState, error) {
+	f, err := openInRoot(root, name)
+	if err != nil {
+		return fileState{kind: kindUnreadable}, nil
+	}
+	defer func() { _ = f.Close() }()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return fileState{kind: kindUnreadable}, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, ctxReader{ctx, f}); ctx.Err() != nil {
+		return fileState{}, ctx.Err()
+	} else if err != nil {
+		return fileState{kind: kindUnreadable}, nil
+	}
+	return fileState{kind: kindRegular, exec: info.Mode()&0o100 != 0, content: string(h.Sum(nil))}, nil
+}
+
+// ctxReader is r until ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}

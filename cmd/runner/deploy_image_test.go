@@ -172,6 +172,7 @@ func runDeployStep(t *testing.T, d deployable, plans [][]any, applies []string) 
 }
 
 func TestDeployPlansAgainOnlyWhenItsPlanWentStale(t *testing.T) {
+	requireJQ(t)
 	const moveMain = `cd "$ORIGIN" && mkdir -p internal && echo x >internal/new.go && git add . && git commit -q -m newer; `
 	const moveDocs = `cd "$ORIGIN" && mkdir -p docs && echo x >docs/new.md && git add . && git commit -q -m docs; `
 	for _, d := range deployables {
@@ -266,6 +267,7 @@ func TestDeployPlansAgainOnlyWhenItsPlanWentStale(t *testing.T) {
 }
 
 func TestDeployRefusesAPlanThatIsNotTheImageAlone(t *testing.T) {
+	requireJQ(t)
 	for _, d := range deployables {
 		before, after := d.state("old", "same"), d.state("new", "same")
 		unknownEnv := d.wrap([]any{map[string]any{"env": true}})
