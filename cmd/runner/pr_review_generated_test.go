@@ -116,8 +116,8 @@ func TestWritePRReviewContextLeavesOutGeneratedFiles(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(output, "skip=false") {
-				t.Fatalf("output = %q, want no skip", output)
+			if want := fmt.Sprintf("generated_left_out=%d\n", tt.wantCount); !strings.Contains(output, "skip=false") || !strings.Contains(output, want) {
+				t.Fatalf("output = %q, want no skip and %q", output, want)
 			}
 			raw, err := os.ReadFile(out)
 			if err != nil {
@@ -443,5 +443,62 @@ func TestPRReviewPostGeneratedHoldWithdrawsAndPrecedesMainGateHolds(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+// The context job's count holds the merge when the review job left no verdict, or one that
+// cannot be read or names no count.
+func TestPRReviewPostHoldsTheMergeOnTheContextJobsCount(t *testing.T) {
+	unreadable := filepath.Join(t.TempDir(), "verdict.json")
+	if err := os.WriteFile(unreadable, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"no verdict":                  "",
+		"an unreadable verdict":       unreadable,
+		"a verdict without the count": writeVerdict(t, verdict("clean", "", museModel)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tt := range []struct{ count, merge, withdraw string }{
+				{"2", "merge=false\n", withdrawn},
+				{"0", "merge=true\n", notWithdrawn},
+			} {
+				f := &fakePulls{pull: autoMergeRequested(openPull("t", "", headSHA, autoMergeEligibleLabel))}
+				output, _ := ownerPosted(t, f, path, "-generated-left-out", tt.count)
+				if !strings.Contains(output, tt.merge) || !strings.Contains(output, tt.withdraw) {
+					t.Fatalf("%s left out: output = %q, want %q and %q", tt.count, output, tt.merge, tt.withdraw)
+				}
+				if got := strings.Contains(f.created[0], "2 generated files were left out of the diff. Their absence is not a finding."); got != (tt.count == "2") {
+					t.Fatalf("%s left out: the comment names the files left out = %t:\n%s", tt.count, got, f.created[0])
+				}
+			}
+		})
+	}
+}
+
+// A finding that added needs-owner may be in a file this review never read, so a clean partial
+// review leaves the label on.
+func TestPRReviewPostKeepsNeedsOwnerWhenGeneratedFilesWereLeftOut(t *testing.T) {
+	v := verdict("clean", "", museModel)
+	v.GeneratedLeftOut, v.GeneratedNames = 1, []string{"web/a_templ.go"}
+	f := &fakePulls{pull: openPull("t", "", headSHA, autoMergeEligibleLabel, needsOwnerLabel)}
+	output, _ := ownerPosted(t, f, writeVerdict(t, v))
+	if len(f.labels) != 0 || !strings.Contains(output, "merge=false\n") {
+		t.Fatalf("label requests = %q, output = %q, want none and no merge", f.labels, output)
+	}
+}
+
+// The count travels from the context step to the post step through the workflow.
+func TestPRReviewWorkflowCarriesTheGeneratedCount(t *testing.T) {
+	for job, wants := range map[string][]string{
+		"context": {"      generated_left_out: ${{ steps.context.outputs.generated_left_out }}\n"},
+		"post": {"          GENERATED_LEFT_OUT: ${{ needs.context.outputs.generated_left_out || '0' }}\n",
+			`-generated-left-out "$GENERATED_LEFT_OUT"`},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(workflowJob(t, "pr-review.yml", job), want) {
+				t.Errorf("pr-review.yml's %s job lacks %q", job, want)
+			}
+		}
 	}
 }

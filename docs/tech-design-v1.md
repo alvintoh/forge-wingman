@@ -478,7 +478,9 @@ holds the merge for the owner, without adding `wingman:needs-owner`, and names
 the omitted files and count in its comment. Every row above requests no
 auto-merge when the reviewed diff had generated files left out; a review that
 would otherwise be clean, carry findings or have no verdict instead logs
-`generated-left-out` and waits for the owner.
+`generated-left-out` and waits for the owner. The count comes from the job that
+filtered the diff, so a review job that ends without a verdict holds the merge
+too, and such a review never takes `wingman:needs-owner` off.
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
 reviewer, and holding every eligible PR behind it stalls the unattended loop for

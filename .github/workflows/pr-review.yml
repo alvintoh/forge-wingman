@@ -62,6 +62,7 @@ jobs:
       skip: ${{ steps.context.outputs.skip }}
       skip_reason: ${{ steps.context.outputs.skip_reason }}
       head_sha: ${{ steps.context.outputs.head_sha }}
+      generated_left_out: ${{ steps.context.outputs.generated_left_out }}
     steps:
       # forge-wingman's own files are read from here, never from the workspace: no job checks anything out.
       - id: source
@@ -226,12 +227,14 @@ jobs:
           REVIEWED_SHA: ${{ needs.context.outputs.head_sha || github.event.pull_request.head.sha }}
           SKIP_REASON: ${{ needs.context.outputs.skip_reason }}
           CONTEXT_RESULT: ${{ needs.context.result }}
+          GENERATED_LEFT_OUT: ${{ needs.context.outputs.generated_left_out || '0' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           verdict="$RUNNER_TEMP/review/verdict.json"
           [[ -f "$verdict" ]] || verdict=""
           "$RUNNER_TEMP/runner" pr-review-post -pr "$PR" -reviewed-sha "$REVIEWED_SHA" -verdict "$verdict" \
-            -skip-reason "$SKIP_REASON" -context-result "$CONTEXT_RESULT" -run-url "$RUN_URL"
+            -skip-reason "$SKIP_REASON" -context-result "$CONTEXT_RESULT" \
+            -generated-left-out "$GENERATED_LEFT_OUT" -run-url "$RUN_URL"
 
       # The App token makes the merge's push start downstream workflows. Branch protection's
       # required checks hold the merge, so the request is made only while main requires every
