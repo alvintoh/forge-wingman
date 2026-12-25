@@ -1118,7 +1118,7 @@ func TestPRReviewWorkflow(t *testing.T) {
 		}
 	}
 	for job, want := range map[string]string{
-		"context": "    permissions:\n      id-token: write\n      pull-requests: read\n    outputs:",
+		"context": "    permissions:\n      contents: read\n      id-token: write\n      pull-requests: read\n    outputs:",
 		"review":  "    permissions: {}\n",
 		"post":    "    permissions:\n      checks: read\n      id-token: write\n      pull-requests: write\n      statuses: write\n    steps:",
 	} {
@@ -1147,9 +1147,8 @@ func TestPRReviewWorkflow(t *testing.T) {
 	// The head's ref is read once, in the context job's condition, and never checked out.
 	if strings.Count(yml, "github.event.pull_request.head.ref") != 1 ||
 		strings.Count(jobs["context"], "startsWith(github.event.pull_request.head.ref, 'wingman/')") != 1 ||
-		strings.Contains(yml, "\n          ref:") ||
-		strings.Count(yml, "persist-credentials: false") != strings.Count(yml, "actions/checkout@") {
-		t.Error("pr-review.yml checks out something other than the base branch, or keeps a checkout's token")
+		strings.Contains(yml, "\n          ref:") || strings.Contains(yml, "actions/checkout") {
+		t.Error("pr-review.yml checks something out, or reads the head's ref outside the context job's condition")
 	}
 	for _, want := range []string{
 		"if: steps.post.outputs.merge == 'true'",
