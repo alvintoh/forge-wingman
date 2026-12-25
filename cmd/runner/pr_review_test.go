@@ -42,6 +42,9 @@ type fakePulls struct {
 	checksStatus int
 	pullStatus   int
 	pullDelay    time.Duration
+	// commentsStatus answers the listing of comments, and postStatus a commit
+	// status, when set.
+	commentsStatus, postStatus int
 	// labelStatus answers every label request when set.
 	labelStatus int
 	// main answers the reads of main's gate, by request URI. start fills in what a
@@ -121,6 +124,10 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 			f.diffPath = r.URL.Path
 			_, _ = io.WriteString(w, f.diff)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/issues/7/comments":
+			if f.commentsStatus != 0 {
+				w.WriteHeader(f.commentsStatus)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(f.comments)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs"):
 			if f.checksStatus != 0 {
@@ -148,6 +155,10 @@ func (f *fakePulls) start(t *testing.T) func(string) string {
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/o/r/issues/comments/"):
 			f.edited[strings.TrimPrefix(r.URL.Path, "/repos/o/r/issues/comments/")] = body["body"]
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/o/r/statuses/"):
+			if f.postStatus != 0 {
+				w.WriteHeader(f.postStatus)
+				return
+			}
 			var s commitStatus
 			_ = json.Unmarshal(raw, &s)
 			f.statuses[strings.TrimPrefix(r.URL.Path, "/repos/o/r/statuses/")] = s
@@ -1156,9 +1167,9 @@ func TestPRReviewWorkflow(t *testing.T) {
 		}
 	}
 	for job, want := range map[string]string{
-		"context": "    permissions:\n      id-token: write\n      pull-requests: read\n    outputs:",
+		"context": "    permissions:\n      contents: read\n      id-token: write\n      pull-requests: read\n    outputs:",
 		"review":  "    permissions: {}\n",
-		"post":    "    permissions:\n      checks: read\n      id-token: write\n      pull-requests: write\n      statuses: write\n    steps:",
+		"post":    "    permissions:\n      contents: read\n      id-token: write\n      pull-requests: write\n      statuses: write\n    steps:",
 	} {
 		if !strings.Contains(jobs[job], want) {
 			t.Errorf("the %s job's permissions are not %q", job, want)
@@ -1185,14 +1196,13 @@ func TestPRReviewWorkflow(t *testing.T) {
 	// The head's ref is read once, in the context job's condition, and never checked out.
 	if strings.Count(yml, "github.event.pull_request.head.ref") != 1 ||
 		strings.Count(jobs["context"], "startsWith(github.event.pull_request.head.ref, 'wingman/')") != 1 ||
-		strings.Contains(yml, "\n          ref:") ||
-		strings.Count(yml, "persist-credentials: false") != strings.Count(yml, "actions/checkout@") {
-		t.Error("pr-review.yml checks out something other than the base branch, or keeps a checkout's token")
+		strings.Contains(yml, "\n          ref:") || strings.Contains(yml, "actions/checkout") {
+		t.Error("pr-review.yml checks something out, or reads the head's ref outside the context job's condition")
 	}
 	for _, want := range []string{
 		"if: steps.post.outputs.merge == 'true'",
 		"continue-on-error: true",
-		`any(. == "go") and any(. == "web")`,
+		"CHECKS: ${{ steps.post.outputs.merge_checks }}",
 		`gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"`,
 		"GH_TOKEN: ${{ steps.app-token.outputs.token }}",
 		// The settings re-read signs in as the pr-review identity, and a failed sign-in must not

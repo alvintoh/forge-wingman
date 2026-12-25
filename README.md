@@ -260,7 +260,7 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
   `main` as it is then, not from the starting commit, and holds the merge when it cannot.
-  `pr-review.yml` still requests a merge only while `main` requires `go` and `web`.
+  `pr-review.yml` looks at `main`'s rules once more, for the same checks, before it asks.
 - `gates` is required: a file with only `protected` or `merge_checks` is invalid, and so is one
   that repeats a top-level field.
 - `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other

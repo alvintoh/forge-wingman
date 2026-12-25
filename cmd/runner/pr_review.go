@@ -610,18 +610,20 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 		}
 	}
 	merge := note.Requested
+	// Written before anything is posted: a withdrawal must not be lost when
+	// GitHub refuses the comment or the status, while a request waits for both.
+	outErr := writeOutputs(getenv("GITHUB_OUTPUT"), map[string]string{"merge": strconv.FormatBool(merge),
+		"merge_checks": mergeChecksOutput(note), "disable_auto_merge": withdrawOutput(note.Withdraw)})
 	post := planPost(*skipReason, *contextResult, v, verdictErr, *sha, *runURL, note)
 	if post.comment != "" {
 		if err := upsertComment(ctx, gh, *number, post.comment); err != nil {
-			return err
+			return errors.Join(err, outErr)
 		}
 	}
 	if err := gh.setStatus(ctx, *sha, post.status); err != nil {
-		return err
+		return errors.Join(err, outErr)
 	}
 	logger.Info("prReviewPosted", "pr", *number, "state", post.status.State, "merge", merge)
-	outErr := writeOutputs(getenv("GITHUB_OUTPUT"), map[string]string{"merge": strconv.FormatBool(merge),
-		"disable_auto_merge": withdrawOutput(note.Withdraw)})
 	// Last, so the decision is written before the database is asked for anything
 	// and a failed write changes nothing already published. Only a review whose
 	// verdict was read has calls to record.
@@ -638,6 +640,19 @@ func withdrawOutput(withdraw bool) string {
 		return "true"
 	}
 	return ""
+}
+
+// mergeChecksOutput is the step output naming the checks a requested merge waits
+// for, as a JSON list, empty when no merge is requested.
+func mergeChecksOutput(note mergeNote) string {
+	if !note.Requested {
+		return ""
+	}
+	raw, err := json.Marshal(note.Checks)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 // readVerdict reads and validates the verdict at path.

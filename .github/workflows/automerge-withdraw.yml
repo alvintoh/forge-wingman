@@ -15,11 +15,20 @@ name: automerge-withdraw
 on:
   pull_request_target:
     types: [synchronize]
+  # A calling repository's own pull_request_target workflow calls this file at main, and
+  # the event, environment and token are then that repository's (infra/README.md, "Calling
+  # the pull request workflows"). required checks that the caller passes the name, not that
+  # it has a value; the job's environment supplies that.
+  workflow_call:
+    secrets:
+      WINGMAN_APP_PRIVATE_KEY:
+        required: true
 
 permissions: {}
 
+# In a call github.workflow is the caller's name, so the group names this file itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: automerge-withdraw-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
