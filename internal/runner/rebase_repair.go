@@ -154,12 +154,12 @@ func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseR
 	if err != nil {
 		return RebaseRepairResult{}, rebaseConflictf("%w", err)
 	}
+	// The branch now sits on base, so the checks, the secret scan and the bundle
+	// measure from it rather than from the commit the worktree was cut at.
+	wt.Base = base
 	if err := wt.Verify(ctx); err != nil {
 		return RebaseRepairResult{}, rebaseConflictf("verifying the worktree: %w", err)
 	}
-	// The branch now sits on base, so the secret scan and the bundle measure
-	// from it rather than from the commit the worktree was cut at.
-	wt.Base = base
 	for _, secret := range c.Secrets {
 		// A secret the scan finds is ErrSecretInBranch, which says so in the
 		// detail; a scan that cannot run is the same stopped run either way.
@@ -264,8 +264,11 @@ func removeWorktree(ctx context.Context, repo, dir string) error {
 // rebase.
 func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, base string, started time.Time) (int, error) {
 	// runGit already supplies the run's committer identity; the editor setting
-	// is what keeps `rebase --continue` off an interactive editor.
-	editor := []string{"-c", "core.editor=true"}
+	// is what keeps `rebase --continue` off an interactive editor. The status its
+	// commit would put in the message runs git inside submodules.
+	editor := []string{"-c", "core.editor=true", "-c", "commit.status=false"}
+	// A repository main added since the branch was cut is not the agent's.
+	wt.Base = base
 	done := false
 	defer func() {
 		if !done {
@@ -325,7 +328,10 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 	if err := conflictMarkersLeft(wt.Dir, paths); err != nil {
 		return err
 	}
-	if _, err := wt.git(ctx, append([]string{"add", "--"}, paths...)...); err != nil {
+	if err := wt.refuseNested(ctx); err != nil {
+		return err
+	}
+	if err := wt.stage(ctx, paths); err != nil {
 		return fmt.Errorf("staging the resolved files: %s", detail(err))
 	}
 	if _, err := wt.git(ctx, append(slices.Clone(editor), "rebase", "--continue")...); err != nil {

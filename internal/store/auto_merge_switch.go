@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -22,17 +24,42 @@ const (
 	escapedReasonField   = "escaped_reason"
 	escapedAtField       = "escaped_at"
 	clearedEscapesField  = "cleared_escapes"
+	repositoriesField    = "repositories"
 )
 
-// AutoMergeSetting is the owner's auto-merge document: the switch, and the
-// auto-merged PR a later merge reverted or fixed, which holds auto-merge off
-// until the owner switches it on again.
+// AutoMergeSetting is the owner's auto-merge document: the switch, each
+// repository's choice, and the auto-merged PR a later merge reverted or fixed,
+// which holds auto-merge off until the owner switches it on again.
 type AutoMergeSetting struct {
 	// Enabled is the owner's switch, on while no document is stored.
 	Enabled bool
 	// Escaped is the escape latch, its PR zero when none holds.
 	Escaped dispatcher.MergeEscape
+	// Repositories maps each repository with a saved choice, as a lower-case
+	// owner/name, to whether auto-merge is on for it.
+	Repositories map[string]bool
 }
+
+// RepositoryOn reports whether repository's saved choice is on, matched without
+// letter case. It is false for one never saved and for a name that is not
+// owner/name.
+func (s AutoMergeSetting) RepositoryOn(repository string) bool {
+	return ValidRepository(repository) && s.Repositories[strings.ToLower(repository)]
+}
+
+// AnyRepositoryOn reports whether any repository's saved choice is on.
+func (s AutoMergeSetting) AnyRepositoryOn() bool {
+	for _, on := range s.Repositories {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrAutoMergeMalformed is a stored auto-merge document that cannot be trusted. Its
+// text can name a repository, so a public log leaves it out.
+var ErrAutoMergeMalformed = errors.New("the stored document is malformed")
 
 // AutoMergeSwitches keeps the settings/auto-merge document the owner sets and every pr-meta and the surface read.
 type AutoMergeSwitches struct {
@@ -48,12 +75,11 @@ func (a *AutoMergeSwitches) doc() *firestore.DocumentRef {
 	return a.client.Collection(settingsCollection).Doc(autoMergeSwitchDocID)
 }
 
-// Read returns the owner's switch and the escape latch in one read, on and
-// holding nothing while no document is stored. Any other field a stored document
-// carries is left unread, a bar among them: the rewrite rate is a guideline and
-// the switch alone gates auto-merge. A stored value that is not what it says is
-// an error rather than a guess — a switch of the wrong shape, or one missing from
-// a document — and an unreadable document is returned as it is.
+// Read returns the owner's switch, the escape latch and every repository's
+// choice in one read. While no document is stored the switch is on, nothing is
+// latched and no repository is on. A field it does not name is left unread. A
+// switch or a choice that is not a boolean, a document without the switch, and
+// two choices for one repository are errors rather than guesses.
 func (a *AutoMergeSwitches) Read(ctx context.Context) (AutoMergeSetting, error) {
 	out := AutoMergeSetting{Enabled: true}
 	snap, err := a.doc().Get(ctx)
@@ -63,20 +89,60 @@ func (a *AutoMergeSwitches) Read(ctx context.Context) (AutoMergeSetting, error) 
 	if err != nil {
 		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %w", err)
 	}
-	row := snap.Data()
+	setting, err := decodeAutoMergeSetting(snap.Data())
+	if err != nil {
+		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %w: %w", ErrAutoMergeMalformed, err)
+	}
+	return setting, nil
+}
+
+// decodeAutoMergeSetting reads a stored auto-merge document, or says why it cannot be trusted.
+func decodeAutoMergeSetting(row map[string]any) (AutoMergeSetting, error) {
+	out := AutoMergeSetting{Enabled: true}
 	// A stored document always carries the switch: the writers materialise it
 	// when they create the document. One without it is a switch key lost or
 	// renamed, which reads as an error rather than as on.
 	if raw, stored := row[enabledField]; stored {
 		enabled, ok := raw.(bool)
 		if !ok {
-			return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %q is not a boolean", enabledField)
+			return AutoMergeSetting{}, fmt.Errorf("%q is not a boolean", enabledField)
 		}
 		out.Enabled = enabled
 	} else if len(row) > 0 {
-		return AutoMergeSetting{}, fmt.Errorf("reading the auto-merge settings: %q is missing from a stored document", enabledField)
+		return AutoMergeSetting{}, fmt.Errorf("%q is missing from a stored document", enabledField)
 	}
 	out.Escaped = escapedOf(row)
+	repositories, err := repositoriesOf(row)
+	if err != nil {
+		return AutoMergeSetting{}, err
+	}
+	out.Repositories = repositories
+	return out, nil
+}
+
+// repositoriesOf reads the saved choices, none when the field is absent. Two
+// spellings of one repository are an error, since either could be the owner's.
+func repositoriesOf(row map[string]any) (map[string]bool, error) {
+	raw, stored := row[repositoriesField]
+	if !stored {
+		return nil, nil
+	}
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%q is not a map", repositoriesField)
+	}
+	out := make(map[string]bool, len(fields))
+	for name, choice := range fields {
+		on, ok := choice.(bool)
+		if !ok {
+			return nil, fmt.Errorf("the choice for %q is not a boolean", name)
+		}
+		key := strings.ToLower(name)
+		if _, twice := out[key]; twice {
+			return nil, fmt.Errorf("%q has two choices", key)
+		}
+		out[key] = on
+	}
 	return out, nil
 }
 
@@ -159,6 +225,47 @@ func (a *AutoMergeSwitches) SetEnabled(ctx context.Context, enabled bool, at tim
 		return fmt.Errorf("setting the auto-merge switch: %w", err)
 	}
 	return nil
+}
+
+// SetRepositoryEnabled stores repository's choice, effective from the next
+// pr-meta, and writes nothing else of a stored document. When none is stored, or
+// it is empty, the switch is written on, since a document without the switch reads
+// as an error.
+func (a *AutoMergeSwitches) SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error {
+	if !ValidRepository(repository) {
+		return fmt.Errorf("setting a repository's auto-merge choice: %q is not owner/name", repository)
+	}
+	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		row, _, err := a.escapeSnapshot(tx)
+		if err != nil {
+			return err
+		}
+		return tx.Set(a.doc(), repositoryChoiceWrite(row, repository, enabled), firestore.MergeAll)
+	})
+	if err != nil {
+		return fmt.Errorf("setting a repository's auto-merge choice: %w", err)
+	}
+	return nil
+}
+
+// repositoryChoiceWrite is the merge that saves repository's choice over row.
+// MergeAll keeps every key a write does not name, so another spelling of the
+// same repository is deleted by name.
+func repositoryChoiceWrite(row map[string]any, repository string, enabled bool) map[string]any {
+	key := strings.ToLower(repository)
+	choices := map[string]any{}
+	saved, _ := row[repositoriesField].(map[string]any)
+	for name := range saved {
+		if strings.EqualFold(name, key) {
+			choices[name] = firestore.Delete
+		}
+	}
+	choices[key] = enabled
+	write := map[string]any{repositoriesField: choices}
+	if len(row) == 0 {
+		write[enabledField] = true
+	}
+	return write
 }
 
 // RecordEscape records the escaped PR the latch names, reporting whether this is

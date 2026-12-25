@@ -99,10 +99,11 @@ func getAutonomy(t *testing.T, reader *stubMeasured) *httptest.ResponseRecorder 
 // stubAutoMerge is an AutoMergeStore that answers with the settings it holds,
 // recording what a write set them to.
 type stubAutoMerge struct {
-	enabled bool
-	escaped dispatcher.MergeEscape
-	readErr error
-	setErr  error
+	enabled      bool
+	escaped      dispatcher.MergeEscape
+	repositories map[string]bool
+	readErr      error
+	setErr       error
 	// setAt is when the last write happened, zero while none did.
 	setAt time.Time
 }
@@ -111,7 +112,7 @@ func (s *stubAutoMerge) Read(context.Context) (store.AutoMergeSetting, error) {
 	if s.readErr != nil {
 		return store.AutoMergeSetting{}, s.readErr
 	}
-	return store.AutoMergeSetting{Enabled: s.enabled, Escaped: s.escaped}, nil
+	return store.AutoMergeSetting{Enabled: s.enabled, Escaped: s.escaped, Repositories: s.repositories}, nil
 }
 
 func (s *stubAutoMerge) SetEnabled(_ context.Context, enabled bool, at time.Time) error {

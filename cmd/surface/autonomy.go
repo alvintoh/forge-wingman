@@ -139,7 +139,7 @@ const measuredShown = 200
 // is counts, PR numbers and links, run ids and repository names — and no field
 // of it sets anything; the switch is set through its own endpoint.
 type autonomyResponse struct {
-	// AutoMerge is the owner's switch beside the rate's verdict; both gate auto-merge.
+	// AutoMerge is the owner's settings, which gate auto-merge, beside the rate, which does not.
 	AutoMerge autoMergeState `json:"auto_merge"`
 	// Rewrite is the measured merges' own figures and the open PRs', the rates a
 	// page draws, or one repository's alone when the request names it.
@@ -185,8 +185,8 @@ func renderRepoRate(samples []dispatcher.Sample) *repoRate {
 
 // autoMergeState is the owner's auto-merge settings beside the rewrite rate's
 // standing, computed here so the page decides nothing: auto-merge is on while the
-// switch is on and readable and no escaped PR holds it. The rate is shown against
-// the 20% guideline and holds nothing.
+// switch is on and readable, at least one repository's choice is on and no escaped
+// PR holds it. The rate is shown against the 20% guideline and holds nothing.
 type autoMergeState struct {
 	// SwitchOn is the owner's setting, on while no document is stored.
 	SwitchOn bool `json:"switch_on"`
@@ -197,11 +197,11 @@ type autoMergeState struct {
 	Guideline string `json:"guideline"`
 	// Window is how many trailing merged PRs the rate covers.
 	Window int `json:"window"`
-	// Effective is the switch on and readable, no escaped PR holding it. The rate
-	// does not enter it.
+	// Effective is whether any repository's pull requests can merge themselves: the
+	// switch on and readable, a repository's choice on, no escaped PR holding it.
 	Effective bool `json:"effective"`
-	// Reason is the first thing that turns auto-merge off: an unreadable switch,
-	// the switch off, or an escaped PR.
+	// Reason is the first thing that turns auto-merge off: unreadable settings, an
+	// escaped PR, the switch off, or no repository's choice being on.
 	Reason string `json:"reason"`
 	// RateReason is the rate's own reason: whether it was read, where it sits
 	// against the guideline, or which condition stopped it being computed.
@@ -229,7 +229,7 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		RateValue:     rate.RateText(),
 		Guideline:     rateText(dispatcher.RateGuideline),
 		Window:        dispatcher.TrailingPRs,
-		Effective:     on && setting.Escaped.PR == 0,
+		Effective:     on && setting.Escaped.PR == 0 && setting.AnyRepositoryOn(),
 		Reason:        dispatcher.AutoMergeReasonOn,
 		RateReason:    rate.Reason,
 		EscapedPR:     setting.Escaped.PR,
@@ -248,6 +248,8 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		out.Reason = dispatcher.AutoMergeReasonEscaped
 	case !setting.Enabled:
 		out.Reason = dispatcher.AutoMergeReasonSwitchOff
+	case !setting.AnyRepositoryOn():
+		out.Reason = dispatcher.AutoMergeReasonRepositoryOff
 	}
 	return out
 }

@@ -71,6 +71,9 @@ type BuildDeps struct {
 	// ChecksConfig is the checks file parsed from the starting commit, which
 	// Build sets before any agent runs; nil when the commit carries none.
 	ChecksConfig *ChecksConfig
+	// Setup runs the checks file's setup command before the build agent's first
+	// round; nil stops a build whose file has one.
+	Setup SetupRunner
 	// postgres is unset outside tests.
 	postgres postgresOptions
 	// RepairGates runs the gates a resolved rebase must pass before its commits
@@ -207,6 +210,9 @@ const localBranch = BranchPrefix + "wt"
 // A ticket carrying plan files was already planned by the plan stage,
 // so Build skips planning and checks what it edited against the list it was
 // handed instead.
+//
+// A checks file's setup command runs once, before the build agent's first round
+// and on the starting commit's files. Its time comes out of the build budget.
 func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, err error) {
 	sum := Summary{DurationsMS: map[string]int64{}, StartedAt: d.Now()}
 	defer func() {
@@ -404,7 +410,23 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	var loopDetail, session string
 	var lastRound int
 	var msg CommitMessage
+	removeSetup := func() error { return nil }
+	defer func() {
+		if rerr := removeSetup(); rerr != nil {
+			d.Logger.Warn("setupFolderNotRemoved", "err", truncate(rerr.Error(), logErrorLimit))
+		}
+	}()
 	if err := timed(PhaseBuild, d.Agent, c.Model, func() error {
+		// With the budget spent the loop below stops the run, so setup is not run.
+		if cfg != nil && cfg.Setup != nil && withinBudget(sum.StartedAt, d.Now(), nfr1BuildBudget) {
+			start := d.Now()
+			remove, err := runSetup(ctx, d, wt.Base, *cfg.Setup)
+			if err != nil {
+				return stopWith(OutcomeInfraFailure, StopChecksRun, err)
+			}
+			removeSetup = remove
+			d.Logger.Info("setupRan", "durationMS", d.Now().Sub(start).Milliseconds())
+		}
 		var err error
 		checksOK, loopDetail, session, lastRound, err = runCheckLoop(ctx, d, c, wt, &sum, rules, prompt, &msg)
 		return err
@@ -413,6 +435,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		if !errors.As(err, &stop) || !keepsWork(stop.Reason) {
 			return BuildResult{}, err
 		}
+		wt.leaveNested = sum.testsNest
 		pending, perr := wt.PendingFiles(ctx)
 		if perr != nil {
 			d.Logger.Error("pendingFilesUnread", "err", truncate(perr.Error(), logErrorLimit))
@@ -436,7 +459,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		sum.Phase = PhaseBuild
 		sum.Outcome, sum.StopReason = stop.Outcome, stop.Reason
 		sum.StopDetail = truncate(detail(stop.Err), stopDetailLimit)
-		loopDetail := keptWorkDetail(stop)
+		loopDetail := detailParts(leftOutDetail(sum.leftOut), keptWorkDetail(stop))
 		sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
 		d.Logger.Error("runStopped", "reason", string(stop.Reason), "phase", string(sum.Phase),
 			"err", truncate(stop.Err.Error(), logErrorLimit), "keptFiles", len(sum.EditedFiles))
@@ -484,6 +507,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	sum.Ready = ready
 	sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
+	wt.leaveNested = sum.testsNest
 	if err := timed(PhaseCommit, nil, "", func() error {
 		bundle, err := commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
 		if err != nil {
@@ -494,6 +518,8 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 			return nil
 		}
 		res.BundlePath, res.Changed = bundle, true
+		res.LoopDetail = detailParts(leftOutDetail(sum.leftOut), loopDetail)
+		sum.LoopDetail = truncate(res.LoopDetail, stopDetailLimit)
 		sum.Outcome = OutcomeBuilt
 		return nil
 	}); err != nil {
@@ -521,9 +547,19 @@ func keptWorkDetail(stop *StopError) string {
 		stop.Reason, detail(stop.Err))
 }
 
+// leftOutDetail tells the draft's reader that n nested repositories are not in
+// it, and is empty for none.
+func leftOutDetail(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the run's tests create nested git repositories in the worktree; %d left out of this commit", n)
+}
+
 // commitWork verifies the worktree, commits its pending edits under msg and
 // bundles them as pushBranch, recording the commit on sum. It returns the
-// bundle's path, empty when the commit held no file.
+// bundle's path, empty when the commit held no file. A nested repository the
+// commit leaves out holds the PR as a draft.
 func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, msg CommitMessage, planFiles []string, pushBranch string) (bundle string, err error) {
 	if err := wt.Verify(ctx); err != nil {
 		switch {
@@ -533,6 +569,16 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 			return "", stopWith(OutcomeStopped, StopHeadMoved, err)
 		}
 		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if wt.leaveNested {
+		left, err := wt.untrackedRepositories(ctx)
+		if err != nil {
+			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+		}
+		if sum.leftOut = len(left); len(left) > 0 {
+			sum.Ready, sum.FindingsOnly, sum.NeedsOwner = false, false, false
+			d.Logger.Warn("nestedRepositoriesLeftOut", "count", len(left), "paths", truncate(fmt.Sprintf("%q", left), logErrorLimit))
+		}
 	}
 	if msg.Subject == "" {
 		pending, err := wt.PendingFiles(ctx)

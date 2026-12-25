@@ -129,7 +129,8 @@ func testLinter(t *testing.T) string {
 func testContainerChecks(t *testing.T) ContainerChecks {
 	t.Helper()
 	return ContainerChecks{Image: pinnedChecksImage(t), ModCache: t.TempDir(), Linter: testLinter(t), GitCommonDir: t.TempDir(),
-		Bun: fakeBun(t, filepath.Join(t.TempDir(), "bun")), BunCache: t.TempDir(), ProxyBin: "/bin/wingman-runner"}
+		Bun: fakeBun(t, filepath.Join(t.TempDir(), "bun")), BunCache: t.TempDir(), ProxyBin: "/bin/wingman-runner",
+		SetupDir: filepath.Join(t.TempDir(), "setup")}
 }
 
 // fakeBun writes a bun script at path that logs each invocation — the path it
@@ -568,11 +569,12 @@ func TestContainerChecksValidate(t *testing.T) {
 		{"no bun cache", func(c *ContainerChecks) { c.BunCache = "" }, false},
 		{"no git common dir", func(c *ContainerChecks) { c.GitCommonDir = "" }, false},
 		{"no egress proxy binary", func(c *ContainerChecks) { c.ProxyBin = "" }, false},
+		{"no setup folder", func(c *ContainerChecks) { c.SetupDir = "" }, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := ContainerChecks{Image: pinnedChecksImage(t), ModCache: "/modcache", Linter: "/bin/golangci-lint",
-				Bun: "/bin/bun", BunCache: "/buncache", GitCommonDir: "/repo/.git", ProxyBin: "/bin/runner"}
+				Bun: "/bin/bun", BunCache: "/buncache", GitCommonDir: "/repo/.git", ProxyBin: "/bin/runner", SetupDir: "/setup"}
 			tt.mutate(&c)
 			if err := c.Validate(); (err == nil) != tt.ok {
 				t.Fatalf("Validate() = %v, want ok = %v", err, tt.ok)
