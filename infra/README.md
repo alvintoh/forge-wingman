@@ -1632,7 +1632,8 @@ keys and the job token are then the calling repository's; the code is this repos
 identity reads the whole `forge-wingman` database and the review app's Linear client id and
 secret, which mint a token that reads every ticket the app can see. The Linear credentials are
 the part `run.yml` does not already give such a repository. They can also read the keys in its
-`wingman` environment, and the App key there acts on every repository the App is installed on.
+`wingman` environment, and its copy of the App key acts on every repository the App is
+installed on, this one included.
 
 ```yaml
 # .github/workflows/pr-review.yml
@@ -1683,6 +1684,16 @@ jobs:
   cancels itself.
 - `permissions` is the ceiling for the called jobs. A line missing from it stops the workflow
   before any job starts, with the reason on the run page only.
+- Keep this repository public: the `review` job holds no permission, so it could not download
+  the actions of a private one.
+
+A merge is requested only while the calling repository's `main` requires checks named exactly
+`go` and `web`, and GitHub accepts the request only while that repository allows auto-merge.
+Without either the step warns or fails, the job stays green and nothing merges.
+
+An `OPENCODE_API_KEY` with no value there posts as `No verdict`, which does not hold an eligible
+pull request: it merges unreviewed. See one real verdict before turning the repository's choice on
+(`runner auto-merge -repo`).
 
 On top of being admitted ([Admit it](#admit-it)) and of what a run needs there (the `wingman`
 environment limited to `main` with both keys, the App, `GCP_WIF_PROVIDER`,
