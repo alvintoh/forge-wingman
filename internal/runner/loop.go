@@ -85,11 +85,15 @@ const repairCheckRoom = 2 * time.Minute
 // build, which is the one failure a fix round can leave that a round on the
 // gate's own output repairs: vet and web-build compile it, and a format gate
 // still failing is one a formatter could not fix — for gofmt, a file it cannot
-// parse. A test or lint failure is deliberately not one: the repair round does
-// not address those.
+// parse. A nested repository counts too, since it stops the commit. A test or
+// lint failure is deliberately not one: the repair round does not address those.
 func compileLevelGate(gate string) bool {
-	return gate == checkVet || gate == checkWebBuild || isFormatGate(gate)
+	return gate == checkVet || gate == checkWebBuild || gate == checkNestedRepository || isFormatGate(gate)
 }
+
+// checkNestedRepository names the gate a change holding a nested git repository
+// fails, so the agent gets a round to remove it before the commit refuses it.
+const checkNestedRepository = "nested-repository"
 
 // The stage words a run in flight is shown with.
 const (
@@ -321,6 +325,11 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 // reports as the running gate failing.
 func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	changed, err := wt.PendingFiles(ctx)
+	var nested *NestedRepositoryError
+	if errors.As(err, &nested) {
+		d.Logger.Info("checkRound", "round", round, "failedGate", checkNestedRepository, "durationMS", 0, "ran", true)
+		return checkNestedRepository, nested.Error(), nil
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -334,8 +343,33 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 	gate, output, err = generatedChecks(cctx, d, wt, changed)
 	elapsed := d.Now().Sub(start).Milliseconds()
 	sum.DurationsMS[checksDuration] += elapsed
+	// The checks run the branch's own tests, which can leave a repository behind.
+	nerr := wt.refuseNested(ctx)
+	if errors.As(nerr, &nested) {
+		sum.testsNest = true
+	}
+	if err == nil {
+		switch {
+		case nested != nil && (gate == "" || isFormatGate(gate)):
+			// The formatter pass reads the worktree, which a nested repository refuses.
+			gate, output = checkNestedRepository, nested.Error()
+		case nested != nil:
+			output = nested.Error() + "\n\n" + output
+		case gate == "":
+			err = nerr
+		}
+	}
 	d.Logger.Info("checkRound", "round", round, "failedGate", gate, "durationMS", elapsed, "ran", err == nil)
 	return gate, output, err
+}
+
+// noteTestsNest records a nested repository a guard scan's tests left behind.
+// The scan itself refuses one that was there before it.
+func (s *Summary) noteTestsNest(ctx context.Context, wt Worktree) {
+	var nested *NestedRepositoryError
+	if errors.As(wt.refuseNested(ctx), &nested) {
+		s.testsNest = true
+	}
 }
 
 // checksFormatted is timedChecks with a formatter pass: a failing gofmt or
@@ -979,6 +1013,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 	if err != nil {
 		return false, "", err
 	}
+	sum.noteTestsNest(ctx, wt)
 	if len(unprobed) > 0 {
 		d.Logger.Info("guardsUntested", "count", len(unprobed))
 	}
@@ -1096,7 +1131,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// the same reserve the repair came from, and whatever they report goes
 		// on like any round's checks. The repair is priced by its own step, so
 		// ReviewSecondRound stays the second fix round's cost.
-		if gate != "" && d.ChecksConfig == nil && !repaired && compileLevelGate(gate) {
+		// A checks file's repository gets it for a nested repository alone.
+		if (d.ChecksConfig == nil || gate == checkNestedRepository) && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
@@ -1128,6 +1164,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		if err != nil {
 			return failed(err)
 		}
+		sum.noteTestsNest(ctx, wt)
 		sum.GuardsUntested = len(unprobed)
 		surviving = append(surviving, openUnprobed(findings, unprobed)...)
 		// The last round stops on the round limit whatever its time; an earlier
