@@ -242,7 +242,8 @@ gcloud secrets versions destroy <number> --secret=opencode-api-key --project=for
 The App needs one private key. GitHub lets it hold several so that a new one can be put in place
 before the old one goes, and no key expires; outside a replacement, a second one is left over.
 
-1. In the App's settings on GitHub, generate a private key. The browser downloads a `.pem` file.
+1. On GitHub, open Settings, Developer settings, GitHub Apps, Edit beside the App, then
+   Credentials, Key pairs. Generate a private key; the browser downloads a `.pem` file.
 2. Save it, with the file's own path:
 
 ```sh
@@ -256,14 +257,14 @@ R=alvintoh/forge-wingman
 gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | gh secret set WINGMAN_APP_PRIVATE_KEY --env wingman -R "$R"
 ```
 
-4. Print the fingerprint of the key in use. The App's settings show the same value, after
-   `SHA256:`, beside the key to keep. A fingerprint is not a secret.
+4. Print the fingerprint of the key in use. Key pairs shows the same value beside the key to
+   keep. A fingerprint is not a secret.
 
 ```sh
 gcloud secrets versions access latest --secret=github-app-private-key --project=forge-wingman | openssl rsa -pubout -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64
 ```
 
-5. Once no run that started before step 3 is left, delete every other key in the App's settings,
+5. Once no run that started before step 3 is left, delete every other key under Key pairs,
    the downloaded files, and the older versions in Secret Manager as in step 6 above.
 
 ### Moving the keys (once, by the owner)
