@@ -14,13 +14,15 @@ import (
 
 const originToken = "ghs_test"
 
+// testGitConfig is the only git config these tests read. A fetch or a push otherwise starts
+// maintenance that outlives it and races the removal of a test's directory.
+var testGitConfig, _ = filepath.Abs("testdata/gitconfig")
+
 // handoffEnv is the environment the hand-off scripts run in: a git with an identity and no
 // configuration or credential of this machine's.
 func handoffEnv(extra ...string) []string {
-	return append([]string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "no_proxy=*",
-		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com",
-		// A fetch starts maintenance that outlives it and races the removal of a test's directory.
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false"}, extra...)
+	return append([]string{"GIT_CONFIG_GLOBAL="+testGitConfig, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "no_proxy=*",
+		"GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com", "GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}, extra...)
 }
 
 func mustRun(t *testing.T, dir, script string, env ...string) string {
@@ -41,7 +43,7 @@ func privateOrigin(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	backend := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
-		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}}
+		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL="+testGitConfig, "GIT_CONFIG_NOSYSTEM=1"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, token, ok := r.BasicAuth(); !ok || user != "x-access-token" || token != originToken {
 			w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`)

@@ -695,7 +695,7 @@ func TestRunWorkflowPushStepNamesGitHubsWorkflowRefusal(t *testing.T) {
 				cmd := exec.Command("bash", "-e", "-c", script)
 				cmd.Dir = cwd
 				cmd.Env = append(os.Environ(), "BRANCH="+branch, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output,
-					"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+					"GIT_CONFIG_GLOBAL="+testGitConfig, "GIT_CONFIG_NOSYSTEM=1")
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
 				return err
@@ -773,7 +773,7 @@ func TestRunWorkflowRebaseStepRefusesARepairThatMovesASubmodule(t *testing.T) {
 			dir := t.TempDir()
 			output := filepath.Join(dir, "output")
 			env := []string{"BRANCH=" + branch, "SEGMENT=x", "CONFLICT=true", "GITHUB_RUN_ID=1", "RUNNER_TEMP=" + dir, "GITHUB_OUTPUT=" + output,
-				"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com",
+				"GIT_CONFIG_GLOBAL="+testGitConfig, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=x", "GIT_AUTHOR_EMAIL=x@example.com",
 				"GIT_COMMITTER_NAME=x", "GIT_COMMITTER_EMAIL=x@example.com"}
 			setup := pin + "git init -q -b main origin && cd origin\n" +
 				"printf '[submodule \"sub\"]\\n\\tpath = sub\\n\\turl = ./sub\\n\\tignore = all\\n' > .gitmodules\n" +
