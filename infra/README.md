@@ -432,8 +432,20 @@ carries the eligible label (updated 2026-12-23). `pr-review-post` first reads
 repository's choice is off or was never saved, an escaped PR holds it, or the document
 cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch
-removes the label and withdraws any request (`automerge-withdraw.yml`). The request is made only while `main` requires `go`
-and `web`.
+removes the label and withdraws any request (`automerge-withdraw.yml`).
+
+For a PR with that label, `pr-review-post` also reads `main` through GitHub at that moment, and
+holds the merge, withdrawing a request already made, when any of these is true:
+
+- `main`'s rules do not require every check `merge_checks` names in `main`'s
+  `.wingman/checks.json`, or `go` and `web` when the file is absent or names none.
+- The PR changes a path that file protects, on either side of a rename, or the file itself. It
+  then also gets `wingman:needs-owner`, which later reviews of the same change leave on.
+- The file, the rules or the PR's list of files cannot be read in full, or the file is invalid.
+
+The review comment names each cause. The reads use the job's own token, whose `contents: read` a
+private repository needs. The workflow's own step looks at `main`'s rules once more, for the same
+checks, before it requests the merge.
 
 A front-end change is held for the owner, still as a ready PR: a ticket labelled
 `area:fe` in Linear, or a PR that changes a file under a path prefix the
@@ -1512,7 +1524,7 @@ numeric id, and the provider refuses its token unless all of these hold:
 | Claim | Must be |
 |---|---|
 | `repository_id` | this repository's id, or one in `caller_repository_ids` |
-| `job_workflow_ref`, for a caller | `run.yml`, `model.yml`, `fix-round.yml` or `rebase-repair.yml` of this repository at `refs/heads/main` (`caller_workflows` in `identity.tf`) |
+| `job_workflow_ref`, for a caller | `run.yml`, `model.yml`, `fix-round.yml`, `rebase-repair.yml` or `pr-review.yml` of this repository at `refs/heads/main` (`caller_workflows` in `identity.tf`) |
 | `repository_owner_id` | the owner's id |
 | `ref` | `refs/heads/main`, the caller's own branch |
 
@@ -1524,7 +1536,8 @@ account of any bound file that has a `workflow_call` trigger. What a caller reac
 |---|---|
 | `runner` | yes, through `run.yml`; not through `infra-smoke.yml` |
 | `wingman-model` | yes, through `model.yml`, `fix-round.yml` and `rebase-repair.yml`; not through `model-smoke.yml`, which is callable today |
-| `wingman-pr-review`, `wingman-plans-refresh`, `wingman-surface-deploy`, `wingman-dispatcher-deploy` | no, even if their workflow gains `workflow_call` |
+| `wingman-pr-review` | yes, through `pr-review.yml` ([what that gives it](#calling-the-pull-request-workflows)) |
+| `wingman-plans-refresh`, `wingman-surface-deploy`, `wingman-dispatcher-deploy` | no, even if their workflow gains `workflow_call` |
 | `wingman-publisher` | no: its binding matches the rule stack's id, which the variable refuses |
 
 A caller chooses the inputs, variables and secrets of the workflow it calls. Whoever can push
@@ -1673,7 +1686,7 @@ A later plan of the provider, or a plan of everything, needs the same `export`.
 
 ### Read it back
 
-The live condition carries every id and the four files, and this repository still signs in:
+The live condition carries every id and the five files, and this repository still signs in:
 
 ```sh
 gcloud iam workload-identity-pools providers describe github --project=forge-wingman --location=global --workload-identity-pool=github --format='value(attributeCondition)'
@@ -1707,6 +1720,91 @@ unset TF_VAR_caller_repository_ids
 The condition is then `repository_id == "1382834276"` with the owner and `ref` checks, as it was
 before. New sign-ins are refused once the change reaches Google; a token already issued lasts
 until it expires, up to an hour.
+
+### Calling the pull request workflows
+
+`pr-review.yml` and `automerge-withdraw.yml` run in a calling repository through the two
+wrappers below, copied as they are. The event, the variables, the `wingman` environment, its
+keys and the job token are then the calling repository's; the code is this repository's `main`.
+
+**Whoever can push to a calling repository's `main` can act as `wingman-pr-review`.** That
+identity reads the whole `forge-wingman` database and the review app's Linear client id and
+secret, which mint a token that reads every ticket the app can see. The Linear credentials are
+the part `run.yml` does not already give such a repository. They can also read the keys in its
+`wingman` environment, and its copy of the App key acts on every repository the App is
+installed on, this one included.
+
+```yaml
+# .github/workflows/pr-review.yml
+name: pr-review
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pr-review:
+    uses: alvintoh/forge-wingman/.github/workflows/pr-review.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+      statuses: write
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      WINGMAN_APP_PRIVATE_KEY: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+```
+
+```yaml
+# .github/workflows/automerge-withdraw.yml
+name: automerge-withdraw
+
+on:
+  pull_request_target:
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  automerge-withdraw:
+    uses: alvintoh/forge-wingman/.github/workflows/automerge-withdraw.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+    secrets:
+      WINGMAN_APP_PRIVATE_KEY: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+```
+
+- Keep `@main`: Google Cloud admits these files at that ref only.
+- Add no `concurrency`: each called file sets its own group, and a wrapper naming the same one
+  cancels itself.
+- `permissions` is the ceiling for the called jobs. A line missing from it stops the workflow
+  before any job starts, with the reason on the run page only.
+- Keep this repository public: the `review` job holds no permission, so it could not download
+  the actions of a private one.
+
+A merge is requested only while the calling repository's `main` requires every check
+`merge_checks` names in its `.wingman/checks.json`, or `go` and `web` when it names none, and
+GitHub accepts the request only while that repository allows auto-merge. Without either the job
+stays green and nothing merges.
+
+An `OPENCODE_API_KEY` with no value there posts as `No verdict`, which does not hold an eligible
+pull request: it merges unreviewed. See one real verdict before turning the repository's choice on
+(`runner auto-merge -repo`).
+
+On top of being admitted ([Admit it](#admit-it)) and of what a run needs there (the `wingman`
+environment limited to `main` with both keys, the App, `GCP_WIF_PROVIDER`,
+`WINGMAN_APP_CLIENT_ID`, `WINGMAN_AGENT_IMAGE` and the two `wingman:` labels), the calling
+repository needs:
+
+| What | Value |
+|---|---|
+| Default branch | `main` |
+| Variables | `GCP_PR_REVIEW_SERVICE_ACCOUNT`; `WINGMAN_PR_REVIEW_MODELS` is optional |
+| Actions policy | allows `pull_request_target`, this repository's workflows and the actions they use |
+| Linear | the ticket's team is one the review app can see |
 
 ## Tools mirror
 
