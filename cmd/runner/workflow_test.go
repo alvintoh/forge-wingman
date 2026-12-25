@@ -243,8 +243,8 @@ func TestRunWorkflowGatesTheStageOnTheDispatcher(t *testing.T) {
 			t.Errorf("run.yml lacks %q", want)
 		}
 	}
-	if n := strings.Count(s, "inputs.stage != 'plan'"); n != 5 {
-		t.Errorf("run.yml gates %d jobs on the stage, want 5 (check, pr-meta, rebase-repair, pr, record)", n)
+	if n := strings.Count(s, "inputs.stage != 'plan'"); n != 7 {
+		t.Errorf("run.yml gates %d jobs and steps on the stage, want 7 (check, pr-meta, rebase-repair, pr, record and ticket's two base steps)", n)
 	}
 }
 
@@ -554,7 +554,7 @@ func TestRebaseRepairWorkflowRunsTheRoundUnderTheModelIdentityAlone(t *testing.T
 	meta := workflowJob(t, "run.yml", "pr-meta")
 	for _, w := range []string{
 		"conflict: ${{ steps.trial.outputs.conflict }}",
-		"name: Try the rebase onto current main\n        continue-on-error: true\n",
+		"name: Try the rebase onto current main\n        if: steps.main.outcome == 'success'\n        continue-on-error: true\n",
 		"GIT_COMMITTER_NAME: github-actions[bot]",
 		`[[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }`,
 		`echo "conflict=${conflict}" >> "$GITHUB_OUTPUT"`,

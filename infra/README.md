@@ -1559,10 +1559,97 @@ error: compare the two conditions below before every apply. The guard is part of
 configuration and the state, so plan from an up-to-date `main` (a checkout from before it was
 added has no guard), and a restored state that lacks the guard loses the protection too.
 
+### What it must hold
+
+GitHub gives a called workflow the caller's checkout, `GITHUB_TOKEN`, variables and environment, so
+the second repository holds its own copy of each:
+
+| What | Which |
+|---|---|
+| `wingman` environment, limited to `main` (steps 1 to 3 of [Moving the keys](#moving-the-keys-once-by-the-owner), with `R` set to that repository) | secrets `OPENCODE_API_KEY` and `WINGMAN_APP_PRIVATE_KEY`; `GEMINI_API_KEY` is optional |
+| Repository variables, with the values they have here | `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_MODEL_SERVICE_ACCOUNT`, `WINGMAN_ACCOUNT`, `WINGMAN_AGENT_IMAGE`, `WINGMAN_AGENT_EGRESS`, `WINGMAN_APP_CLIENT_ID`, `WINGMAN_DISPATCHER_RUN_URI`; `WINGMAN_FRONT_END_PATHS` is optional |
+| The runner's GitHub App | installed on it |
+| Labels | `wingman:auto-merge-eligible` and `wingman:needs-owner` |
+| `.github/pull_request_template.md` | without it the `pr-meta` job fails and no PR opens |
+| `.github/workflows/ci.yml` | with a `workflow_dispatch` trigger, which the `pr` job starts on the branch |
+| `.github/workflows/run.yml` | the wrapper below, under this name: it is the file the dispatcher starts |
+
+Create the environment before the first run. A job naming one that does not exist makes GitHub
+create it with no secret and no branch rule, and nothing fails until a key is read. In a private
+repository, environment secrets and branch rules need GitHub Pro.
+
+The wrapper, copied as it is:
+
+```yaml
+name: run
+run-name: ${{ format('run {0}{1}', inputs.run_id, inputs.stage && format(' ({0})', inputs.stage) || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        type: string
+        required: true
+      model:
+        type: string
+      review_models:
+        type: string
+      plan_models:
+        type: string
+      stage:
+        type: string
+        default: build
+        required: true
+      attempt:
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  run:
+    uses: alvintoh/forge-wingman/.github/workflows/run.yml@main
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      pull-requests: read
+      statuses: read
+    with:
+      run_id: ${{ inputs.run_id }}
+      model: ${{ inputs.model }}
+      review_models: ${{ inputs.review_models }}
+      plan_models: ${{ inputs.plan_models }}
+      stage: ${{ inputs.stage }}
+      attempt: ${{ inputs.attempt }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      WINGMAN_APP_PRIVATE_KEY: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+```
+
+- `@main` is required: Google Cloud admits only that ref of `run.yml`, so a tag or a commit is
+  refused at sign-in. A merge here is therefore live in the second repository at once.
+- It sets no `concurrency` group. `run.yml` sets `wingman-run-<run id>`, and a wrapper waiting on
+  the same group would block its own call.
+- Each secret is passed by name, never with `inherit`, and is empty until a job names the environment.
+- An empty model list means the runner's own default, so a changed default needs no edit there.
+- `run.yml` has the same inputs on both of its triggers, and a new one is added there first: the
+  dispatcher's call answers 422 for an input the wrapper does not declare.
+
+A called run differs in two ways: it takes no screenshots, and it runs no fix rounds after the PR
+opens (`run.yml` limits both to this repository). Its `check` job runs the Go gates, so
+a repository with no `go.mod` reports `check` as failing on every PR. Leave its automatic merges
+off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real verdict.
+
+The run's artifacts belong to the second repository and are readable by whoever can read it. Two
+hold its code: `base`, the commit the run started from, and `main-bundle`, the commits `main`
+gained since, uploaded only when the branch conflicts with them. Neither holds a credential, and
+both are kept for a day.
+
 ### Admit it
 
-Leave the id unlisted until `run.yml` has a `workflow_call` trigger: no repository can call it
-before then, so listing one grants nothing useful and cannot be proven.
+Admit it last: from the apply on, a run on its `main` signs in as `runner` and `wingman-model`.
 
 First, a plan with no `caller_repository_ids` must show no change to the provider. The provider
 also signs in every run here, so apply while no run is starting. Run the fences below in one
@@ -1608,8 +1695,8 @@ gh workflow run infra-smoke.yml --ref main
 
 Then set `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` and `GCP_MODEL_SERVICE_ACCOUNT` on the second
 repository to the values they have here, and prove both directions from its `main`. A call of
-`run.yml` signs in, which works only once `run.yml` has its `workflow_call` trigger. A job in a
-workflow of its own that uses the same three values is refused at the auth step.
+`run.yml` signs in. A job in a workflow of its own that uses the same three values is refused at
+the auth step.
 
 ### Undo
 
