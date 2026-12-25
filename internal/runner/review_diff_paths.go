@@ -14,7 +14,9 @@ type diffFile struct {
 	// marked are the paths the `---` and `+++` lines name, kept for a header
 	// that does not read.
 	marked []string
-	inHunk bool
+	// unreadable is set when a marker line names a path that cannot be read.
+	unreadable bool
+	inHunk     bool
 }
 
 // paths are the repository paths the section touches, the most exact source
@@ -31,47 +33,83 @@ func (f diffFile) paths() []string {
 
 var diffMovedPrefixes = []string{"rename from ", "rename to ", "copy from ", "copy to "}
 
+// diffPart is one file's section of a unified diff, or the text before the
+// first section, whose file is nil.
+type diffPart struct {
+	text string
+	file *diffFile
+}
+
+// splitDiffParts splits diff at its `diff --git` headers, keeping each
+// section's original text. Text before the first header is a part of its own.
+func splitDiffParts(diff string) []diffPart {
+	var parts []diffPart
+	start := 0
+	var cur *diffFile
+	flush := func(end int) {
+		if end > start {
+			parts = append(parts, diffPart{text: diff[start:end], file: cur})
+		}
+	}
+	for i := 0; i < len(diff); {
+		end := len(diff)
+		if nl := strings.IndexByte(diff[i:], '\n'); nl >= 0 {
+			end = i + nl + 1
+		}
+		line := strings.TrimSuffix(diff[i:end], "\n")
+		if rest, ok := strings.CutPrefix(line, "diff --git "); ok {
+			flush(i)
+			start = i
+			cur = &diffFile{}
+			cur.named, _ = headerPath(rest)
+		} else {
+			cur = parseDiffLine(cur, line)
+		}
+		i = end
+	}
+	flush(len(diff))
+	return parts
+}
+
+// parseDiffLine feeds line to cur's metadata, unless it is a hunk line or a
+// section has not started. Hunk lines start with a space, + or -, so a metadata
+// line is only read ahead of a section's first hunk.
+func parseDiffLine(cur *diffFile, line string) *diffFile {
+	if cur == nil || cur.inHunk {
+		return cur
+	}
+	switch {
+	case strings.HasPrefix(line, "@@"):
+		cur.inHunk = true
+	case strings.HasPrefix(line, "--- "):
+		cur.addMarked(strings.TrimPrefix(line, "--- "), "a/")
+	case strings.HasPrefix(line, "+++ "):
+		cur.addMarked(strings.TrimPrefix(line, "+++ "), "b/")
+	default:
+		for _, prefix := range diffMovedPrefixes {
+			if p, ok := strings.CutPrefix(line, prefix); ok {
+				path, ok := unquotePath(p)
+				if !ok {
+					cur.unreadable = true
+					continue
+				}
+				cur.moved = append(cur.moved, path)
+			}
+		}
+	}
+	return cur
+}
+
 // diffPaths returns every repository path a unified diff touches, both sides of
 // a rename or copy included. A path git quoted, for a quote, backslash, control
 // character or non-ASCII byte, is returned as the real path.
 func diffPaths(diff string) []string {
 	var paths []string
-	var cur *diffFile
-	flush := func() {
-		if cur != nil {
-			paths = append(paths, cur.paths()...)
+	for _, part := range splitDiffParts(diff) {
+		if part.file != nil {
+			paths = append(paths, part.file.paths()...)
 		}
 	}
-	for l := range strings.SplitSeq(diff, "\n") {
-		if rest, ok := strings.CutPrefix(l, "diff --git "); ok {
-			flush()
-			cur = &diffFile{}
-			cur.named, _ = headerPath(rest)
-			continue
-		}
-		// Hunk lines start with a space, + or -, so a metadata line is only
-		// read ahead of a section's first hunk.
-		if cur == nil || cur.inHunk {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(l, "@@"):
-			cur.inHunk = true
-		case strings.HasPrefix(l, "--- "):
-			cur.addMarked(strings.TrimPrefix(l, "--- "), "a/")
-		case strings.HasPrefix(l, "+++ "):
-			cur.addMarked(strings.TrimPrefix(l, "+++ "), "b/")
-		default:
-			for _, prefix := range diffMovedPrefixes {
-				if p, ok := strings.CutPrefix(l, prefix); ok {
-					if path, ok := unquotePath(p); ok {
-						cur.moved = append(cur.moved, path)
-					}
-				}
-			}
-		}
-	}
-	flush()
 	return paths
 }
 
@@ -84,11 +122,22 @@ func (f *diffFile) addMarked(p, prefix string) {
 		// A name holding a space is followed by a tab and a timestamp or nothing.
 		p, _, _ = strings.Cut(p, "\t")
 	}
-	// An unreadable name is empty and /dev/null has neither prefix, so none names a path.
-	path, _ := unquotePath(p)
-	if path, ok := strings.CutPrefix(path, prefix); ok {
-		f.marked = append(f.marked, path)
+	path, ok := unquotePath(p)
+	if !ok {
+		f.unreadable = true
+		return
 	}
+	if path == "/dev/null" {
+		return
+	}
+	// A marker line that does not carry the side's prefix names no path, and is
+	// kept rather than read as a different one.
+	path, ok = strings.CutPrefix(path, prefix)
+	if !ok {
+		f.unreadable = true
+		return
+	}
+	f.marked = append(f.marked, path)
 }
 
 // headerPath reads the path from the text after `diff --git `, which names the

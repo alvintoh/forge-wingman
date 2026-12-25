@@ -15,7 +15,7 @@ func TestPostOpenPromptsAskForThePreOpenGrades(t *testing.T) {
 	c := PRReviewContext{Diff: "diff --git a/x.go\n+x", Ticket: testTicket}
 	for name, prompt := range map[string]string{
 		"review":     ReviewPrompt(c.Diff, c.Ticket),
-		"specialist": PRSpecialistPrompt(ReviewArea{Name: "data", Prompt: "Look at the data."}, c.Diff, c.Ticket),
+		"specialist": PRSpecialistPromptWithGenerated(ReviewArea{Name: "data", Prompt: "Look at the data."}, c.Diff, c.Ticket, 0, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.HasSuffix(prompt, "```review-findings\n```\n\n"+findingGradesInstruction) {

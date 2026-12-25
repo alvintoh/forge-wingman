@@ -333,9 +333,10 @@ request. It posts one marked comment and the `wingman-review` status, and reques
 auto-merge for an eligible PR at the reviewed head once the owner's switch and that
 repository's choice are on with no escaped PR, pinned to that head (`FR-16`), unless
 the review graded a finding high,
-which adds `wingman:needs-owner` and holds the merge; med and low findings merge. Main's own
-checks file and rules can hold it too (below). Branch protection requires the `go` and `web`
-checks and no approval.
+which adds `wingman:needs-owner` and holds the merge; med and low findings merge. A
+review whose diff left out generated files holds the merge without adding that label
+(`FRG-543`). Main's own checks file and rules can hold it too (below). Branch protection
+requires the `go` and `web` checks and no approval.
 
 *Updated (2026-12-01), `FRG-387`: the review reports and no longer holds.* The request is
 decided by `pr-review-post` from the pull request's own state — the switch, the latch and
@@ -471,6 +472,13 @@ GOAT allowance was spent). The decision splits the two causes a no-verdict hides
 | findings | waits for the owner | requests auto-merge on the same gates as a clean review (FRG-387). *Updated (2026-12-01):* open findings alone no longer make the PR a draft either: it opens ready with each finding listed (FRG-386) |
 | no verdict — **allowance exhausted** | waits for the owner | requests auto-merge if the PR is eligible at the reviewed head and the owner's switch and its repository's choice are on with no escaped PR, and main's gate holds nothing (FRG-529); branch protection holds it until the checks main requires pass |
 | no verdict — **failed or timed out** | waits for the owner | requests auto-merge on the same gates as an exhausted allowance (FRG-387) |
+
+*Updated (2026-12-25), `FRG-543`:* a review whose diff left out generated files
+holds the merge for the owner, without adding `wingman:needs-owner`, and names
+the omitted files and count in its comment. Every row above requests no
+auto-merge when the reviewed diff had generated files left out; a review that
+would otherwise be clean, carry findings or have no verdict instead logs
+`generated-left-out` and waits for the owner.
 
 An allowance runs out on a schedule and refills, so it is not a fault of the
 reviewer, and holding every eligible PR behind it stalls the unattended loop for

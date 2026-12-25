@@ -406,7 +406,7 @@ func TestReadsOfMainEndAtTheirOwnWindow(t *testing.T) {
 		defer cancel()
 		started := time.Now()
 		g := reviewGrades{graded: true, FindingGrades: runner.FindingGrades{High: 1}}
-		note := reviewDecision(ctx, quietLogger(), gh, 7, headSHA, g, switchedOn)
+		note := reviewDecision(ctx, quietLogger(), gh, 7, headSHA, g, switchedOn, 0)
 		if took := time.Since(started); took != slowPull+mainGateTimeout {
 			t.Fatalf("the decision took %s, want %s", took, slowPull+mainGateTimeout)
 		}

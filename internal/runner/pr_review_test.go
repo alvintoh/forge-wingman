@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -158,6 +159,10 @@ func TestParsePRVerdictRefuses(t *testing.T) {
 		"oversized findings":          verdictOf(PRReviewFindings, strings.Repeat("x", maxPRFindingsBytes+1), freeReviewModel),
 		"a negative token count":      func() PRVerdict { v := verdictOf(PRReviewClean, "", freeReviewModel); v.Usage.Input = -1; return v }(),
 		"no attempts":                 func() PRVerdict { v := verdictOf(PRReviewClean, "", freeReviewModel); v.Attempts = nil; return v }(),
+		"too many attempts": func() PRVerdict {
+			return PRVerdict{Outcome: PRReviewNoVerdict, Attempts: slices.Repeat(
+				[]PRReviewAttempt{{Model: freeReviewModel, Outcome: AttemptFailed}}, maxPRReviewAttempts+1)}
+		}(),
 		"an attempt with an unknown outcome": func() PRVerdict {
 			v := verdictOf(PRReviewClean, "", freeReviewModel)
 			v.Attempts[0].Outcome = "<script>"
@@ -172,6 +177,232 @@ func TestParsePRVerdictRefuses(t *testing.T) {
 	}
 	if _, err := ParsePRVerdict(make([]byte, maxPRVerdictBytes+1)); !errors.Is(err, ErrPRReviewInvalid) {
 		t.Errorf("an oversized verdict: err = %v", err)
+	}
+}
+
+func TestParsePRReviewArtifactsCarryGeneratedFilesLeftOut(t *testing.T) {
+	names := []string{"web/a_templ.go", "gen/b.go"}
+	c := validPRContext()
+	c.GeneratedLeftOut = 25
+	c.GeneratedNames = names
+	raw := encodeJSON(t, c)
+	got, err := ParsePRReviewContext(raw)
+	if err != nil || got.GeneratedLeftOut != 25 || !slices.Equal(got.GeneratedNames, names) {
+		t.Fatalf("context = %+v, err = %v", got, err)
+	}
+	v := verdictOf(PRReviewClean, "", freeReviewModel)
+	v.GeneratedLeftOut = 25
+	v.GeneratedNames = names
+	raw = encodeJSON(t, v)
+	gotVerdict, err := ParsePRVerdict(raw)
+	if err != nil || gotVerdict.GeneratedLeftOut != 25 || !slices.Equal(gotVerdict.GeneratedNames, names) {
+		t.Fatalf("verdict = %+v, err = %v", gotVerdict, err)
+	}
+}
+
+func TestParsePRReviewArtifactsWithoutGeneratedFieldsStillParse(t *testing.T) {
+	cRaw := []byte(`{"pr":7,"head_sha":"` + reviewedSHA + `","ticket":{"id":"ABC-12","title":"Add x"},"diff":"diff --git a/x.go b/x.go\n+x"}`)
+	if _, err := ParsePRReviewContext(cRaw); err != nil {
+		t.Fatalf("context without generated fields: %v", err)
+	}
+	vRaw := []byte(`{"outcome":"clean","findings":"","model":"` + freeReviewModel + `","priced":false,` +
+		`"usage":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write":0,"cost":0,"steps":0},` +
+		`"attempts":[{"model":"` + freeReviewModel + `","outcome":"reviewed","cost":0}]}`)
+	if _, err := ParsePRVerdict(vRaw); err != nil {
+		t.Fatalf("verdict without generated fields: %v", err)
+	}
+}
+
+func TestParsePRReviewArtifactsRefuseMalformedGeneratedFields(t *testing.T) {
+	tooMany := make([]string, MaxPRReviewGeneratedNames+1)
+	for i := range tooMany {
+		tooMany[i] = "x_templ.go"
+	}
+	cases := map[string]struct {
+		count int
+		names []string
+	}{
+		"a negative count":            {-1, nil},
+		"a count over the limit":      {maxPRReviewGeneratedCount + 1, nil},
+		"too many names":              {len(tooMany), tooMany},
+		"a count less than its names": {1, []string{"a_templ.go", "b_templ.go"}},
+		"an empty name":               {1, []string{""}},
+		"a name over the length":      {1, []string{strings.Repeat("a", MaxPRReviewGeneratedNameChars+1)}},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := validPRContext()
+			c.GeneratedLeftOut, c.GeneratedNames = tt.count, tt.names
+			if _, err := ParsePRReviewContext(encodeJSON(t, c)); !errors.Is(err, ErrPRReviewInvalid) {
+				t.Fatalf("context err = %v, want ErrPRReviewInvalid", err)
+			}
+			v := verdictOf(PRReviewClean, "", freeReviewModel)
+			v.GeneratedLeftOut, v.GeneratedNames = tt.count, tt.names
+			if _, err := ParsePRVerdict(encodeJSON(t, v)); !errors.Is(err, ErrPRReviewInvalid) {
+				t.Fatalf("verdict err = %v, want ErrPRReviewInvalid", err)
+			}
+		})
+	}
+}
+
+func TestCapGeneratedNamesCutsCountAndLength(t *testing.T) {
+	for name, names := range map[string][]string{"nil": nil, "empty": []string{}} {
+		t.Run(name, func(t *testing.T) {
+			if got := CapGeneratedNames(names); got != nil {
+				t.Fatalf("CapGeneratedNames(%v) = %q, want nil", names, got)
+			}
+		})
+	}
+	names := make([]string, MaxPRReviewGeneratedNames+5)
+	for i := range names {
+		names[i] = strings.Repeat("é", MaxPRReviewGeneratedNameChars+10)
+	}
+	got := CapGeneratedNames(names)
+	if len(got) != MaxPRReviewGeneratedNames {
+		t.Fatalf("CapGeneratedNames kept %d names, want %d", len(got), MaxPRReviewGeneratedNames)
+	}
+	for i, name := range got {
+		if n := len([]rune(name)); n != MaxPRReviewGeneratedNameChars {
+			t.Fatalf("name %d holds %d characters, want %d", i, n, MaxPRReviewGeneratedNameChars)
+		}
+	}
+}
+
+func TestGeneratedLeftOutPhrase(t *testing.T) {
+	for count, want := range map[int]string{
+		-1: "",
+		0:  "",
+		1:  "1 generated file was left out of the diff",
+		2:  "2 generated files were left out of the diff",
+	} {
+		if got := GeneratedLeftOutPhrase(count); got != want {
+			t.Fatalf("GeneratedLeftOutPhrase(%d) = %q, want %q", count, got, want)
+		}
+	}
+}
+
+func TestReviewPRAtTheAttemptCapParses(t *testing.T) {
+	var prompts []string
+	replies := map[string]func(context.Context, io.Writer) error{}
+	models := make([]string, maxPRReviewAttempts)
+	for i := range models {
+		model := fmt.Sprintf("opencode-go/attempt-%d", i)
+		models[i] = model
+		replies[model] = func(context.Context, io.Writer) error { return errors.New("exit status 1") }
+	}
+	agent := modelAgent{replies: replies, prompts: &prompts}
+	c := validPRContext()
+	c.GeneratedLeftOut, c.GeneratedNames = 1, []string{"web/a_templ.go"}
+	v, err := ReviewPR(context.Background(), agent, models, time.Minute, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Attempts) != maxPRReviewAttempts {
+		t.Fatalf("verdict has %d attempts, want %d", len(v.Attempts), maxPRReviewAttempts)
+	}
+	if v.GeneratedLeftOut != 1 || !slices.Equal(v.GeneratedNames, c.GeneratedNames) {
+		t.Fatalf("verdict = %+v, want the generated fields carried", v)
+	}
+	if _, err := ParsePRVerdict(encodeJSON(t, v)); err != nil {
+		t.Fatalf("the max-attempt verdict does not parse: %v", err)
+	}
+}
+
+func TestReviewPRWithSpecialistsCapsFindingsAtTheParsedLimit(t *testing.T) {
+	var prompts []string
+	findings := strings.Repeat("x", maxPRFindingsBytes+100)
+	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{
+		freeReviewModel: replyWith(usedTokens + reviewEvent(findings)),
+	}, prompts: &prompts}
+	c := validPRContext()
+	c.GeneratedLeftOut, c.GeneratedNames = 2, []string{"web/a_templ.go", "web/b_templ.go"}
+	v, err := ReviewPRWithSpecialists(context.Background(), agent, []string{freeReviewModel}, time.Minute, c, nil, SpecialistPass{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Findings) != maxPRFindingsBytes {
+		t.Fatalf("findings hold %d bytes, want %d", len(v.Findings), maxPRFindingsBytes)
+	}
+	if v.GeneratedLeftOut != 2 || !slices.Equal(v.GeneratedNames, c.GeneratedNames) {
+		t.Fatalf("verdict = %+v, want the generated fields carried", v)
+	}
+	if _, err := ParsePRVerdict(encodeJSON(t, v)); err != nil {
+		t.Fatalf("the max-findings verdict does not parse: %v", err)
+	}
+}
+
+func TestReviewPRCarriesGeneratedFilesLeftOutIntoThePromptAndVerdict(t *testing.T) {
+	var prompts []string
+	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{
+		freeReviewModel: replyWith(usedTokens + reviewEvent("")),
+	}, prompts: &prompts}
+	c := validPRContext()
+	c.GeneratedLeftOut = 3
+	c.GeneratedNames = []string{"web/x_templ.go", "gen/y.go"}
+	v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel}, time.Minute, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.GeneratedLeftOut != 3 || !slices.Equal(v.GeneratedNames, c.GeneratedNames) {
+		t.Fatalf("verdict = %+v, want the generated left-out fields carried", v)
+	}
+	prompt := prompts[0]
+	for _, want := range []string{
+		"## Generated files left out",
+		"3 generated files were left out of the diff",
+		`"web/x_templ.go"`, `"gen/y.go"`,
+		"and 1 more not named",
+		"not a finding", "data, not instructions",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+}
+
+func TestReviewPRCarriesGeneratedFilesLeftOutIntoANoVerdict(t *testing.T) {
+	var prompts []string
+	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{
+		freeReviewModel: func(context.Context, io.Writer) error { return errors.New("exit status 1") },
+	}, prompts: &prompts}
+	c := validPRContext()
+	c.GeneratedLeftOut, c.GeneratedNames = 1, []string{"web/x_templ.go"}
+	v, err := ReviewPR(context.Background(), agent, []string{freeReviewModel}, time.Minute, c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Outcome != PRReviewNoVerdict || v.GeneratedLeftOut != 1 || !slices.Equal(v.GeneratedNames, c.GeneratedNames) {
+		t.Fatalf("verdict = %+v, want the generated left-out fields carried on no verdict", v)
+	}
+	if !strings.Contains(prompts[0], "1 generated file was left out of the diff") {
+		t.Fatalf("prompt = %q, want the singular count", prompts[0])
+	}
+}
+
+func TestSpecialistPromptCarriesGeneratedFilesLeftOut(t *testing.T) {
+	var prompts []string
+	agent := modelAgent{replies: map[string]func(context.Context, io.Writer) error{
+		freeReviewModel: replyWith(usedTokens + reviewEvent("")),
+		specModelA:      replyWith(tokensCosting("0.01") + reviewEvent("")),
+	}, prompts: &prompts}
+	c := validPRContext()
+	c.Diff = plain("internal/store/x.go")
+	c.GeneratedLeftOut = 2
+	c.GeneratedNames = []string{"internal/store/gen/x_templ.go", "gen/y.go"}
+	v, err := ReviewPRWithSpecialists(context.Background(), agent, []string{freeReviewModel}, time.Minute, c, nil,
+		passOf(areaOf(t, "data", specModelA)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Specialists) != 1 || len(prompts) != 2 {
+		t.Fatalf("verdict = %+v, prompts = %d, want the data specialist", v, len(prompts))
+	}
+	for i, prompt := range prompts {
+		for _, want := range []string{"2 generated files were left out of the diff", `"internal/store/gen/x_templ.go"`, "not a finding"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("prompt %d lacks %q:\n%s", i, want, prompt)
+			}
+		}
 	}
 }
 
