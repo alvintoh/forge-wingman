@@ -1661,7 +1661,6 @@ jobs:
   pr-review:
     uses: alvintoh/forge-wingman/.github/workflows/pr-review.yml@main
     permissions:
-      checks: read
       contents: read
       id-token: write
       pull-requests: write

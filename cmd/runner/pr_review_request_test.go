@@ -69,6 +69,8 @@ func TestTheRequestStepWaitsForEveryCheckTheReviewNamed(t *testing.T) {
 		"no rule":                 {`["go"]`, `[{"type":"deletion"}]`, false},
 		"no check named":          {`[]`, goAndWebRule, false},
 		"no list":                 {``, goAndWebRule, false},
+		"an empty answer":         {`["go","web"]`, "", false},
+		"a check named all":       {`["all"]`, goAndWebRule, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, fakes := t.TempDir(), t.TempDir()

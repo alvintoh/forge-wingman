@@ -7,13 +7,13 @@
 # grade holds the merge: a finding below high, a high risk and a specialist that did not
 # review do not, and a finding disputing the ticket holds it only when graded high.
 # pr-meta never marks a front-end PR eligible. Main's rules hold a requested merge until
-# go and web pass.
+# the checks main's checks file names pass, or go and web when it names none.
 # pull_request_target runs this file as it is on main. No job checks anything out: each
 # builds the runner from the source GitHub downloads with this file's own actions, and the
-# PR's diff comes from the API and is data to the reviewer. Each job holds
-# one credential: `context` the pr-review identity and a read token, `review` the model
-# key alone, `post` comment and status writes, check reads and the App token for the
-# merge request and its withdrawal.
+# PR's diff comes from the API and is data to the reviewer. `context` holds the pr-review
+# identity and a read token, `review` the model key alone, and `post` comment and status
+# writes, reads of main's files, the pr-review identity for the owner's settings and the
+# App token for the merge request and its withdrawal.
 # Needs the GCP_WIF_PROVIDER and GCP_PR_REVIEW_SERVICE_ACCOUNT variables, the
 # wingman environment's OPENCODE_API_KEY and App key, and the App's client id
 # (infra/README.md). The environment admits main only, which is this event's ref;
@@ -183,7 +183,6 @@ jobs:
     timeout-minutes: 10
     # contents: read is for main's checks file, which a private repository gives only with it.
     permissions:
-      checks: read
       contents: read
       id-token: write
       pull-requests: write
@@ -259,9 +258,11 @@ jobs:
           CHECKS: ${{ steps.post.outputs.merge_checks }}
         run: |
           rules="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main")"
-          missing="$(jq -r --argjson want "$CHECKS" '$want - [.[] | select(.type == "required_status_checks")
-            | .parameters.required_status_checks[].context] | if ($want | length) == 0 then "any check" else join(", ") end' <<<"$rules")"
-          [[ -z "$missing" ]] || { echo "::warning::main does not require ${missing}; auto-merge not requested"; exit 0; }
+          # Only the word "all" asks for the merge, so an empty answer from GitHub does not.
+          answer="$(jq -r --argjson want "$CHECKS" '$want - [.[] | select(.type == "required_status_checks")
+            | .parameters.required_status_checks[].context]
+            | if ($want | length) == 0 then "missing any check" elif length == 0 then "all" else "missing " + join(", ") end' <<<"$rules")"
+          [[ "$answer" == all ]] || { echo "::warning::main does not require every check (${answer:-no answer}); auto-merge not requested"; exit 0; }
           gh pr merge "$PR" --auto --squash --match-head-commit "$REVIEWED_SHA"
 
       # A finding graded high, or settings that hold auto-merge, on a PR already set to
