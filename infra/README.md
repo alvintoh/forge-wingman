@@ -180,6 +180,55 @@ What this does not stop: a workflow change that merges into `main` runs with the
 the App has no Workflows permission (step 7 below), a merge is the point where one is trusted;
 until then a branch's own workflow could pass the checks and merge itself.
 
+### Replacing a key
+
+One OpenCode key serves every project the runner builds. It is the runner's alone: the owner's
+interactive tools and a product's own service each use a key of their own, so replacing or
+cancelling one stops nothing else. The same holds for the App key: every project uses the one App.
+
+Secret Manager holds the value and each repository's `wingman` environment holds a copy, so a
+replacement goes to Secret Manager first and then to every listed repository. Run each block in
+your own terminal, never in a chat or an agent's session, with `gh auth status` naming the
+repositories' owner.
+
+1. Create the new key in the OpenCode console. Keep the old one until step 5.
+2. Save it. Run the first block alone: it waits for the paste and shows nothing. Press Enter after
+   pasting, then run the second.
+
+```sh
+read -rs K
+```
+
+```sh
+printf %s "$K" | gcloud secrets versions add opencode-api-key --project=forge-wingman --data-file=-
+unset K
+```
+
+3. Check that OpenCode accepts it. This prints a status, never the key: `200` is accepted, `401`
+   means the paste was wrong, so repeat step 2.
+
+```sh
+printf 'header = "Authorization: Bearer %s"\n' "$(gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman)" \
+  | curl -s -K - -o /dev/null -w '%{http_code}\n' https://opencode.ai/inference/go/v1/models
+```
+
+4. Copy it to this repository and to every other listed one, by running this once per repository
+   with `R` changed. The list shows names and dates; the date must be today's.
+
+```sh
+R=alvintoh/forge-wingman
+gcloud secrets versions access latest --secret=opencode-api-key --project=forge-wingman | gh secret set OPENCODE_API_KEY --env wingman -R "$R"
+gh secret list --env wingman -R "$R"
+```
+
+5. Delete the old key in the OpenCode console once no run that started before step 4 is left: a
+   run may still hold the old value.
+
+The App key is replaced the same way: generate it in the App's settings on GitHub, add the
+downloaded file with `gcloud secrets versions add github-app-private-key --project=forge-wingman --data-file=<file>.pem`,
+copy it as `WINGMAN_APP_PRIVATE_KEY` in step 4, and delete the downloaded file. An App key does not
+expire; delete the old one on GitHub only when every copy is the new one.
+
 ### Moving the keys (once, by the owner)
 
 Only the repository's owner can configure an environment, so check `gh auth status` names that
@@ -1558,6 +1607,24 @@ A non-empty list replaces the old one whole, so an admitted id missing from it i
 error: compare the two conditions below before every apply. The guard is part of the
 configuration and the state, so plan from an up-to-date `main` (a checkout from before it was
 added has no guard), and a restored state that lacks the guard loses the protection too.
+
+### Adding a project, in order
+
+Each step links to its detail. No step needs a new key.
+
+1. Set up the repository: everything in [What it must hold](#what-it-must-hold), including the
+   `wingman` environment and the two keys copied from Secret Manager
+   ([Replacing a key](#replacing-a-key), step 4, and the App key the same way).
+2. Install the runner's GitHub App on it.
+3. If it is not a Go module, or needs a database or generated code, put its checks in
+   `.wingman/checks.json` on its `main`.
+4. Copy in the wrappers: `run.yml` below, and `pr-review.yml` and `automerge-withdraw.yml` from
+   [Calling the pull request workflows](#calling-the-pull-request-workflows).
+5. [Admit it](#admit-it) to Google Cloud, then [read it back](#read-it-back-1).
+6. Leave its automatic merges off, which is how a repository starts.
+7. [List it](#list-a-project), last: from the next poll the dispatcher can start runs on it.
+8. Run one small ticket. After `pr-review.yml` has posted a real verdict, automatic merges can go
+   on: `runner auto-merge -mode on -repo <owner>/<repository>`.
 
 ### What it must hold
 
