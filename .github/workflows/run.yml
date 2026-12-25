@@ -22,6 +22,8 @@
 # reviewed commit unless the review grades a finding high; a front-end PR waits for the
 # owner, and neither the run's size nor the review sample holds a PR.
 # Workload Identity Federation trusts main only, so dispatch from main.
+# A calling repository runs it through a wrapper of its own (infra/README.md, "A second
+# repository"): every checkout, variable, environment and run URL is then the caller's.
 name: run
 # The run's title carries the ticket and the stage, and each job's name carries the ticket: the
 # failure email lists the jobs by name, so it says which ticket failed.
@@ -65,11 +67,52 @@ on:
         description: the attempt the dispatcher claimed the run at, empty for a run dispatched without one
         type: string
         default: ''
+  # The same inputs, for a wrapper in a calling repository to pass on.
+  workflow_call:
+    inputs:
+      run_id:
+        description: id of the run record whose ticket to build
+        type: string
+        required: true
+      model:
+        description: model, as provider/model; empty uses the default in internal/runner/models.json
+        type: string
+      review_models:
+        description: >-
+          the pre-PR loop's review models in order, comma-separated provider/model (FR-14); the first is
+          the main model and the rest are backups, used when the one before is unavailable or out of
+          allowance. None may be the build model, so the review is never the builder checking its own work.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      plan_models:
+        description: >-
+          the plan phase's models in order, comma-separated provider/model; the first is the main model
+          and the rest are backups, used when the one before is unavailable or out of allowance.
+        type: string
+        default: opencode-go/deepseek-v4.1-flash
+      stage:
+        description: the stage to run — plan or build
+        type: string
+        default: build
+        required: true
+      attempt:
+        description: the attempt the dispatcher claimed the run at, empty for a run dispatched without one
+        type: string
+        default: ''
+    # required checks that the caller passes the name; its wingman environment supplies the value.
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      OPENCODE_API_KEY:
+        required: true
+      WINGMAN_APP_PRIVATE_KEY:
+        required: true
 
 permissions: {}
 
+# Not github.workflow, which in a called run is the caller's.
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.run_id }}
+  group: wingman-run-${{ inputs.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -505,11 +548,12 @@ jobs:
   # Bun's cache stays off: this run is dispatched from main, so a cache it saved would be
   # restored by main's own runs. A capture that fails a check still uploads its shots and then
   # fails the job; one that crashed before the end uploads nothing, and the pr job then leaves the
-  # PR body as it is. The ticket artifact is read for the strings its criteria quote.
+  # PR body as it is. The ticket artifact is read for the strings its criteria quote. It runs in this
+  # repository only: the capture tool shoots this one's web/, and with no token it checks out no private one.
   shots:
     name: shots ${{ inputs.run_id }}
     needs: [ticket, model, pr-meta]
-    if: ${{ !cancelled() && needs.pr-meta.result == 'success' && needs.pr-meta.outputs.front_end == 'true' }}
+    if: ${{ !cancelled() && github.repository == 'alvintoh/forge-wingman' && needs.pr-meta.result == 'success' && needs.pr-meta.outputs.front_end == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {}
@@ -888,11 +932,12 @@ jobs:
   # Post-PR fix rounds: await the review of the opened PR, then up to three
   # rounds, each a round, a push and an await of the re-review (fix-round.yml). A round
   # runs only while the review before it reported findings; a round with no commit, a
-  # refused push or a review that never posts ends the chain.
+  # refused push or a review that never posts ends the chain. Only this repository runs
+  # pr-review.yml, so anywhere else the wait would time out and the chain is skipped whole.
   await-0:
     name: await-0 ${{ inputs.run_id }}
     needs: [ticket, pr-meta, pr]
-    if: ${{ !cancelled() && needs.pr.result == 'success' && needs.pr-meta.outputs.fix_rounds == 'true' && needs.pr.outputs.number != '' }}
+    if: ${{ !cancelled() && github.repository == 'alvintoh/forge-wingman' && needs.pr.result == 'success' && needs.pr-meta.outputs.fix_rounds == 'true' && needs.pr.outputs.number != '' }}
     uses: ./.github/workflows/fix-await.yml
     permissions:
       contents: read
