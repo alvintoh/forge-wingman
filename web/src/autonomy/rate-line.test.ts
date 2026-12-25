@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { projectRateLine, rateLine, widestProjectLine } from "./format";
-import type { MergeState } from "./types";
+import type { MergeState, Tile } from "./types";
 
 // state is the endpoint's auto-merge answer with the fields a test does not set
 // left as the healthy default: the switch on, the rate under the guideline,
@@ -50,6 +50,12 @@ describe("rateLine", () => {
   it("keeps the rate beside a switched-off line", () => {
     expect(rateLine(state({ switch_on: false, effective: false, reason: "switch-off" }))).toBe(
       "Off: switched off by you; 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
+    );
+  });
+
+  it("words a switch that is on for no project, never the raw token", () => {
+    expect(rateLine(state({ effective: false, reason: "repository-off" }))).toBe(
+      "Off: not switched on for any project; 12.2% rewrite rate over the last 30 merged PRs, within the 20% guideline",
     );
   });
 
@@ -138,42 +144,75 @@ describe("rateLine", () => {
 });
 
 describe("projectRateLine", () => {
-  const tile = {
+  const tile: Tile = {
     prs: [1],
     asked: 30,
     agent_lines: 10,
     owner_lines: 1,
-    rate: "7.5%",
-    rate_value: 0.075,
+    rate: "11.8%",
+    rate_value: 0.118,
     previous_rate_value: null,
-    trend: "flat" as const,
+    trend: "flat",
   };
+  const on = { effective: true, reason: "on" };
+  const off = (reason: string) => ({ effective: false, reason });
+  const RATE = "11.8% rewrite rate over its last 30 merged PRs";
 
-  it("names the project, its trailing rate and the shared switch", () => {
-    expect(projectRateLine("widgets", tile)).toBe(
-      "widgets: 7.5% rewrite rate over its last 30 merged PRs. One switch for all projects.",
+  it("words a project whose own choice is on, without the pooled guideline", () => {
+    expect(projectRateLine(state({}), on, tile)).toBe(`On: ${RATE}`);
+  });
+
+  it("words a project whose own choice is off, whatever the others' are", () => {
+    for (const merge of [state({}), state({ effective: false, reason: "repository-off" })]) {
+      expect(projectRateLine(merge, off("repository-off"), tile)).toBe(
+        `Off: not switched on for this project; ${RATE}`,
+      );
+    }
+  });
+
+  it("starts with what holds every project as the pooled line does", () => {
+    const escaped = {
+      effective: false,
+      reason: "escaped",
+      escaped_pr: 341,
+      escaped_repo: "octo/other",
+      escaped_by: 350,
+    };
+    for (const merge of [
+      state({ effective: false, reason: "switch-off" }),
+      state({ effective: false, reason: "switch-unread" }),
+      state({ ...escaped, escaped_reason: "reverted" }),
+      state({ ...escaped, escaped_reason: "fixed" }),
+      state({ ...escaped, escaped_reason: "red-main" }),
+    ]) {
+      const lead = rateLine(merge).replace(/12\.2%.*$/, "");
+      expect(lead).toMatch(/^Off: .+; $/);
+      expect(projectRateLine(merge, off(merge.reason), tile)).toBe(`${lead}${RATE}`);
+    }
+  });
+
+  it("says no rate, and never the pooled one, for a project with no measured PR", () => {
+    const none = "no rewrite rate over its last 30 merged PRs";
+    expect(projectRateLine(state({}), on, undefined)).toBe(`On: ${none}`);
+    expect(projectRateLine(state({}), on, { ...tile, rate: "no rate", rate_value: null })).toBe(
+      `On: ${none}`,
+    );
+    expect(projectRateLine(state({}), off("repository-off"), undefined)).toBe(
+      `Off: not switched on for this project; ${none}`,
     );
   });
 
-  it("says no rate while the window has none", () => {
-    expect(projectRateLine("widgets", { ...tile, rate_value: null, rate: "no rate" })).toBe(
-      "widgets: no rewrite rate over its last 30 merged PRs. One switch for all projects.",
+  it("leaves out a reason it does not know rather than showing its token", () => {
+    expect(projectRateLine(state({}), off("held-by-a-new-rule"), tile)).toBe(`Off: ${RATE}`);
+  });
+});
+
+describe("widestProjectLine", () => {
+  it("is the off line of a project under the hold in force, at a three-digit rate", () => {
+    const rate = "100.0% rewrite rate over its last 30 merged PRs";
+    expect(widestProjectLine(state({}))).toBe(`Off: not switched on for this project; ${rate}`);
+    expect(widestProjectLine(state({ effective: false, reason: "switch-off" }))).toBe(
+      `Off: switched off by you; ${rate}`,
     );
-  });
-
-  it("takes its window from the tile", () => {
-    expect(projectRateLine("w", { ...tile, asked: 20 })).toContain("its last 20 merged PRs");
-  });
-
-  it("cuts a very long name so the line keeps its length", () => {
-    const line = projectRateLine("x".repeat(80), tile);
-    expect(line.startsWith(`${"x".repeat(23)}…: 7.5%`)).toBe(true);
-    expect(line.length).toBe(projectRateLine("x".repeat(24), tile).length);
-  });
-
-  it("is never shorter than a capped project line, whatever window the tile asked for", () => {
-    const widest = widestProjectLine(state({}), tile.asked).length;
-    expect(widest).toBeGreaterThanOrEqual(projectRateLine("x".repeat(80), tile).length);
-    expect(widestProjectLine(state({}), 100).length).toBeGreaterThan(widest);
   });
 });

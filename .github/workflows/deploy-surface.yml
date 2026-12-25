@@ -36,7 +36,8 @@ jobs:
     # The identity provider admits main alone; a run from another branch stops here.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Three attempts may each wait 5 minutes for the state lock twice.
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
@@ -92,85 +93,29 @@ jobs:
           case "$DIGEST" in sha256:*) ;; *) echo "no digest from the push: '$DIGEST'"; exit 1 ;; esac
           echo "ref=${REPOSITORY}@${DIGEST}" >> "$GITHUB_OUTPUT"
 
-      # An older commit never overwrites a newer image: when main has moved on and
-      # the newer commits change the surface too, their own run deploys them.
-      - id: latest
-        env:
-          SHA: ${{ github.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin main
-          head=$(git rev-parse FETCH_HEAD)
-          if [ "$head" != "$SHA" ] && [ -n "$(git diff --name-only "$SHA" "$head" -- cmd/surface web internal Dockerfile go.mod go.sum)" ]; then
-            echo "main is at $head, which changes the surface again; its run deploys it" >> "$GITHUB_STEP_SUMMARY"
-            echo "superseded=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "superseded=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - if: steps.latest.outputs.superseded == 'false'
-        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: 1.12.6
           tofu_wrapper: false
 
       # The variables the surface does not use take placeholders, as in infra/README.md;
       # dispatcher_settings comes from settings.auto.tfvars.
-      - name: Plan the surface service
-        if: steps.latest.outputs.superseded == 'false'
-        working-directory: infra
+      - id: apply
+        name: Plan, check and apply the surface service
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
           OWNER: ${{ vars.WINGMAN_OWNER_EMAIL }}
         run: |
-          tofu init -input=false -lockfile=readonly
-          tofu plan -input=false -lock-timeout=5m -target=google_cloud_run_v2_service.surface -out=plan \
+          bash infra/apply-image.sh surface \
             -var="surface_image=${IMAGE}" -var="surface_owner_email=${OWNER}" \
             -var=dispatcher_image=x -var=webhook_image=x -var=linear_delegate=x
 
-      # The plan may change one resource, the surface service, in place, and only its
-      # container image; an attribute unknown until apply is not a change. No change at
-      # all is a re-run of a digest already applied: nothing to apply, read it back.
-      - id: check
-        name: Check the plan changes the image alone
-        if: steps.latest.outputs.superseded == 'false'
-        working-directory: infra
-        run: |
-          tofu show -json plan > plan.json
-          if jq -e '[.resource_changes[] | select(.change.actions != ["no-op"])] | length == 0' plan.json >/dev/null; then
-            echo "apply=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "apply=true" >> "$GITHUB_OUTPUT"
-          jq -e '
-            def unknown($u; $p): any(range(0; ($p | length) + 1) as $i | (try ($u | getpath($p[0:$i])) catch null); . == true);
-            [.resource_changes[] | select(.change.actions != ["no-op"])] as $changes
-            | ($changes | length) == 1
-            and $changes[0].address == "google_cloud_run_v2_service.surface"
-            and $changes[0].change.actions == ["update"]
-            and ($changes[0].change as $c
-              | [($c.before, $c.after) | paths(type != "object" and type != "array")] | unique
-              | map(select(
-                  (. as $p | ($c.before | try getpath($p) catch null)) != (. as $p | ($c.after | try getpath($p) catch null))
-                  and (unknown($c.after_unknown; .) | not)))
-              | . == [["template", 0, "containers", 0, "image"]])
-          ' plan.json || {
-            echo "the plan changes more than the surface's image:"
-            jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address, actions: .change.actions}]' plan.json
-            exit 1
-          }
-
-      - name: Apply
-        if: steps.latest.outputs.superseded == 'false' && steps.check.outputs.apply == 'true'
-        working-directory: infra
-        run: tofu apply -input=false -lock-timeout=5m plan
-
-      - if: steps.latest.outputs.superseded == 'false'
-        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       # The revision taking all the traffic must be the newest one, Ready, and running
       # the digest just pushed.
       - name: Read the service back
-        if: steps.latest.outputs.superseded == 'false'
+        if: steps.apply.outputs.superseded != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |

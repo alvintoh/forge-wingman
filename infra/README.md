@@ -1105,9 +1105,13 @@ the newer run. The surface and the webhook are never planned or applied.
 
 `deploy-dispatcher.yml` has its own `deploy-dispatcher` concurrency group, so a later surface
 deploy cannot replace a queued dispatcher deploy (GitHub keeps one pending run per group). It
-shares `infra/`'s state with `deploy-surface.yml`, so the two can overlap: the plan and apply
-of each pass `-lock-timeout=5m`, which waits for the state lock, and a wait that runs out
-fails the run visibly; re-run it with `gh workflow run <workflow> --ref main`.
+shares `infra/`'s state with `deploy-surface.yml`, so the two can overlap. Both run
+`infra/apply-image.sh`, whose plan and apply each wait up to 5 minutes for the state lock. When
+the other deploy applied between this one's plan and apply, OpenTofu refuses the saved plan as
+stale; the script then checks `main` again, makes a new plan, checks that it changes the image
+alone and applies that, up to three plans in all. Any other error, a lock wait that runs out or
+a third stale plan fails the run and says why; re-run it with
+`gh workflow run <workflow> --ref main`.
 
 The plan carries the live `LINEAR_DELEGATE` read from the job, so an image-only plan passes;
 `dispatcher_settings` comes from `settings.auto.tfvars`. The other image and owner variables
