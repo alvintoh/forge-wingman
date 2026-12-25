@@ -528,6 +528,20 @@ func TestTailBufferKeepsTheLastBytes(t *testing.T) {
 	}
 }
 
+// requireImage pulls image when the host has none, so that no run a test reads
+// the output of prints the pull's progress.
+func requireImage(t *testing.T, docker, image string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	if exec.CommandContext(ctx, docker, "image", "inspect", image).Run() == nil {
+		return
+	}
+	if out, err := exec.CommandContext(ctx, docker, "pull", "--quiet", image).CombinedOutput(); err != nil {
+		t.Fatalf("pulling the checks image %s: %v (%v)\n%s", image, err, ctx.Err(), out)
+	}
+}
+
 // recordRealDocker puts a docker first on PATH that logs each call and then
 // runs the real one, so a live test can name the containers a round started.
 func recordRealDocker(t *testing.T) (logFile string) {
@@ -537,6 +551,7 @@ func recordRealDocker(t *testing.T) (logFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireImage(t, docker, pinnedChecksImage(t))
 	bin := t.TempDir()
 	logFile = filepath.Join(t.TempDir(), "docker.log")
 	script := `#!/bin/sh

@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -191,6 +192,7 @@ func scanMutants(ctx context.Context, d BuildDeps, wt Worktree, started time.Tim
 	if err != nil {
 		return nil, nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 	}
+	maps.DeleteFunc(added, func(name string, _ []int) bool { return d.ChecksConfig.isGenerated(name) })
 	mutants := slices.DeleteFunc(changedMutants(ctx, d, wt.Dir, added, budget-d.Now().Sub(started)), func(m mutant) bool {
 		return settled[m.key()]
 	})
