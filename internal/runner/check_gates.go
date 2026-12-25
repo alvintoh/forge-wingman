@@ -213,10 +213,12 @@ func checkGatesBranchHead(ctx context.Context, repo, branch string) (string, err
 func checkGatesFail(logger *slog.Logger, res CheckGatesResult, reason string, err error) CheckGatesResult {
 	res.FailedGate = gateUnnamed
 	logger.Error("checkGatesFailed", "failedGate", gateUnnamed, "reason", reason,
-		"err", truncate(detail(err), logErrorLimit))
+		"err", printableTail(detail(err), checkFeedbackLimit))
 	return res
 }
 
+// checkGatesLogGate logs the end of a failing gate's output, where most tools
+// say what failed. Nothing else in the job shows it.
 func checkGatesLogGate(logger *slog.Logger, gate, output string) {
-	logger.Error("checkGatesFailed", "failedGate", gate, "output", truncate(output, logErrorLimit))
+	logger.Error("checkGatesFailed", "failedGate", gate, "output", printableTail(output, checkFeedbackLimit))
 }

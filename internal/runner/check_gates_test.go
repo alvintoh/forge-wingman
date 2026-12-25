@@ -450,3 +450,97 @@ func TestCheckGatesTimeoutNamesTheRunningStep(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckGatesReadsItsFileFromTheStartingCommit(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, repo string)
+	}{
+		{"a branch that deletes the file", func(t *testing.T, repo string) {
+			mustGit(t, repo, "rm", "-q", ChecksConfigPath)
+		}},
+		{"a branch that names another gate", func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, ChecksConfigPath, `{"gates":[{"name":"easy","argv":["true"]}]}`)
+			mustGit(t, repo, "add", ChecksConfigPath)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, _, branch, _ := checkGatesBranchRepo(t, checkGatesGatesOnly)
+			mustGit(t, repo, "checkout", "-q", branch)
+			tt.change(t, repo)
+			mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "checks")
+			mustGit(t, repo, "checkout", "-q", "main")
+			var ran []string
+			checks := func(ctx context.Context, _ string, _ []string) (string, string, error) {
+				for _, g := range checksConfigFrom(ctx).Gates {
+					ran = append(ran, g.Name)
+				}
+				return "a", "broken", nil
+			}
+			res, _ := runCheckGates(t, CheckGatesInput{
+				Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks,
+			}, 0)
+			if res.Mode != CheckGatesModeConfigured || res.FailedGate != "a" || !slices.Equal(ran, []string{"a"}) {
+				t.Fatalf("CheckGates = %+v after running %v, want the starting commit's gate a", res, ran)
+			}
+		})
+	}
+}
+
+func TestCheckGatesRunsSetupAndServicesInContainers(t *testing.T) {
+	logFile := fakePostgresDocker(t)
+	repo, _, branch, _ := checkGatesBranchRepo(t, `{"gates":[{"name":"one","argv":["gate-cmd"]}],`+
+		`"services":["postgres"],"setup":{"argv":["setup-cmd"]}}`)
+	c, _ := setupChecks(t, repo)
+	res, logs := runCheckGates(t, CheckGatesInput{
+		Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(),
+		NewChecks: func(context.Context) (ContainerChecks, error) { return c, nil },
+	}, 0)
+	if res.FailedGate != gateNone {
+		t.Fatalf("CheckGates = %+v, logs %q; want every gate passing", res, logs)
+	}
+	calls := dockerCalls(t, logFile)
+	server, gate := callsRunning(calls, "initdb"), callsRunning(calls, "gate-cmd")
+	if len(callsRunning(calls, "setup-cmd")) != 1 || len(server) != 1 || len(gate) != 1 {
+		t.Fatalf("docker calls = %v, want one setup, one Postgres and one gate", calls)
+	}
+	if want := "container:" + flagValues(server[0], "--name")[0]; flagValues(gate[0], "--network")[0] != want {
+		t.Errorf("the gate's network = %v, want %s", flagValues(gate[0], "--network"), want)
+	}
+}
+
+func TestCheckGatesLogsWhatFailed(t *testing.T) {
+	t.Run("the end of a long gate output", func(t *testing.T) {
+		repo, _, branch, _ := checkGatesBranchRepo(t, checkGatesGatesOnly)
+		checks := func(context.Context, string, []string) (string, string, error) {
+			return "a", "FIRST" + strings.Repeat("ok pkg\n", 4000) + "--- FAIL: TestReal", nil
+		}
+		_, logs := runCheckGates(t, CheckGatesInput{
+			Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks,
+		}, 0)
+		if !strings.Contains(logs, "--- FAIL: TestReal") || strings.Contains(logs, "FIRST") || len(logs) > 2*checkFeedbackLimit {
+			t.Fatalf("logged %d bytes, want a bounded end of the output naming TestReal", len(logs))
+		}
+	})
+	t.Run("the limit after a long setup command", func(t *testing.T) {
+		repo, _, branch, _ := checkGatesBranchRepo(t, `{"gates":[{"name":"a","argv":["true"]}],"setup":{"argv":["`+
+			strings.Repeat("s", maxGateArgChars)+`"]}}`)
+		setup := func(ctx context.Context, _ string, _ SetupCommand) (func() error, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		checks := func(context.Context, string, []string) (string, string, error) { return "", "", nil }
+		_, logs := runCheckGates(t, CheckGatesInput{
+			Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks, Setup: setup,
+		}, time.Second)
+		if !strings.Contains(logs, "check-gates limit") {
+			t.Fatalf("logs = %q, want the limit named", logs)
+		}
+	})
+}
+
+func TestCheckGatesLimitIsFortyMinutes(t *testing.T) {
+	if CheckGatesLimit != 40*time.Minute {
+		t.Errorf("limit = %s", CheckGatesLimit)
+	}
+}
