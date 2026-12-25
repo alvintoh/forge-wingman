@@ -79,7 +79,9 @@ type OpenFindings int
 // not change. checksConfigChanged notes that the branch changes the checks file,
 // which holds the PR for the owner. protected names the protected paths the
 // branch changes, or that they could not be read, which holds it too.
-func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift, checksConfigChanged bool, protected ProtectedChange) (string, error) {
+// unplannedGenerated are the changed files the plan does not name that the
+// checks file calls generated, which hold nothing.
+func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift, checksConfigChanged bool, protected ProtectedChange, unplannedGenerated []string) (string, error) {
 	summary := plainText(prSummary)
 	if summary == "" {
 		summary = "`" + t.ID + "`: " + t.Title
@@ -145,6 +147,9 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 					spans[i] = codeSpan(f)
 				}
 				notes = append(notes, "", "**Edited outside the plan:** "+strings.Join(spans, ", "))
+			}
+			if len(unplannedGenerated) > 0 {
+				notes = append(notes, "", unplannedGeneratedNote(unplannedGenerated))
 			}
 			if len(frontEnd) > 0 {
 				spans := make([]string, len(frontEnd))
@@ -215,6 +220,23 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 		return "", errTemplate
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// maxGeneratedNamed is how many generated files a PR's notes name: a generated
+// directory can hold enough to pass GitHub's limit on a body.
+const maxGeneratedNamed = 50
+
+func unplannedGeneratedNote(files []string) string {
+	named := files[:min(len(files), maxGeneratedNamed)]
+	spans := make([]string, len(named))
+	for i, f := range named {
+		spans[i] = codeSpan(f)
+	}
+	note := "**Generated files the plan does not name**, matched by file name only: " + strings.Join(spans, ", ")
+	if more := len(files) - len(named); more > 0 {
+		note += fmt.Sprintf(" and %d more", more)
+	}
+	return note
 }
 
 // reviewNotes is the pre-open review's findings as the notes list them: the
