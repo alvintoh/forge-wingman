@@ -138,6 +138,25 @@ func TestFailedJobLogIsEmptyForTheRecordJobsOwnLog(t *testing.T) {
 	}
 }
 
+// GitHub names a called workflow's jobs after the job that calls it.
+func TestFailedJobLogLeavesOutTheRecordJobOfACalledRunAlone(t *testing.T) {
+	f := &fakeRun{
+		jobs: []map[string]any{
+			apiJob(21, "run / record ABC-1", "failure"),
+			apiJob(22, "run / record-plan-stage ABC-1", "failure"),
+			apiJob(23, "run / check ABC-1", "failure"),
+		},
+		logs: map[int64]string{21: "recorded", 22: "planned", 23: "checked"},
+	}
+	got, err := f.client(f.start(t)).failedJobLog(context.Background(), 7, maxJobLogTailBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "planned\nchecked"; got != want {
+		t.Fatalf("log = %q, want %q", got, want)
+	}
+}
+
 // TestFailedJobLogFailsWhenTheJobsListCannotBeRead keeps the reader reporting a
 // jobs list it could not see — the answer a record job with no actions:read gets
 // — rather than reading that as a run with no failed job.

@@ -417,6 +417,9 @@ jobs:
       front_end: ${{ steps.front-end.outputs.changed }}
       # true when the branch's rebase onto current main conflicts, which starts the repair round.
       conflict: ${{ steps.trial.outputs.conflict }}
+      # The checksum of main's bundle, which the repair verifies: branch code in the check job can
+      # upload an artifact of the same name first.
+      main_sha256: ${{ steps.trial.outputs.main_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -529,6 +532,7 @@ jobs:
             git -C "$trial" rebase --abort
             [[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }
             git bundle create --quiet "$RUNNER_TEMP/main.bundle" "${GITHUB_SHA}..refs/remotes/origin/main"
+            echo "main_sha256=$(sha256sum "$RUNNER_TEMP/main.bundle" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
             conflict=true
           fi
           git worktree remove --force "$trial"
@@ -650,6 +654,7 @@ jobs:
       branch: ${{ needs.model.outputs.branch }}
       model: ${{ needs.ticket.outputs.override_model || needs.ticket.outputs.model }}
       runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+      main_sha256: ${{ needs.pr-meta.outputs.main_sha256 }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}

@@ -208,6 +208,9 @@ func TestPRMetaReadsAPrivateMainWithATokenOnlyItsFetchHolds(t *testing.T) {
 	if out, err := runIn(t, work, "git fetch origin main", "", handoffEnv()...); err == nil {
 		t.Fatalf("the origin serves a request with no token: %s", out)
 	}
+	mustRun(t, work, `printf '#!/bin/sh\ntouch "%s"\n' "$RAN" > .git/hooks/reference-transaction && chmod +x .git/hooks/reference-transaction`,
+		"RAN="+filepath.Join(dir, "hook-ran"))
+	mustRun(t, work, "git update-ref refs/x HEAD && test -f ../hook-ran && rm ../hook-ran && git -c core.hooksPath=/dev/null update-ref -d refs/x")
 	script := stepScript(t, "run.yml", "pr-meta", "      - id: main\n")
 	if out, err := runIn(t, work, script, "", handoffEnv("GITHUB_SERVER_URL="+url, "TOKEN=wrong")...); err == nil {
 		t.Errorf("a refused fetch passed: %s", out)
@@ -216,6 +219,9 @@ func TestPRMetaReadsAPrivateMainWithATokenOnlyItsFetchHolds(t *testing.T) {
 	out := mustRun(t, work, script, "GITHUB_SERVER_URL="+url, "TOKEN="+originToken)
 	if got := mustRun(t, work, "git rev-parse origin/main"); got != main {
 		t.Errorf("origin/main is %s, want %s", got, main)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hook-ran")); err == nil {
+		t.Error("the fetch ran the checkout's hook with its token at hand")
 	}
 	if stepOutput(t, filepath.Join(work, ".git", "config")) != config {
 		t.Error("the fetch left its token in the checkout's config")
@@ -243,21 +249,66 @@ func repairFlag(t *testing.T, name, temp string) string {
 	return strings.ReplaceAll(m[1], "$RUNNER_TEMP", temp)
 }
 
+// repairVerifyScript is the one-line script that checks main's bundle.
+func repairVerifyScript(t *testing.T) string {
+	t.Helper()
+	_, script, ok := strings.Cut(stepText(t, workflowJob(t, "rebase-repair.yml", "repair"), "      - name: Verify main's bundle\n"), "        run: ")
+	if !ok {
+		t.Fatal("the repair job does not verify main's bundle")
+	}
+	return script
+}
+
+// Branch code in the check job can upload a main-bundle of its own before pr-meta does.
+func TestTheRepairReadsNoMainBundleButTheTrials(t *testing.T) {
+	verify, temp := repairVerifyScript(t), t.TempDir()
+	sum := mustRun(t, temp, "echo main > main.bundle && sha256sum main.bundle | cut -d' ' -f1")
+	mustRun(t, temp, verify, "RUNNER_TEMP="+temp, "MAIN_SHA256="+sum)
+	if out, err := runIn(t, temp, verify, "", handoffEnv("RUNNER_TEMP="+temp, "MAIN_SHA256=")...); err == nil {
+		t.Errorf("a bundle with no checksum passed: %s", out)
+	}
+	mustRun(t, temp, "echo forged > main.bundle")
+	if out, err := runIn(t, temp, verify, "", handoffEnv("RUNNER_TEMP="+temp, "MAIN_SHA256="+sum)...); err == nil {
+		t.Errorf("another bundle passed: %s", out)
+	}
+	repair := workflowJob(t, "rebase-repair.yml", "repair")
+	step := stepText(t, repair, "      - name: Verify main's bundle\n")
+	if strings.Contains(step, "continue-on-error") || strings.Contains(step, "        if:") {
+		t.Error("the repair may go on past another bundle")
+	}
+	download, check, round := strings.Index(repair, "name: main-bundle\n"), strings.Index(repair, step), strings.Index(repair, "- id: repair\n")
+	if download < 0 || check < download || round < check {
+		t.Error("main's bundle is not verified between its download and the round")
+	}
+	for where, want := range map[string]string{
+		workflowJob(t, "run.yml", "pr-meta"):       "      main_sha256: ${{ steps.trial.outputs.main_sha256 }}\n",
+		workflowJob(t, "run.yml", "rebase-repair"): "      main_sha256: ${{ needs.pr-meta.outputs.main_sha256 }}\n",
+		step: "          MAIN_SHA256: ${{ inputs.main_sha256 }}\n",
+	} {
+		if !strings.Contains(where, want) {
+			t.Errorf("the trial's checksum does not reach the repair: no %q", want)
+		}
+	}
+}
+
 // The repair checks out the run's commit, then fetches main from the bundle as the runner does,
 // with an origin that is gone. A merged side branch older than that commit needs its history.
 func TestTheRebaseTrialHandsTheRepairTheMainItConflictedWith(t *testing.T) {
 	const branch = "wingman/x-1-1"
 	trial := stepScript(t, "run.yml", "pr-meta", "      - id: trial\n")
+	verify := repairVerifyScript(t)
 	const theirs = "echo theirs > a && git commit -qam theirs\n"
 	for name, tt := range map[string]struct {
-		moved    string
-		conflict bool
+		moved      string
+		conflict   bool
+		unwritable bool
 	}{
-		"main has not moved":                       {"", false},
-		"main moved elsewhere":                     {"echo x > b && git add b && git commit -qm b\n", false},
-		"main moved onto the branch's line":        {theirs, true},
-		"main also merged a branch from before it": {theirs + "git checkout -q -b side HEAD~2 && echo s > s && git add s && git commit -qm s && git checkout -q main && git merge -q --no-edit side\n", true},
-		"main went back to an older version":       {"echo first > a && git commit -qam back\n", true},
+		"main has not moved":                       {"", false, false},
+		"main moved elsewhere":                     {"echo x > b && git add b && git commit -qm b\n", false, false},
+		"main moved onto the branch's line":        {theirs, true, false},
+		"main also merged a branch from before it": {theirs + "git checkout -q -b side HEAD~2 && echo s > s && git add s && git commit -qm s && git checkout -q main && git merge -q --no-edit side\n", true, false},
+		"main went back to an older version":       {"echo first > a && git commit -qam back\n", true, false},
+		"main's bundle cannot be written":          {theirs, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -266,13 +317,22 @@ func TestTheRebaseTrialHandsTheRepairTheMainItConflictedWith(t *testing.T) {
 				"git checkout -q -b "+branch+" && echo ours > a && git commit -qam ours && git bundle create -q ../temp/wingman.bundle main.."+branch+"\n"+
 				"git checkout -q main && git branch -qD "+branch+" && git clone -q . ../work\n"+tt.moved+"cd ../work && git fetch -q origin main")
 			base, temp, output := mustRun(t, dir, "cat base"), filepath.Join(dir, "temp"), filepath.Join(dir, "output")
+			if tt.unwritable {
+				mustRun(t, temp, "mkdir -p main.bundle/x")
+			}
 			out, err := runIn(t, filepath.Join(dir, "work"), trial, "", handoffEnv("BRANCH="+branch, "GITHUB_RUN_ID=1", "GITHUB_SHA="+base, "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output)...)
+			if tt.unwritable {
+				if got := stepOutput(t, output); err == nil || got != "" {
+					t.Errorf("err = %v, outputs = %q, want a failed step that starts no repair: %s", err, got, out)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
 			want := "conflict=false\n"
 			if tt.conflict {
-				want = "conflict=true\n"
+				want = "main_sha256=" + mustRun(t, temp, "sha256sum main.bundle | cut -d' ' -f1") + "\nconflict=true\n"
 			}
 			if got := stepOutput(t, output); got != want {
 				t.Fatalf("outputs = %q, want %q", got, want)
@@ -287,6 +347,8 @@ func TestTheRebaseTrialHandsTheRepairTheMainItConflictedWith(t *testing.T) {
 			if strings.Contains(stepText(t, workflowJob(t, "rebase-repair.yml", "repair"), "      - uses: actions/checkout@"), "          fetch-depth: 0") {
 				depth = ""
 			}
+			_, sum, _ := strings.Cut(strings.Split(want, "\n")[0], "=")
+			mustRun(t, dir, verify, "RUNNER_TEMP="+temp, "MAIN_SHA256="+sum)
 			main := mustRun(t, filepath.Join(dir, "origin"), "git rev-parse main")
 			mustRun(t, dir, "git init -q --bare then && git -C origin push -q ../then "+base+":refs/heads/main && git -C then symbolic-ref HEAD refs/heads/main\n"+
 				"git clone -q "+depth+"file://$PWD/then repair && rm -rf then origin")

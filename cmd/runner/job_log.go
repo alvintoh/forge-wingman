@@ -30,6 +30,9 @@ const (
 	// left out; the plan stage's job is named "record-plan-stage …", which no
 	// space follows.
 	recordJobPrefix = "record "
+	// calledJobSep is what GitHub puts between a calling job's name and the name of
+	// a job in the workflow it calls.
+	calledJobSep = " / "
 	// jobLogRequestTimeout bounds one job-log read, well inside the record job's
 	// own ten minutes.
 	jobLogRequestTimeout = 30 * time.Second
@@ -61,7 +64,7 @@ func (g pullRequests) failedJobLog(ctx context.Context, runID int64, limit int) 
 	}
 	var tails []string
 	for _, j := range listed.Jobs {
-		if j.Conclusion != "failure" || strings.HasPrefix(j.Name, recordJobPrefix) {
+		if j.Conclusion != "failure" || strings.Contains(calledJobSep+j.Name, calledJobSep+recordJobPrefix) {
 			continue
 		}
 		// The extra byte is what tells a log that ends inside this read from one

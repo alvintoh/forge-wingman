@@ -18,6 +18,9 @@ on:
       runner_sha256:
         type: string
         required: true
+      main_sha256:
+        type: string
+        required: true
     secrets:
       GEMINI_API_KEY:
         required: false
@@ -68,6 +71,12 @@ jobs:
         with:
           name: main-bundle
           path: ${{ runner.temp }}
+
+      # Another bundle than the trial's fails the job, and the pr job stops on the conflict.
+      - name: Verify main's bundle
+        env:
+          MAIN_SHA256: ${{ inputs.main_sha256 }}
+        run: echo "$MAIN_SHA256  $RUNNER_TEMP/main.bundle" | sha256sum --check --strict -
 
       # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
       - id: source

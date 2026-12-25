@@ -977,6 +977,23 @@ func TestRebaseRepairPromptFencesContentThatHoldsAFence(t *testing.T) {
 // untrusted bundle brings: a tree naming a .git entry is refused as it is
 // fetched, before any worktree holds it.
 func TestRebaseRepairRefusesABundleWithAMalformedObject(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, want string
+		in              func(*RebaseRepairInput, string)
+	}{
+		{"the run's", "refs/heads/" + repairBranch, "fetching the run's bundle", func(in *RebaseRepairInput, bundle string) { in.Bundle = bundle }},
+		{"main's", "refs/remotes/origin/main", "refs/remotes/origin/main: ", func(in *RebaseRepairInput, bundle string) {
+			in.Remote, in.Base = bundle, "refs/remotes/origin/main"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { wantMalformedBundleRefused(t, tc.ref, tc.want, tc.in) })
+	}
+}
+
+// wantMalformedBundleRefused runs a repair with a bundle whose ref holds a tree
+// with a .git entry, placed in its input by set.
+func wantMalformedBundleRefused(t *testing.T, ref, want string, set func(*RebaseRepairInput, string)) {
+	t.Helper()
 	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
 	git := repairGit(t)
 	dir := t.TempDir()
@@ -992,16 +1009,17 @@ func TestRebaseRepairRefusesABundleWithAMalformedObject(t *testing.T) {
 		t.Fatalf("mktree: %v", err)
 	}
 	commit := git(src, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", "a .git entry")
-	git(src, "update-ref", "refs/heads/"+repairBranch, commit)
-	fix.in.Bundle = filepath.Join(dir, "bad.bundle")
-	git(src, "bundle", "create", fix.in.Bundle, repairBranch)
+	git(src, "update-ref", ref, commit)
+	bundle := filepath.Join(dir, "bad.bundle")
+	git(src, "bundle", "create", bundle, ref)
+	set(&fix.in, bundle)
 
 	_, err = fix.run()
 	var stop *StopError
 	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
 		t.Fatalf("err = %v, want the rebase-conflict stop", err)
 	}
-	if !strings.Contains(err.Error(), "fetching the run's bundle") {
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "fsck") {
 		t.Fatalf("err = %v, want the bundle's fetch refused", err)
 	}
 	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
