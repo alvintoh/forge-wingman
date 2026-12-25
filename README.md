@@ -271,7 +271,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   covers. Its `argv` has a gate's limits.
 - `"generate": {"argv": ["make", "generate"]}` with `"generated": ["*_templ.go", "web/static/app.css"]`,
   beside `gates`, is a command that rewrites the generated files the repository commits, and the
-  files it may change. Its `argv` has a gate's limits, and no gate may be named `generate`.
+  files it may change. Its `argv` has a gate's limits, and the gate names `generate`,
+  `none`, `check` and `unfinished` are reserved.
   An entry that starts with `*` matches every file whose name ends with the rest; any other is a
   path and matches itself and everything under it. The list holds up to 50 entries of up to 200
   characters, under `protected`'s rules for a path, except that `.` and `*` alone are refused, as

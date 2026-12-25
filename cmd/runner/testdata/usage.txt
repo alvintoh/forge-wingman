@@ -1,9 +1,10 @@
-usage: runner agent-probe|auto-merge|backfill-queued-at|build|egress-proxy|enable-provider|firestore-copy|firestore-reshape-cleanup|fix-await|fix-push|fix-round|peak-mode|plan-define|plan-list|plan-optin|plan-reply|plan-smoke|plan-stage|plan-verdict|plans-refresh|pr|pr-meta|pr-review|pr-review-context|pr-review-post|project-add|project-remove|project-resume|project-stop|rebase-repair|record|record-fix-rounds|record-plan-stage|requeue|reset-breaker|review-smoke|size|ticket [flags]
+usage: runner agent-probe|auto-merge|backfill-queued-at|build|check-gates|egress-proxy|enable-provider|firestore-copy|firestore-reshape-cleanup|fix-await|fix-push|fix-round|peak-mode|plan-define|plan-list|plan-optin|plan-reply|plan-smoke|plan-stage|plan-verdict|plans-refresh|pr|pr-meta|pr-review|pr-review-context|pr-review-post|project-add|project-remove|project-resume|project-stop|rebase-repair|record|record-fix-rounds|record-plan-stage|requeue|reset-breaker|review-smoke|size|ticket [flags]
 
   agent-probe          -agent-image <ref> [-egress] -- <command...>  run a command in the agent container, to prove what it cannot reach
   auto-merge           [-repo <owner/name>] [-mode on|off]  print the auto-merge switch and every saved repository choice, or set one
   backfill-queued-at   [-dry-run]  stamp queued_at on the queued and planned runs that lack it
   build                -model <provider/model>  fetch the projection, run the agent, bundle the branch, emit a summary
+  check-gates          -branch <name> -checks-image <image>  run the repository's own gates on a branch's head
   egress-proxy         -allow <host,...>  serve the proxy that lets the agent container reach only those hosts
   enable-provider      -provider <name>  admit a halted provider back to dispatch (AC5)
   firestore-copy       -from <database> -to <database> [-collections a,b] [-dry-run]  copy every document, subcollections included, between two databases of the project

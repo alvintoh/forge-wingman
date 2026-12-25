@@ -240,6 +240,7 @@ func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
 		"reset-breaker": project, "ticket": project,
 		"record": run, "record-fix-rounds": run, "record-plan-stage": run,
 		"build": stage, "fix-round": stage, "plan-stage": stage, "rebase-repair": stage,
+		"check-gates": []string{"RUNNER_TEMP"},
 	}
 	if len(registry) != len(want) {
 		t.Errorf("%d subcommands registered, want %d", len(registry), len(want))

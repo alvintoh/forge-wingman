@@ -219,15 +219,22 @@ const (
 	WaitUnconfirmedDecision WaitReason = "unconfirmed-decision"
 )
 
-// gates are the gates run.yml's check job runs on the branch, in order, and
-// what FailedGate admits. It runs the Go gates alone: the web job's steps
-// RunChecks runs when a run's diff touches webDir, and a starting commit's
-// .wingman/checks.json gates, are the pre-PR loop's, ahead of the CI that would
-// report them.
+// gates are the gates run.yml's check job runs on the branch, in order. It
+// runs the Go gates alone: the web job's steps RunChecks runs when a run's
+// diff touches webDir, and a starting commit's .wingman/checks.json gates, are
+// the pre-PR loop's, ahead of the CI that would report them. FailedGate accepts
+// any name matching gateNamePattern, not only these four.
 var gates = []string{checkGofmt, checkVet, checkLint, checkTest}
 
 // gateUnnamed is the failed gate of a check job that did not name one it runs.
 const gateUnnamed = "check"
+
+// gateNone is the check job's report when all its gates pass; gateUnfinished
+// is the report of a check job that never ran one.
+const (
+	gateNone       = "none"
+	gateUnfinished = "unfinished"
+)
 
 // ModelLabels are the models a ticket names for its phases in place of the
 // run's defaults. An empty field names none; Step.Model records the model a
@@ -406,12 +413,16 @@ func ReadRun(ctx context.Context, r RecordReader, runID string) (Record, error) 
 }
 
 // FailedGate names the gate a check job reported failing: "" for a check that
-// was not run or reported "none", gateUnnamed for any report that is not a gate.
+// was not run or reported "none", gateUnnamed for "unfinished" or any report
+// that is not a gate name.
 func FailedGate(reported string) string {
-	if reported == "" || reported == "none" {
+	if reported == "" || reported == gateNone {
 		return ""
 	}
-	if slices.Contains(gates, reported) {
+	if reported == gateUnfinished {
+		return gateUnnamed
+	}
+	if gateNamePattern.MatchString(reported) {
 		return reported
 	}
 	return gateUnnamed
