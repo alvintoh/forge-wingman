@@ -8,15 +8,15 @@ import (
 
 // The windows after which a claim that has reported nothing is abandoned. Each
 // must exceed the sum of timeout-minutes across that stage's whole workflow
-// chain in run.yml, never just the model job's, or the sweep abandons a run
-// still live in check or pr. Build: ticket 10 + model 120 + check 30 + pr-meta 10
-// + pr 10 + record 10 = 190, or 205 with the shots job a front-end PR adds.
-// Plan: ticket 10 + model 120 + record-plan-stage 10 = 140. Each adds 30 minutes
-// for Actions queueing, less the shots job's 15 on a front-end build; detection
-// lags by up to the gap between scheduled polls on top: at most PollInterval on
-// this schedule.
+// chain, never just the model job's, or the sweep abandons a run still live in
+// check or pr. Build: ticket 10 + model 120 + check 45 + pr-meta 10 + pr 10 +
+// record 10 = 205, or 220 with the shots job a front-end PR adds; the check job
+// gets its 45 minutes in the separate workflow ticket. Plan: ticket 10 + model
+// 120 + record-plan-stage 10 = 140. Each adds 30 minutes for Actions queueing,
+// less the shots job's 15 on a front-end build; detection lags by up to the gap
+// between scheduled polls on top: at most PollInterval on this schedule.
 const (
-	buildAbandonWindow = 220 * time.Minute
+	buildAbandonWindow = 235 * time.Minute
 	planAbandonWindow  = 170 * time.Minute
 
 	abandonedClass     = "abandoned:"

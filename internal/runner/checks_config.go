@@ -225,8 +225,8 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		if !gateNamePattern.MatchString(name) {
 			return nil, checksConfigErr("gate %d name %q must match ^[a-z0-9-]{1,40}$", i, name)
 		}
-		if name == gateGenerate {
-			return nil, checksConfigErr("gate %d is named %q, which is the generate command's name", i, name)
+		if name == gateGenerate || name == gateNone || name == gateUnnamed || name == gateUnfinished {
+			return nil, checksConfigErr("gate %d is named %q, which is a reserved name", i, name)
 		}
 		if names[name] {
 			return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
