@@ -148,7 +148,7 @@ func (w Worktree) PendingFiles(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	diff, err := w.git(ctx, "diff", "--name-only", "-z", w.Base, "HEAD")
+	diff, err := w.git(ctx, "diff", "--name-only", "--no-renames", "-z", w.Base, "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (w Worktree) Commit(ctx context.Context, message string) ([]string, error) 
 			return nil, err
 		}
 	}
-	diff, err := w.git(ctx, "diff", "--name-only", "-z", w.Base, "HEAD")
+	diff, err := w.git(ctx, "diff", "--name-only", "--no-renames", "-z", w.Base, "HEAD")
 	if err != nil {
 		return nil, err
 	}

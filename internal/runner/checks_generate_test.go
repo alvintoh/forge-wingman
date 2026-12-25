@@ -438,6 +438,44 @@ func TestBuildStillHoldsAnUnplannedFileBesideGeneratedOnes(t *testing.T) {
 	}
 }
 
+func TestARenameToAGeneratedNameDoesNotHideTheDeletedSource(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, generateChecksFile)
+	writeRepoFile(t, repo, "hand.go", "package x\n\nfunc handWritten() string { return \"kept as it was\" }\n")
+	mustGit(t, repo, "add", ".")
+	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "hand")
+	agent := &fakeAgent{edit: func(dir string) error {
+		return errors.Join(edit("version.go", "package x // 1\n")(dir), os.Rename(filepath.Join(dir, "hand.go"), filepath.Join(dir, "hand_templ.go")))
+	}}
+	deps, _, reported := testDeps(validObjects(), agent)
+	deps.Checks = (&checkCalls{generate: writes(t, nil)}).run
+	c := testConfig(t, repo)
+	c.Ticket.Size, c.Ticket.PlanFiles = "M", []string{"version.go"}
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	if rec := reported.last(t); rec.Ready || !slices.Equal(rec.EditedFiles, []string{"hand.go", "hand_templ.go", "version.go"}) {
+		t.Errorf("ready = %v with %v, want a draft that names both sides", rec.Ready, rec.EditedFiles)
+	}
+}
+
+func TestTheGuardScanLeavesOutGeneratedFiles(t *testing.T) {
+	const guarded = "package x\n\nfunc f(err error) error {\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	_, wt := newWorktree(t)
+	writeRepoFile(t, wt.Dir, "page_templ.go", guarded)
+	writeRepoFile(t, wt.Dir, "hand.go", guarded)
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+	deps.PackageTests = func(context.Context, string, string) (bool, string, error) { return false, "", nil }
+	deps.ChecksConfig = &ChecksConfig{Generated: []string{"*_templ.go"}}
+	findings, _, err := scanMutants(t.Context(), deps, wt, time.Now(), time.Hour, nil, nil, maxMutantsPerScan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := findingsText(findings); !strings.Contains(text, "hand.go") || strings.Contains(text, "page_templ.go") {
+		t.Errorf("findings = %s, want hand.go's alone", text)
+	}
+}
+
 func TestBuildFindsASecretInAGeneratedFile(t *testing.T) {
 	const secret = "sk-generated-0123456789"
 	repo := initRepo(t)
