@@ -217,6 +217,63 @@ describe("a project's settings window", () => {
     ]);
   });
 
+  it("has nothing left to save once the list read again shows a failed save was made", async () => {
+    const window = openWindow();
+    window.flip("Auto-merge");
+    window.save();
+    await replied(new Response("no", { status: 500 }));
+    window.reread({ ...WIDGETS, auto_merge: false });
+    expect(window.html()).toMatch(/<p[^>]* role="status"[^>]*>No changes to save.</);
+  });
+
+  it("stays open while a save is under way, whatever asks it to close", async () => {
+    const window = openWindow();
+    const outside = {
+      target: window.dialog,
+      currentTarget: window.dialog,
+      clientX: 50,
+      clientY: 150,
+    };
+    expect(window.draw().props["closedby"]).toBe("closerequest");
+    window.flip("Auto-merge");
+    window.save();
+    expect(window.draw().props["closedby"]).toBe("none");
+    press(window.draw(), "onClick", outside);
+    expect(window.log.slice(2)).toEqual([]);
+    // A browser that knows no closedby closes it all the same.
+    window.dialog.open = false;
+    press(window.draw(), "onClose");
+    expect(window.log.slice(2)).toEqual(["showModal"]);
+    await replied(new Response("no", { status: 500 }));
+    expect(window.html()).toContain("Not saved. Try again.");
+    expect(window.draw().props["closedby"]).toBe("closerequest");
+    press(window.draw(), "onClose");
+    expect(window.log.at(-1)).toBe("closed");
+  });
+
+  it("holds the page behind it still, and ties SAVE and itself to the words that say more", () => {
+    const html = openWindow().html();
+    expect(html).toMatch(/<dialog[^>]* data-lock-scroll=/);
+    const [, repository = ""] = /<dialog[^>]* aria-describedby="([^"]*)"/.exec(html) ?? [];
+    expect(html).toContain(`<p id="${repository}"`);
+    const [, status = ""] = /<p id="([^"]*)" role="status"/.exec(html) ?? [];
+    expect(html).toMatch(new RegExp(`<button[^>]* aria-describedby="${status}"[^>]*>.*?SAVE`));
+  });
+
+  it("draws the failure as a new element, so it is announced", async () => {
+    const window = openWindow();
+    const line = () =>
+      elementsOf(window.draw(), [SwitchRow, ButtonPair]).find(({ props }) =>
+        ["status", "alert"].includes(String(props.role)),
+      );
+    window.flip("Auto-merge");
+    const before = line();
+    window.save();
+    await replied(new Response("no", { status: 500 }));
+    expect(line()?.props.role).toBe("alert");
+    expect(line()?.key).not.toBe(before?.key);
+  });
+
   it("drops the failure at the next change", async () => {
     const window = openWindow();
     window.flip("Auto-merge");
@@ -226,7 +283,7 @@ describe("a project's settings window", () => {
     expect(window.html()).toContain(">Change not saved yet.<");
   });
 
-  it("leaves a window shut before the reply shut, and still hands the answer on", async () => {
+  it("leaves a window gone before the reply gone, and still hands the answer on", async () => {
     const window = openWindow();
     window.flip("Auto-merge");
     window.save();

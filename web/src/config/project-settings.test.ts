@@ -181,6 +181,25 @@ describe("saveProjectSettings", () => {
     },
   );
 
+  it("ends a save that never answers as not saved at its deadline, then reads the list again", async () => {
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    globalThis.fetch = mock(
+      (_url: string, init?: RequestInit) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("timed out")));
+        }),
+    ) as unknown as typeof fetch;
+    try {
+      const steps = run();
+      deadline.abort();
+      expect(await steps).toEqual(["saving", "ended", "failed"]);
+      expect(timeout).toHaveBeenCalledWith(15_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  }, 1000);
+
   it("keeps the answer of a save whose window was shut, and touches no window", async () => {
     answering(200, ANSWER);
     expect(await run(false)).toEqual(["saving", "answered false", "ended"]);

@@ -40,7 +40,8 @@ type WindowProps = {
 /**
  * ProjectWindow is one project's settings over Configuration: its name and repository, each switch
  * with what it does, and its own BACK and SAVE. It is open while it is mounted. SAVE sends only what
- * changed and closes it; a failed save keeps it open with what was chosen.
+ * changed and closes it; a failed save keeps it open with what was chosen. Nothing closes it while a
+ * save is under way, so the owner sees how it ended.
  */
 export function ProjectWindow({ project, mainOff, onClose, onAnswered, onEnded }: WindowProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -92,7 +93,18 @@ export function ProjectWindow({ project, mainOff, onClose, onAnswered, onEnded }
   }
 
   function handleClick(event: ScrimClick) {
-    closeOnScrim(event, close);
+    if (!saving) {
+      closeOnScrim(event, close);
+    }
+  }
+
+  // A browser without `closedby` still closes the dialog on Escape, so it is opened again.
+  function handleClose() {
+    if (sendingRef.current) {
+      dialogRef.current?.showModal();
+      return;
+    }
+    onClose();
   }
 
   return (
@@ -101,7 +113,8 @@ export function ProjectWindow({ project, mainOff, onClose, onAnswered, onEnded }
       {...LOCK_SCROLL}
       aria-label={`${project.name} settings`}
       aria-describedby={repositoryId}
-      onClose={onClose}
+      closedby={saving ? "none" : "closerequest"}
+      onClose={handleClose}
       onClick={handleClick}
       className="m-auto max-h-dvh w-full max-w-[min(28.75rem,calc(100dvw-2rem))] overflow-auto rounded-card border border-hair bg-card px-6.25 pt-7.25 pb-5.25 text-ink backdrop:bg-ink/45"
     >

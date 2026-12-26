@@ -35,6 +35,7 @@ type SettingsCardProps = {
   autonomy: Read<AutonomyView>;
   projects: {
     status: ProjectsState["status"];
+    stale: boolean;
     rows: readonly ProjectSwitches[] | null;
     show: (repository: string) => void;
   };
@@ -89,6 +90,7 @@ export function SettingsCard({
         status={projects.status}
         projects={projects.rows}
         mainOff={form.shown.autoMerge === false}
+        stale={projects.stale}
         onOpen={projects.show}
       />
       <ModelsSection
@@ -206,7 +208,7 @@ export function Configuration() {
         </h1>
         <SettingsCard
           autonomy={autonomy}
-          projects={{ ...projects, status: list.state.status }}
+          projects={{ ...projects, status: list.state.status, stale: list.state.stale }}
           peak={peak}
           config={config}
           choice={choice}

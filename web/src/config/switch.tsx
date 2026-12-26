@@ -3,9 +3,9 @@ import { useId } from "react";
 type SwitchProps = {
   // Null while the saved value is unread: the switch's place is held and nothing is offered.
   on: boolean | null;
-  // The ids of what names the setting and of the sentence that says what it does, if it has one.
+  // The ids of what names the setting and of what is said under it.
   labelledBy: string;
-  describedBy?: string;
+  describedBy: string;
   disabled: boolean;
   onToggle: () => void;
 };

@@ -27,7 +27,7 @@ describe("the Configuration card", () => {
     const html = renderToStaticMarkup(
       <SettingsCard
         autonomy={{ status: "loading" }}
-        projects={{ status: "loading", rows: null, show: noop }}
+        projects={{ status: "loading", stale: false, rows: null, show: noop }}
         peak={{ status: "loading" }}
         runsAtOnce={{ status: "loading" }}
         config={{
@@ -101,7 +101,11 @@ const UNREAD = "The projects could not be read.";
 
 // openPage is the page's card over the form it saves, with projects as the list read and the rows
 // opened recorded.
-function openPage(projects: Project[] | "loading" | "error", autoMerge: boolean | null = true) {
+function openPage(
+  projects: Project[] | "loading" | "error",
+  autoMerge: boolean | null = true,
+  stale = false,
+) {
   const saved = { ...SAVED, autoMerge };
   let form = EMPTY_FORM;
   const opened: string[] = [];
@@ -111,6 +115,7 @@ function openPage(projects: Project[] | "loading" | "error", autoMerge: boolean 
       <SettingsCard
         autonomy={{ status: "loading" }}
         projects={{
+          stale,
           status: typeof projects === "string" ? projects : "ready",
           rows: typeof projects === "string" ? null : switchesOf(projects),
           show: (repository) => opened.push(repository),
@@ -217,6 +222,18 @@ describe("the Projects section", () => {
       "widgets Auto-merge on",
       "gadgets Auto-clear blockers on",
     ]);
+  });
+
+  it("says the rows are the last read once the list could not be read again", () => {
+    const words = "The list could not be refreshed; showing the last read.";
+    expect(openPage([WIDGETS], true, true).section()).toMatch(
+      new RegExp(`<p role="status"[^>]*>${words}</p><ul>`),
+    );
+    expect(openPage([WIDGETS]).section()).not.toContain(words);
+  });
+
+  it("has a heading that can take focus, for a window whose row is gone", () => {
+    expect(openPage([]).section()).toMatch(/<h2 id="config-projects" tabindex="-1"/i);
   });
 
   it("says no projects yet when none is listed", () => {

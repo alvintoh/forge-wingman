@@ -1,7 +1,13 @@
-export function postJSON(path: string, body: Record<string, unknown>): Promise<Response> {
+/** postJSON posts body as JSON; a signal, when given, ends a request still open. */
+export function postJSON(
+  path: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<Response> {
   return fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
 }

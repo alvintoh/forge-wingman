@@ -1,5 +1,6 @@
 import { Chevron } from "../inbox/chevron";
 import type { ProjectsState } from "../project-list";
+import { StaleListLine } from "../stale-list";
 import { projectWords } from "./project-switches";
 import type { ProjectSwitches } from "./project-switches";
 import { PROJECTS_TITLE_ID, projectRowId } from "./use-project-window";
@@ -40,11 +41,19 @@ type ProjectsSectionProps = {
   projects: readonly ProjectSwitches[] | null;
   // The page's Auto-merge switch shows Off, so a project's own has no effect.
   mainOff: boolean;
+  // The list could not be read again, so a row may show an earlier value.
+  stale: boolean;
   onOpen: (repository: string) => void;
 };
 
 /** ProjectsSection lists each project with its settings in words; a row opens its settings window. */
-export function ProjectsSection({ status, projects, mainOff, onOpen }: ProjectsSectionProps) {
+export function ProjectsSection({
+  status,
+  projects,
+  mainOff,
+  stale,
+  onOpen,
+}: ProjectsSectionProps) {
   return (
     <section
       aria-labelledby={PROJECTS_TITLE_ID}
@@ -59,6 +68,7 @@ export function ProjectsSection({ status, projects, mainOff, onOpen }: ProjectsS
         Projects
       </h2>
       <p className="text-ink">Choose a project to change its settings.</p>
+      {stale && <StaleListLine className="mt-2" />}
       {status === "loading" && (
         <p role="status" className="mt-3.5 pb-4 text-ink2">
           Reading the projects…

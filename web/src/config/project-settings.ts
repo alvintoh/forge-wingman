@@ -3,6 +3,10 @@ import { PROJECT_FIELDS, isSavedSwitches, switchesOf } from "./project-switches"
 import type { ProjectField, ProjectSwitches, SavedSwitches } from "./project-switches";
 import { post } from "./save-state";
 
+// The settings endpoint sets no deadline of its own, so a save still open at 15 seconds has stalled:
+// it ends as not saved, and the list read again says whether it was made after all.
+const SAVE_DEADLINE_MS = 15_000;
+
 /** The value each switch was set to in the window, for those the owner pressed. */
 export type Chosen = Partial<Record<ProjectField, boolean>>;
 
@@ -105,7 +109,7 @@ type SaveSteps = {
 /**
  * saveProjectSettings sends one project's changed settings in one request: the window says it is
  * under way, then closes with the answer kept, or stays open and says it was not saved. A window
- * shut before the reply stays shut.
+ * gone before the reply, as when the address moves on, stays gone.
  */
 export async function saveProjectSettings(
   repository: string,
@@ -116,7 +120,8 @@ export async function saveProjectSettings(
   let saved = false;
   try {
     const body = { repository, ...changes };
-    steps.answered(await post("/api/projects/settings", body, isSavedSwitches));
+    const signal = AbortSignal.timeout(SAVE_DEADLINE_MS);
+    steps.answered(await post("/api/projects/settings", body, isSavedSwitches, { signal }));
     saved = true;
   } catch (err: unknown) {
     console.error("projectSettingsNotSaved", err);

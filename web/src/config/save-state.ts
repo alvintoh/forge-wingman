@@ -234,17 +234,21 @@ const isEnabled = shape<{ enabled: boolean }>({ enabled: isBoolean });
 /** Refusal is an endpoint's 400, which carries the reason it refused. */
 class Refusal extends Error {}
 
-/**
- * post sends body to path and returns the answer once guard has checked it; with refusals set, a 400
- * throws a Refusal holding the endpoint's reason.
- */
+type PostOptions = {
+  // A 400 throws a Refusal holding the endpoint's reason.
+  refusals?: boolean;
+  // Ends a request, or the read of its answer, still open.
+  signal?: AbortSignal;
+};
+
+/** post sends body to path and returns the answer once guard has checked it. */
 export async function post<T>(
   path: string,
   body: Record<string, unknown>,
   guard: (answer: unknown) => answer is T,
-  refusals = false,
+  { refusals = false, signal }: PostOptions = {},
 ): Promise<T> {
-  const response = await postJSON(path, body);
+  const response = await postJSON(path, body, signal);
   if (refusals && response.status === 400) {
     throw new Refusal((await response.text()).trim());
   }
@@ -465,7 +469,9 @@ export async function saveStaged(
     for (const setting of changed) {
       models[PHASE_OF[setting]] = staged[setting];
     }
-    const choice = await post("/api/model-choice", { models }, isModelChoiceView, true);
+    const choice = await post("/api/model-choice", { models }, isModelChoiceView, {
+      refusals: true,
+    });
     onSaved({ setting: "models", choice, changed });
   }
 

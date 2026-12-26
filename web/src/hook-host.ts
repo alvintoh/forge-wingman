@@ -9,6 +9,11 @@ const realReact = { ...react };
  * hookHost holds the hooks of one component or hook called as a function, so a test can press what it
  * hands out and call it again to see what changed. `module` is React for mock.module, its hooks held
  * only during `render`; `restored` is React as it was.
+ *
+ * It is not React: an effect's cleanup is ignored and an effect needs a dependency list, useCallback
+ * never memoises, a state updater runs at once, and a function given to useState is stored, not
+ * called. Nor is an element a test puts in a ref a real one: a stand-in dialog's close() fires no
+ * close event, so the test calls onClose itself.
  */
 export function hookHost() {
   let held: unknown[] = [];
