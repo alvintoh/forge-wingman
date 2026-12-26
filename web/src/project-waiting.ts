@@ -95,7 +95,7 @@ export function reasonOf(
     case "other-project":
       return mine("it is in another project. Start it there.");
     default:
-      return { mine: ticket.needs_me, words: "is still open." };
+      return ticket.needs_me ? mine("it is still open.") : { mine: false, words: "is still open." };
   }
 }
 

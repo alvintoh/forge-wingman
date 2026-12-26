@@ -109,7 +109,7 @@ describe("reasonOf", () => {
 describe("a reason this version does not know", () => {
   it("is mine when the server says so, and a known one never is by that alone", () => {
     const later = ticket({ reason: "a-later-reason", needs_me: true });
-    expect(reasonOf(later, true, "by itself")).toEqual({ mine: true, words: "is still open." });
+    expect(reasonOf(later, true, "by itself")).toEqual({ mine: true, words: "it is still open." });
     expect(waitingLine([later], true)).toBe("1 waits on a blocker; 1 needs you");
     expect(reasonOf(ticket({ reason: "merging", needs_me: true }), true, "by itself").mine).toBe(
       false,
