@@ -6,6 +6,8 @@
       "linear_project": "Widgets",
       "added_at": "2026-01-20T10:00:00Z",
       "paused": false,
+      "auto_merge": true,
+      "clear_blockers": true,
       "reach": { "status": "reachable" },
       "snapshot": {
         "repository": "acme/widgets",
@@ -38,6 +40,8 @@
       "linear_project": "Gadgets",
       "added_at": "2026-02-02T08:00:00Z",
       "paused": false,
+      "auto_merge": false,
+      "clear_blockers": true,
       "reach": { "status": "checking" },
       "snapshot": null,
       "queue": { "in_flight": 0, "held": 0 },

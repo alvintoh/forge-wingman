@@ -3,9 +3,9 @@ import { useId } from "react";
 type SwitchProps = {
   // Null while the saved value is unread: the switch's place is held and nothing is offered.
   on: boolean | null;
-  // The ids of the heading that names the setting and of the sentence that says what it does.
+  // The ids of what names the setting and of the sentence that says what it does, if it has one.
   labelledBy: string;
-  describedBy: string;
+  describedBy?: string;
   disabled: boolean;
   onToggle: () => void;
 };
@@ -20,7 +20,7 @@ function Switch({ on, labelledBy, describedBy, disabled, onToggle }: SwitchProps
     return <span aria-hidden="true" className="-mr-1.5 h-11 w-[5.25rem] shrink-0" />;
   }
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex h-11 shrink-0 items-center gap-1">
       <span aria-hidden="true" className="w-6 text-right text-label font-semibold text-ink">
         {on ? "On" : "Off"}
       </span>
@@ -48,8 +48,12 @@ function Switch({ on, labelledBy, describedBy, disabled, onToggle }: SwitchProps
 
 type SwitchRowProps = {
   name: string;
-  // The heading's level: a section's own switch is its h2, a switch inside a section an h3.
-  level: "h2" | "h3";
+  // The heading's level: a section's own switch is its h2, a switch inside a section an h3, a
+  // switch in a named group inside a section an h4.
+  level: "h2" | "h3" | "h4";
+  // The id of the group's name, which the switch's own name then starts with. A grouped row is
+  // compact: its name is regular label text and its sentence sits close under it.
+  groupId?: string;
   on: boolean | null;
   disabled: boolean;
   onToggle: () => void;
@@ -58,9 +62,43 @@ type SwitchRowProps = {
 };
 
 /** SwitchRow is a setting's name with its switch at the right, then the sentence under it. */
-export function SwitchRow({ name, level, on, disabled, onToggle, children }: SwitchRowProps) {
+export function SwitchRow({
+  name,
+  level,
+  groupId,
+  on,
+  disabled,
+  onToggle,
+  children,
+}: SwitchRowProps) {
   const id = useId();
   const Heading = level;
+  if (groupId !== undefined) {
+    const says = children !== null;
+    return (
+      <div className="flex justify-between gap-3">
+        <div
+          className={`flex min-h-11 min-w-0 flex-col ${says ? "pt-3.25 pb-1" : "justify-center"}`}
+        >
+          <Heading id={`${id}-name`} className="text-label leading-4.5 text-ink">
+            {name}
+          </Heading>
+          {says && (
+            <p id={`${id}-says`} className="text-cap leading-4 text-ink2">
+              {children}
+            </p>
+          )}
+        </div>
+        <Switch
+          on={on}
+          labelledBy={`${groupId} ${id}-name`}
+          describedBy={says ? `${id}-says` : undefined}
+          disabled={disabled}
+          onToggle={onToggle}
+        />
+      </div>
+    );
+  }
   return (
     <>
       <div className="flex min-h-11 items-center justify-between gap-3">

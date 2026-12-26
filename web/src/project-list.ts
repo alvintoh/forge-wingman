@@ -40,6 +40,9 @@ export type Project = {
   last_activity?: string;
   start_requested_at?: string;
   start_refusal?: string;
+  // The project's two switches; a server that does not hold one leaves it out or answers null.
+  auto_merge?: boolean | null;
+  clear_blockers?: boolean | null;
 };
 
 type ProjectsResponse = {
