@@ -273,19 +273,20 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     names it; when it carries `wingman:hold`; when its run is queued, in flight or waiting for a
     decision; or when the setting is off or unreadable.
 
-    **A revert keeps it open too**, whether GitHub's button made it or a person did: a merged pull
-    request with a line opening `Reverts #N` or `Reverts owner/repo#N`, with `This reverts commit
-    <sha>`, or whose title quotes the one it takes back. So does a merged pull request naming the
-    ticket whose own title is a revert, until the owner closes the ticket.
+    **A revert keeps it open too**, whether GitHub's button made it or a person did: another merged
+    pull request that says it reverts, backs out or rolls back the ticket, or a merged pull request
+    naming it, by number, address or merge commit. The reading is wide on purpose, since a ticket
+    wrongly kept open is one the owner closes by hand; each poll logs why. Work landed again after a
+    revert is closed by the owner too.
 
     **A repository that could not be read holds only its own project's tickets**: those of a Linear
     project it is listed under. Its open or closed pull requests failed to list, or the closed
     listing held one twice. That listing stops at a repository's 1,000 most recently updated, and a
     listing cut there still counts for a ticket created after the oldest one in it last changed.
 
-    **A ticket seen Done once is never moved again**, whoever moved it, so one the owner reopens
+    **A ticket seen closed once is never moved again**, whoever closed it, so one the owner reopens
     stays open. Each poll writes `ticket_done_at` on the ended run rows of the tickets Linear holds
-    completed, among the rows updated in the last 30 days that it already reads for the inbox. A
+    completed or canceled, among the rows updated in the last 30 days that it already reads for the inbox. A
     ticket closed and reopened between two polls is not seen.
 
     **A move is recorded before it is made.** The run row takes `ticket_done_begun_at` and the

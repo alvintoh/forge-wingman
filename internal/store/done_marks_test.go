@@ -68,12 +68,14 @@ func TestAMoveBegunAndNotConfirmedBeginsAgainOnlyFromTheSameTime(t *testing.T) {
 	ctx := context.Background()
 	for name, tt := range map[string]struct {
 		first, second time.Time
+		after         time.Duration
 		want          bool
 	}{
-		"unchanged":      {ticketFrom, ticketFrom, true},
-		"changed":        {ticketFrom, ticketFrom.Add(time.Millisecond), false},
-		"now unreadable": {ticketFrom, time.Time{}, false},
-		"never readable": {time.Time{}, time.Time{}, false},
+		"unchanged":          {ticketFrom, ticketFrom, 61 * time.Second, true},
+		"another poll's now": {ticketFrom, ticketFrom, time.Minute, false},
+		"changed":            {ticketFrom, ticketFrom.Add(time.Millisecond), time.Hour, false},
+		"now unreadable":     {ticketFrom, time.Time{}, time.Hour, false},
+		"never readable":     {time.Time{}, time.Time{}, time.Hour, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			id := fresh("done-again")
@@ -81,7 +83,7 @@ func TestAMoveBegunAndNotConfirmedBeginsAgainOnlyFromTheSameTime(t *testing.T) {
 			if begun, err := q.BeginDone(ctx, id, tt.first, queueAt); err != nil || !begun {
 				t.Fatalf("BeginDone = %v, %v, want it begun", begun, err)
 			}
-			if begun, err := q.BeginDone(ctx, id, tt.second, queueAt); err != nil || begun != tt.want {
+			if begun, err := q.BeginDone(ctx, id, tt.second, queueAt.Add(tt.after)); err != nil || begun != tt.want {
 				t.Errorf("a second BeginDone = %v, %v, want %v", begun, err, tt.want)
 			}
 		})

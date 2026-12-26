@@ -368,10 +368,10 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 		}, kept + leftUntickedBox},
 		"reverted by GitHub's button": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "Undo the widget", Body: "Reverts octo/widget#7"})
-		}, ""},
+		}, kept + keptReverted},
 		"a merged revert names the ticket": {func(c *clearing) {
 			c.merge(ClosedPR{Title: `Revert "` + blockerTitle + `"`, Body: provenBody})
-		}, kept + keptRevert},
+		}, kept + keptReverted},
 		"the closed listing holds a pull request twice": {func(c *clearing) { c.merge(ClosedPR{Number: 7, Title: "docs: a page"}) }, kept + keptPullsUnread},
 		"no run row":        {func(c *clearing) { delete(c.runs.runs, "FRG-1") }, kept + keptNoRun},
 		"the run is queued": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, Queued: true, PullURL: blockerPull} }, kept + keptRunUnfinished},
@@ -431,13 +431,29 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 		"by title, behind another ticket":  {[]ClosedPR{{Title: `FRG-9: revert "` + blockerTitle + `" for now`, Body: provenBody}}, false},
 		"by a title carrying the number":   {[]ClosedPR{{Title: `Revert "feat: the widget (#7)"`}}, false},
 		"by a title in curly quotes":       {[]ClosedPR{{Title: "revert: \u201cfeat: the widget (#7)\u201d"}}, false},
+		"the ticket before the verb":       {[]ClosedPR{{Title: "fix(widget): FRG-1 revert the widget", Body: provenBody}}, false},
+		"the ticket first of all":          {[]ClosedPR{{Title: "FRG-1: revert the widget", Body: provenBody}}, false},
+		"backed out":                       {[]ClosedPR{{Title: "fix(widget): FRG-1 back out the widget", Body: provenBody}}, false},
+		"rolled back":                      {[]ClosedPR{{Title: "fix(widget): roll back FRG-1", Body: provenBody}}, false},
+		"a number in the title":            {[]ClosedPR{{Title: "chore: revert PR #7"}}, false},
+		"the title alone says revert":      {[]ClosedPR{{Title: "chore: revert the widget", Body: strings.Repeat("Why. ", 100) + "It came with #7."}}, false},
+		"the ticket named in the body":     {undo("Reverts the FRG-1 work."), false},
+		"this reverts a number":            {undo("This reverts #7."), false},
+		"by its address":                   {undo("Reverts https://github.com/octo/widget/pull/7"), false},
+		"by its commit in backticks":       {undo("This reverts commit\n`" + sha + "`"), false},
+		"the second of two commits":        {undo("This reverts commits " + strings.Repeat("1", 40) + " and " + sha), false},
+		"another repository's address":     {undo("Reverts https://github.com/octo/other/pull/7"), true},
+		"a number without a word for it":   {undo("Follows #7 for FRG-1."), true},
+		"a number far from the word":       {undo("Reverts the colour." + strings.Repeat(" Why.", 50) + " Follows #7."), true},
+		"the blocker's own words":          {nil, true},
+		"another ticket's pull request":    {append(undo("Reverts #5"), ClosedPR{Number: 5, Title: "docs: FRG-9 a page"}), true},
 		"another number":                   {undo("Reverts #77"), true},
 		"another commit":                   {undo("This reverts commit 1123456."), true},
 		"a commit of six digits":           {undo("This reverts commit " + sha[:6]), true},
-		"a mention mid-sentence":           {undo("Unlike the job that reverts #7, this keeps it."), true},
+		"a mention mid-sentence":           {undo("Unlike the job that reverts #7, this keeps it."), false},
 		"another title":                    {[]ClosedPR{{Title: `Revert "feat: another widget"`}}, true},
 		"the same number elsewhere, named": {undo("Reverts octo/other#7"), true},
-		"a title about reverting":          {[]ClosedPR{{Title: "feat(dispatcher): FRG-1 revert an auto-merge that turns main red", Body: provenBody}}, true},
+		"a title about reverting":          {[]ClosedPR{{Title: "feat(dispatcher): FRG-1 revert an auto-merge that turns main red", Body: provenBody}}, false},
 		"a conventional revert title":      {[]ClosedPR{{Title: "fix(widget)!: revert FRG-1", Body: provenBody}}, false},
 		"a plain revert title":             {[]ClosedPR{{Title: "Revert the FRG-1 widget", Body: provenBody}}, false},
 		"a word that opens like revert":    {[]ClosedPR{{Title: "fix: revertible FRG-1 settings", Body: provenBody}}, true},
@@ -445,10 +461,16 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := newClearing(t)
 			c.merged().MergeCommit = sha
+			if tt.prs == nil {
+				c.merged().Title, c.merged().Body = "revert: FRG-1 the old widget", provenBody+"\nReverts #7 and FRG-1.\n"
+			}
 			c.merge(tt.prs...)
 			c.poll(t, context.Background())
 			if got := c.board.state == "state-done"; got != tt.done || !tt.done && len(c.board.bodies) != 0 {
 				t.Errorf("moved = %v after %d requests, want %v; logs %s", got, len(c.board.bodies), tt.done, c.logs)
+			}
+			if told := strings.Contains(c.logs.String(), "msg=mergedBlockerKeptOpen ticket=FRG-1 reason="+keptReverted); told == tt.done {
+				t.Errorf("logs = %s, want the revert told only when it holds the ticket", c.logs)
 			}
 		})
 	}

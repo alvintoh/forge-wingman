@@ -11,7 +11,8 @@ import (
 )
 
 // The time a poll began to move the run's ticket to Done, the ticket's last change
-// as read before that, and the time a poll saw it Done, whoever moved it. They sit outside runner.Record, and a requeue keeps them, so neither a
+// as read before that, and the time a poll saw it completed or canceled, whoever
+// closed it. They sit outside runner.Record, and a requeue keeps them, so neither a
 // later attempt nor Finalize lets a poll move the ticket again.
 const (
 	doneBegunAtField  = "ticket_done_begun_at"
@@ -19,10 +20,14 @@ const (
 	doneFromField     = "ticket_done_from"
 )
 
+// doneRetryAfter is how long a begun move is another poll's to settle: longer than
+// one poll spends on it.
+const doneRetryAfter = time.Minute
+
 // BeginDone records on run runID, at at, that a poll is about to move its ticket,
 // last changed at from, to Done. It reports false, and writes nothing, when the
-// ticket was ever seen Done, when a move was begun from any other time, when the
-// run is not ended, or when there is no such run.
+// ticket was ever seen closed, when a move was begun from any other time or within
+// doneRetryAfter, when the run is not ended, or when there is no such run.
 func (q *Queue) BeginDone(ctx context.Context, runID string, from, at time.Time) (bool, error) {
 	ref := q.client.Collection(runsCollection).Doc(runID)
 	begun := false
@@ -36,7 +41,7 @@ func (q *Queue) BeginDone(ctx context.Context, runID string, from, at time.Time)
 			return err
 		}
 		row := snap.Data()
-		if _, notEnded := requeueState(row); notEnded != nil || !mayBeginDone(row, from) {
+		if _, notEnded := requeueState(row); notEnded != nil || !mayBeginDone(row, from, at) {
 			return nil
 		}
 		begun = true
@@ -69,12 +74,16 @@ func (q *Queue) updateDone(ctx context.Context, runID string, updates ...firesto
 }
 
 // mayBeginDone reports whether row's ticket, last changed at from, may be moved to
-// Done: no poll ever saw it there, and a move already begun was begun from that
-// same time, so it never landed.
-func mayBeginDone(row map[string]any, from time.Time) bool {
+// Done at at: no poll ever saw it closed, and a move already begun was begun from
+// that same time, so it never landed, and long enough ago to be no other poll's.
+func mayBeginDone(row map[string]any, from, at time.Time) bool {
 	if row[doneMarkedAtField] != nil {
 		return false
 	}
+	if row[doneBegunAtField] == nil {
+		return true
+	}
+	begunAt, _ := row[doneBegunAtField].(time.Time)
 	was, _ := row[doneFromField].(time.Time)
-	return row[doneBegunAtField] == nil || !was.IsZero() && was.Equal(from)
+	return !was.IsZero() && was.Equal(from) && at.Sub(begunAt) > doneRetryAfter
 }

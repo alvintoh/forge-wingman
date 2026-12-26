@@ -24,7 +24,7 @@ const (
 	keptNoRun         = "no-run"
 	keptRunUnfinished = "run-unfinished"
 	keptRunNotMerged  = "run-pull-request-not-merged"
-	keptRevert        = "revert-names-ticket"
+	keptReverted      = "reverted"
 )
 
 // TicketCompleter moves a ticket to its team's completed state in two steps, so
@@ -37,8 +37,8 @@ type TicketCompleter interface {
 // DoneMarks records on a ticket's run row that a poll moved it to Done.
 type DoneMarks interface {
 	// BeginDone records that a move is about to be made of a ticket last changed
-	// at from. It reports false when the ticket was ever seen Done, when a move was
-	// begun from another time, or when the run is no longer ended.
+	// at from. It reports false when the ticket was ever seen closed, when a move was
+	// begun from another time or only just now, or when the run is no longer ended.
 	BeginDone(ctx context.Context, runID string, from, at time.Time) (bool, error)
 	// ConfirmDone records that Linear confirmed the move.
 	ConfirmDone(ctx context.Context, runID string, at time.Time) error
@@ -54,7 +54,7 @@ func (p ProjectPhaseDeps) clearsBlockers() bool {
 // built by a run whose pull request merged, and has nothing left to check, in
 // every project whose clear-blockers setting is on, paused or not. It takes each
 // from issues' open blockers, so this poll's snapshots read what it unblocked. A
-// ticket seen Done once is never moved again, a move whose outcome was lost is made
+// ticket seen closed once is never moved again, a move whose outcome was lost is made
 // again only while the ticket is unchanged since, and any doubt leaves it open. No
 // failure here fails the poll.
 func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues []Issue, closed []repoClosed, openPulls map[string][]ClosedPR) {
@@ -65,7 +65,7 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 	ctx, cancel := context.WithTimeout(ctx, clearBlockersTimeout)
 	defer cancel()
 
-	merged := standingMerges(closed)
+	merged := mergedPulls(closed)
 	var candidates []string
 	changed := map[string]time.Time{}
 	for _, issue := range issues {
@@ -100,7 +100,7 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 			d.Logger.Warn("blockerMoveUnsettled", "ticket", id)
 			continue
 		}
-		if reason := runKeepsOpen(run, ok, pullsNaming(merged, id)); reason != "" {
+		if reason := runKeepsOpen(run, ok, id, pullsNaming(merged, id), closed); reason != "" {
 			d.Logger.Info("mergedBlockerKeptOpen", "ticket", id, "reason", reason)
 			continue
 		}
@@ -136,9 +136,6 @@ func keepOpen(issue Issue, projects []PhaseProject, pulls []ClosedPR, closed []r
 		return keptPullsUnread
 	}
 	for _, pr := range pulls {
-		if revertsByTitle.MatchString(pr.Title) {
-			return keptRevert
-		}
 		if reason := leftToCheck(pr.Body); reason != "" {
 			return reason
 		}
@@ -147,8 +144,9 @@ func keepOpen(issue Issue, projects []PhaseProject, pulls []ClosedPR, closed []r
 }
 
 // runKeepsOpen is why a ticket's run leaves it open, or empty: the run has to
-// have ended, and one of merged has to be the pull request it opened.
-func runKeepsOpen(run TicketRun, found bool, merged []ClosedPR) string {
+// have ended, one of merged, those naming ticket id, has to be the pull request it
+// opened, and nothing in closed may take that work back.
+func runKeepsOpen(run TicketRun, found bool, id string, merged []ClosedPR, closed []repoClosed) string {
 	switch {
 	case !found:
 		return keptNoRun
@@ -156,6 +154,8 @@ func runKeepsOpen(run TicketRun, found bool, merged []ClosedPR) string {
 		return keptRunUnfinished
 	case run.PullURL == "" || !slices.ContainsFunc(merged, func(pr ClosedPR) bool { return strings.EqualFold(pr.URL, run.PullURL) }):
 		return keptRunNotMerged
+	case takenBack(closed, id, run.PullURL):
+		return keptReverted
 	}
 	return ""
 }
@@ -240,6 +240,18 @@ func closeBlocker(issues []Issue, id string) {
 		}
 		issues[i].BlockedByOpen = slices.DeleteFunc(slices.Clone(issues[i].BlockedByOpen), func(b string) bool { return b == id })
 	}
+}
+
+func mergedPulls(closed []repoClosed) []ClosedPR {
+	var out []ClosedPR
+	for _, r := range closed {
+		for _, pr := range r.prs {
+			if !pr.MergedAt.IsZero() {
+				out = append(out, pr)
+			}
+		}
+	}
+	return out
 }
 
 // pullsNaming is the pull requests whose title carries id as a whole word.

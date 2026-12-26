@@ -128,12 +128,12 @@ func TestRequeueClearsTheTicketClosedTime(t *testing.T) {
 	}
 }
 
-// TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone reads the marks
+// TestRecordTicketsClosedMarksEachEndedRunOfASettledTicket reads the marks
 // back through TicketRuns, the way the poll that would move the ticket does.
-func TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone(t *testing.T) {
+func TestRecordTicketsClosedMarksEachEndedRunOfASettledTicket(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
-	prefix := fresh(fmt.Sprintf("ticket-completed-%d", time.Now().UnixNano()))
+	prefix := fresh(fmt.Sprintf("ticket-settled-%d", time.Now().UnixNano()))
 	earlier := inboxBase.Add(-time.Hour)
 	with := func(row map[string]any, extra map[string]any) map[string]any {
 		for k, v := range extra {
@@ -146,26 +146,26 @@ func TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone(t *testing.T
 		row    map[string]any
 		wantAt time.Time
 	}{
-		"delivered":     {deliveredRow(), inboxBase},
-		"begun":         {with(deliveredRow(), map[string]any{doneBegunAtField: earlier, doneFromField: earlier}), inboxBase},
-		"stopped":       {stopped, inboxBase},
-		"already-done":  {with(deliveredRow(), map[string]any{doneMarkedAtField: earlier}), earlier},
-		"no-outcome":    {map[string]any{stateField: stateClaimed, stopReasonField: string(runner.StopWaitingOnOwner), mergedByOwnerAtField: earlier}, inboxBase},
-		"in-flight":     {map[string]any{stateField: stateClaimed}, time.Time{}},
-		"waiting":       {map[string]any{stateField: stateWaiting}, time.Time{}},
-		"not-completed": {deliveredRow(), time.Time{}},
+		"delivered":    {deliveredRow(), inboxBase},
+		"begun":        {with(deliveredRow(), map[string]any{doneBegunAtField: earlier, doneFromField: earlier}), inboxBase},
+		"stopped":      {stopped, inboxBase},
+		"already-done": {with(deliveredRow(), map[string]any{doneMarkedAtField: earlier}), earlier},
+		"no-outcome":   {map[string]any{stateField: stateClaimed, stopReasonField: string(runner.StopWaitingOnOwner), mergedByOwnerAtField: earlier}, inboxBase},
+		"in-flight":    {map[string]any{stateField: stateClaimed}, time.Time{}},
+		"waiting":      {map[string]any{stateField: stateWaiting}, time.Time{}},
+		"not-settled":  {deliveredRow(), time.Time{}},
 	}
-	var closed, completed []string
+	var closed, settled []string
 	for name, tt := range rows {
 		id := prefix + "-" + name
 		tt.row[ticketIDField], tt.row[updatedAtField] = id, earlier
 		seedRow(t, client, id, tt.row)
 		closed = append(closed, id)
-		if name != "not-completed" {
-			completed = append(completed, id)
+		if name != "not-settled" {
+			settled = append(settled, id)
 		}
 	}
-	if marked, err := q.RecordTicketsClosed(ctx, closed, completed, inboxBase); err != nil || marked != 1 {
+	if marked, err := q.RecordTicketsClosed(ctx, closed, settled, inboxBase); err != nil || marked != 1 {
 		t.Fatalf("marked = %d, %v, want the stopped run alone counted closed", marked, err)
 	}
 	for name, tt := range rows {
@@ -186,7 +186,7 @@ func TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RecordTicketsClosed(ctx, closed, completed, inboxBase.Add(time.Minute)); err != nil {
+	if _, err := q.RecordTicketsClosed(ctx, closed, settled, inboxBase.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := client.Collection(runsCollection).Doc(id).Get(ctx); err != nil || !again.UpdateTime.Equal(written.UpdateTime) {

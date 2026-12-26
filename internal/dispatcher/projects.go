@@ -184,9 +184,9 @@ type ProjectIssues interface {
 // TicketClosures marks, on each stopped run of the closed tickets not marked
 // yet, when the poll found its ticket closed or delivered by a merged pull
 // request, and returns how many it marked. In the same pass it marks each ended
-// run of the completed tickets, those Linear holds completed, as seen Done.
+// run of the settled tickets, those Linear holds completed or canceled, as seen closed.
 type TicketClosures interface {
-	RecordTicketsClosed(ctx context.Context, closed, completed []string, at time.Time) (int, error)
+	RecordTicketsClosed(ctx context.Context, closed, settled []string, at time.Time) (int, error)
 }
 
 // ArchivedTicket is an archived ticket still open in a milestone: Linear counts
@@ -298,31 +298,28 @@ func sweepArchived(ctx context.Context, d Deps, projects []PhaseProject) {
 // recordClosed marks the stopped runs of the tickets Linear holds completed or
 // canceled, and of the open tickets a merged pull request names in its title,
 // so the inbox stops offering a retry of work closed elsewhere. Each ended run of
-// a completed ticket is marked as seen Done with them, so one reopened later is
+// a completed or canceled ticket is marked as seen closed, so one reopened later is
 // never closed by clearBlockers. A failure is logged and leaves the poll running.
 func recordClosed(ctx context.Context, d Deps, issues []Issue, pulls []repoClosed, at time.Time) {
 	closures := d.ProjectPhases.Closures
 	if closures == nil {
 		return
 	}
-	var closed, completed []string
+	var settled []string
 	for _, issue := range issues {
 		if issue.StateType == stateTypeCompleted || issue.StateType == stateTypeCanceled {
-			closed = append(closed, issue.ID)
-		}
-		if issue.StateType == stateTypeCompleted {
-			completed = append(completed, issue.ID)
+			settled = append(settled, issue.ID)
 		}
 	}
 	var prs []ClosedPR
 	for _, r := range pulls {
 		prs = append(prs, r.prs...)
 	}
-	closed = append(closed, mergedTickets(issues, prs)...)
+	closed := slices.Concat(settled, mergedTickets(issues, prs))
 	if len(closed) == 0 {
 		return
 	}
-	marked, err := closures.RecordTicketsClosed(ctx, closed, completed, at)
+	marked, err := closures.RecordTicketsClosed(ctx, closed, settled, at)
 	if err != nil {
 		d.Logger.Warn("ticketsClosedNotRecorded", "tickets", len(closed), "err", err.Error())
 		return

@@ -59,15 +59,15 @@ func (f *fakeProjectIssues) DelegateIssue(_ context.Context, id string) error {
 }
 
 type fakeClosures struct {
-	tickets   [][]string
-	completed []string
-	at        time.Time
-	err       error
+	tickets [][]string
+	settled []string
+	at      time.Time
+	err     error
 }
 
-func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets, completed []string, at time.Time) (int, error) {
+func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets, settled []string, at time.Time) (int, error) {
 	f.tickets = append(f.tickets, tickets)
-	f.completed = append(f.completed, completed...)
+	f.settled = append(f.settled, settled...)
 	f.at = at
 	return len(tickets), f.err
 }
@@ -212,8 +212,8 @@ func TestPollProjectsMarksTheRunsOfCompletedAndCanceledTickets(t *testing.T) {
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], []string{"FRG-1", "FRG-2"}) || !closures.at.Equal(phaseNow) {
 				t.Fatalf("marked closed %v at %v, want [FRG-1 FRG-2] once at %v", closures.tickets, closures.at, phaseNow)
 			}
-			if !slices.Equal(closures.completed, []string{"FRG-1"}) {
-				t.Errorf("seen completed = %v, want FRG-1 and not the canceled FRG-2", closures.completed)
+			if !slices.Equal(closures.settled, []string{"FRG-1", "FRG-2"}) {
+				t.Errorf("seen closed = %v, want the completed FRG-1 and the canceled FRG-2", closures.settled)
 			}
 			if len(snaps.got) != 1 || snaps.got[0].Unreadable {
 				t.Errorf("snapshots = %+v, want the project's snapshot recorded whatever the marking did", snaps.got)
@@ -249,8 +249,8 @@ func TestPollProjectsMarksTheRunOfATicketAMergedPullRequestNames(t *testing.T) {
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], tt.want) {
 				t.Fatalf("marked closed %v, want %v once", closures.tickets, tt.want)
 			}
-			if !slices.Equal(closures.completed, []string{"FRG-1"}) {
-				t.Errorf("seen completed = %v, want FRG-1 alone: FRG-4 is open", closures.completed)
+			if !slices.Equal(closures.settled, []string{"FRG-1"}) {
+				t.Errorf("seen closed = %v, want FRG-1 alone: FRG-4 is open", closures.settled)
 			}
 		})
 	}

@@ -18,13 +18,13 @@ const ticketClosedAtField = "ticket_closed_at"
 // its ticket closed or delivered by a merged pull request, on each run the inbox
 // window holds whose ticket is one of closed, that stopped for the owner, and
 // that is neither cancelled nor marked already, and returns how many it marked.
-// In the same pass it writes at as the time the ticket was seen Done on each ended
-// run of a completed ticket that has none.
+// In the same pass it writes at as the time the ticket was seen closed on each ended
+// run of a ticket of settled, those completed or canceled in Linear, that has none.
 // The owner's cancel fields are left alone, so a run closed elsewhere stays told
 // apart from one the owner cancelled. A row is written only while it is as it was
 // read, so a retry landing in between is not marked.
-func (q *Queue) RecordTicketsClosed(ctx context.Context, closed, completed []string, at time.Time) (int, error) {
-	isClosed, isCompleted := stringSet(closed), stringSet(completed)
+func (q *Queue) RecordTicketsClosed(ctx context.Context, closed, settled []string, at time.Time) (int, error) {
+	isClosed, isSettled := stringSet(closed), stringSet(settled)
 	snaps, err := allDocs(q.client.Collection(runsCollection).
 		Where(updatedAtField, ">", at.Add(-runner.TrailingWindow)).
 		Select(ticketIDField, stateField, outcomeField, prURLField, settledAtField, claimedAtField,
@@ -43,7 +43,7 @@ func (q *Queue) RecordTicketsClosed(ctx context.Context, closed, completed []str
 		if stopped {
 			updates = append(updates, firestore.Update{Path: ticketClosedAtField, Value: at})
 		}
-		if _, notEnded := requeueState(row); isCompleted[ticket] && notEnded == nil && row[doneMarkedAtField] == nil {
+		if _, notEnded := requeueState(row); isSettled[ticket] && notEnded == nil && row[doneMarkedAtField] == nil {
 			updates = append(updates, firestore.Update{Path: doneMarkedAtField, Value: at})
 		}
 		if len(updates) == 0 {
