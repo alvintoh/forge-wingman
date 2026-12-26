@@ -24,12 +24,35 @@
           }
         ],
         "queued": 2,
-        "queued_blocked": 0,
+        "queued_blocked": 2,
         "eligible": ["DEMO-243"],
         "eligible_blocked": 0,
         "unreadable": false,
         "reason": "",
-        "at": "2026-02-28T10:30:00Z"
+        "at": "2026-02-28T10:30:00Z",
+        "also_starts": ["FRG-611", "FRG-612"],
+        "waiting": [
+          {
+            "id": "FRG-620",
+            "title": "The blocked ticket",
+            "blocker_id": "FRG-611",
+            "blocker_title": "The ticket it waits on",
+            "reason": "queued",
+            "stage": "",
+            "phase": "Phase 5 - Tuning",
+            "needs_me": false
+          },
+          {
+            "id": "FRG-621",
+            "title": "Add the widget filters",
+            "blocker_id": "FRG-614",
+            "blocker_title": "Install the GitHub App on the new server",
+            "reason": "by-hand",
+            "stage": "",
+            "phase": "",
+            "needs_me": true
+          }
+        ]
       },
       "queue": { "in_flight": 1, "held": 0 },
       "last_activity": "2026-02-28T10:40:00Z",

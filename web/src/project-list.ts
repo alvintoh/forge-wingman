@@ -16,6 +16,20 @@ type PhaseTicket = {
   stage: string;
 };
 
+// One ticket of the current phase and the one blocker the server picked for it. `reason` is wide: a
+// later server may send one this version does not know.
+export type WaitingTicket = {
+  id: string;
+  title: string;
+  blocker_id: string;
+  blocker_title: string;
+  reason: string;
+  // The run's stage for "running" and the blocker's phase for "queued", else "".
+  stage: string;
+  phase: string;
+  needs_me: boolean;
+};
+
 export type PhaseSnapshot = {
   phases: PhaseProgress[];
   current: string;
@@ -27,6 +41,11 @@ export type PhaseSnapshot = {
   unreadable: boolean;
   reason: string;
   at: string;
+  // The tickets waiting on a blocker, by number, and the blockers from outside the current phase that
+  // START also starts; typed wide, since a server
+  // may leave either out or send a part of it, and read through waitingTickets and idsOf.
+  waiting?: unknown;
+  also_starts?: unknown;
 };
 
 export type Project = {
