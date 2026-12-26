@@ -92,6 +92,14 @@ describe("reasonOf", () => {
     });
   });
 
+  it.each([[""], ["FRG-611"]])("still names a step when the blocker's title is %j", (title) => {
+    const untitled = ticket({ reason: "by-hand", blocker_id: "FRG-611", blocker_title: title });
+    expect(reasonOf(untitled, true, null)).toEqual({
+      mine: true,
+      words: "open it in Linear and do it by hand.",
+    });
+  });
+
   it.each([
     ["merged", "it is merged. Mark it Done in Linear."],
     [

@@ -33,6 +33,7 @@ import {
   type ProjectsState,
 } from "./project-list";
 import { usePageWide } from "./use-page-wide";
+import { useOpenWhile } from "./use-open-while";
 
 export const NO_PROJECT_LISTED = "No project is listed.";
 
@@ -183,7 +184,7 @@ export function ProjectEntry({
   const stopRef = useRef<HTMLDialogElement>(null);
   const startBackRef = useRef<HTMLButtonElement>(null);
   const stopBackRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useOpenWhile(view.hasDetails, defaultOpen);
   const { buttonRef, keeperRef } = useFocusKept(view.hasDetails);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
@@ -326,9 +327,6 @@ export function ProjectEntry({
     </button>
   );
 
-  // Details goes with its button, so what is open can always be shut.
-  const opened = open && view.hasDetails;
-
   // Everything a section draws under its status lines and Details control. The modal shares the
   // REMOVE cell's row with it, so the last line of any of it is what the pill centres on and the
   // rule under the section stays below the pill.
@@ -360,13 +358,13 @@ export function ProjectEntry({
         </p>
       )}
 
-      {opened && <ProjectDetails id={detailId} view={view} onOverview={onRemoved === undefined} />}
+      {open && <ProjectDetails id={detailId} view={view} onOverview={onRemoved === undefined} />}
     </>
   );
 
   // With what waits listed, only the short queue line at the foot shares its row with REMOVE, so the
   // lists take the whole width: beside the pill's column a phone leaves a step a word a line.
-  const overlaid = opened && view.waiting.length > 0;
+  const overlaid = open && view.waiting.length > 0;
 
   const pad = onRemoved ? "pb-[22px]" : "pb-4";
 

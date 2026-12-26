@@ -91,7 +91,12 @@ export function reasonOf(
     case "held":
       return mine("remove its hold label in Linear.");
     case "by-hand":
-      return mine(ticket.blocker_title);
+      // The step is the blocker's own title; a server that knows none sends nothing or the id again.
+      return mine(
+        ticket.blocker_title === "" || ticket.blocker_title === ticket.blocker_id
+          ? "open it in Linear and do it by hand."
+          : ticket.blocker_title,
+      );
     case "other-project":
       return mine("it is in another project. Start it there.");
     default:
