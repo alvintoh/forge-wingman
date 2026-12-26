@@ -1,32 +1,26 @@
-import type { PhaseSnapshot, WaitingTicket } from "./project-list";
-import type { StatusLine } from "./project-view";
-import { reasonOf } from "./project-waiting";
+import type { WaitingTicket } from "./project-list";
+import type { ProjectView } from "./project-view";
+import { type BlockerStarts, reasonOf } from "./project-waiting";
 
 const HEADING = "font-mono text-label font-semibold text-ink2";
 
 type DetailsProps = {
   id: string;
-  snapshot: PhaseSnapshot;
-  // The tickets waiting on a blocker, in the order to list them.
-  waiting: readonly WaitingTicket[];
-  clearBlockers: boolean;
-  lines: readonly StatusLine[];
+  view: ProjectView;
   // The Overview's row leaves the moved line out at every width, so it is shown here at every width.
   onOverview: boolean;
 };
 
 /**
  * ProjectDetails is what a project's Details control opens: the status lines its row leaves out, the
- * tickets in flight, those waiting on a blocker, and the queue.
+ * tickets in flight, those waiting on a blocker, and the queue. A snapshot that could not be read has
+ * nothing to open.
  */
-export function ProjectDetails({
-  id,
-  snapshot,
-  waiting,
-  clearBlockers,
-  lines,
-  onOverview,
-}: DetailsProps) {
+export function ProjectDetails({ id, view, onOverview }: DetailsProps) {
+  const { readable: snapshot, waiting, clearBlockers, starts, lines } = view;
+  if (snapshot === null) {
+    return null;
+  }
   const moved = onOverview && lines.some((line) => line.moved);
   const waits = waiting.length > 0;
   // One id column for both lists, as wide as the longest id, so their titles share an edge.
@@ -74,7 +68,7 @@ export function ProjectDetails({
                 </span>
                 <div className="min-w-0 flex-1 break-words">
                   <p className="text-ink">{ticket.title}</p>
-                  <Reason ticket={ticket} clearBlockers={clearBlockers} />
+                  <Reason ticket={ticket} clearBlockers={clearBlockers} starts={starts} />
                 </div>
               </li>
             ))}
@@ -90,12 +84,12 @@ export function ProjectDetails({
   );
 }
 
-type ReasonProps = { ticket: WaitingTicket; clearBlockers: boolean };
+type ReasonProps = { ticket: WaitingTicket; clearBlockers: boolean; starts: BlockerStarts };
 
 // Reason is the blocker and what it is doing, or the step that is mine, told apart by words and
 // weight rather than colour alone.
-function Reason({ ticket, clearBlockers }: ReasonProps) {
-  const { mine, words } = reasonOf(ticket, clearBlockers);
+function Reason({ ticket, clearBlockers, starts }: ReasonProps) {
+  const { mine, words } = reasonOf(ticket, clearBlockers, starts);
   return (
     <p className="text-cap leading-4 text-ink2">
       {mine ? (

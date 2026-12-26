@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectDetails } from "./project-details";
-import type { PhaseSnapshot, WaitingTicket } from "./project-list";
+import type { PhaseSnapshot, Project, WaitingTicket } from "./project-list";
+import { describe as viewOf } from "./project-view";
 
 const LONG = "A very long title that has to wrap under the title and never under the ticket's id";
 
@@ -20,8 +21,8 @@ function waiting(over: Partial<WaitingTicket>): WaitingTicket {
 }
 
 const SNAPSHOT: PhaseSnapshot = {
-  phases: [],
-  current: "",
+  phases: [{ name: "Phase 1", done: 3, total: 5 }],
+  current: "Phase 1",
   in_flight: [{ id: "FRG-9", title: "Add the table", stage: "building" }],
   queued: 4,
   queued_blocked: 1,
@@ -31,21 +32,27 @@ const SNAPSHOT: PhaseSnapshot = {
   reason: "",
   at: "2026-11-01T23:00:00Z",
 };
-const LINES = [
-  { text: "3 of 5 tickets done", keep: false },
-  { text: "1 in flight, 4 queued", keep: true },
-];
+const NOW = Date.parse("2026-11-02T00:00:00Z");
 
-function draw(rows: WaitingTicket[], snapshot = SNAPSHOT, clear = true): string {
+type Drawn = { snapshot?: Partial<PhaseSnapshot>; clear?: boolean; onOverview?: boolean };
+
+function draw(
+  rows: WaitingTicket[],
+  { snapshot, clear = true, onOverview = true }: Drawn = {},
+): string {
+  const whole = { ...SNAPSHOT, waiting: rows, ...snapshot };
+  const project: Project = {
+    repository: "acme/widgets",
+    linear_project: "P",
+    added_at: "2026-10-01T00:00:00Z",
+    paused: false,
+    reach: { status: "reachable" },
+    snapshot: whole,
+    queue: { in_flight: whole.in_flight.length, held: 0 },
+    clear_blockers: clear,
+  };
   return renderToStaticMarkup(
-    <ProjectDetails
-      id="d"
-      snapshot={snapshot}
-      waiting={rows}
-      clearBlockers={clear}
-      onOverview
-      lines={LINES}
-    />,
+    <ProjectDetails id="d" view={viewOf(project, NOW)} onOverview={onOverview} />,
   );
 }
 
@@ -53,7 +60,7 @@ const text = (html: string) => html.replace(/<[^>]*>/g, "");
 
 // Today's panel, byte for byte, as FRG-548's page drew it.
 const TODAY =
-  '<div id="d" class="mt-4 border-t border-hair pt-3"><div class="mb-3 text-cap text-ink2 @md:hidden"><p>3 of 5 tickets done</p></div><h4 class="font-mono text-label font-semibold text-ink2">IN FLIGHT NOW</h4><ul class="mt-2 flex flex-col gap-2"><li class="flex items-baseline gap-3 text-label"><span class="font-mono text-ink2">FRG-9</span><span class="min-w-0 flex-1 break-words text-ink">Add the table</span><span class="text-cap text-ink2">building</span></li></ul><p class="mt-3 text-cap text-ink2">4 queued, 1 of them wait on a blocker</p></div>';
+  '<div id="d" class="mt-4 border-t border-hair pt-3"><div class="mb-3 text-cap text-ink2 @md:hidden"><p>3 of 5 tickets done</p><p>Added 32d ago</p></div><h4 class="font-mono text-label font-semibold text-ink2">IN FLIGHT NOW</h4><ul class="mt-2 flex flex-col gap-2"><li class="flex items-baseline gap-3 text-label"><span class="font-mono text-ink2">FRG-9</span><span class="min-w-0 flex-1 break-words text-ink">Add the table</span><span class="text-cap text-ink2">building</span></li></ul><p class="mt-3 text-cap text-ink2">4 queued, 1 of them wait on a blocker</p></div>';
 
 describe("a project's details", () => {
   it("are today's panel with nothing waiting", () => {
@@ -88,7 +95,7 @@ describe("a project's details", () => {
 
   it("word each row by the project's switch", () => {
     const row = waiting({ reason: "merged", needs_me: true });
-    expect(text(draw([row], SNAPSHOT, false))).toContain(
+    expect(text(draw([row], { clear: false }))).toContain(
       "FRG-166 needs you: it is merged. Mark it Done in Linear.",
     );
   });
@@ -96,11 +103,23 @@ describe("a project's details", () => {
   it("give both lists one id column, as wide as the longest id", () => {
     const html = draw([waiting({ id: "WIDGET-1001" })]);
     expect(html.split('style="width:11ch"')).toHaveLength(3);
+    const longer = draw([waiting({})], {
+      snapshot: { in_flight: [{ id: "WIDGET-20001", title: "t", stage: "building" }] },
+    });
+    expect(longer.split('style="width:12ch"')).toHaveLength(3);
   });
 
   it("wrap a long title and its reason inside the title's column", () => {
     const html = draw([waiting({ title: LONG })]);
     expect(html).toContain('<div class="min-w-0 flex-1 break-words">');
+    // The id keeps its column beside it.
+    expect(html).toContain('<span class="shrink-0 font-mono text-ink2" style="width:7ch">FRG-601<');
+  });
+
+  it("set waiting rows further apart than the rows in flight", () => {
+    const [inFlight, waits] = [...draw([waiting({})]).matchAll(/<ul class="([^"]*)">/g)];
+    expect(inFlight?.[1]).toBe("mt-2 flex flex-col gap-2");
+    expect(waits?.[1]).toBe("mt-2 flex flex-col gap-3");
   });
 
   it("link no id and use no chip", () => {
@@ -110,7 +129,7 @@ describe("a project's details", () => {
   });
 
   it("say nothing is running for an idle project whose tickets wait", () => {
-    const html = draw([waiting({})], { ...SNAPSHOT, in_flight: [], queued: 0 });
+    const html = draw([waiting({})], { snapshot: { in_flight: [], queued: 0 } });
     expect(text(html)).toContain("Nothing is running.WAITING ON A BLOCKERFRG-601");
   });
 
@@ -118,28 +137,23 @@ describe("a project's details", () => {
     [
       "at every width on the Overview, whose row leaves it out",
       true,
-      '<div class="mb-3 text-cap text-ink2"><p class="@md:hidden">3 of 5 tickets done</p><p>1 in flight, 4 queued</p></div>',
+      '<div class="mb-3 text-cap text-ink2"><p class="@md:hidden">3 of 5 tickets done</p><p>1 in flight, 4 queued</p><p class="@md:hidden">Added 32d ago</p></div>',
     ],
     [
       "only on a phone in the Projects window, whose wide row has it",
       false,
-      '<div class="mb-3 text-cap text-ink2 @md:hidden"><p>3 of 5 tickets done</p><p>1 in flight, 4 queued</p></div>',
+      '<div class="mb-3 text-cap text-ink2 @md:hidden"><p>3 of 5 tickets done</p><p>1 in flight, 4 queued</p><p>Added 32d ago</p></div>',
     ],
   ])("show the moved in flight line %s", (_, onOverview, block) => {
-    const html = renderToStaticMarkup(
-      <ProjectDetails
-        id="d"
-        snapshot={SNAPSHOT}
-        waiting={[waiting({})]}
-        clearBlockers
-        onOverview={onOverview}
-        lines={[
-          { text: "3 of 5 tickets done", keep: false },
-          { text: "1 in flight, 4 queued", keep: false, moved: true },
-          { text: "1 waits on a blocker", keep: true },
-        ]}
-      />,
+    expect(draw([waiting({})], { onOverview })).toContain(block);
+  });
+
+  it("say when a blocker nobody started starts, from the project's state", () => {
+    const row = waiting({ reason: "not-started", needs_me: false });
+    expect(draw([row])).toContain(">FRG-166 has not started yet. It starts by itself.<");
+    const idle = { in_flight: [], queued: 0, eligible: ["FRG-7"] };
+    expect(draw([row], { snapshot: idle })).toContain(
+      ">FRG-166 has not started yet. It starts after START.<",
     );
-    expect(html).toContain(block);
   });
 });

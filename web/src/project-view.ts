@@ -1,6 +1,13 @@
 import { ago } from "./ago";
 import type { PhaseProgress, PhaseSnapshot, Project, WaitingTicket } from "./project-list";
-import { alsoStartsWords, waitingFirst, waitingLine } from "./project-waiting";
+import {
+  alsoStartsWords,
+  type BlockerStarts,
+  idsOf,
+  waitingFirst,
+  waitingLine,
+  waitingTickets,
+} from "./project-waiting";
 
 export const NOTHING_TO_START =
   "Cannot start as no ticket in this phase is ready to delegate. Please resolve them to start.";
@@ -45,12 +52,16 @@ export type StatusLine = {
   moved?: boolean;
 };
 
+export type ProjectButton = "START" | "STOP" | "RESUME" | null;
+
 // The view of one project: derived here from the list's fields alone.
 export type ProjectView = {
   pill: StatePill;
   readable: PhaseSnapshot | null;
   phase: PhaseProgress | null;
   lines: StatusLine[];
+  // The button the row shows, or null for none.
+  button: ProjectButton;
   startable: boolean;
   notice: string | null;
   startDisabled: boolean;
@@ -58,6 +69,11 @@ export type ProjectView = {
   clearBlockers: boolean;
   // The tickets waiting on a blocker, those that need me first.
   waiting: WaitingTicket[];
+  // When a blocker nobody has started starts.
+  starts: BlockerStarts;
+  // Whether the row offers Details: only while a phase runs, drains or is held, or a ticket waits on
+  // a blocker.
+  hasDetails: boolean;
   // What START also starts from outside the phase, in words, or null.
   alsoStarts: string | null;
 };
@@ -88,7 +104,7 @@ export function describe(
     : `Added ${ago(project.added_at, now)}`;
 
   const clearBlockers = project.clear_blockers !== false;
-  const waiting = waitingFirst(readable?.waiting ?? [], clearBlockers);
+  const waiting = waitingFirst(waitingTickets(readable?.waiting), clearBlockers);
   const waits = waitingLine(waiting, clearBlockers);
 
   const lowerActivity = `${activity.charAt(0).toLowerCase()}${activity.slice(1)}`;
@@ -159,6 +175,15 @@ export function describe(
   const nothingToStart =
     quiet && readable?.eligible.length === 0 && phase !== null && reach.status === REACH_REACHABLE;
 
+  const button: ProjectButton =
+    idle || nothingToStart
+      ? "START"
+      : pill === "RUNNING"
+        ? "STOP"
+        : pill === "STOPPING" || pill === "STOPPED"
+          ? "RESUME"
+          : null;
+
   let notice: string | null = null;
   if (project.start_requested_at) {
     notice = "Start requested, delegates on the next poll.";
@@ -179,13 +204,28 @@ export function describe(
     readable,
     phase,
     lines,
+    button,
     startable,
     notice,
     startDisabled: (idle && !startable) || nothingToStart,
     clearBlockers,
     waiting,
-    alsoStarts: clearBlockers ? alsoStartsWords(readable?.also_starts ?? []) : null,
+    starts: reach.status === REACH_REACHABLE ? blockerStarts(button, startable, pill) : null,
+    hasDetails: button === "STOP" || button === "RESUME" || waiting.length > 0,
+    alsoStarts: clearBlockers ? alsoStartsWords(idsOf(readable?.also_starts)) : null,
   };
+}
+
+// blockerStarts follows the button shown, so a row never names one that is not there. A project that
+// is finishing, or whose START is disabled, promises nothing.
+function blockerStarts(button: ProjectButton, startable: boolean, pill: StatePill): BlockerStarts {
+  if (button === "STOP") {
+    return "by itself";
+  }
+  if (button === "RESUME" && pill === "STOPPED") {
+    return "after RESUME";
+  }
+  return button === "START" && startable ? "after START" : null;
 }
 
 // unreachableWords says why the dispatcher could not read the repository, from

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { WaitingTicket } from "./project-list";
-import { alsoStartsWords, reasonOf, waitingFirst, waitingLine } from "./project-waiting";
+import {
+  alsoStartsWords,
+  idsOf,
+  reasonOf,
+  waitingFirst,
+  waitingLine,
+  waitingTickets,
+} from "./project-waiting";
 
 function ticket(over: Partial<WaitingTicket> = {}): WaitingTicket {
   return {
@@ -51,12 +58,22 @@ describe("reasonOf", () => {
     [{ reason: "queued", phase: "" }, "is queued to start. It is in no phase."],
     [{ reason: "merging" }, "is merging by itself."],
     [{ reason: "in-progress" }, "is in progress."],
-    [{ reason: "not-started" }, "has not started yet. It starts by itself."],
     [{ reason: "unknown" }, "is still open."],
     [{ reason: "a-later-reason" }, "is still open."],
     [{ reason: "toString" }, "is still open."],
   ])("words %j as nothing for me to do", (over, words) => {
-    expect(reasonOf(ticket(over), true)).toEqual({ mine: false, words });
+    expect(reasonOf(ticket(over), true, "by itself")).toEqual({ mine: false, words });
+  });
+
+  it.each([
+    ["by itself" as const, "has not started yet. It starts by itself."],
+    ["after RESUME" as const, "has not started yet. It starts after RESUME."],
+    ["after START" as const, "has not started yet. It starts after START."],
+    [null, "has not started yet."],
+  ])("words a blocker not started that starts %s, never as my step", (starts, words) => {
+    const row = ticket({ reason: "not-started" });
+    expect(reasonOf(row, true, starts)).toEqual({ mine: false, words });
+    expect(reasonOf(row, false, starts).words).toStartWith("delegate it to Forge Wingman");
   });
 
   it.each([
@@ -69,7 +86,10 @@ describe("reasonOf", () => {
     ["by-hand", "Install the app on the server"],
     ["other-project", "it is in another project. Start it there."],
   ])("words %s as my step", (reason, words) => {
-    expect(reasonOf(ticket({ reason, needs_me: true }), true)).toEqual({ mine: true, words });
+    expect(reasonOf(ticket({ reason, needs_me: true }), true, "by itself")).toEqual({
+      mine: true,
+      words,
+    });
   });
 
   it.each([
@@ -79,7 +99,67 @@ describe("reasonOf", () => {
       "delegate it to Forge Wingman in Linear, or turn on Clear blockers automatically in Configuration.",
     ],
   ])("words %s as my step with the switch off", (reason, words) => {
-    expect(reasonOf(ticket({ reason, needs_me: true }), false)).toEqual({ mine: true, words });
+    expect(reasonOf(ticket({ reason, needs_me: true }), false, "by itself")).toEqual({
+      mine: true,
+      words,
+    });
+  });
+});
+
+describe("a reason this version does not know", () => {
+  it("is mine when the server says so, and a known one never is by that alone", () => {
+    const later = ticket({ reason: "a-later-reason", needs_me: true });
+    expect(reasonOf(later, true, "by itself")).toEqual({ mine: true, words: "is still open." });
+    expect(waitingLine([later], true)).toBe("1 waits on a blocker; 1 needs you");
+    expect(reasonOf(ticket({ reason: "merging", needs_me: true }), true, "by itself").mine).toBe(
+      false,
+    );
+  });
+});
+
+describe("waitingTickets", () => {
+  it("keeps a whole row as served", () => {
+    expect(waitingTickets([ticket()])).toEqual([ticket()]);
+  });
+
+  it.each([[undefined], [null], [{}], [{ length: 1 }], ["FRG-620"], [3]])(
+    "reads %j as nothing waiting",
+    (served) => {
+      expect(waitingTickets(served)).toEqual([]);
+    },
+  );
+
+  it("drops a row that is no object or names no ticket or no blocker", () => {
+    const { id: _, ...noId } = ticket();
+    const { blocker_id: __, ...noBlocker } = ticket();
+    const rows = [null, "x", noId, noBlocker, ticket({ id: "" }), { ...ticket(), blocker_id: 7 }];
+    expect(waitingTickets([...rows, ticket({ id: "FRG-9" })]).map((row) => row.id)).toEqual([
+      "FRG-9",
+    ]);
+  });
+
+  it.each([[undefined], [null], [7]])("reads any other field served as %j as empty", (none) => {
+    const bare = { id: "FRG-1", blocker_id: "FRG-2" };
+    const served = {
+      ...bare,
+      title: none,
+      blocker_title: none,
+      reason: none,
+      stage: none,
+      phase: none,
+      needs_me: none,
+    };
+    const empty = { title: "", blocker_title: "", reason: "", stage: "", phase: "" };
+    expect(waitingTickets([served])).toEqual([{ ...bare, ...empty, needs_me: false }]);
+  });
+});
+
+describe("idsOf", () => {
+  it("keeps the ids of a list and reads anything else as none", () => {
+    expect(idsOf(["FRG-1", null, 3, "", "FRG-2"])).toEqual(["FRG-1", "FRG-2"]);
+    for (const served of [undefined, null, {}, "FRG-1"]) {
+      expect(idsOf(served)).toEqual([]);
+    }
   });
 });
 

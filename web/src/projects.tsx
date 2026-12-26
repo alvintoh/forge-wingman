@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "./action-button";
 import { hitAreaFocus, labelFocusRing, pillSetWidth } from "./button-style";
@@ -132,9 +132,45 @@ type EntryProps = {
   // Offers REMOVE, which the Projects modal does and the Overview card does not; called once the project
   // is removed.
   onRemoved?: (repository: string, stillOpen: boolean) => void;
+  // Draws the entry with its Details open at first.
+  defaultOpen?: boolean;
 };
 
-function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }: EntryProps) {
+// useFocusKept gives focus to `keeperRef`'s element when a button that had it goes with `offered`,
+// so a read that takes the button away does not drop the keyboard to the top of the page.
+function useFocusKept(offered: boolean) {
+  const keeperRef = useRef<HTMLHeadingElement>(null);
+  const lost = useRef(false);
+  // The cleanup runs while the button is still in the page, so it can tell whether it had focus.
+  const buttonRef = useCallback((button: HTMLButtonElement) => {
+    return () => {
+      lost.current = document.activeElement === button;
+    };
+  }, []);
+  useEffect(() => {
+    if (offered || !lost.current) {
+      return;
+    }
+    lost.current = false;
+    if (keeperRef.current !== null) {
+      keeperRef.current.tabIndex = -1;
+      keeperRef.current.focus();
+    }
+  }, [offered]);
+  return { buttonRef, keeperRef };
+}
+
+/** ProjectEntry is one project's section on the Projects card and in the Projects window. */
+export function ProjectEntry({
+  project,
+  all,
+  now,
+  refresh,
+  filter,
+  grouped,
+  onRemoved,
+  defaultOpen = false,
+}: EntryProps) {
   const view = describe(project, now, {
     doneLine: onRemoved !== undefined,
     name: displayName(project.repository, all),
@@ -147,7 +183,8 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
   const stopRef = useRef<HTMLDialogElement>(null);
   const startBackRef = useRef<HTMLButtonElement>(null);
   const stopBackRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
+  const { buttonRef, keeperRef } = useFocusKept(view.hasDetails);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [moved, setMoved] = useState<string | null>(null);
@@ -210,7 +247,7 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
   const blocked = readable?.eligible_blocked ?? 0;
 
   const control =
-    view.startable || view.startDisabled ? (
+    view.button === "START" ? (
       <SmallPill
         kind="secondary"
         width={PROJECT_PILL_WIDTH}
@@ -223,7 +260,7 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
           showModalOnBack(dialogRef.current, startBackRef.current);
         }}
       />
-    ) : view.pill === "RUNNING" ? (
+    ) : view.button === "STOP" ? (
       <SmallPill
         kind="secondary"
         width={PROJECT_PILL_WIDTH}
@@ -235,7 +272,7 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
         }}
       />
     ) : (
-      (view.pill === "STOPPING" || view.pill === "STOPPED") && (
+      view.button === "RESUME" && (
         <SmallPill
           kind="secondary"
           width={PROJECT_PILL_WIDTH}
@@ -273,13 +310,11 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
       ))}
     </div>
   );
-  // Details only while a phase runs, drains or is held, or a ticket waits on a blocker: it opens
-  // those tickets, and on a compact card the status lines it leaves out (owner, 2026-10-22).
-  const details = (view.pill === "RUNNING" ||
-    view.pill === "STOPPING" ||
-    view.pill === "STOPPED" ||
-    view.waiting.length > 0) && (
+  // Details opens the tickets that run or wait, and on a compact card the status lines it leaves out
+  // (owner, 2026-10-22).
+  const details = view.hasDetails && (
     <button
+      ref={buttonRef}
       type="button"
       aria-expanded={open}
       aria-controls={detailId}
@@ -290,6 +325,9 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
       <span className={`rounded-tag ${labelFocusRing}`}>{open ? "Hide details" : "Details"}</span>
     </button>
   );
+
+  // Details goes with its button, so what is open can always be shut.
+  const opened = open && view.hasDetails;
 
   // Everything a section draws under its status lines and Details control. The modal shares the
   // REMOVE cell's row with it, so the last line of any of it is what the pill centres on and the
@@ -322,22 +360,13 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
         </p>
       )}
 
-      {readable !== null && open && (
-        <ProjectDetails
-          id={detailId}
-          snapshot={readable}
-          waiting={view.waiting}
-          clearBlockers={view.clearBlockers}
-          lines={view.lines}
-          onOverview={onRemoved === undefined}
-        />
-      )}
+      {opened && <ProjectDetails id={detailId} view={view} onOverview={onRemoved === undefined} />}
     </>
   );
 
   // With what waits listed, only the short queue line at the foot shares its row with REMOVE, so the
   // lists take the whole width: beside the pill's column a phone leaves a step a word a line.
-  const overlaid = open && view.waiting.length > 0;
+  const overlaid = opened && view.waiting.length > 0;
 
   const pad = onRemoved ? "pb-[22px]" : "pb-4";
 
@@ -383,6 +412,7 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
                 12px left of the slot, on one edge with the others. */}
             <div className="flex min-h-11 min-w-0 grow items-center gap-2.5">
               <h3
+                ref={keeperRef}
                 id={nameId}
                 title={project.repository}
                 aria-label={project.repository}

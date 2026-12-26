@@ -30,7 +30,7 @@ mock.module("./use-page-wide", () => ({
   ...pageWidth,
   usePageWide: () => ({ ref: { current: null }, wide: pageWide }),
 }));
-const { ProjectsSection } = await import("./projects");
+const { ProjectEntry, ProjectsSection } = await import("./projects");
 
 const READ_AT = Date.parse("2026-11-02T00:00:00Z");
 
@@ -510,6 +510,73 @@ describe("a project whose tickets wait on a blocker", () => {
       expect(await start([])).not.toContain("Also starts");
     } finally {
       portals = false;
+    }
+  });
+
+  // open is the project's row with its Details open, on the Overview or in the Projects window.
+  function open(one: Project, where: "overview" | "window"): string {
+    Object.defineProperty(globalThis, "document", { value: { body: null }, configurable: true });
+    try {
+      return renderToString(
+        <ProjectEntry
+          project={one}
+          all={[one]}
+          now={READ_AT}
+          refresh={() => {}}
+          grouped={false}
+          onRemoved={where === "window" ? () => {} : undefined}
+          defaultOpen
+        />,
+      ).replaceAll("<!-- -->", "");
+    } finally {
+      Reflect.deleteProperty(globalThis, "document");
+    }
+  }
+  const panel = (html: string) => html.slice(html.indexOf("mt-4 border-t border-hair pt-3"));
+  const FULL = '<div class="col-span-2 col-start-1 row-start-1 min-w-0">';
+
+  it("opens Details on what waits, mine first, worded by the project's own switch", () => {
+    const [mineRow] = WAITING;
+    const waiting = [
+      { ...mineRow, id: "FRG-610", reason: "in-progress", needs_me: false },
+      { ...mineRow, reason: "merged" },
+    ];
+    const html = panel(open({ ...busy({ waiting }), clear_blockers: false }, "overview"));
+    expect(html).toContain("needs you:</span> it is merged. Mark it Done in Linear.");
+    expect(html.indexOf("FRG-620")).toBeGreaterThan(-1);
+    expect(html.indexOf("FRG-620")).toBeLessThan(html.indexOf("FRG-610"));
+  });
+
+  it("puts the moved in flight line in Details at every width on the Overview, on a phone in the window", () => {
+    const one = busy({ waiting: WAITING });
+    expect(panel(open(one, "overview"))).toContain("<p>1 in flight, 2 queued</p>");
+    expect(panel(open(one, "overview"))).not.toContain("text-ink2 @md:hidden");
+    expect(panel(open(one, "window"))).toContain("<p>1 in flight, 2 queued</p>");
+    expect(panel(open(one, "window"))).toContain(
+      '<div class="mb-3 text-cap text-ink2 @md:hidden">',
+    );
+  });
+
+  it("gives open Details the whole width beside REMOVE only while a ticket waits", async () => {
+    const waits = open(busy({ waiting: WAITING }), "window");
+    expect(waits).toContain(FULL);
+    expect(waits).toContain("self-end font-mono text-micro col-start-2 row-start-1");
+    const today = open(busy({}), "window");
+    expect(today).not.toContain("col-span-2");
+    expect(today).not.toContain("row-start-1");
+    expect((await rows(busy({ waiting: WAITING }))).window).not.toContain("row-start-1");
+  });
+
+  it("shuts an open Details with its button once nothing runs or waits", () => {
+    const idle = (waiting: WaitingTicket[]) =>
+      project("acme/widgets", snapshot({ current: "Phase 1", waiting }));
+    for (const where of ["overview", "window"] as const) {
+      const waits = open(idle(WAITING), where);
+      expect(waits).toContain(">Hide details<");
+      expect(waits).toContain("IN FLIGHT NOW");
+      const over = open(idle([]), where);
+      expect(over).not.toContain(">Hide details<");
+      expect(over).not.toContain("IN FLIGHT NOW");
     }
   });
 });

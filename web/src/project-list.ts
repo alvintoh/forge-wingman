@@ -42,9 +42,10 @@ export type PhaseSnapshot = {
   reason: string;
   at: string;
   // The tickets waiting on a blocker, by number, and the blockers from outside the current phase that
-  // START also starts; a server that holds neither leaves them out or answers null.
-  waiting?: WaitingTicket[] | null;
-  also_starts?: string[] | null;
+  // START also starts; typed wide, since a server
+  // may leave either out or send a part of it, and read through waitingTickets and idsOf.
+  waiting?: unknown;
+  also_starts?: unknown;
 };
 
 export type Project = {

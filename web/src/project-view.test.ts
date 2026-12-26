@@ -273,4 +273,65 @@ suite("a project row whose tickets wait on a blocker", () => {
     expect(also(true)).toBe("Also starts 1 blocker from outside this phase: FRG-611.");
     expect(also(false)).toBeNull();
   });
+
+  it("reads neither list from a snapshot that could not be read", () => {
+    const view = describe(running({ unreadable: true, waiting, also_starts: ["FRG-611"] }), NOW);
+    expect(view.waiting).toEqual([]);
+    expect(view.alsoStarts).toBeNull();
+  });
+
+  it("drops a row it cannot name and words one with no stage or phase", () => {
+    const served = [
+      null,
+      { id: "FRG-1", reason: "merge" },
+      { id: "FRG-2", blocker_id: "FRG-3", reason: "running", stage: null },
+      { id: "FRG-4", blocker_id: "FRG-5", reason: "queued" },
+    ];
+    const view = describe(running({ waiting: served, also_starts: {} }), NOW);
+    expect(view.waiting.map((w) => w.id)).toEqual(["FRG-2", "FRG-4"]);
+    expect(view.alsoStarts).toBeNull();
+  });
+
+  it("offers Details while a phase runs, drains or is held, or a ticket waits", () => {
+    const idle = project();
+    expect(describe(idle, NOW).hasDetails).toBe(false);
+    expect(describe(project({ reach: { status: "checking" } }), NOW).hasDetails).toBe(false);
+    for (const one of [
+      running({}),
+      project({ paused: true }),
+      project({ paused: true, queue: { in_flight: 1, held: 0 } }),
+      project({ snapshot: snapshot({ waiting }) }),
+    ]) {
+      expect(describe(one, NOW).hasDetails).toBe(true);
+    }
+  });
+
+  // The button shown and when a blocker nobody started starts, over every state of a project.
+  const eligible = snapshot({ eligible: ["FRG-7"] });
+  const away = { status: "unreachable", reason: "not-found" };
+  const checking = { status: "checking" };
+  const inFlight = { in_flight: 1, held: 0 };
+  it.each([
+    ["running", project({ queue: inFlight }), "STOP", "by itself"],
+    ["queued", running({}), "STOP", "by itself"],
+    ["stopped", project({ paused: true }), "RESUME", "after RESUME"],
+    ["finishing", project({ paused: true, queue: inFlight }), "RESUME", null],
+    ["idle and startable", project({ snapshot: eligible }), "START", "after START"],
+    ["idle with nothing to start", project(), "START", null],
+    ["idle and checking", project({ snapshot: eligible, reach: checking }), "START", null],
+    ["idle and unreachable", project({ snapshot: eligible, reach: away }), "START", null],
+    ["running and checking", project({ queue: inFlight, reach: checking }), null, null],
+    ["running and unreachable", project({ queue: inFlight, reach: away }), "STOP", null],
+    ["stopped and checking", project({ paused: true, reach: checking }), null, null],
+    ["stopped and unreachable", project({ paused: true, reach: away }), "RESUME", null],
+    [
+      "just asked to start",
+      project({ snapshot: eligible, start_requested_at: "2026-11-01T23:00:00Z" }),
+      null,
+      null,
+    ],
+  ])("shows a project %s its button and when a blocker starts", (_, one, button, starts) => {
+    const view = describe(one, NOW);
+    expect({ button: view.button, starts: view.starts }).toEqual({ button, starts });
+  });
 });

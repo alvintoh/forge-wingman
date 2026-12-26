@@ -3,18 +3,57 @@ import type { WaitingTicket } from "./project-list";
 /** What a blocker is doing, or the step it waits for me to take, worded to follow its id. */
 export type WaitingReason = { mine: boolean; words: string };
 
+/** When a blocker nobody has started starts, or null where the project's state promises nothing. */
+export type BlockerStarts = "by itself" | "after RESUME" | "after START" | null;
+
 // The START message names this many blockers, then counts the rest.
 const NAMED_BLOCKERS = 3;
 
 const mine = (words: string): WaitingReason => ({ mine: true, words });
 const others = (words: string): WaitingReason => ({ mine: false, words });
 
+const isRow = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * waitingTickets reads the tickets waiting on a blocker as served: anything but a list is none, a row
+ * naming no ticket or no blocker is dropped, and any other field it lacks is empty.
+ */
+export function waitingTickets(served: unknown): WaitingTicket[] {
+  const rows: unknown[] = Array.isArray(served) ? served : [];
+  return rows
+    .filter(isRow)
+    .map((row) => ({
+      id: text(row.id),
+      title: text(row.title),
+      blocker_id: text(row.blocker_id),
+      blocker_title: text(row.blocker_title),
+      reason: text(row.reason),
+      stage: text(row.stage),
+      phase: text(row.phase),
+      needs_me: row.needs_me === true,
+    }))
+    .filter((ticket) => ticket.id !== "" && ticket.blocker_id !== "");
+}
+
+/** idsOf reads a list of ticket ids as served, dropping what is not one. */
+export function idsOf(served: unknown): string[] {
+  const ids: unknown[] = Array.isArray(served) ? served : [];
+  return ids.map(text).filter((id) => id !== "");
+}
+
 /**
  * reasonOf words why a ticket waits. The words decide whether it is mine, not the row's `needs_me`:
  * that was read at the last poll, and the switch may have been turned since, so the count, the order
- * and the row always agree. A reason this version does not know reads as still open.
+ * and the row always agree. A reason this version does not know reads as still open, and is mine when
+ * `needs_me` says so.
  */
-export function reasonOf(ticket: WaitingTicket, clearBlockers: boolean): WaitingReason {
+export function reasonOf(
+  ticket: WaitingTicket,
+  clearBlockers: boolean,
+  starts: BlockerStarts,
+): WaitingReason {
   switch (ticket.reason) {
     case "running":
       // A stage is the word that completes the sentence; any other reads as building.
@@ -31,7 +70,7 @@ export function reasonOf(ticket: WaitingTicket, clearBlockers: boolean): Waiting
       return others("is in progress.");
     case "not-started":
       return clearBlockers
-        ? others("has not started yet. It starts by itself.")
+        ? others(`has not started yet.${starts === null ? "" : ` It starts ${starts}.`}`)
         : mine(
             "delegate it to Forge Wingman in Linear, or turn on Clear blockers automatically in Configuration.",
           );
@@ -56,17 +95,23 @@ export function reasonOf(ticket: WaitingTicket, clearBlockers: boolean): Waiting
     case "other-project":
       return mine("it is in another project. Start it there.");
     default:
-      return others("is still open.");
+      return { mine: ticket.needs_me, words: "is still open." };
   }
 }
+
+// When a blocker starts changes no row's owner, so the count and the order do not ask.
+const needsMe = (ticket: WaitingTicket, clearBlockers: boolean): boolean =>
+  reasonOf(ticket, clearBlockers, null).mine;
 
 /** waitingFirst puts the tickets that need me first, each group in the order served. */
 export function waitingFirst(
   waiting: readonly WaitingTicket[],
   clearBlockers: boolean,
 ): WaitingTicket[] {
-  const needsMe = (ticket: WaitingTicket) => reasonOf(ticket, clearBlockers).mine;
-  return [...waiting.filter(needsMe), ...waiting.filter((ticket) => !needsMe(ticket))];
+  return [
+    ...waiting.filter((ticket) => needsMe(ticket, clearBlockers)),
+    ...waiting.filter((ticket) => !needsMe(ticket, clearBlockers)),
+  ];
 }
 
 /** waitingLine counts the tickets that wait and those that need me, or is null when none waits. */
@@ -79,7 +124,7 @@ export function waitingLine(
     return null;
   }
   const wait = `${total} ${total === 1 ? "waits" : "wait"} on a blocker`;
-  const needing = waiting.filter((ticket) => reasonOf(ticket, clearBlockers).mine).length;
+  const needing = waiting.filter((ticket) => needsMe(ticket, clearBlockers)).length;
   return needing === 0 ? wait : `${wait}; ${needing} ${needing === 1 ? "needs" : "need"} you`;
 }
 
