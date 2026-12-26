@@ -241,7 +241,7 @@ func waitingTickets(p PhaseProject, v phaseView, marks blockerMarks) []string {
 	return ids
 }
 
-// tellNotStarted logs, once until the ticket is handed over again, that the poll
+// tellNotStarted logs, once until START covers the ticket again, that the poll
 // does not start blocker because it is the owner's.
 func tellNotStarted(ctx context.Context, d Deps, repo string, blocker Issue) {
 	d.Logger.Info("blockerNotStarted", "ticket", blocker.ID, "repo", repo, "reason", notStartedHandedOver)
