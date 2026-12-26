@@ -320,21 +320,37 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     **`blocker_starts/<ticket>` says who handed a ticket over**, and one rule reads it: the poll
     never starts the owner's ticket, and only the owner's ticket has its blockers started. It is the
     owner's (`owner_at`) in three cases: START recorded it before delegating it, a poll found it
-    delegated with no record, or a poll found a blocker it had started with its delegate gone. The
+    delegated with no record, or a poll whose Linear read began after the hand-over found a blocker
+    it had started with its delegate gone. The
     poll records its own hand-over before making it, so taking back the first ticket ends the chain,
-    and a blocker the owner takes back is not started again.
+    and a blocker the owner takes back is not started again. The first time a chain reaches such a
+    ticket, the poll logs `blockerNotStarted` with `reason=handed-over-before`; hand it over, or
+    press START again, to have it built.
 
-    **What a poll cannot see.** Where two cases look the same, nothing is started, except the first:
+    **An unfinished START leaves alone what the owner took back.** Each ticket START delegates is
+    recorded as confirmed (`confirmed_at`), whatever `clear_blockers` says. The poll that carries on
+    a pending request skips a ticket confirmed since the request was made; when nothing else is
+    left, the request is carried out. A new START covers the ticket again. While the records cannot
+    be read, START delegates nothing and its request stays pending.
+
+    **What a poll cannot see.** Nothing is started where the cases below look the same, unless the line says so:
     - A ticket handed over by hand and taken back between two polls, or while the setting is off,
       leaves no trace, so it can still be started as a blocker.
     - A blocker the poll began to hand over and the owner then delegated by hand, or one taken back
       and handed over again unseen, still reads as the poll's: its blockers do not start for it.
       Taking it back for one poll, then handing it over, makes it the owner's.
-    - A ticket START recorded and Linear then refused is left to START, whose request stays pending.
+    - A ticket START recorded and Linear then refused stays the owner's. The pending START tries it
+      again, but once that request is refused or replaced, nothing starts the ticket until the owner
+      hands it over or presses START again.
+    - A ticket START delegated without learning so, or without recording it, and taken back before the
+      next poll is delegated again if that START is still pending.
+    - An owner's ticket whose record could not be written, and that is taken back before the next
+      poll, reads as handed over by nobody. Tickets that block another are recorded first.
 
     **A hand-over Linear refused is tried again by the next poll.** One whose outcome is unknown, a
     server error (5xx) included, is tried again only while the ticket's `updatedAt` is unchanged;
-    once it changes, the ticket counts as taken back.
+    once it changes, the ticket counts as taken back. A hand-over begun less than a minute ago is
+    left to the poll that began it.
 
     **Two repositories on one Linear project** both need the setting on. A stop holds only the
     stopped repository's tickets, as waiting tickets and as blockers.

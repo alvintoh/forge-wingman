@@ -254,7 +254,7 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls ma
 		recordClosed(ctx, d, issues, closed, at)
 		clearBlockers(ctx, d, projects, issues, closed, openPulls)
 	}
-	marks := readBlockerMarks(ctx, d, projects, issues)
+	marks := readBlockerMarks(ctx, d, projects, issues, at)
 	views := make([]phaseView, 0, len(projects))
 	for _, p := range projects {
 		if err != nil {
@@ -550,9 +550,10 @@ func phaseEligible(issue Issue, repo string, run TicketRun) bool {
 // not read this poll or could not be, when the project has no current phase, when the current phase is
 // no longer the one the owner confirmed, or when nothing is eligible; otherwise
 // every eligible ticket is delegated. A delegation that fails leaves the request
-// pending, and the next poll skips what was already delegated. Each ticket is
-// recorded as the owner's first. It returns the tickets the request covers, reached
-// or not, or none when it is refused.
+// pending, and the next poll skips what was already delegated, whether or not the
+// owner took it back since; a request with nothing else left is carried out. While
+// the records cannot be read nothing is delegated and the request stays pending. It
+// returns the tickets the request covers, reached or not, or none when it is refused.
 func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *RepoReach) (covered []string) {
 	refusal := ""
 	switch {
@@ -572,8 +573,16 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 	if refusal == "" {
 		covered = v.snapshot.Eligible
 		delegated := 0
+		starts, err := startRecords(ctx, d, covered)
 		for _, issue := range v.eligible {
-			if err := delegateForOwner(ctx, d, issue); err != nil {
+			if start := starts[issue.ID]; err == nil && start.Confirmed && !start.ConfirmedAt.Before(p.StartRequestedAt) {
+				d.Logger.Info("phaseTicketSkipped", "ticket", issue.ID, "repo", p.Repository, "reason", "taken-back")
+				continue
+			}
+			if err == nil {
+				err = delegateForOwner(ctx, d, issue)
+			}
+			if err != nil {
 				d.Logger.Error("phaseDelegationFailed", "repo", p.Repository, "phase", p.StartPhase,
 					"delegated", delegated, "err", err.Error())
 				return covered
@@ -591,13 +600,33 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 	return covered
 }
 
-// delegateForOwner delegates issue, recorded first as the owner's: one taken back
-// before it has a run row leaves nothing else to tell it by.
-func delegateForOwner(ctx context.Context, d Deps, issue Issue) error {
-	if starts := d.ProjectPhases.Starts; starts != nil {
-		if err := starts.RecordOwner(ctx, issue.ID, d.Now()); err != nil {
-			return err
-		}
+// startRecords reads the records of tickets, or none when no store keeps them.
+func startRecords(ctx context.Context, d Deps, tickets []string) (map[string]BlockerStart, error) {
+	if d.ProjectPhases.Starts == nil {
+		return nil, nil
 	}
-	return d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID)
+	return d.ProjectPhases.Starts.BlockerStarts(ctx, tickets)
+}
+
+// delegateForOwner delegates issue, recorded first as the owner's and then as
+// confirmed: one taken back before it has a run row leaves nothing else to tell it
+// by. A failed delegation Linear made all the same counts as made.
+func delegateForOwner(ctx context.Context, d Deps, issue Issue) error {
+	starts := d.ProjectPhases.Starts
+	if starts == nil {
+		return d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID)
+	}
+	if err := starts.RecordOwner(ctx, issue.ID, d.Now()); err != nil {
+		return err
+	}
+	delegated, _, err := delegate(ctx, d, issue)
+	if !delegated {
+		return err
+	}
+	settleCtx, cancel := settling(ctx)
+	defer cancel()
+	if err := starts.ConfirmBlockerStart(settleCtx, issue.ID, issue.UpdatedAt, d.Now()); err != nil {
+		d.Logger.Warn("phaseStartNotRecorded", "ticket", issue.ID, "err", err.Error())
+	}
+	return nil
 }

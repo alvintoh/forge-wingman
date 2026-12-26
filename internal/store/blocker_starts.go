@@ -17,7 +17,12 @@ const (
 	startFromField          = "ticket_updated_at"
 	startConfirmedAtField   = "confirmed_at"
 	startOwnerAtField       = "owner_at"
+	startToldAtField        = "told_at"
 )
+
+// startRetryAfter is how long a begun hand-over is another poll's to settle: longer
+// than one poll spends on it.
+const startRetryAfter = time.Minute
 
 // blockerStartDoc is who handed one ticket over. It is kept once the ticket closes, so
 // one reopened is not handed over again.
@@ -26,10 +31,15 @@ type blockerStartDoc struct {
 	BegunAt     time.Time `firestore:"begun_at"`
 	ConfirmedAt time.Time `firestore:"confirmed_at,omitempty"`
 	OwnerAt     time.Time `firestore:"owner_at,omitempty"`
+	ToldAt      time.Time `firestore:"told_at,omitempty"`
 }
 
 func (d blockerStartDoc) start() dispatcher.BlockerStart {
-	return dispatcher.BlockerStart{From: d.From, Confirmed: !d.ConfirmedAt.IsZero(), Owner: !d.OwnerAt.IsZero()}
+	return dispatcher.BlockerStart{
+		Owner: !d.OwnerAt.IsZero(), From: d.From, BegunAt: d.BegunAt,
+		Confirmed: !d.ConfirmedAt.IsZero(), ConfirmedAt: d.ConfirmedAt,
+		Told: !d.ToldAt.IsZero() && !d.ToldAt.Before(d.OwnerAt),
+	}
 }
 
 // BlockerStarts keeps one blocker_starts document per ticket handed over, by the
@@ -70,7 +80,8 @@ func (s *BlockerStarts) BlockerStarts(ctx context.Context, tickets []string) (ma
 
 // BeginBlockerStart records, at at, that ticket, last changed at from, is about to
 // be handed over. It reports false, and writes nothing, when it was handed over
-// before, unless that hand-over was begun from the same time and never confirmed.
+// before, unless that hand-over was begun from the same time, longer than
+// startRetryAfter ago, and never confirmed.
 func (s *BlockerStarts) BeginBlockerStart(ctx context.Context, ticket string, from, at time.Time) (bool, error) {
 	begun := false
 	err := s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
@@ -84,7 +95,7 @@ func (s *BlockerStarts) BeginBlockerStart(ctx context.Context, ticket string, fr
 			if err := snap.DataTo(&d); err != nil {
 				return err
 			}
-			if was := d.start(); was.Confirmed || was.Owner || !was.From.Equal(from) {
+			if was := d.start(); was.Confirmed || was.Owner || !was.From.Equal(from) || at.Sub(was.BegunAt) <= startRetryAfter {
 				return nil
 			}
 		}
@@ -108,6 +119,12 @@ func (s *BlockerStarts) ConfirmBlockerStart(ctx context.Context, ticket string, 
 // over by the owner or a start, or taken back.
 func (s *BlockerStarts) RecordOwner(ctx context.Context, ticket string, at time.Time) error {
 	return s.merge(ctx, ticket, map[string]any{startOwnerAtField: at})
+}
+
+// RecordTold records that at at a poll said it does not start ticket, which is the
+// owner's.
+func (s *BlockerStarts) RecordTold(ctx context.Context, ticket string, at time.Time) error {
+	return s.merge(ctx, ticket, map[string]any{startToldAtField: at})
 }
 
 // DropBlockerStart removes ticket's record of the hand-over begun at begun, so a

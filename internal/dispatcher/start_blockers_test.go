@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/linear"
@@ -102,8 +103,10 @@ func (b *ticketBoard) ticket(id string) *Issue {
 
 // fakeBlockerStarts is the hand-over marks as the store keeps them.
 type fakeBlockerStarts struct {
-	marks              map[string]BlockerStart
-	begun              map[string]time.Time
+	marks map[string]BlockerStart
+	told  []string
+	// slowOwner is how long recording an owner takes.
+	slowOwner          time.Duration
 	readErr, beginErr  error
 	ownerErr           error
 	settleErr          error
@@ -129,38 +132,53 @@ func (f *fakeBlockerStarts) BeginBlockerStart(_ context.Context, id string, from
 	if f.beginErr != nil || f.unavailableToBegin {
 		return false, f.beginErr
 	}
-	f.marks[id] = BlockerStart{From: from}
-	if f.begun == nil {
-		f.begun = map[string]time.Time{}
-	}
-	f.begun[id] = at
+	f.marks[id] = BlockerStart{From: from, BegunAt: at}
 	return true, nil
 }
 
-func (f *fakeBlockerStarts) ConfirmBlockerStart(ctx context.Context, id string, from, _ time.Time) error {
+func (f *fakeBlockerStarts) ConfirmBlockerStart(ctx context.Context, id string, from, at time.Time) error {
 	f.settleCtxErr = ctx.Err()
 	f.writes = append(f.writes, "confirm "+id)
 	if f.settleErr == nil {
-		f.marks[id] = BlockerStart{From: from, Confirmed: true}
+		m := f.marks[id]
+		m.From, m.Confirmed, m.ConfirmedAt = from, true, at
+		f.marks[id] = m
 	}
 	return f.settleErr
 }
 
 func (f *fakeBlockerStarts) DropBlockerStart(_ context.Context, id string, begun time.Time) error {
 	f.writes = append(f.writes, "drop "+id)
-	if f.settleErr == nil && begun.Equal(f.begun[id]) {
+	if f.settleErr == nil && begun.Equal(f.marks[id].BegunAt) {
 		delete(f.marks, id)
 	}
 	return f.settleErr
 }
 
-func (f *fakeBlockerStarts) RecordOwner(_ context.Context, id string, _ time.Time) error {
+func (f *fakeBlockerStarts) RecordTold(_ context.Context, id string, _ time.Time) error {
+	f.told = append(f.told, id)
+	if f.settleErr == nil {
+		m := f.marks[id]
+		m.Told = true
+		f.marks[id] = m
+	}
+	return f.settleErr
+}
+
+func (f *fakeBlockerStarts) RecordOwner(ctx context.Context, id string, _ time.Time) error {
+	if f.slowOwner > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(f.slowOwner):
+		}
+	}
 	f.writes = append(f.writes, "owner "+id)
 	if f.ownerErr != nil {
 		return f.ownerErr
 	}
 	m := f.marks[id]
-	m.Owner = true
+	m.Owner, m.Told = true, false
 	f.marks[id] = m
 	return nil
 }
@@ -180,7 +198,9 @@ type chaining struct {
 	repos    []string
 	unreach  string
 	logs     *bytes.Buffer
-	// tick moves the clock on at each reading of it.
+	// now is the poll's clock, a schedule's interval on at each poll, and tick moves
+	// it on at each reading too.
+	now  time.Time
 	tick time.Duration
 }
 
@@ -191,6 +211,7 @@ func newChaining() *chaining {
 		projects: &fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap", ClearBlockers: true}}},
 		snaps:    &fakeSnapshots{},
 		repos:    []string{"octo/widget"},
+		now:      phaseNow,
 	}
 	c.waiting("FRG-10", "FRG-20")
 	c.add("FRG-20", "P3")
@@ -230,10 +251,7 @@ func (c *chaining) deps() Deps {
 	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
 	c.logs = captureLogs(&d)
 	d.TicketStates = c.board
-	if c.tick > 0 {
-		now := phaseNow
-		d.Now = func() time.Time { now = now.Add(c.tick); return now }
-	}
+	d.Now = func() time.Time { c.now = c.now.Add(c.tick); return c.now }
 	if c.unreach != "" {
 		d.OpenPRs = fakeOpenPRs{err: errors.New("404"), failOnly: c.unreach}
 	}
@@ -247,6 +265,7 @@ func (c *chaining) deps() Deps {
 func (c *chaining) poll(t *testing.T) []string {
 	t.Helper()
 	c.board.delegated = nil
+	defer func() { c.now = c.now.Add(15 * time.Minute) }()
 	if _, err := Poll(context.Background(), c.deps(), Config{Repos: c.repos}); err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +683,7 @@ func TestStartGoesBeforeTheBlockersRule(t *testing.T) {
 		want   []string
 		writes []string
 	}{
-		"delegated": {func(*chaining) {}, []string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20"}},
+		"delegated": {func(*chaining) {}, []string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20", "confirm FRG-20"}},
 		"START's delegation failing": {func(c *chaining) { c.board.fail["FRG-20"] = refused },
 			[]string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20"}},
 		"START failing before it": {func(c *chaining) {
@@ -672,9 +691,11 @@ func TestStartGoesBeforeTheBlockersRule(t *testing.T) {
 			slices.Reverse(c.board.issues)
 			c.board.fail["FRG-5"] = refused
 		}, []string{"FRG-5"}, []string{"owner FRG-10", "owner FRG-5"}},
+		"START's delegation landing unanswered": {func(c *chaining) { c.board.fail["FRG-20"] = lostLanded },
+			[]string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20", "confirm FRG-20"}},
 		"begun by the rule, never confirmed": {func(c *chaining) {
 			c.marks.marks["FRG-20"] = BlockerStart{From: phaseNow}
-		}, []string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20"}},
+		}, []string{"FRG-20"}, []string{"owner FRG-10", "owner FRG-20", "confirm FRG-20"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newChaining()
@@ -702,6 +723,174 @@ func TestStartDelegatesNothingItCannotRecord(t *testing.T) {
 	}
 	c.marks.ownerErr = nil
 	c.wantStarts(t, "FRG-20")
+}
+
+// starting is START covering FRG-20 and FRG-30, with nothing waiting beside them.
+func starting() *chaining {
+	c := newChaining()
+	c.board.issues, c.board.rows = nil, map[string]TicketRun{}
+	c.add("FRG-20", "P1")
+	c.add("FRG-30", "P1")
+	c.projects.listed[0].StartPhase, c.projects.listed[0].StartRequestedAt = "P1", c.now
+	return c
+}
+
+func (c *chaining) takeBack(id string) {
+	b := c.board.ticket(id)
+	b.DelegatedTo, b.UpdatedAt = "", b.UpdatedAt.Add(time.Minute)
+}
+
+// TestAPendingStartLeavesWhatTheOwnerTookBack: START stopped at FRG-30, and the
+// owner took FRG-20 back before the poll that carries the rest out.
+func TestAPendingStartLeavesWhatTheOwnerTookBack(t *testing.T) {
+	for name, on := range map[string]bool{"the setting on": true, "the setting off": false} {
+		t.Run(name, func(t *testing.T) {
+			c := starting()
+			c.projects.listed[0].ClearBlockers = on
+			c.board.fail["FRG-30"] = refused
+			c.wantStarts(t, "FRG-20", "FRG-30")
+			c.takeBack("FRG-20")
+			delete(c.board.fail, "FRG-30")
+			c.wantStarts(t, "FRG-30")
+			if want := []string{"octo/widget:"}; !slices.Equal(c.projects.resolved, want) {
+				t.Errorf("settled %q, want the request carried out", c.projects.resolved)
+			}
+			if !strings.Contains(c.logs.String(), "msg=phaseTicketSkipped ticket=FRG-20 repo=octo/widget reason=taken-back") {
+				t.Errorf("logs = %s, want the skipped ticket named", c.logs)
+			}
+
+			// A new START covers it again.
+			c.projects.listed[0].StartRequestedAt = c.now
+			c.wantStarts(t, "FRG-20")
+		})
+	}
+}
+
+func TestAPendingStartWithEveryTicketTakenBackIsSettled(t *testing.T) {
+	c := starting()
+	c.wantStarts(t, "FRG-20", "FRG-30")
+	c.takeBack("FRG-20")
+	c.takeBack("FRG-30")
+	c.projects.resolved = nil // the first poll was cut before it settled the request
+	c.wantStarts(t)
+	if want := []string{"octo/widget:"}; !slices.Equal(c.projects.resolved, want) {
+		t.Errorf("settled %q, want the request carried out", c.projects.resolved)
+	}
+}
+
+func TestStartDelegatesNothingWhileTheRecordsAreUnread(t *testing.T) {
+	c := starting()
+	c.marks.readErr = errors.New("firestore unavailable")
+	c.wantStarts(t)
+	if len(c.projects.resolved) != 0 || !strings.Contains(c.logs.String(), "msg=phaseDelegationFailed") {
+		t.Errorf("settled %q, want the request pending and the failure logged: %s", c.projects.resolved, c.logs)
+	}
+	c.marks.readErr = nil
+	c.wantStarts(t, "FRG-20", "FRG-30")
+}
+
+// TestPollSaysOnceThatAnOwnersTicketIsNotStarted: the owner has to hand it over.
+func TestPollSaysOnceThatAnOwnersTicketIsNotStarted(t *testing.T) {
+	const words = "msg=blockerNotStarted ticket=FRG-20 repo=octo/widget reason=handed-over-before"
+	c := newChaining()
+	c.marks.marks["FRG-20"] = BlockerStart{Owner: true}
+	c.projects.listed = append(c.projects.listed, PhaseProject{Repository: "octo/gadget", LinearProject: "Roadmap", ClearBlockers: true})
+	c.repos = append(c.repos, "octo/gadget")
+	c.waiting("FRG-11", "FRG-20").Labels = []string{"size:S", "repo:octo/gadget"}
+	c.wantStarts(t)
+	if n := strings.Count(c.logs.String(), words); n != 1 {
+		t.Errorf("logged %d times, want once: %s", n, c.logs)
+	}
+	c.wantStarts(t)
+	if strings.Contains(c.logs.String(), "blockerNotStarted") || !slices.Equal(c.marks.told, []string{"FRG-20"}) {
+		t.Errorf("told %v, want nothing new said: %s", c.marks.told, c.logs)
+	}
+}
+
+// TestPollSaysNothingOfAnOwnersTicketItWouldNotStartAnyway: the record is not what
+// stops it.
+func TestPollSaysNothingOfAnOwnersTicketItWouldNotStartAnyway(t *testing.T) {
+	for name, change := range map[string]func(*chaining){
+		"started by the poll": func(c *chaining) {
+			c.marks.marks["FRG-20"] = BlockerStart{From: phaseNow, Confirmed: true}
+		},
+		"handed over":       func(c *chaining) { c.board.ticket("FRG-20").DelegatedTo = "agent-1" },
+		"its run withdrawn": func(c *chaining) { c.board.rows["FRG-20"] = TicketRun{Ended: true} },
+		"not the runner's":  func(c *chaining) { c.board.ticket("FRG-20").Title = "[OPS] rotate the key" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newChaining()
+			c.marks.marks["FRG-20"] = BlockerStart{Owner: true}
+			change(c)
+			c.wantStarts(t)
+			if len(c.marks.told) != 0 || strings.Contains(c.logs.String(), "blockerNotStarted") {
+				t.Errorf("told %v, want nothing said: %s", c.marks.told, c.logs)
+			}
+		})
+	}
+}
+
+// TestPollCountsATicketTakenBackOnlyFromALaterRead: another poll's hand-over was
+// under way when this poll read Linear, so an edit read then says nothing of it.
+func TestPollCountsATicketTakenBackOnlyFromALaterRead(t *testing.T) {
+	before, after := phaseNow.Add(-time.Second), phaseNow.Add(time.Second)
+	for name, tt := range map[string]struct {
+		start BlockerStart
+		want  bool
+	}{
+		"read after it was begun":          {BlockerStart{BegunAt: before}, true},
+		"read before it was begun":         {BlockerStart{BegunAt: after}, false},
+		"read as it was begun":             {BlockerStart{BegunAt: phaseNow}, false},
+		"read after it was confirmed":      {BlockerStart{BegunAt: before, Confirmed: true, ConfirmedAt: before}, true},
+		"read between the two":             {BlockerStart{BegunAt: before, Confirmed: true, ConfirmedAt: after}, false},
+		"read before one dropped and kept": {BlockerStart{Confirmed: true, ConfirmedAt: after}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newChaining()
+			tt.start.From = phaseNow.Add(-time.Minute)
+			c.marks.marks["FRG-20"] = tt.start
+			c.marks.unavailableToBegin = true
+			c.wantStarts(t)
+			if got := c.marks.marks["FRG-20"].Owner; got != tt.want {
+				t.Errorf("the owner's = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestPollRecordsOwnersWithinATimeOfItsOwn: the tickets that block another are
+// recorded first, since only those could be started later, and one left unrecorded
+// is still the owner's in this poll.
+func TestPollRecordsOwnersWithinATimeOfItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChaining()
+		c.board.issues, c.board.rows = nil, map[string]TicketRun{}
+		for i := range 20 {
+			c.waiting(fmt.Sprintf("FRG-%d", 100+i))
+		}
+		c.waiting("FRG-10", "FRG-20", "FRG-21")
+		c.add("FRG-20", "P3").DelegatedTo = "agent-1"
+		c.add("FRG-21", "P3")
+		c.marks.slowOwner = 2 * time.Second
+		began := time.Now()
+		c.wantStarts(t, "FRG-21")
+		if took := time.Since(began); took != blockerMarksTimeout {
+			t.Errorf("the poll took %v, want it cut at %v", took, blockerMarksTimeout)
+		}
+		if len(c.marks.writes) == 0 || c.marks.writes[0] != "owner FRG-20" {
+			t.Errorf("mark writes = %v, want the blocker recorded first", c.marks.writes)
+		}
+		if !strings.Contains(c.logs.String(), "msg=ticketOwnersNotAllRecorded tickets=15") || strings.Contains(c.logs.String(), "msg=ticketOwnerNotRecorded") {
+			t.Errorf("logs = %s, want the 15 left told in one line", c.logs)
+		}
+		c.marks.slowOwner = 0
+		c.wantStarts(t)
+		for _, i := range c.board.issues {
+			if i.ID != "FRG-21" && !c.marks.marks[i.ID].Owner {
+				t.Errorf("%s was not recorded by the next poll", i.ID)
+			}
+		}
+	})
 }
 
 // TestAStartedTicketBeginsItsChain: START over a ticket the rule had begun makes it
@@ -842,7 +1031,7 @@ func TestTheBlockersRuleReadsOnceAPoll(t *testing.T) {
 	if want := [][]string{{"FRG-10", "FRG-11", "FRG-20"}}; !reflect.DeepEqual(c.board.asked, want) {
 		t.Errorf("run rows read = %v, want %v", c.board.asked, want)
 	}
-	if want := [][]string{{"FRG-10", "FRG-20", "FRG-11", "FRG-32"}}; !reflect.DeepEqual(c.marks.reads, want) {
+	if want := [][]string{{"FRG-20", "FRG-11", "FRG-32", "FRG-10"}}; !reflect.DeepEqual(c.marks.reads, want) {
 		t.Errorf("marks read = %v, want the delegated tickets and the blockers once", c.marks.reads)
 	}
 
