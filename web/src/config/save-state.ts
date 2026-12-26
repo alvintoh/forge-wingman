@@ -4,15 +4,6 @@ import { modelName } from "../autonomy/format";
 import { postJSON } from "../post-json";
 import { isModelChoiceView, shownModels } from "./model-choice";
 import type { ModelChoiceView, ModelPhase, ShownModels } from "./model-choice";
-import {
-  isProjectSetting,
-  isSavedSwitches,
-  projectSetting,
-  settingName,
-  settingParts,
-  settingsOf,
-} from "./project-switches";
-import type { ProjectSetting, ProjectSwitches, SavedSwitches } from "./project-switches";
 import { inReviewWipRange, isReviewWIPView, parsedReviewWip } from "./review-wip";
 import { isRunsAtOnceView } from "./runs-at-once";
 import type { RunsAtOnceView } from "./runs-at-once";
@@ -20,9 +11,9 @@ import { PEAK_MODE, avoidsPeak, isPeakView, isPollIntervalView } from "./types";
 import type { PeakView } from "./types";
 
 /**
- * The page's two switches, each project's two, each phase's model, the runs-at-once N, the Review
- * WIP and the poll interval; a staged value is one the owner set and has not saved. A staged Review
- * WIP may sit outside its bounds while the owner corrects it.
+ * The page's two switches, each phase's model, the runs-at-once N, the Review WIP and the poll
+ * interval; a staged value is one the owner set and has not saved. A staged Review WIP may sit
+ * outside its bounds while the owner corrects it.
  */
 type Staged = {
   autoMerge?: boolean;
@@ -34,12 +25,10 @@ type Staged = {
   // The Review WIP as the owner typed it, which may be empty or not a whole number until corrected.
   reviewWip?: string;
   pollMinutes?: number;
-  [setting: ProjectSetting]: boolean | undefined;
 };
 
-type Switch = "autoMerge" | "avoidPeak" | ProjectSetting;
+type Switch = "autoMerge" | "avoidPeak";
 type Setting = keyof Staged;
-type PageSetting = Exclude<Setting, ProjectSetting>;
 type ModelSetting = "planModel" | "buildModel" | "reviewModel";
 
 const MODEL_SETTING: Record<ModelPhase, ModelSetting> = {
@@ -57,8 +46,8 @@ function isModelSetting(setting: Setting): setting is ModelSetting {
   return setting in PHASE_OF;
 }
 
-// Each of the page's own settings' names in the words that report a save.
-const SETTING_NAMES: Record<PageSetting, string> = {
+// Each setting's name in the words that report a save.
+const SETTING_NAMES: Record<Setting, string> = {
   autoMerge: "Auto-merge",
   planModel: "Plan model",
   buildModel: "Build model",
@@ -68,8 +57,9 @@ const SETTING_NAMES: Record<PageSetting, string> = {
   reviewWip: "Review WIP",
   pollMinutes: "Poll every",
 };
-// The page's own settings under the Projects section, in page order.
-const AFTER_PROJECTS: readonly PageSetting[] = [
+// The settings in page order, which is the order they save.
+const PAGE_ORDER: readonly Setting[] = [
+  "autoMerge",
   "planModel",
   "buildModel",
   "reviewModel",
@@ -79,21 +69,9 @@ const AFTER_PROJECTS: readonly PageSetting[] = [
   "pollMinutes",
 ];
 
-// saveOrder is staged's settings in page order, which is the order they save: the projects' own go
-// in the order of projects.
-function saveOrder(staged: Staged, projects: readonly ProjectSwitches[]): Setting[] {
-  const drawn = settingsOf(projects);
-  const ofProjects = Object.keys(staged)
-    .filter(isProjectSetting)
-    .toSorted((a, b) => drawn.indexOf(a) - drawn.indexOf(b));
-  const order: Setting[] = ["autoMerge", ...ofProjects, ...AFTER_PROJECTS];
-  return order.filter((setting) => staged[setting] !== undefined);
-}
-
 /** Each setting's saved value, null until it is read. */
 type Saved = {
   autoMerge: boolean | null;
-  projects: ProjectSwitches[] | null;
   avoidPeak: boolean | null;
   models: ModelChoiceView | null;
   runsAtOnce: RunsAtOnceView | null;
@@ -104,8 +82,6 @@ type Saved = {
 type Answers = {
   // The switch the auto-merge endpoint answered last, shown until the state reloads.
   autoMerge: boolean | null;
-  // What the project settings endpoint answered last for each repository.
-  projects: Record<string, SavedSwitches>;
   peak: PeakView | null;
   models: ModelChoiceView | null;
   runsAtOnce: RunsAtOnceView | null;
@@ -132,7 +108,6 @@ type Status = {
 /** What each control shows: the staged value, else the saved one. */
 type Shown = {
   autoMerge: boolean | null;
-  projects: ProjectSwitches[] | null;
   avoidPeak: boolean | null;
   // Each phase's model, null until the models are read.
   models: ShownModels | null;
@@ -259,15 +234,21 @@ const isEnabled = shape<{ enabled: boolean }>({ enabled: isBoolean });
 /** Refusal is an endpoint's 400, which carries the reason it refused. */
 class Refusal extends Error {}
 
-// post sends body to path and returns the answer once guard has checked it; with refusals set, a
-// 400 throws a Refusal holding the endpoint's reason.
-async function post<T>(
+type PostOptions = {
+  // A 400 throws a Refusal holding the endpoint's reason.
+  refusals?: boolean;
+  // Ends a request, or the read of its answer, still open.
+  signal?: AbortSignal;
+};
+
+/** post sends body to path and returns the answer once guard has checked it. */
+export async function post<T>(
   path: string,
   body: Record<string, unknown>,
   guard: (answer: unknown) => answer is T,
-  refusals = false,
+  { refusals = false, signal }: PostOptions = {},
 ): Promise<T> {
-  const response = await postJSON(path, body);
+  const response = await postJSON(path, body, signal);
   if (refusals && response.status === 400) {
     throw new Refusal((await response.text()).trim());
   }
@@ -284,7 +265,6 @@ async function post<T>(
 /** One endpoint's answer to a save, named by the setting it saved. */
 export type SavedAnswer =
   | { setting: "autoMerge"; enabled: boolean }
-  | { setting: ProjectSetting; switches: SavedSwitches }
   | { setting: "models"; choice: ModelChoiceView; changed: ModelSetting[] }
   | { setting: "avoidPeak"; view: PeakView }
   | { setting: "runsAtOnce"; view: RunsAtOnceView }
@@ -303,7 +283,6 @@ export const EMPTY_FORM: Form = {
   staged: {},
   answers: {
     autoMerge: null,
-    projects: {},
     peak: null,
     models: null,
     runsAtOnce: null,
@@ -348,17 +327,6 @@ export function afterSave(form: Form, answer: SavedAnswer): Form {
       ? answer.changed.reduce(unstage, form.staged)
       : unstage(form.staged, answer.setting);
   const { answers, lastSaved } = form;
-  if ("switches" in answer) {
-    const { repository } = settingParts(answer.setting);
-    // A null auto_merge says the choices could not be read, so the last one answered still stands.
-    const auto_merge =
-      answer.switches.auto_merge ?? answers.projects[repository]?.auto_merge ?? null;
-    const projects = {
-      ...answers.projects,
-      [repository]: { ...answer.switches, auto_merge },
-    };
-    return { ...form, staged, answers: { ...answers, projects } };
-  }
   switch (answer.setting) {
     case "autoMerge":
       return { ...form, staged, answers: { ...answers, autoMerge: answer.enabled } };
@@ -396,32 +364,10 @@ export function afterSave(form: Form, answer: SavedAnswer): Form {
   }
 }
 
-/**
- * changesMergeState says whether a save changed what the auto-merge state is read from: the main
- * switch, or a project's own auto-merge.
- */
-export function changesMergeState({ setting }: SavedAnswer): boolean {
-  return (
-    setting === "autoMerge" ||
-    (isProjectSetting(setting) && settingParts(setting).field === "auto_merge")
-  );
-}
-
-/** currentOf is each setting's saved value: a save's answer, else what the page read. */
-export function currentOf(saved: Saved, answers: Answers): Saved {
+// currentOf is each setting's saved value: a save's answer, else what the page read.
+function currentOf(saved: Saved, answers: Answers): Saved {
   return {
     autoMerge: answers.autoMerge ?? saved.autoMerge,
-    projects:
-      saved.projects?.map((project) => {
-        const answer = answers.projects[project.repository];
-        return answer === undefined
-          ? project
-          : {
-              ...project,
-              auto_merge: answer.auto_merge ?? project.auto_merge,
-              clear_blockers: answer.clear_blockers,
-            };
-      }) ?? null,
     avoidPeak: answers.peak === null ? saved.avoidPeak : avoidsPeak(answers.peak.mode),
     models: answers.models ?? saved.models,
     runsAtOnce: answers.runsAtOnce ?? saved.runsAtOnce,
@@ -445,14 +391,6 @@ export function formView(saved: Saved, form: Form, saving: boolean): FormView {
   return {
     shown: {
       autoMerge: staged.autoMerge ?? current.autoMerge,
-      projects:
-        current.projects?.map((project) => ({
-          ...project,
-          auto_merge:
-            staged[projectSetting("auto_merge", project.repository)] ?? project.auto_merge,
-          clear_blockers:
-            staged[projectSetting("clear_blockers", project.repository)] ?? project.clear_blockers,
-        })) ?? null,
       avoidPeak: staged.avoidPeak ?? current.avoidPeak,
       models:
         models === null
@@ -475,15 +413,9 @@ export function formView(saved: Saved, form: Form, saving: boolean): FormView {
 }
 
 /** failureWords names what did not save, the reason a refusal gave and, where something did, what did. */
-export function failureWords(
-  failed: Setting[],
-  saved: Setting[],
-  refused: Refused,
-  projects: readonly ProjectSwitches[] = [],
-): string {
-  const nameOf = (setting: Setting) =>
-    isProjectSetting(setting) ? settingName(setting, projects) : SETTING_NAMES[setting];
-  const names = (settings: Setting[]) => settings.map(nameOf).join(" and ");
+export function failureWords(failed: Setting[], saved: Setting[], refused: Refused): string {
+  const names = (settings: Setting[]) =>
+    settings.map((setting) => SETTING_NAMES[setting]).join(" and ");
   // The models save together, so a refusal names one reason for all of them.
   const reasons = new Set(failed.map((s) => refused[s]).filter((reason) => reason !== undefined));
   const lost = [`${names(failed)} could not be saved.`, ...reasons].join(" ");
@@ -494,15 +426,13 @@ export function failureWords(
 type Refused = Partial<Record<Setting, string>>;
 
 /**
- * saveStaged posts each staged setting to its endpoint, one after the other in page order, where
- * projects gives the order of the projects' own, and hands each answer to onSaved as it arrives. A
- * failure is logged and the rest still save; it answers which settings failed, the reason a model's
- * endpoint refused it with, and which saved.
+ * saveStaged posts each staged setting to its endpoint, one after the other in page order, and hands
+ * each answer to onSaved as it arrives. A failure is logged and the rest still save; it answers which
+ * settings failed, the reason a model's endpoint refused it with, and which saved.
  */
 export async function saveStaged(
   staged: Staged,
   onSaved: (answer: SavedAnswer) => void,
-  projects: readonly ProjectSwitches[] = [],
 ): Promise<{ failed: Setting[]; done: Setting[]; refused: Refused }> {
   const failed: Setting[] = [];
   const done: Setting[] = [];
@@ -512,11 +442,6 @@ export async function saveStaged(
       const body = { enabled: staged.autoMerge === true };
       const { enabled } = await post("/api/auto-merge", body, isEnabled);
       onSaved({ setting, enabled });
-    } else if (isProjectSetting(setting)) {
-      const { field, repository } = settingParts(setting);
-      const body = { repository, [field]: staged[setting] === true };
-      const switches = await post("/api/projects/settings", body, isSavedSwitches);
-      onSaved({ setting, switches });
     } else if (setting === "avoidPeak") {
       const mode = staged.avoidPeak === true ? PEAK_MODE.offPeakOnly : PEAK_MODE.always;
       onSaved({ setting, view: await post("/api/peak", { mode }, isPeakView) });
@@ -544,7 +469,9 @@ export async function saveStaged(
     for (const setting of changed) {
       models[PHASE_OF[setting]] = staged[setting];
     }
-    const choice = await post("/api/model-choice", { models }, isModelChoiceView, true);
+    const choice = await post("/api/model-choice", { models }, isModelChoiceView, {
+      refusals: true,
+    });
     onSaved({ setting: "models", choice, changed });
   }
 
@@ -564,7 +491,7 @@ export async function saveStaged(
     }
   }
 
-  const order = saveOrder(staged, projects);
+  const order = PAGE_ORDER.filter((setting) => staged[setting] !== undefined);
   const models = order.filter(isModelSetting);
   for (const setting of order) {
     if (!isModelSetting(setting)) {
@@ -587,9 +514,8 @@ export async function saveForm(
   onSaved: (answer: SavedAnswer) => void,
   apply: (change: (was: Form) => Form) => void,
   onDone: () => void,
-  projects: readonly ProjectSwitches[] = [],
 ): Promise<string | null> {
-  const { failed, done, refused } = await saveStaged(staged, onSaved, projects);
+  const { failed, done, refused } = await saveStaged(staged, onSaved);
   onDone();
   // A refused model is no longer staged, so the phase shows the model it had.
   apply((was) =>
@@ -598,22 +524,13 @@ export async function saveForm(
       failed.filter((setting) => refused[setting] !== undefined),
     ),
   );
-  return failed.length === 0 ? null : failureWords(failed, done, refused, projects);
-}
-
-// switchOf is the value a switch has in values, null while it is unread.
-function switchOf(values: Saved | Shown, setting: Switch): boolean | null {
-  if (!isProjectSetting(setting)) {
-    return values[setting];
-  }
-  const { field, repository } = settingParts(setting);
-  return values.projects?.find((project) => project.repository === repository)?.[field] ?? null;
+  return failed.length === 0 ? null : failureWords(failed, done, refused);
 }
 
 /** withToggled is form with the opposite of what a switch shows staged, or dropped when saved. */
 export function withToggled(form: Form, saved: Saved, setting: Switch): Form {
   const view = formView(saved, form, false);
-  return withStaged(form, setting, !switchOf(view.shown, setting), switchOf(view.saved, setting));
+  return withStaged(form, setting, !view.shown[setting], view.saved[setting]);
 }
 
 /**
@@ -621,7 +538,7 @@ export function withToggled(form: Form, saved: Saved, setting: Switch): Form {
  * owner staged and saves only what differs from the saved value, one endpoint after the other in
  * page order. A success adopts the endpoint's answer and clears that value; a failure keeps it
  * staged and the words name it. onAutoMergeSaved re-reads the auto-merge state, after a save of
- * the main switch or of a project's own. onSaveDone runs after every save, refused or not, and
+ * the switch. onSaveDone runs after every save, refused or not, and
  * re-reads the configuration, whose markers a save clears.
  */
 export function useConfigSave(
@@ -672,7 +589,7 @@ export function useConfigSave(
 
   function onSaved(answer: SavedAnswer) {
     setForm((was) => afterSave(was, answer));
-    if (changesMergeState(answer)) {
+    if (answer.setting === "autoMerge") {
       onAutoMergeSaved();
     }
   }
@@ -681,13 +598,7 @@ export function useConfigSave(
     await saveWhenAllowed({ changed: view.changed, valid: view.valid, saving }, async () => {
       setSaving(true);
       setFailure(null);
-      const failure = await saveForm(
-        form.staged,
-        onSaved,
-        setForm,
-        onSaveDone,
-        current.projects ?? [],
-      );
+      const failure = await saveForm(form.staged, onSaved, setForm, onSaveDone);
       setSaving(false);
       setFailure(failure);
     });

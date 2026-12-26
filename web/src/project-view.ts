@@ -65,7 +65,7 @@ export type ProjectView = {
   startable: boolean;
   notice: string | null;
   startDisabled: boolean;
-  // The project's Clear blockers automatically, which a server that does not hold it has on.
+  // The project's Auto-clear blockers, which a server that does not hold it has on.
   clearBlockers: boolean;
   // The tickets waiting on a blocker, those that need me first.
   waiting: WaitingTicket[];

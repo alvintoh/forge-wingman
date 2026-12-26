@@ -22,6 +22,7 @@ import { listedAfterRemoval, type Removal, settleRemoval } from "./remove-state"
 import { AllProjectsRow, RadioChoice } from "./filter-radio";
 import { useInbox } from "./inbox-context";
 import { SmallPill, TryAgainPill } from "./pill-button";
+import { StaleListLine } from "./stale-list";
 import { postJSON } from "./post-json";
 import { useKnownProject } from "./project-filter";
 import { foldWithChosen } from "./project-fold";
@@ -627,11 +628,7 @@ function ProjectsCard({
   const grouped = filter !== undefined && wide;
   return (
     <>
-      {stale && (
-        <p role="status" className={`${flush ? "" : "mt-4 "}text-cap text-defer`}>
-          The list could not be refreshed; showing the last read.
-        </p>
-      )}
+      {stale && <StaleListLine className={flush ? "" : "mt-4"} />}
       {/* The card is compact while its content is narrower than 28rem: on a phone and in the
           Overview's sidebar at every width. A wider card, in the desktop Projects modal or the
           stacked Overview of a tablet, keeps its full rows. */}

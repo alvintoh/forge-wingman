@@ -56,6 +56,7 @@ const statsRoute = createRoute({
 const configRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/config",
+  validateSearch: validateProjectSearch,
   component: Configuration,
 });
 

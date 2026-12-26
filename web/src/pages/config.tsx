@@ -8,7 +8,8 @@ import { ConcurrencySection } from "../config/concurrency-section";
 import { isModelChoiceView } from "../config/model-choice";
 import type { ModelChoiceView } from "../config/model-choice";
 import { ModelsSection } from "../config/models-section";
-import { switchesOf } from "../config/project-switches";
+import type { ProjectSwitches } from "../config/project-switches";
+import { ProjectWindow } from "../config/project-window";
 import { ProjectsSection } from "../config/projects-section";
 import { isRunsAtOnceView } from "../config/runs-at-once";
 import type { RunsAtOnceView } from "../config/runs-at-once";
@@ -23,6 +24,7 @@ import {
   isRunsPerRepoView,
 } from "../config/types";
 import type { ConfigView, PeakView, PollIntervalView, RunsPerRepoView } from "../config/types";
+import { useProjectWindow } from "../config/use-project-window";
 import { pageTitleClass } from "../page-title";
 import { useProjects } from "../project-list";
 import type { ProjectsState } from "../project-list";
@@ -31,7 +33,12 @@ import type { Read } from "../stats/use-read";
 
 type SettingsCardProps = {
   autonomy: Read<AutonomyView>;
-  projects: ProjectsState["status"];
+  projects: {
+    status: ProjectsState["status"];
+    stale: boolean;
+    rows: readonly ProjectSwitches[] | null;
+    show: (repository: string) => void;
+  };
   peak: Read<PeakView>;
   config: Read<ConfigView>;
   choice: Read<ModelChoiceView>;
@@ -80,11 +87,11 @@ export function SettingsCard({
         onToggle={toggleAutoMerge}
       />
       <ProjectsSection
-        status={projects}
-        projects={form.shown.projects}
+        status={projects.status}
+        projects={projects.rows}
         mainOff={form.shown.autoMerge === false}
-        disabled={form.saving}
-        onToggle={form.toggle}
+        stale={projects.stale}
+        onOpen={projects.show}
       />
       <ModelsSection
         config={config}
@@ -145,25 +152,28 @@ export function SavePair({ form, statusId, onBack, onSave }: SavePairProps) {
 
 /**
  * Configuration holds every setting in one centred column, 598px at most: the auto-merge switch,
- * each project's own auto-merge and Clear blockers automatically switches, the model of each phase,
- * chosen from a list, with the Avoid peak hours switch, runs at once (N), then the concurrency
- * limits: the Review WIP stepper and Poll every, which the page saves; Runs per repo, saved in the
- * owner database but read-only on this page; and the dispatcher's GitHub job limit. One BACK / SAVE
- * pair ends the page and saves whatever changed.
+ * the projects, each row opening the window that holds and saves that project's own settings, the
+ * model of each phase, chosen from a list, with the Avoid peak hours switch, runs at once (N), then
+ * the concurrency limits: the Review WIP stepper and Poll every, which the page saves; Runs per repo,
+ * saved in the owner database but read-only on this page; and the dispatcher's GitHub job limit. One
+ * BACK / SAVE pair ends the page and saves whatever changed on it.
  */
 export function Configuration() {
   const autonomy = useRead("/api/autonomy", isAutonomy, "autonomyNotRead");
-  const { state: projects } = useProjects();
+  const list = useProjects();
   const peak = useRead("/api/peak", isPeakView, "peakNotRead");
   const config = useRead("/api/config", isConfigView, "configNotRead");
   const choice = useRead("/api/model-choice", isModelChoiceView, "modelChoiceNotRead");
   const runsPerRepo = useRead("/api/runs-per-repo", isRunsPerRepoView, "runsPerRepoNotRead");
   const runsAtOnce = useRead("/api/runs-at-once", isRunsAtOnceView, "runsAtOnceNotRead");
   const pollInterval = useRead("/api/poll-interval", isPollIntervalView, "pollIntervalNotRead");
+  const projects = useProjectWindow(list, {
+    reloadConfig: config.reload,
+    reloadAutonomy: autonomy.reload,
+  });
   const form = useConfigSave(
     {
       autoMerge: autonomy.status === "ready" ? autonomy.body.auto_merge.switch_on : null,
-      projects: projects.status === "ready" ? switchesOf(projects.projects) : null,
       avoidPeak: peak.status === "ready" ? avoidsPeak(peak.body.mode) : null,
       models: choice.status === "ready" ? choice.body : null,
       runsAtOnce: runsAtOnce.status === "ready" ? runsAtOnce.body : null,
@@ -198,7 +208,7 @@ export function Configuration() {
         </h1>
         <SettingsCard
           autonomy={autonomy}
-          projects={projects.status}
+          projects={{ ...projects, status: list.state.status, stale: list.state.stale }}
           peak={peak}
           config={config}
           choice={choice}
@@ -224,6 +234,16 @@ export function Configuration() {
         )}
         <SavePair form={form} statusId={statusId} onBack={back} onSave={save} />
       </div>
+      {projects.open !== null && (
+        <ProjectWindow
+          key={projects.open.repository}
+          project={projects.open}
+          mainOff={form.shown.autoMerge === false}
+          onClose={projects.shut}
+          onAnswered={projects.answered}
+          onEnded={projects.ended}
+        />
+      )}
     </section>
   );
 }

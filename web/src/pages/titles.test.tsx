@@ -310,6 +310,7 @@ describe("the page titles", () => {
       expect(shown(html)).toBe(
         "Off: not switched on for this project; 7.5% rewrite rate over its last 30 merged PRs",
       );
+      expect(html).toContain('href="/config?project=alvintoh%2Fforge-wingman"');
     });
 
     it("keeps the project's own state when its own figures cannot be read", async () => {
@@ -338,6 +339,53 @@ describe("the page titles", () => {
     const html = await failed("/config", <Configuration />);
     expect(headings(html).map((head) => head.text)).toEqual(["Configuration"]);
     expect(html).toContain("The auto-merge state could not be read.");
+  });
+
+  describe("a project's settings window on Configuration", () => {
+    const at = (search: string) =>
+      answered("/config", `/config${search}`, <Configuration />, new Map());
+
+    it("is open for the listed project the address names, whatever case it is spelt in", async () => {
+      for (const named of ["alvintoh%2Fforge-wingman", "Alvintoh%2FForge-Wingman"]) {
+        const html = await at(`?project=${named}`);
+        expect(html).toMatch(/<dialog[^>]*aria-label="forge-wingman settings"/);
+      }
+    });
+
+    it("stays shut with no project named, and for one the list does not hold", async () => {
+      expect(await at("")).not.toContain("<dialog");
+      expect(await at("?project=acme%2Fgone")).not.toContain("<dialog");
+    });
+
+    it("waits for the list on a load straight onto the address", async () => {
+      const html = await screen(
+        "/config",
+        <Configuration />,
+        InboxProvider,
+        "/config?project=alvintoh%2Fforge-wingman",
+      );
+      expect(html).toContain("Reading the projects…");
+      expect(html).not.toContain("<dialog");
+    });
+
+    it("says the project's Auto-merge is held while the page's is off", async () => {
+      const off = {
+        ...autonomyFixture,
+        auto_merge: { ...autonomyFixture.auto_merge, switch_on: false },
+      };
+      const switched = { ...LISTED_PROJECT, auto_merge: true, clear_blockers: true };
+      listing = { ...LISTED, state: { ...LISTED.state, projects: [switched] } };
+      served = new Map([["/api/autonomy", off]]);
+      const url = "/config?project=alvintoh%2Fforge-wingman";
+      try {
+        const html = await screen("/config", <Configuration />, InboxProvider, url);
+        expect(html).toContain("No effect now: Auto-merge on Configuration is off.");
+        expect(html).toContain("Auto-merge on (off above), Auto-clear blockers on");
+      } finally {
+        listing = null;
+        served = new Map();
+      }
+    });
   });
 
   it("keeps the Plans title over a view drawn from a failed read", () => {
