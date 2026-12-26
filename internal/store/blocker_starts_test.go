@@ -87,6 +87,16 @@ func TestABlockerStartIsBegunAgainOnlyWhileItCannotHaveLanded(t *testing.T) {
 
 // TestABlockerStartUnderWayIsAnotherPollsToSettle: a begin within the minute one
 // poll may spend on it is refused, and the next scheduled poll's is not.
+func TestABlockerStartIsBegunAgainFromATimeFinerThanTheStoreKeeps(t *testing.T) {
+	s, id := blockerStarts(t)
+	ctx, from := context.Background(), ticketFrom.Add(500*time.Nanosecond)
+	for i, at := range []time.Time{queueAt, queueAt.Add(time.Hour)} {
+		if begun, err := s.BeginBlockerStart(ctx, id, from, at); err != nil || !begun {
+			t.Fatalf("begin %d = %v, %v, want it begun: the ticket is unchanged", i+1, begun, err)
+		}
+	}
+}
+
 func TestABlockerStartUnderWayIsAnotherPollsToSettle(t *testing.T) {
 	ctx := context.Background()
 	for after, want := range map[time.Duration]bool{-time.Second: false, 0: false, startRetryAfter: false, startRetryAfter + time.Millisecond: true, 10 * time.Minute: true} {

@@ -95,7 +95,7 @@ func (s *BlockerStarts) BeginBlockerStart(ctx context.Context, ticket string, fr
 			if err := snap.DataTo(&d); err != nil {
 				return err
 			}
-			if was := d.start(); was.Confirmed || was.Owner || !was.From.Equal(from) || at.Sub(was.BegunAt) <= startRetryAfter {
+			if was := d.start(); was.Confirmed || was.Owner || !was.From.Equal(storedTime(from)) || at.Sub(was.BegunAt) <= startRetryAfter {
 				return nil
 			}
 		}
