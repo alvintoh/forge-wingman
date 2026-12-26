@@ -224,7 +224,7 @@ func newClearing(t *testing.T) *clearing {
 		pulls: &countingPullRequests{fakePullRequests: &fakePullRequests{closed: map[string][]ClosedPR{
 			"octo/widget": {{Number: 7, Title: blockerTitle, Body: provenBody, URL: blockerPull, MergedAt: phaseNow}},
 		}}},
-		runs:   &markedRuns{runs: map[string]TicketRun{"FRG-1": {Ended: true, PullURL: blockerPull}}, marks: marks},
+		runs:   &markedRuns{runs: map[string]TicketRun{"FRG-1": {Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-29 * 24 * time.Hour)}}, marks: marks},
 		marks:  marks,
 		snaps:  &fakeSnapshots{},
 		config: Config{Repos: []string{"octo/widget"}},
@@ -248,6 +248,7 @@ func (c *clearing) poll(t *testing.T, ctx context.Context) {
 	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
 	c.logs = captureLogs(&d)
 	d.OpenPRs, d.PullRequests = c.open, c.pulls
+	d.Now = func() time.Time { return phaseNow }
 	issues := make([]Issue, len(c.issues))
 	copy(issues, c.issues)
 	issues[0].UpdatedAt = c.board.updated
@@ -378,9 +379,13 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 		"the run is in flight": {func(c *clearing) {
 			c.runs.runs["FRG-1"] = TicketRun{Ended: true, Stage: PhaseStageBuilding, PullURL: blockerPull}
 		}, kept + keptRunUnfinished},
-		"the run waits for a decision": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{PullURL: blockerPull} }, kept + keptRunUnfinished},
+		"the run last changed 30 days ago": {func(c *clearing) {
+			c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-30 * 24 * time.Hour)}
+		}, kept + keptRunOld},
+		"the run's last change is unknown": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: blockerPull} }, kept + keptRunOld},
+		"the run waits for a decision":     {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{PullURL: blockerPull} }, kept + keptRunUnfinished},
 		"the run opened no pull request": {func(c *clearing) {
-			c.runs.runs["FRG-1"] = TicketRun{Ended: true}
+			c.runs.runs["FRG-1"] = TicketRun{Ended: true, UpdatedAt: phaseNow}
 			c.merged().URL = ""
 		}, kept + keptRunNotMerged},
 		"only another pull request merged": {func(c *clearing) { c.merged().URL = "https://github.com/octo/widget/pull/70" }, kept + keptRunNotMerged},
@@ -786,7 +791,7 @@ func TestPollCutShortSettlesTheMoveInHandAndStartsNoOther(t *testing.T) {
 	c := newClearing(t)
 	c.issues = append(c.issues, phaseIssue("FRG-3", "started", "P1", 1, "agent-1"))
 	c.issues[1].BlockedByOpen = append(c.issues[1].BlockedByOpen, "FRG-3")
-	c.runs.runs["FRG-3"] = TicketRun{Ended: true, PullURL: "https://github.com/octo/widget/pull/8"}
+	c.runs.runs["FRG-3"] = TicketRun{Ended: true, PullURL: "https://github.com/octo/widget/pull/8", UpdatedAt: phaseNow}
 	c.merge(ClosedPR{Number: 8, Title: "feat: FRG-3 the other blocker", Body: provenBody, URL: "https://github.com/octo/widget/pull/8"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

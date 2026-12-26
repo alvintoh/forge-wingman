@@ -1009,6 +1009,7 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 			Stage:      stages[snap.Ref.ID],
 			MarkedDone: row[doneMarkedAtField] != nil,
 		}
+		run.UpdatedAt, _ = row[updatedAtField].(time.Time)
 		if !run.MarkedDone && row[doneBegunAtField] != nil {
 			run.DoneBegun = true
 			run.DoneFrom, _ = row[doneFromField].(time.Time)

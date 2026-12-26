@@ -128,6 +128,8 @@ type TicketRun struct {
 	// seen it there, and DoneFrom the ticket's last change as read before the move.
 	DoneBegun bool
 	DoneFrom  time.Time
+	// UpdatedAt is the row's last change.
+	UpdatedAt time.Time
 }
 
 // ProjectPhaseDeps are the optional dependencies of the phase poll; it runs

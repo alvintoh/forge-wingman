@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 const (
@@ -25,6 +27,7 @@ const (
 	keptRunUnfinished = "run-unfinished"
 	keptRunNotMerged  = "run-pull-request-not-merged"
 	keptReverted      = "reverted"
+	keptRunOld        = "run-too-old"
 )
 
 // TicketCompleter moves a ticket to its team's completed state in two steps, so
@@ -100,7 +103,7 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 			d.Logger.Warn("blockerMoveUnsettled", "ticket", id)
 			continue
 		}
-		if reason := runKeepsOpen(run, ok, id, pullsNaming(merged, id), closed); reason != "" {
+		if reason := runKeepsOpen(run, ok, id, pullsNaming(merged, id), closed, d.Now()); reason != "" {
 			d.Logger.Info("mergedBlockerKeptOpen", "ticket", id, "reason", reason)
 			continue
 		}
@@ -145,8 +148,9 @@ func keepOpen(issue Issue, projects []PhaseProject, pulls []ClosedPR, closed []r
 
 // runKeepsOpen is why a ticket's run leaves it open, or empty: the run has to
 // have ended, one of merged, those naming ticket id, has to be the pull request it
-// opened, and nothing in closed may take that work back.
-func runKeepsOpen(run TicketRun, found bool, id string, merged []ClosedPR, closed []repoClosed) string {
+// opened, and nothing in closed may take that work back. A run last changed before
+// the window TicketClosures marks may be of a ticket already closed once, unseen.
+func runKeepsOpen(run TicketRun, found bool, id string, merged []ClosedPR, closed []repoClosed, now time.Time) string {
 	switch {
 	case !found:
 		return keptNoRun
@@ -156,6 +160,8 @@ func runKeepsOpen(run TicketRun, found bool, id string, merged []ClosedPR, close
 		return keptRunNotMerged
 	case takenBack(closed, id, run.PullURL):
 		return keptReverted
+	case !run.UpdatedAt.After(now.Add(-runner.TrailingWindow)):
+		return keptRunOld
 	}
 	return ""
 }

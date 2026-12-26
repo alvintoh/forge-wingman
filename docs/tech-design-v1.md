@@ -286,8 +286,9 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
 
     **A ticket seen closed once is never moved again**, whoever closed it, so one the owner reopens
     stays open. Each poll writes `ticket_done_at` on the ended run rows of the tickets Linear holds
-    completed or canceled, among the rows updated in the last 30 days that it already reads for the inbox. A
-    ticket closed and reopened between two polls is not seen.
+    completed or canceled, among the rows updated in the last 30 days that it already reads for the inbox. So
+    a blocker whose run last changed before that is left open too: it may have been closed once
+    unseen. A ticket closed and reopened between two polls is not seen.
 
     **A move is recorded before it is made.** The run row takes `ticket_done_begun_at` and the
     ticket's Linear `updatedAt` (`ticket_done_from`) first, and `ticket_done_at` once Linear confirms
