@@ -389,19 +389,22 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
 
     **`stopped` promises a retry**, so the inbox's own test decides it. A run that was cancelled or
     abandoned, made no changes, had its pull request closed unmerged, or last changed before the
-    inbox's 30 days reads `by-hand`.
+    inbox's 30 days reads `by-hand`. So does a blocker marked Duplicate, until the blocked-by link is
+    removed.
 
     **A merged pull request that only names the ticket in its title** counts as the ticket's own once
     the ticket was begun. One not started and with no run reads by its own state, since the poll may
     start it. A ticket begun by hand whose first of several pull requests merged therefore reads
-    `merged`, though work is left: leave the ticket's id out of the title of any part but the last.
+    `merged`, though work is left: leave the ticket's id out of the title of any part but the last. A
+    ticket finished by hand but left not started is built again once handed over, so mark it Done.
 
     **Nothing will hand a blocker over**, with the setting on, when it is the owner's and
     START would not take it (the poll logs `handed-over-before`), when the hold label on the waiting
     ticket pauses its chain and no other ticket brings it, or when it was left out of a phase whose
     runs are still queued or in flight, since START is offered only once they end. While none is, a
     ticket the snapshot lists as `eligible` reads `not-started`, whoever handed it over before, unless
-    an open pull request names it.
+    an open pull request names it. Where two repositories share the Linear project, the START that
+    takes it can be the other repository's.
 
     `merge` and `merging` are told apart by the function the inbox uses, so the two agree. That reads
     GitHub and the auto-merge settings once each a poll, and only while a blocker's pull request is
