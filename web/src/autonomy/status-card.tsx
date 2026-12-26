@@ -36,12 +36,14 @@ function Rules() {
   );
 }
 
-// The outlined pill that links to the settings: 36x22 to the eye, 44x44 to the finger.
-function SettingsPill() {
+// The outlined pill that links to the settings, the chosen project's own open: 36x22 to the eye,
+// 44x44 to the finger.
+function SettingsPill({ project }: Pick<MergeStatusCardProps, "project">) {
   return (
     <Link
       to="/config"
-      aria-label="Auto-merge settings"
+      search={project === undefined ? {} : { project: project.repository }}
+      aria-label={`Auto-merge settings${project === undefined ? "" : ` for ${project.name}`}`}
       className="group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center focus-visible:outline-none!"
     >
       <span className="inline-flex h-5.5 w-9 items-center justify-center rounded-full border border-ink2 bg-card text-ink2 group-focus-visible:outline-3 group-focus-visible:outline-offset-2 group-focus-visible:outline-accent">
@@ -58,7 +60,7 @@ function SettingsPill() {
 export type MergeStatusCardProps = {
   merge: MergeState;
   // The chosen project, whose own state and rate the card shows in place of the pooled ones.
-  project?: ChosenProject & { name: string };
+  project?: ChosenProject & { name: string; repository: string };
 };
 
 const CAPTION = `${captionClass} text-ink2`;
@@ -97,7 +99,7 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
         <div className="flex items-center gap-2">
           <Status on={(project ?? merge).effective} />
         </div>
-        <SettingsPill />
+        <SettingsPill project={project} />
       </div>
       {/* The longest lines sit invisible in the same cell, so no choice of project changes the height. */}
       <p className="mt-1 grid grid-cols-1 text-body leading-5.5 text-ink2">

@@ -32,7 +32,7 @@ function Switch({ on, labelledBy, describedBy, disabled, onToggle }: SwitchProps
         aria-describedby={describedBy}
         disabled={disabled}
         onClick={onToggle}
-        className="group -mr-1.5 inline-flex h-11 w-14 cursor-pointer items-center justify-center focus-visible:outline-none! disabled:cursor-not-allowed disabled:opacity-60"
+        className="group relative -mr-1.5 inline-flex h-11 w-14 cursor-pointer items-center justify-center focus-visible:outline-none! disabled:cursor-not-allowed disabled:opacity-60"
       >
         <span
           className={`relative h-6.5 w-11 rounded-full group-focus-visible:outline-3 group-focus-visible:outline-offset-2 group-focus-visible:outline-accent ${on ? "bg-accent" : "bg-card ring-2 ring-ink2 ring-inset"}`}
@@ -48,12 +48,9 @@ function Switch({ on, labelledBy, describedBy, disabled, onToggle }: SwitchProps
 
 type SwitchRowProps = {
   name: string;
-  // The heading's level: a section's own switch is its h2, a switch inside a section an h3, a
-  // switch in a named group inside a section an h4.
-  level: "h2" | "h3" | "h4";
-  // The id of the group's name, which the switch's own name then starts with. A grouped row is
-  // compact: its name is regular label text and its sentence sits close under it.
-  groupId?: string;
+  // The heading's level: a section's own switch is its h2, a switch inside a section or a window an
+  // h3.
+  level: "h2" | "h3";
   on: boolean | null;
   disabled: boolean;
   onToggle: () => void;
@@ -62,43 +59,9 @@ type SwitchRowProps = {
 };
 
 /** SwitchRow is a setting's name with its switch at the right, then the sentence under it. */
-export function SwitchRow({
-  name,
-  level,
-  groupId,
-  on,
-  disabled,
-  onToggle,
-  children,
-}: SwitchRowProps) {
+export function SwitchRow({ name, level, on, disabled, onToggle, children }: SwitchRowProps) {
   const id = useId();
   const Heading = level;
-  if (groupId !== undefined) {
-    const says = children !== null;
-    return (
-      <div className="flex justify-between gap-3">
-        <div
-          className={`flex min-h-11 min-w-0 flex-col ${says ? "pt-3.25 pb-1" : "justify-center"}`}
-        >
-          <Heading id={`${id}-name`} className="text-label leading-4.5 text-ink">
-            {name}
-          </Heading>
-          {says && (
-            <p id={`${id}-says`} className="text-cap leading-4 text-ink2">
-              {children}
-            </p>
-          )}
-        </div>
-        <Switch
-          on={on}
-          labelledBy={`${groupId} ${id}-name`}
-          describedBy={says ? `${id}-says` : undefined}
-          disabled={disabled}
-          onToggle={onToggle}
-        />
-      </div>
-    );
-  }
   return (
     <>
       <div className="flex min-h-11 items-center justify-between gap-3">

@@ -45,7 +45,7 @@ const tile: Tile = {
   trend: "flat",
 };
 
-const on = { name: "widgets", effective: true, reason: "on", tile };
+const on = { name: "widgets", repository: "acme/widgets", effective: true, reason: "on", tile };
 const off = { ...on, effective: false, reason: "repository-off" };
 
 // shownLine is the rate line a reader sees, not the invisible ones that size the card.
@@ -118,5 +118,15 @@ describe("MergeStatusCard", () => {
     const markup = await card();
     expect(markup).toContain("Merges itself: any size, including open review findings.");
     expect(markup).toContain("You merge: front-end changes.");
+  });
+
+  it("links to Configuration, with the chosen project's own settings open", async () => {
+    const pill = (markup: string) => /<a [^>]*>/.exec(markup)?.[0] ?? "";
+    const pooled = pill(await card());
+    expect(pooled).toContain('href="/config"');
+    expect(pooled).toContain('aria-label="Auto-merge settings"');
+    const chosen = pill(await card({ project: on }));
+    expect(chosen).toContain('href="/config?project=acme%2Fwidgets"');
+    expect(chosen).toContain('aria-label="Auto-merge settings for widgets"');
   });
 });

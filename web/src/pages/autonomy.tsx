@@ -52,7 +52,11 @@ export function Autonomy() {
   const project =
     pooled === null || chosen === null
       ? undefined
-      : { ...chosenProject(pooled, chosen), name: displayName(chosen, list.projects) };
+      : {
+          ...chosenProject(pooled, chosen),
+          name: displayName(chosen, list.projects),
+          repository: chosen,
+        };
   const mounted = released && pooled !== null && shown !== null;
 
   return (

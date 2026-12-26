@@ -1,107 +1,85 @@
+import { Chevron } from "../inbox/chevron";
 import type { ProjectsState } from "../project-list";
-import { FIELD_NAMES, PROJECT_FIELDS, projectSetting } from "./project-switches";
-import type { ProjectSetting, ProjectSwitches } from "./project-switches";
-import { SwitchRow } from "./switch";
+import { projectWords } from "./project-switches";
+import type { ProjectSwitches } from "./project-switches";
+import { PROJECTS_TITLE_ID, projectRowId } from "./use-project-window";
 
-const TITLE_ID = "config-projects";
-
-type ProjectRowsProps = {
+type ProjectRowProps = {
   project: ProjectSwitches;
-  // The main Auto-merge switch shows Off, so the project's own has no effect.
   mainOff: boolean;
-  disabled: boolean;
-  onToggle: (setting: ProjectSetting) => void;
+  onOpen: (repository: string) => void;
 };
 
-/** ProjectRows is one project's name over its two switches. */
-function ProjectRows({ project, mainOff, disabled, onToggle }: ProjectRowsProps) {
-  const nameId = `${TITLE_ID}-${project.repository}`;
+// ProjectRow is one project's name over its saved settings in words, the whole row one button.
+function ProjectRow({ project, mainOff, onOpen }: ProjectRowProps) {
+  const words = projectWords(project, mainOff);
   return (
-    <li>
-      <h3 id={nameId} className="text-label leading-5 font-semibold wrap-anywhere text-ink">
-        {project.name}
-      </h3>
-      {PROJECT_FIELDS.map((field) => (
-        <SwitchRow
-          key={field}
-          name={FIELD_NAMES[field]}
-          level="h4"
-          groupId={nameId}
-          on={project[field]}
-          disabled={disabled}
-          onToggle={() => onToggle(projectSetting(field, project.repository))}
-        >
-          {field === "auto_merge" && mainOff && project.auto_merge === true
-            ? "No effect while Auto-merge above is off."
-            : null}
-        </SwitchRow>
-      ))}
+    <li className="border-hair not-first:-mt-px not-first:border-t">
+      <button
+        type="button"
+        id={projectRowId(project.repository)}
+        aria-haspopup="dialog"
+        onClick={() => onOpen(project.repository)}
+        className="flex min-h-15 w-full cursor-pointer items-center justify-between gap-3 py-2 text-left"
+      >
+        <span className="min-w-0">
+          <span className="block text-body leading-5 font-semibold wrap-anywhere text-ink">
+            {project.name}
+          </span>{" "}
+          {words !== "" && <span className="block text-label leading-5 text-ink2">{words}</span>}
+        </span>
+        <Chevron className="" />
+      </button>
     </li>
   );
 }
 
 type ProjectsSectionProps = {
   status: ProjectsState["status"];
-  // Each listed project with the values its switches show, null until the list is read.
+  // Each listed project with its saved values, null until the list is read.
   projects: readonly ProjectSwitches[] | null;
+  // The page's Auto-merge switch shows Off, so a project's own has no effect.
   mainOff: boolean;
-  disabled: boolean;
-  onToggle: (setting: ProjectSetting) => void;
+  onOpen: (repository: string) => void;
 };
 
-/**
- * ProjectsSection says what a project's two switches do, then lists each project with them. A
- * switch saves nothing; the page's one SAVE saves it.
- */
-export function ProjectsSection({
-  status,
-  projects,
-  mainOff,
-  disabled,
-  onToggle,
-}: ProjectsSectionProps) {
+/** ProjectsSection lists each project with its settings in words; a row opens its settings window. */
+export function ProjectsSection({ status, projects, mainOff, onOpen }: ProjectsSectionProps) {
   return (
     <section
-      aria-labelledby={TITLE_ID}
+      aria-labelledby={PROJECTS_TITLE_ID}
       aria-busy={status === "loading"}
-      className="border-t border-hair pt-3.5 pb-5 text-label leading-5"
+      className="border-t border-hair pt-3.5 pb-1 text-label leading-5"
     >
-      <h2 id={TITLE_ID} className="flex min-h-11 items-center text-body font-semibold text-ink">
+      <h2
+        id={PROJECTS_TITLE_ID}
+        tabIndex={-1}
+        className="flex min-h-11 items-center text-body font-semibold text-ink"
+      >
         Projects
       </h2>
-      <div className="space-y-1 text-ink">
-        <p>Auto-merge lets a project's own PRs merge themselves, while Auto-merge above is on.</p>
-        <p>
-          Clear blockers automatically also starts what a started ticket depends on, in any phase or
-          none, and marks it Done once its PR is merged and nothing is left to check by hand. Off,
-          both are yours to do.
-        </p>
-        <p className="text-ink2">
-          An open blocker is never skipped, and the run and budget limits still apply.
-        </p>
-      </div>
+      <p className="text-ink">Choose a project to change its settings.</p>
       {status === "loading" && (
-        <p role="status" className="mt-3.5 text-ink2">
+        <p role="status" className="mt-3.5 pb-4 text-ink2">
           Reading the projects…
         </p>
       )}
       {status === "error" && (
-        <p role="alert" className="mt-3.5 text-ink2">
+        <p role="alert" className="mt-3.5 pb-4 text-ink2">
           The projects could not be read.
         </p>
       )}
       {projects !== null && projects.length === 0 && (
-        <p className="mt-3.5 text-ink2">No projects yet.</p>
+        <p className="mt-3.5 pb-4 text-ink2">No projects yet.</p>
       )}
       {projects !== null && projects.length > 0 && (
-        <ul className="mt-3.5 space-y-4">
+        <ul>
           {projects.map((project) => (
-            <ProjectRows
+            <ProjectRow
               key={project.repository}
               project={project}
               mainOff={mainOff}
-              disabled={disabled}
-              onToggle={onToggle}
+              onOpen={onOpen}
             />
           ))}
         </ul>

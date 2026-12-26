@@ -104,7 +104,7 @@ describe("reasonOf", () => {
     ["merged", "it is merged. Mark it Done in Linear."],
     [
       "not-started",
-      "delegate it to Forge Wingman in Linear, or turn on Clear blockers automatically in Configuration.",
+      "delegate it to Forge Wingman in Linear, or turn on Auto-clear blockers in Configuration.",
     ],
   ])("words %s as my step with the switch off", (reason, words) => {
     expect(reasonOf(ticket({ reason, needs_me: true }), false, "by itself")).toEqual({

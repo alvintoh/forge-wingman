@@ -93,7 +93,6 @@ describe("saveStaged", () => {
 
 const SAVED = {
   autoMerge: true,
-  projects: null,
   avoidPeak: true,
   models: null,
   runsAtOnce: null,
