@@ -119,6 +119,11 @@ type TicketRun struct {
 	Ended  bool
 	Queued bool
 	Stage  string
+	// PullURL is the pull request the run opened, empty unless the run's last
+	// attempt ended by opening one.
+	PullURL string
+	// MarkedDone is whether a poll has moved the ticket to Done, or began to.
+	MarkedDone bool
 }
 
 // ProjectPhaseDeps are the optional dependencies of the phase poll; it runs
@@ -137,6 +142,10 @@ type ProjectPhaseDeps struct {
 	Closures TicketClosures
 	// Archived is optional: left unset, no archived ticket is cancelled.
 	Archived ArchivedTickets
+	// Completer and DoneMarks are optional: with either unset, no merged blocker
+	// is marked Done.
+	Completer TicketCompleter
+	DoneMarks DoneMarks
 }
 
 func (p ProjectPhaseDeps) ready() bool {
@@ -201,8 +210,10 @@ type phaseView struct {
 // project's snapshot, and carries out each pending start request. A Linear read
 // that fails writes an unreadable snapshot and delegates nothing; no failure
 // here fails the poll. A start on a repository this poll did not find reachable
-// is refused.
-func pollProjects(ctx context.Context, d Deps, reaches []RepoReach) {
+// is refused. Between the read and the snapshots, each merged blocker with
+// nothing left to check is marked Done; openPulls is each repository's open pull
+// requests as this poll read them, with no entry for one it could not read.
+func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls map[string][]ClosedPR) {
 	deps := d.ProjectPhases
 	if !deps.ready() {
 		return
@@ -222,7 +233,9 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach) {
 		d.Logger.Warn("phaseIssuesUnread", "err", err.Error())
 	}
 	if err == nil {
-		recordClosed(ctx, d, projects, issues, at)
+		closed := closedPullRequests(ctx, d, projects)
+		recordClosed(ctx, d, issues, closed, at)
+		clearBlockers(ctx, d, projects, issues, closed, openPulls)
 	}
 	views := make([]phaseView, 0, len(projects))
 	for _, p := range projects {
@@ -281,7 +294,7 @@ func sweepArchived(ctx context.Context, d Deps, projects []PhaseProject) {
 // canceled, and of the open tickets a merged pull request names in its title,
 // so the inbox stops offering a retry of work closed elsewhere. A failure is
 // logged and leaves the poll running.
-func recordClosed(ctx context.Context, d Deps, projects []PhaseProject, issues []Issue, at time.Time) {
+func recordClosed(ctx context.Context, d Deps, issues []Issue, pulls []repoClosed, at time.Time) {
 	closures := d.ProjectPhases.Closures
 	if closures == nil {
 		return
@@ -292,7 +305,11 @@ func recordClosed(ctx context.Context, d Deps, projects []PhaseProject, issues [
 			closed = append(closed, issue.ID)
 		}
 	}
-	closed = append(closed, mergedTickets(issues, projectPullRequests(ctx, d, projects))...)
+	var prs []ClosedPR
+	for _, r := range pulls {
+		prs = append(prs, r.prs...)
+	}
+	closed = append(closed, mergedTickets(issues, prs)...)
 	if len(closed) == 0 {
 		return
 	}
@@ -306,24 +323,32 @@ func recordClosed(ctx context.Context, d Deps, projects []PhaseProject, issues [
 	}
 }
 
-// projectPullRequests returns the closed pull requests of each distinct
-// repository the projects name. A truncated listing is used as read; a failed
-// one is logged and leaves that repository's pull requests out.
-func projectPullRequests(ctx context.Context, d Deps, projects []PhaseProject) []ClosedPR {
-	var repos []string
-	for _, p := range projects {
-		if !slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, p.Repository) }) {
-			repos = append(repos, p.Repository)
-		}
+// repoClosed is one repository's closed pull requests as a poll read them, and
+// whether the listing is whole: neither failed nor truncated.
+type repoClosed struct {
+	repo  string
+	prs   []ClosedPR
+	whole bool
+}
+
+// closedPullRequests reads the closed pull requests of each distinct repository
+// the projects name, or nothing when no dependency uses them. A truncated listing
+// is kept as read, and a failed one is logged and left empty; neither is whole.
+func closedPullRequests(ctx context.Context, d Deps, projects []PhaseProject) []repoClosed {
+	if d.ProjectPhases.Closures == nil && !d.ProjectPhases.clearsBlockers() {
+		return nil
 	}
-	var out []ClosedPR
-	for _, repo := range repos {
-		prs, err := d.PullRequests.Closed(ctx, repo)
-		if err != nil && !errors.Is(err, ErrClosedTruncated) {
-			d.Logger.Warn("mergedPullRequestsUnread", "repo", repo, "err", err.Error())
+	var out []repoClosed
+	for _, p := range projects {
+		if slices.ContainsFunc(out, func(r repoClosed) bool { return strings.EqualFold(r.repo, p.Repository) }) {
 			continue
 		}
-		out = append(out, prs...)
+		prs, err := d.PullRequests.Closed(ctx, p.Repository)
+		if err != nil && !errors.Is(err, ErrClosedTruncated) {
+			d.Logger.Warn("mergedPullRequestsUnread", "repo", p.Repository, "err", err.Error())
+			prs = nil
+		}
+		out = append(out, repoClosed{repo: p.Repository, prs: prs, whole: err == nil})
 	}
 	return out
 }

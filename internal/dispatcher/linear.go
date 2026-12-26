@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/linear"
 )
@@ -272,7 +273,7 @@ const setTicketStateMutation = `mutation SetTicketState($id: String!, $state: St
 
 // Linear reads the issues delegated to one Linear agent and the issues of the
 // listed projects, delegates a ticket, and moves the tickets a claim starts and
-// restores.
+// restores and the merged blockers a poll completes.
 type Linear struct {
 	Endpoint string
 	Tokens   linear.TokenSource
@@ -568,6 +569,63 @@ func (l Linear) RestoreTicket(ctx context.Context, ticketID, stateID string) err
 	return l.setTicketState(ctx, ticket.ID, stateID, ticket.SortOrder)
 }
 
+// TicketMove is one ticket's move to another state: Linear's own ids, and the
+// manual order written back with it.
+type TicketMove struct {
+	IssueID string
+	StateID string
+	Order   float64
+}
+
+// ErrMoveUnknown reports a move that failed and could not be read back, so the
+// ticket may stand in either state.
+var ErrMoveUnknown = errors.New("the ticket's state after a failed move is unknown")
+
+// moveReadTimeout bounds the read that follows a failed move, which outlives the
+// poll's own deadline.
+const moveReadTimeout = 10 * time.Second
+
+// CompletionMove reads the ticket and returns the move to its team's completed
+// state, the one named Done, else the first. It reports false for a ticket that
+// is already closed, and fails for a team with no completed state.
+func (l Linear) CompletionMove(ctx context.Context, ticketID string) (TicketMove, bool, error) {
+	ticket, err := l.ticketState(ctx, ticketID)
+	if err != nil {
+		return TicketMove{}, false, err
+	}
+	if !ticketOpen(ticket.State.Type) {
+		return TicketMove{}, false, nil
+	}
+	target := stateOfType(ticket.Team.States.Nodes, stateTypeCompleted, "Done")
+	if target == "" {
+		return TicketMove{}, false, fmt.Errorf("completing %s: its team has no completed state", ticketID)
+	}
+	return TicketMove{IssueID: ticket.ID, StateID: target, Order: ticket.SortOrder}, true, nil
+}
+
+// MoveTicket makes move on the ticket and reports whether Linear holds it in
+// move's state. A move that failed is read back, so one Linear made before the
+// reply was lost counts as made; one that cannot be read back is ErrMoveUnknown.
+// A ticket moved at another order is reported moved, with the error.
+func (l Linear) MoveTicket(ctx context.Context, ticketID string, move TicketMove) (bool, error) {
+	err := l.setTicketState(ctx, move.IssueID, move.StateID, move.Order)
+	if err == nil {
+		return true, nil
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), moveReadTimeout)
+	defer cancel()
+	ticket, readErr := l.ticketState(readCtx, ticketID)
+	switch {
+	case readErr != nil:
+		return false, fmt.Errorf("%w: %w; %w", ErrMoveUnknown, err, readErr)
+	case ticket.State.ID != move.StateID:
+		return false, err
+	case ticket.SortOrder != move.Order:
+		return true, err
+	}
+	return true, nil
+}
+
 // inProgressState is the team's In Progress state: the one named so, since a
 // team's own states are the only authority on which id that is.
 func inProgressState(states []linearState) (linearState, bool) {
@@ -674,6 +732,12 @@ func (n linearIssue) issue() Issue {
 // the reply did not carry, which counts as open.
 func blockerOpen(stateType string) bool {
 	return stateType != stateTypeCompleted && stateType != stateTypeCanceled
+}
+
+// ticketOpen reports whether a ticket of stateType is known to be open: a state
+// the reply did not carry is not.
+func ticketOpen(stateType string) bool {
+	return stateType != "" && blockerOpen(stateType) && stateType != stateTypeDuplicate
 }
 
 // checkViewer fails unless the viewer a reply carried is the configured
@@ -854,7 +918,7 @@ func (l Linear) OpenArchived(ctx context.Context, projects []string) ([]Archived
 			if n.Project != nil {
 				t.Project = n.Project.Name
 			}
-			t.CanceledState = canceledState(n.Team.States.Nodes)
+			t.CanceledState = stateOfType(n.Team.States.Nodes, stateTypeCanceled, "Canceled")
 			out = append(out, t)
 		}
 		if !resp.Issues.PageInfo.HasNextPage {
@@ -867,15 +931,15 @@ func (l Linear) OpenArchived(ctx context.Context, projects []string) ([]Archived
 	}
 }
 
-// canceledState is the team's canceled-type state named Canceled, else its
-// first canceled-type state, else empty.
-func canceledState(states []linearState) string {
+// stateOfType is the id of the team's state of type kind named name, else of its
+// first state of that type, else empty.
+func stateOfType(states []linearState, kind, name string) string {
 	id := ""
 	for _, s := range states {
-		if s.Type != stateTypeCanceled {
+		if s.Type != kind {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(s.Name), "Canceled") {
+		if strings.EqualFold(strings.TrimSpace(s.Name), name) {
 			return s.ID
 		}
 		if id == "" {

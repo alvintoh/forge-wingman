@@ -253,6 +253,33 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
     the next poll, with no `runner requeue`.
 
+12. **Mark a merged blocker Done** (*Added (2026-12-26), FRG-545*). While a project's
+    `clear_blockers` setting is on, stopped or not, the poll moves a ticket of that project to
+    its team's completed state (the one named Done, else the first), keeping its place in the
+    Linear list and reading both back. The ticket must be open, block another open ticket of a
+    listed project, and have been built by a run whose own pull request merged and was not
+    reverted, with nothing left to check. Whatever waited on it can be claimed by the next poll.
+
+    **Something is left to check** when any merged, unreverted pull request whose title names
+    the ticket has an unticked checkbox, or a ⏳ or ❌ in its Verification section. HTML comments
+    and code fences are not read. The checks row (`check` job, or `make check`) does not count
+    when it is ⏳ only for open review findings; it does when it is ❌.
+
+    **A runner's pull request lists only its check row**, so a merged one counts as nothing left
+    to check unless the owner adds a ⏳ row to it, before or after the merge.
+
+    **The ticket stays open** when a pull request naming it has no Verification table, or a
+    comment or fence that never closes; when an open pull request in any listed repository names
+    it; when it carries `wingman:hold`; when its run is queued, in flight or waiting for a
+    decision; when the setting is off or unreadable; or when any listed repository's open or
+    closed pull requests could not be read whole. A listing holds a repository's 1,000 most
+    recently updated closed pull requests, so once any listed repository passes that, the rule stops acting.
+
+    **A ticket is moved once ever.** The run row records `ticket_done_begun_at` before the move
+    and `ticket_done_at` once Linear confirms it, and a requeue keeps both. A move Linear did not
+    make drops the first, so the next poll tries again; one whose outcome or record is lost keeps
+    it, so a ticket the owner reopens is never closed again by the poll.
+
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 
 ### Webhook — Cloud Run service, public, signature-verified

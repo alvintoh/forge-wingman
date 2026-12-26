@@ -608,6 +608,8 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 					Issues:    tickets,
 					Closures:  queue,
 					Archived:  tickets,
+					Completer: tickets,
+					DoneMarks: queue,
 				},
 				Estimator:  store.NewEstimates(fsc),
 				Visibility: gh,

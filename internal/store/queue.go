@@ -1003,11 +1003,16 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 		row := snap.Data()
 		_, notEnded := requeueState(row)
 		ended := notEnded == nil
-		runs[snap.Ref.ID] = dispatcher.TicketRun{
-			Ended:  ended,
-			Queued: !ended && slices.Contains(candidateStates, str(row, stateField)),
-			Stage:  stages[snap.Ref.ID],
+		run := dispatcher.TicketRun{
+			Ended:      ended,
+			Queued:     !ended && slices.Contains(candidateStates, str(row, stateField)),
+			Stage:      stages[snap.Ref.ID],
+			MarkedDone: doneMarked(row),
 		}
+		if str(row, outcomeField) == string(runner.OutcomePROpened) {
+			run.PullURL = str(row, prURLField)
+		}
+		runs[snap.Ref.ID] = run
 	}
 	return runs, nil
 }
