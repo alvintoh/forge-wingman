@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -437,6 +438,33 @@ func TestProjectIssuesReadsWhenEachTicketWasCreatedAndLastChanged(t *testing.T) 
 	issues, err := l.ProjectIssues(context.Background(), []string{"Roadmap"})
 	if err != nil || len(issues) != 1 || !issues[0].CreatedAt.Equal(created) || !issues[0].UpdatedAt.Equal(updated) {
 		t.Fatalf("ProjectIssues = %+v, %v, want FRG-1 created %v and changed %v", issues, err, created, updated)
+	}
+}
+
+func TestProjectIssuesReadsTheTitleOfEachOpenBlocker(t *testing.T) {
+	node := linearNode("FRG-1", 2, "size:S")
+	blocker := func(id, state, title string) map[string]any {
+		issue := map[string]any{"identifier": id, "state": map[string]any{"type": state}}
+		if title != "" {
+			issue["title"] = title
+		}
+		return map[string]any{"type": "blocks", "issue": issue}
+	}
+	node["inverseRelations"] = map[string]any{"nodes": []map[string]any{
+		blocker("FRG-2", "started", "Store the feed"), blocker("FRG-3", "started", ""), blocker("FRG-4", "completed", "Done"),
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if _, relations, _ := strings.Cut(string(body), "inverseRelations"); !strings.Contains(relations, `title\n`) {
+			t.Errorf("the query asked for no blocker's title: %s", body)
+		}
+		_ = json.NewEncoder(w).Encode(linearReply("agent-1", false, "", node))
+	}))
+	defer srv.Close()
+	l := Linear{Endpoint: srv.URL, Tokens: fixedToken("linear-token"), Delegate: "agent-1", Client: srv.Client()}
+	issues, err := l.ProjectIssues(context.Background(), []string{"Roadmap"})
+	if err != nil || len(issues) != 1 || !maps.Equal(issues[0].BlockerTitles, map[string]string{"FRG-2": "Store the feed"}) {
+		t.Fatalf("ProjectIssues = %+v, %v, want the title of FRG-2 alone", issues, err)
 	}
 }
 

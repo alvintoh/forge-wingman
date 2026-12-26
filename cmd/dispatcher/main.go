@@ -708,5 +708,6 @@ func projectPhaseDeps(fsc *firestore.Client, queue *store.Queue, tickets dispatc
 		Completer: tickets,
 		DoneMarks: queue,
 		Starts:    store.NewBlockerStarts(fsc),
+		AutoMerge: store.NewAutoMergeSwitches(fsc),
 	}
 }

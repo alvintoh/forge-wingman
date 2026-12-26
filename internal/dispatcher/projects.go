@@ -108,10 +108,13 @@ type PhaseSnapshot struct {
 	EligibleBlocked int      `firestore:"eligible_blocked" json:"eligible_blocked"`
 	// AlsoStarts is the ids of the blockers that start once the eligible tickets do
 	// and are not among them, in number order.
-	AlsoStarts []string  `firestore:"also_starts" json:"also_starts"`
-	Unreadable bool      `firestore:"unreadable" json:"unreadable"`
-	Reason     string    `firestore:"reason" json:"reason"`
-	At         time.Time `firestore:"at" json:"at"`
+	AlsoStarts []string `firestore:"also_starts" json:"also_starts"`
+	// Waiting is the current phase's open tickets that wait on an open blocker, in
+	// number order.
+	Waiting    []WaitingTicket `firestore:"waiting" json:"waiting"`
+	Unreadable bool            `firestore:"unreadable" json:"unreadable"`
+	Reason     string          `firestore:"reason" json:"reason"`
+	At         time.Time       `firestore:"at" json:"at"`
 }
 
 // TicketRun is where one ticket's run row stands: ended (stopped, abandoned,
@@ -133,6 +136,17 @@ type TicketRun struct {
 	DoneFrom  time.Time
 	// UpdatedAt is the row's last change.
 	UpdatedAt time.Time
+	// Merged is whether a poll or the owner merged the pull request the run opened,
+	// and AutoMerged whether that one is marked for auto-merge with no wait reason.
+	Merged     bool
+	AutoMerged bool
+	// Decision is whether the run waits for the owner's answer.
+	Decision bool
+	// Requeues is whether a later poll returns the ended run to the queue by itself.
+	Requeues bool
+	// SetAside is whether the ended run no longer speaks for its ticket: it was
+	// withdrawn, or the ticket was seen closed after the run was last queued.
+	SetAside bool
 }
 
 // ProjectPhaseDeps are the optional dependencies of the phase poll; it runs
@@ -157,6 +171,8 @@ type ProjectPhaseDeps struct {
 	DoneMarks DoneMarks
 	// Starts is optional: left unset, no blocker of a waiting ticket is handed over.
 	Starts BlockerStarts
+	// AutoMerge is optional: left unset, no pull request is read as merging by itself.
+	AutoMerge AutoMergeRules
 }
 
 func (p ProjectPhaseDeps) ready() bool {
@@ -249,8 +265,9 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls ma
 	if err != nil {
 		d.Logger.Warn("phaseIssuesUnread", "err", err.Error())
 	}
+	var closed []repoClosed
 	if err == nil {
-		closed := closedPullRequests(ctx, d, projects)
+		closed = closedPullRequests(ctx, d, projects)
 		recordClosed(ctx, d, issues, closed, at)
 		clearBlockers(ctx, d, projects, issues, closed, openPulls)
 	}
@@ -263,6 +280,7 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls ma
 		}
 		views = append(views, projectView(ctx, d, p, projects, issues, marks, at))
 	}
+	listWaiting(ctx, d, projects, views, issues, marks, closed, openPulls)
 	snapshots := make([]PhaseSnapshot, 0, len(views))
 	for _, v := range views {
 		snapshots = append(snapshots, v.snapshot)
@@ -444,6 +462,9 @@ func projectView(ctx context.Context, d Deps, p PhaseProject, projects []PhasePr
 	}
 	if marks.starting(p.LinearProject) {
 		ids = withBlockers(issues, ids)
+	}
+	if current != "" {
+		ids = withDirectBlockers(issues, current, ids)
 	}
 	runs := map[string]TicketRun{}
 	if len(ids) > 0 {

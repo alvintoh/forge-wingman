@@ -47,6 +47,21 @@ func (s AutoMergeSetting) RepositoryOn(repository string) bool {
 	return ValidRepository(repository) && s.Repositories[strings.ToLower(repository)]
 }
 
+// Allows reports whether the settings let a pull request of repository merge by
+// itself: the switch and the repository's choice are on, and no escape is latched.
+func (s AutoMergeSetting) Allows(repository string) bool {
+	return s.Enabled && s.RepositoryOn(repository) && s.Escaped.PR == 0
+}
+
+// AutoMergeAllowed reads the settings once and returns their Allows.
+func (a *AutoMergeSwitches) AutoMergeAllowed(ctx context.Context) (func(repository string) bool, error) {
+	setting, err := a.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return setting.Allows, nil
+}
+
 // AnyRepositoryOn reports whether any repository's saved choice is on.
 func (s AutoMergeSetting) AnyRepositoryOn() bool {
 	for _, on := range s.Repositories {

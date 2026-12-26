@@ -1008,6 +1008,11 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 			Queued:     !ended && slices.Contains(candidateStates, str(row, stateField)),
 			Stage:      stages[snap.Ref.ID],
 			MarkedDone: row[doneMarkedAtField] != nil,
+			Merged:     mergedRow(row),
+			AutoMerged: markedToMerge(row),
+			Decision:   str(row, stateField) == stateWaiting,
+			Requeues:   ended && requeueDue(row),
+			SetAside:   ended && setAside(row),
 		}
 		run.UpdatedAt, _ = row[updatedAtField].(time.Time)
 		if !run.MarkedDone && row[doneBegunAtField] != nil {
@@ -1020,6 +1025,19 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 		runs[snap.Ref.ID] = run
 	}
 	return runs, nil
+}
+
+// setAside reports whether row, an ended run's, no longer speaks for its ticket: it
+// was withdrawn, or its ticket was seen closed after the run was last queued.
+func setAside(row map[string]any) bool {
+	if str(row, stateField) == stateWithdrawn {
+		return true
+	}
+	queued, _ := row[queuedAtField].(time.Time)
+	return slices.ContainsFunc([]string{ticketClosedAtField, doneMarkedAtField}, func(field string) bool {
+		at, _ := row[field].(time.Time)
+		return at.After(queued)
+	})
 }
 
 // tuning is the rule's numbers as the ledger holds them, defaulted where unset.

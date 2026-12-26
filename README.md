@@ -124,7 +124,9 @@ Each poll the dispatcher reads Linear once for every listed project and writes a
 snapshot to `project_phases/<project>` in the default database: the project's phases
 (the current one is the first not fully done), the current phase's runs in flight with
 their stage, its queued tickets and how many wait on a blocker, the tickets a start would delegate and how many wait on one,
-and `also_starts`, the blockers beyond those that then start too. A
+`also_starts`, the blockers beyond those that then start too, and `waiting`,
+each blocked ticket of the current phase with one blocker, the reason it is still open and
+whether that needs the owner (`docs/tech-design-v1.md` lists the reasons). A
 Linear read that fails writes an unreadable snapshot with its reason and time and
 delegates nothing. The same poll writes the names of the Linear projects it reads to
 `linear_projects/current` in that database, so the dialog that adds a project offers

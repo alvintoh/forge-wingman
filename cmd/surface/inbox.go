@@ -140,7 +140,6 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 	for _, r := range runs {
 		reason := r.WaitReason
 		repoOff := settingsRead && !setting.RepositoryOn(r.Repo)
-		allowed := switchOn && !repoOff && setting.Escaped.PR == 0
 		row := inboxRun{Run: r.Run, Ticket: r.Ticket, Repo: r.Repo, Size: r.Size,
 			PRURL: r.PRURL, UpdatedAt: r.UpdatedAt, Attempt: r.Attempt, Outcome: r.Outcome, StopReason: r.StopReason}
 		if r.Stopped {
@@ -157,8 +156,7 @@ func (d Deps) readInbox(ctx context.Context, now time.Time) (inboxResponse, erro
 				if p.State == dispatcher.PullStateClosed || p.State == dispatcher.PullStateMerged {
 					continue
 				}
-				merging := p.AutoMergeRequested && p.MergeState != dispatcher.MergeStateConflicting && !p.MergeCheckFailed
-				if r.AutoMerged && allowed && (merging || p.ReviewRunning) {
+				if dispatcher.MergesItself(r.AutoMerged, setting.Allows(r.Repo), p) {
 					continue
 				}
 				row.Title, row.HeadSHA, row.Draft = p.Title, p.HeadSHA, &p.Draft

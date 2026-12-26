@@ -90,7 +90,6 @@ func (r *Records) Inbox(ctx context.Context, since time.Time, limit int) ([]Inbo
 
 // inboxRun reads one row as an inbox entry, and whether the row belongs in it.
 func inboxRun(id string, row map[string]any) (InboxRun, bool) {
-	autoMerged, _ := row[autoMergeField].(bool)
 	run := InboxRun{
 		Run:        id,
 		Ticket:     str(row, ticketIDField),
@@ -114,8 +113,15 @@ func inboxRun(id string, row map[string]any) (InboxRun, bool) {
 		return run, true
 	}
 	open := run.PRURL != "" && run.Outcome == string(runner.OutcomePROpened) && !mergedRow(row)
-	run.AutoMerged = autoMerged && run.WaitReason == ""
+	run.AutoMerged = markedToMerge(row)
 	return run, open
+}
+
+// markedToMerge reports whether row's pull request is marked for auto-merge and
+// names no wait reason.
+func markedToMerge(row map[string]any) bool {
+	marked, _ := row[autoMergeField].(bool)
+	return marked && str(row, waitReasonField) == ""
 }
 
 // cancelledRow reports whether the owner cancelled row's run. Finalize writes the

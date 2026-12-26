@@ -361,6 +361,41 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
 
     Each poll reads one record for every open ticket that is delegated or blocks another open one.
 
+14. **Say why each blocked ticket waits** (*Added (2026-12-26), FRG-547*). The snapshot's `waiting`
+    lists every open ticket of the current phase with an open blocker, in number order, with one
+    blocker and a reason: the first by number that needs the owner, else the first. The settings
+    change none of the reads.
+
+    | Reason | The blocker | Needs the owner |
+    |---|---|---|
+    | `decision` | its run waits for an answer | yes |
+    | `queued` | its run waits to start or will be requeued, or it was handed over and not yet admitted | no |
+    | `held` | `wingman:hold` keeps it, or its queued run, from starting | yes |
+    | `running` | its run is planning or building | no |
+    | `merging` | the inbox leaves its pull request out, since it merges by itself | no |
+    | `draft`, `merge` | its pull request is open, from its run or named in the title | yes |
+    | `merged` | its pull request merged and the ticket is still open | yes |
+    | `stopped` | its run ended without a pull request, or with one closed unmerged | yes |
+    | `in-progress` | started, with no run | no |
+    | `other-project` | not started, in another Linear project | yes |
+    | `by-hand` | no run can build it, or neither the rule nor START will hand it over (below) | yes |
+    | `not-started` | it starts by itself or with START | only while `clear_blockers` is off |
+    | `unknown` | its pull requests, its state, or who handed it over could not be read | no |
+
+    A live run decides first, then its pull request, then how the run ended, then the ticket's own
+    state; the hold label wins over `queued`, and `other-project` over the label. A run that was withdrawn, or whose ticket was seen closed after it was last queued, counts
+    as no run once its pull requests are ruled out: a reopened ticket reads by its own state.
+
+    **Nothing will hand a blocker over**, with the setting on, when it is the owner's (the
+    poll logs `handed-over-before`; START covers it again), when the hold label on the waiting ticket
+    pauses its chain and no other ticket brings it, or when it was left out of a phase whose runs are
+    still queued or in flight, since START is offered only once they end.
+
+    `merge` and `merging` are told apart by the function the inbox uses, so the two agree. That reads
+    GitHub and the auto-merge settings once each a poll, and only while a blocker's pull request is
+    marked for auto-merge. Tickets that block each other each read as waiting on the other; nothing
+    marks a cycle.
+
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 
 ### Webhook — Cloud Run service, public, signature-verified
