@@ -39,7 +39,7 @@ func archivedPoll(t *testing.T, listed []PhaseProject, archived *fakeArchived) (
 	d := phaseDeps(&fakePhaseProjects{listed: listed}, snaps, fakeRuns{}, issues)
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	d.ProjectPhases.Archived = archived
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	return issues, snaps, logs.String()
 }
 

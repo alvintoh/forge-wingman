@@ -47,6 +47,8 @@ type ClosedPR struct {
 	// CreatedAt is when the PR opened, which orders the open ones the rewrite
 	// record keeps.
 	CreatedAt time.Time
+	// UpdatedAt is when the PR last changed, which orders the closed listing.
+	UpdatedAt time.Time
 	// HeadSHA is the commit the PR's head branch pointed at in the listing.
 	HeadSHA string
 }

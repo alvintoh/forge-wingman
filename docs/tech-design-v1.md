@@ -253,6 +253,51 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
     the next poll, with no `runner requeue`.
 
+12. **Mark a merged blocker Done** (*Added (2026-12-26), FRG-545*). While a project's
+    `clear_blockers` setting is on, stopped or not, the poll moves a ticket of that project to
+    its team's completed state (the one named Done, else the first), keeping its place in the
+    Linear list and reading both back. The ticket must be open, block another open ticket of a
+    listed project, and have been built by a run whose own pull request merged and was not
+    reverted, with nothing left to check. Whatever waited on it can be claimed by the next poll.
+
+    **Something is left to check** when any merged, unreverted pull request whose title names
+    the ticket has an unticked checkbox, or a ⏳ or ❌ (or its shortcode) in its Verification
+    section. HTML comments and code fences are not read. The checks row (`check` job, or
+    `make check`) does not count when it is ⏳ only for open review findings; it does when it is ❌.
+
+    **A runner's pull request lists only its check row**, so a merged one counts as nothing left
+    to check unless the owner adds a ⏳ row to it, before or after the merge.
+
+    **The ticket stays open** when a pull request naming it has no Verification table, or a
+    comment or fence whose end cannot be told; when an open pull request in any listed repository
+    names it; when it carries `wingman:hold`; when its run is queued, in flight or waiting for a
+    decision; or when the setting is off or unreadable.
+
+    **A revert keeps it open too**, whether GitHub's button made it or a person did: another merged
+    pull request that says it reverts, backs out or rolls back the ticket, or a merged pull request
+    naming it, by number, address or merge commit. The reading is wide on purpose, since a ticket
+    wrongly kept open is one the owner closes by hand; each poll logs why. Work landed again after a
+    revert is closed by the owner too.
+
+    **A repository that could not be read holds only its own project's tickets**: those of a Linear
+    project it is listed under. Its open or closed pull requests failed to list, or the closed
+    listing held one twice. That listing stops at a repository's 1,000 most recently updated, and a
+    listing cut there still counts for a ticket created after the oldest one in it last changed.
+
+    **A ticket seen closed once is never moved again**, whoever closed it, so one the owner reopens
+    stays open. Each poll writes `ticket_done_at` on the ended run rows of the tickets Linear holds
+    completed or canceled, among the rows updated in the last 30 days that it already reads for the inbox. So
+    a blocker whose run last changed before that is left open too: it may have been closed once
+    unseen. A ticket closed and reopened between two polls is not seen.
+
+    **A move is recorded before it is made.** The run row takes `ticket_done_begun_at` and the
+    ticket's Linear `updatedAt` (`ticket_done_from`) first, and `ticket_done_at` once Linear confirms
+    the move; a requeue keeps all three. A move Linear refused drops the first two, so the next
+    poll tries again. One whose outcome is lost (a timeout, a broken connection, a poll cut short)
+    keeps them: a later poll tries again while the ticket's `updatedAt` is the one recorded, since
+    the move then never landed, and otherwise leaves the ticket alone and logs
+    `blockerMoveUnsettled` on every poll.
+
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 
 ### Webhook — Cloud Run service, public, signature-verified

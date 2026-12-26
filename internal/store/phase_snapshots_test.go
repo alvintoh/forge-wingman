@@ -149,7 +149,11 @@ func TestTicketRunsReadsEndedQueuedAndInFlightAndLastActivity(t *testing.T) {
 	if len(runs) != len(want) {
 		t.Fatalf("runs = %v, want %v (a ticket with no row absent)", runs, want)
 	}
+	if got := runs[running].UpdatedAt; !got.Equal(newest) {
+		t.Errorf("the running row last changed at %v, want %v", got, newest)
+	}
 	for id, w := range want {
+		w.UpdatedAt = runs[id].UpdatedAt
 		if runs[id] != w {
 			t.Errorf("run of %s = %+v, want %+v", id, runs[id], w)
 		}

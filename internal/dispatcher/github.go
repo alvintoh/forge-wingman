@@ -928,6 +928,7 @@ type closedPR struct {
 		} `json:"repo"`
 	} `json:"head"`
 	CreatedAt   *time.Time `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 	NodeID      string     `json:"node_id"`
 	MergeCommit string     `json:"merge_commit_sha"`
 }
@@ -962,7 +963,7 @@ func decodeClosedPRs(body io.Reader, repo string) ([]ClosedPR, error) {
 	}
 	out := make([]ClosedPR, 0, len(pulls))
 	for _, p := range pulls {
-		pr := ClosedPR{Number: p.Number, Title: p.Title, Body: p.Body, Head: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.URL, NodeID: p.NodeID}
+		pr := ClosedPR{Number: p.Number, Title: p.Title, Body: p.Body, Head: p.Head.Ref, HeadSHA: p.Head.SHA, URL: p.URL, NodeID: p.NodeID, UpdatedAt: p.UpdatedAt}
 		if p.CreatedAt != nil {
 			pr.CreatedAt = *p.CreatedAt
 		}

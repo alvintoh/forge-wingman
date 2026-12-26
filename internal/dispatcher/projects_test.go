@@ -2,9 +2,12 @@ package dispatcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -57,12 +60,14 @@ func (f *fakeProjectIssues) DelegateIssue(_ context.Context, id string) error {
 
 type fakeClosures struct {
 	tickets [][]string
+	settled []string
 	at      time.Time
 	err     error
 }
 
-func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets []string, at time.Time) (int, error) {
+func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets, settled []string, at time.Time) (int, error) {
 	f.tickets = append(f.tickets, tickets)
+	f.settled = append(f.settled, settled...)
 	f.at = at
 	return len(tickets), f.err
 }
@@ -163,7 +168,7 @@ func TestPollProjectsSnapshotsTheCurrentPhase(t *testing.T) {
 		phaseIssue("FRG-8", "canceled", "P2", 2, ""),
 	}}
 	runs := fakeRuns{"FRG-3": {Stage: PhaseStageBuilding}, "FRG-6": {Queued: true}}
-	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach, nil)
 
 	if len(snaps.got) != 1 {
 		t.Fatalf("recorded %d snapshots, want 1", len(snaps.got))
@@ -203,9 +208,12 @@ func TestPollProjectsMarksTheRunsOfCompletedAndCanceledTickets(t *testing.T) {
 			closures := &fakeClosures{err: tt.err}
 			d := phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, fakeRuns{}, issues)
 			d.ProjectPhases.Closures = closures
-			pollProjects(context.Background(), d, widgetReach)
+			pollProjects(context.Background(), d, widgetReach, nil)
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], []string{"FRG-1", "FRG-2"}) || !closures.at.Equal(phaseNow) {
 				t.Fatalf("marked closed %v at %v, want [FRG-1 FRG-2] once at %v", closures.tickets, closures.at, phaseNow)
+			}
+			if !slices.Equal(closures.settled, []string{"FRG-1", "FRG-2"}) {
+				t.Errorf("seen closed = %v, want the completed FRG-1 and the canceled FRG-2", closures.settled)
 			}
 			if len(snaps.got) != 1 || snaps.got[0].Unreadable {
 				t.Errorf("snapshots = %+v, want the project's snapshot recorded whatever the marking did", snaps.got)
@@ -237,9 +245,12 @@ func TestPollProjectsMarksTheRunOfATicketAMergedPullRequestNames(t *testing.T) {
 			d := phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, &fakeSnapshots{}, fakeRuns{}, issues)
 			d.ProjectPhases.Closures = closures
 			d.PullRequests = &fakePullRequests{closed: map[string][]ClosedPR{"octo/widget": tt.prs}}
-			pollProjects(context.Background(), d, widgetReach)
+			pollProjects(context.Background(), d, widgetReach, nil)
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], tt.want) {
 				t.Fatalf("marked closed %v, want %v once", closures.tickets, tt.want)
+			}
+			if !slices.Equal(closures.settled, []string{"FRG-1"}) {
+				t.Errorf("seen closed = %v, want FRG-1 alone: FRG-4 is open", closures.settled)
 			}
 		})
 	}
@@ -260,7 +271,7 @@ func TestPollProjectsReadsEachRepositoryOnceAndUsesATruncatedListing(t *testing.
 		closedErr: ErrClosedTruncated, keepOnErr: true,
 	}}
 	d.PullRequests = prs
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if !slices.Equal(prs.listed, []string{"octo/widget"}) {
 		t.Fatalf("listed %v, want the repository once", prs.listed)
 	}
@@ -283,7 +294,7 @@ func TestPollProjectsReadsTheOtherRepositoriesWhenOneListingFails(t *testing.T) 
 		closed:    map[string][]ClosedPR{"octo/gadget": {{Title: "feat: FRG-4 add y", MergedAt: merged}}},
 		closedErr: errors.New("github unavailable"), failClosed: "octo/widget",
 	}
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], []string{"FRG-4"}) {
 		t.Fatalf("marked closed %v, want [FRG-4] once from the repository that listed", closures.tickets)
 	}
@@ -301,7 +312,7 @@ func TestPollProjectsKeepsMarkingLinearClosedTicketsWhenThePullRequestsCannotBeR
 	d.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	d.ProjectPhases.Closures = closures
 	d.PullRequests = &fakePullRequests{closedErr: errors.New("github unavailable")}
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], []string{"FRG-1"}) {
 		t.Fatalf("marked closed %v, want [FRG-1] once", closures.tickets)
 	}
@@ -321,7 +332,7 @@ func TestStartDelegatesTheCurrentPhaseOnceAndIsIdempotent(t *testing.T) {
 		phaseIssue("FRG-3", "unstarted", "P2", 2, ""),
 	}}
 	d := phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues)
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if want := []string{"uuid-FRG-1"}; !slices.Equal(issues.delegated, want) {
 		t.Fatalf("delegated %v, want %v: another phase's ticket or one already delegated was taken", issues.delegated, want)
 	}
@@ -330,7 +341,7 @@ func TestStartDelegatesTheCurrentPhaseOnceAndIsIdempotent(t *testing.T) {
 	}
 
 	issues.issues[0].DelegatedTo = "agent-1"
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if len(issues.delegated) != 1 {
 		t.Errorf("delegated %v after a second poll, want nothing more", issues.delegated)
 	}
@@ -350,7 +361,7 @@ func TestStartDelegatesTicketsWhateverTheySayAboutWorkflows(t *testing.T) {
 	elsewhere := phaseIssue("FRG-4", "unstarted", "P1", 1, "")
 	elsewhere.Body = "Keep the checks green. Leave `.github/workflows/` alone."
 	issues := &fakeProjectIssues{issues: []Issue{constraint, crlf, naming, elsewhere}}
-	pollProjects(context.Background(), phaseDeps(projects, snaps, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(projects, snaps, fakeRuns{}, issues), widgetReach, nil)
 
 	if len(snaps.got) != 1 {
 		t.Fatalf("recorded %d snapshots, want 1", len(snaps.got))
@@ -375,7 +386,7 @@ func TestStartIsRefusedWhenThePhaseMoved(t *testing.T) {
 		phaseIssue("FRG-1", "completed", "P1", 1, ""),
 		phaseIssue("FRG-2", "unstarted", "P2", 2, ""),
 	}}
-	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach, nil)
 	if len(issues.delegated) != 0 {
 		t.Fatalf("delegated %v, want nothing once the confirmed phase is done", issues.delegated)
 	}
@@ -393,7 +404,7 @@ func TestStartDelegatesNothingWhenLinearCannotBeRead(t *testing.T) {
 	closures := &fakeClosures{}
 	d := phaseDeps(projects, snaps, fakeRuns{}, issues)
 	d.ProjectPhases.Closures = closures
-	pollProjects(context.Background(), d, widgetReach)
+	pollProjects(context.Background(), d, widgetReach, nil)
 	if len(issues.delegated) != 0 {
 		t.Fatalf("delegated %v from a failed read", issues.delegated)
 	}
@@ -406,6 +417,25 @@ func TestStartDelegatesNothingWhenLinearCannotBeRead(t *testing.T) {
 	}
 	if want := []string{"octo/widget:linear-unreadable"}; !slices.Equal(projects.resolved, want) {
 		t.Errorf("resolved %v, want %v", projects.resolved, want)
+	}
+}
+
+func TestProjectIssuesReadsWhenEachTicketWasCreatedAndLastChanged(t *testing.T) {
+	created, updated := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC), time.Date(2026, 10, 4, 9, 30, 0, 123_000_000, time.UTC)
+	node := linearNode("FRG-1", 2, "size:S")
+	node["createdAt"], node["updatedAt"] = "2026-10-04T09:00:00.000Z", "2026-10-04T09:30:00.123Z"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `createdAt\n`) || !strings.Contains(string(body), `updatedAt\n`) {
+			t.Errorf("the query asked for neither time: %s", body)
+		}
+		_ = json.NewEncoder(w).Encode(linearReply("agent-1", false, "", node))
+	}))
+	defer srv.Close()
+	l := Linear{Endpoint: srv.URL, Tokens: fixedToken("linear-token"), Delegate: "agent-1", Client: srv.Client()}
+	issues, err := l.ProjectIssues(context.Background(), []string{"Roadmap"})
+	if err != nil || len(issues) != 1 || !issues[0].CreatedAt.Equal(created) || !issues[0].UpdatedAt.Equal(updated) {
+		t.Fatalf("ProjectIssues = %+v, %v, want FRG-1 created %v and changed %v", issues, err, created, updated)
 	}
 }
 
@@ -454,7 +484,7 @@ func TestStartIsRefusedWhenNothingIsEligible(t *testing.T) {
 	held := phaseIssue("FRG-1", "unstarted", "P1", 1, "")
 	held.Labels = append(held.Labels, holdTicketLabel)
 	issues := &fakeProjectIssues{issues: []Issue{held}}
-	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach, nil)
 	if len(issues.delegated) != 0 {
 		t.Fatalf("delegated %v, want nothing", issues.delegated)
 	}
@@ -469,7 +499,7 @@ func TestAProjectWithNoPendingRequestIsSnapshottedAndLeftAlone(t *testing.T) {
 	projects := &fakePhaseProjects{listed: []PhaseProject{p}}
 	issues := &fakeProjectIssues{issues: []Issue{phaseIssue("FRG-1", "unstarted", "P1", 1, "")}}
 	snaps := &fakeSnapshots{}
-	pollProjects(context.Background(), phaseDeps(projects, snaps, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(projects, snaps, fakeRuns{}, issues), widgetReach, nil)
 	if len(snaps.got) != 1 || len(issues.delegated) != 0 || len(projects.resolved) != 0 {
 		t.Errorf("snapshots %d, delegated %v, resolved %v: want a snapshot and nothing else", len(snaps.got), issues.delegated, projects.resolved)
 	}
@@ -477,7 +507,7 @@ func TestAProjectWithNoPendingRequestIsSnapshottedAndLeftAlone(t *testing.T) {
 
 func TestPollProjectsReadsNothingWithoutListedProjects(t *testing.T) {
 	issues := &fakeProjectIssues{}
-	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{}, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{}, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach, nil)
 	if issues.reads != 0 {
 		t.Errorf("Linear was read %d times with no project listed", issues.reads)
 	}
@@ -490,7 +520,7 @@ func TestACompletedTicketIsNeverInFlightOrQueued(t *testing.T) {
 		phaseIssue("FRG-2", "unstarted", "P1", 1, ""),
 	}}
 	runs := fakeRuns{"FRG-1": {Stage: PhaseStageBuilding}}
-	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach, nil)
 	if got := snaps.got[0]; len(got.InFlight) != 0 || got.Queued != 0 {
 		t.Errorf("in flight %v queued %d, want the completed ticket left out", got.InFlight, got.Queued)
 	}
@@ -536,7 +566,7 @@ func TestStartIsRefusedOnAnUnreachableRepository(t *testing.T) {
 	projects := &fakePhaseProjects{listed: []PhaseProject{widget("P1")}}
 	issues := &fakeProjectIssues{issues: []Issue{phaseIssue("FRG-1", "unstarted", "P1", 1, "")}}
 	reaches := []RepoReach{{Repository: "Octo/Widget", Reachable: false, Reason: ReachForbidden}}
-	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), reaches)
+	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), reaches, nil)
 	if len(issues.delegated) != 0 {
 		t.Fatalf("delegated %v on an unreachable repository", issues.delegated)
 	}
@@ -548,7 +578,7 @@ func TestStartIsRefusedOnAnUnreachableRepository(t *testing.T) {
 func TestStartIsRefusedWhenTheProjectHasNoCurrentPhase(t *testing.T) {
 	projects := &fakePhaseProjects{listed: []PhaseProject{widget("P1")}}
 	issues := &fakeProjectIssues{issues: []Issue{phaseIssue("FRG-1", "completed", "P1", 1, "")}}
-	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), widgetReach, nil)
 	if want := []string{"octo/widget:no-current-phase"}; !slices.Equal(projects.resolved, want) {
 		t.Errorf("resolved %v, want %v", projects.resolved, want)
 	}
@@ -576,7 +606,7 @@ func TestACanceledTicketIsNeverInFlightOrQueued(t *testing.T) {
 		phaseIssue("FRG-2", "unstarted", "P1", 1, ""),
 	}}
 	runs := fakeRuns{"FRG-1": {Stage: PhaseStageBuilding}}
-	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach)
+	pollProjects(context.Background(), phaseDeps(&fakePhaseProjects{listed: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap"}}}, snaps, runs, issues), widgetReach, nil)
 	if got := snaps.got[0]; len(got.InFlight) != 0 || got.Queued != 0 {
 		t.Errorf("in flight %v queued %d, want the canceled ticket left out", got.InFlight, got.Queued)
 	}
@@ -585,7 +615,7 @@ func TestACanceledTicketIsNeverInFlightOrQueued(t *testing.T) {
 func TestStartIsRefusedWhenTheRepositoryWasNotReadThisPoll(t *testing.T) {
 	projects := &fakePhaseProjects{listed: []PhaseProject{widget("P1")}}
 	issues := &fakeProjectIssues{issues: []Issue{phaseIssue("FRG-1", "unstarted", "P1", 1, "")}}
-	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), nil)
+	pollProjects(context.Background(), phaseDeps(projects, &fakeSnapshots{}, fakeRuns{}, issues), nil, nil)
 	if len(issues.delegated) != 0 {
 		t.Fatalf("delegated %v with no read of the repository", issues.delegated)
 	}
