@@ -104,11 +104,14 @@ type PhaseSnapshot struct {
 	QueuedBlocked int `firestore:"queued_blocked" json:"queued_blocked"`
 	// Eligible is the ids of the current phase's tickets a start would delegate,
 	// and EligibleBlocked how many of them wait on an open blocker.
-	Eligible        []string  `firestore:"eligible" json:"eligible"`
-	EligibleBlocked int       `firestore:"eligible_blocked" json:"eligible_blocked"`
-	Unreadable      bool      `firestore:"unreadable" json:"unreadable"`
-	Reason          string    `firestore:"reason" json:"reason"`
-	At              time.Time `firestore:"at" json:"at"`
+	Eligible        []string `firestore:"eligible" json:"eligible"`
+	EligibleBlocked int      `firestore:"eligible_blocked" json:"eligible_blocked"`
+	// AlsoStarts is the ids of the blockers that start once the eligible tickets do
+	// and are not among them, in number order.
+	AlsoStarts []string  `firestore:"also_starts" json:"also_starts"`
+	Unreadable bool      `firestore:"unreadable" json:"unreadable"`
+	Reason     string    `firestore:"reason" json:"reason"`
+	At         time.Time `firestore:"at" json:"at"`
 }
 
 // TicketRun is where one ticket's run row stands: ended (stopped, abandoned,
@@ -152,6 +155,8 @@ type ProjectPhaseDeps struct {
 	// is marked Done.
 	Completer TicketCompleter
 	DoneMarks DoneMarks
+	// Starts is optional: left unset, no blocker of a waiting ticket is handed over.
+	Starts BlockerStarts
 }
 
 func (p ProjectPhaseDeps) ready() bool {
@@ -207,10 +212,14 @@ type ArchivedTickets interface {
 	CancelArchived(ctx context.Context, t ArchivedTicket) error
 }
 
-// phaseView is one project's snapshot with the tickets a start would delegate.
+// phaseView is one project's snapshot with the tickets a start would delegate,
+// and what it was read from: the Linear project's tickets, and the run rows of
+// those that can start or wait.
 type phaseView struct {
 	snapshot PhaseSnapshot
 	eligible []Issue
+	issues   []Issue
+	runs     map[string]TicketRun
 }
 
 // pollProjects reads Linear once for every listed project, writes each
@@ -219,7 +228,8 @@ type phaseView struct {
 // here fails the poll. A start on a repository this poll did not find reachable
 // is refused. Between the read and the snapshots, each merged blocker with
 // nothing left to check is marked Done; openPulls is each repository's open pull
-// requests as this poll read them, with no entry for one it could not read.
+// requests as this poll read them, with no entry for one it could not read. The
+// blockers of the waiting tickets are handed over last, after any start.
 func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls map[string][]ClosedPR) {
 	deps := d.ProjectPhases
 	if !deps.ready() {
@@ -244,13 +254,14 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls ma
 		recordClosed(ctx, d, issues, closed, at)
 		clearBlockers(ctx, d, projects, issues, closed, openPulls)
 	}
+	marks := readBlockerMarks(ctx, d, projects, issues, at)
 	views := make([]phaseView, 0, len(projects))
 	for _, p := range projects {
 		if err != nil {
 			views = append(views, phaseView{snapshot: unreadableSnapshot(p, StartRefusedUnreadable, at)})
 			continue
 		}
-		views = append(views, projectView(ctx, d, p, issues, at))
+		views = append(views, projectView(ctx, d, p, projects, issues, marks, at))
 	}
 	snapshots := make([]PhaseSnapshot, 0, len(views))
 	for _, v := range views {
@@ -263,15 +274,19 @@ func pollProjects(ctx context.Context, d Deps, reaches []RepoReach, openPulls ma
 	for _, r := range reaches {
 		reads[strings.ToLower(r.Repository)] = r
 	}
+	tried := map[string]bool{}
 	for i, p := range projects {
 		if !p.StartRequestedAt.IsZero() {
 			var read *RepoReach
 			if r, ok := reads[strings.ToLower(p.Repository)]; ok {
 				read = &r
 			}
-			startPhase(ctx, d, p, views[i], read)
+			for _, id := range startPhase(ctx, d, p, views[i], read) {
+				tried[id] = true
+			}
 		}
 	}
+	startBlockers(ctx, d, projects, views, reads, marks, tried)
 }
 
 // sweepArchived cancels every listed project's archived tickets still open in a
@@ -408,9 +423,10 @@ func unreadableSnapshot(p PhaseProject, reason string, at time.Time) PhaseSnapsh
 }
 
 // projectView reads the run rows of the project's open tickets in its current
-// phase and builds the snapshot; a run store that cannot be read leaves it
+// phase, of its blocked tickets handed over in any, and of the blockers of both,
+// and builds the snapshot; a run store that cannot be read leaves it
 // unreadable, since the eligibility rule needs the rows.
-func projectView(ctx context.Context, d Deps, p PhaseProject, all []Issue, at time.Time) phaseView {
+func projectView(ctx context.Context, d Deps, p PhaseProject, projects []PhaseProject, all []Issue, marks blockerMarks, at time.Time) phaseView {
 	var issues []Issue
 	for _, issue := range all {
 		if strings.EqualFold(issue.Project, p.LinearProject) {
@@ -426,6 +442,9 @@ func projectView(ctx context.Context, d Deps, p PhaseProject, all []Issue, at ti
 			ids = append(ids, issue.ID)
 		}
 	}
+	if marks.starting(p.LinearProject) {
+		ids = withBlockers(issues, ids)
+	}
 	runs := map[string]TicketRun{}
 	if len(ids) > 0 {
 		var err error
@@ -436,8 +455,8 @@ func projectView(ctx context.Context, d Deps, p PhaseProject, all []Issue, at ti
 	}
 	v := phaseView{snapshot: PhaseSnapshot{
 		Repository: p.Repository, LinearProject: p.LinearProject, Phases: progress, Current: current,
-		InFlight: []PhaseTicket{}, Eligible: []string{}, At: at,
-	}}
+		InFlight: []PhaseTicket{}, Eligible: []string{}, AlsoStarts: []string{}, At: at,
+	}, issues: issues, runs: runs}
 	for _, issue := range open {
 		run := runs[issue.ID]
 		blocked := len(issue.BlockedByOpen) > 0
@@ -456,6 +475,11 @@ func projectView(ctx context.Context, d Deps, p PhaseProject, all []Issue, at ti
 			if blocked {
 				v.snapshot.EligibleBlocked++
 			}
+		}
+	}
+	for _, b := range openBlockers(issues, v.snapshot.Eligible) {
+		if !slices.Contains(v.snapshot.Eligible, b.ID) && blockerRepository(projects, p, b, runs, marks) != "" {
+			v.snapshot.AlsoStarts = append(v.snapshot.AlsoStarts, b.ID)
 		}
 	}
 	return v
@@ -526,8 +550,11 @@ func phaseEligible(issue Issue, repo string, run TicketRun) bool {
 // not read this poll or could not be, when the project has no current phase, when the current phase is
 // no longer the one the owner confirmed, or when nothing is eligible; otherwise
 // every eligible ticket is delegated. A delegation that fails leaves the request
-// pending, and the next poll skips what was already delegated.
-func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *RepoReach) {
+// pending, and the next poll skips what was already delegated, whether or not the
+// owner took it back since; a request with nothing else left is carried out. While
+// the records cannot be read nothing is delegated and the request stays pending. It
+// returns the tickets the request covers, reached or not, or none when it is refused.
+func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *RepoReach) (covered []string) {
 	refusal := ""
 	switch {
 	case v.snapshot.Unreadable:
@@ -544,12 +571,21 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 		refusal = StartRefusedNoEligible
 	}
 	if refusal == "" {
+		covered = v.snapshot.Eligible
 		delegated := 0
+		starts, err := startRecords(ctx, d, covered)
 		for _, issue := range v.eligible {
-			if err := d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID); err != nil {
+			if start := starts[issue.ID]; err == nil && start.Confirmed && !start.ConfirmedAt.Before(p.StartRequestedAt) {
+				d.Logger.Info("phaseTicketSkipped", "ticket", issue.ID, "repo", p.Repository, "reason", "taken-back")
+				continue
+			}
+			if err == nil {
+				err = delegateForOwner(ctx, d, issue)
+			}
+			if err != nil {
 				d.Logger.Error("phaseDelegationFailed", "repo", p.Repository, "phase", p.StartPhase,
 					"delegated", delegated, "err", err.Error())
-				return
+				return covered
 			}
 			delegated++
 		}
@@ -561,4 +597,36 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 	if err := d.ProjectPhases.Projects.ResolveStart(ctx, p.Repository, p.StartRequestedAt, refusal); err != nil {
 		d.Logger.Warn("phaseStartNotSettled", "repo", p.Repository, "err", err.Error())
 	}
+	return covered
+}
+
+// startRecords reads the records of tickets, or none when no store keeps them.
+func startRecords(ctx context.Context, d Deps, tickets []string) (map[string]BlockerStart, error) {
+	if d.ProjectPhases.Starts == nil {
+		return nil, nil
+	}
+	return d.ProjectPhases.Starts.BlockerStarts(ctx, tickets)
+}
+
+// delegateForOwner delegates issue, recorded first as the owner's and then as
+// confirmed: one taken back before it has a run row leaves nothing else to tell it
+// by. A failed delegation Linear made all the same counts as made.
+func delegateForOwner(ctx context.Context, d Deps, issue Issue) error {
+	starts := d.ProjectPhases.Starts
+	if starts == nil {
+		return d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID)
+	}
+	if err := starts.RecordOwner(ctx, issue.ID, d.Now()); err != nil {
+		return err
+	}
+	delegated, _, err := delegate(ctx, d, issue)
+	if !delegated {
+		return err
+	}
+	settleCtx, cancel := settling(ctx)
+	defer cancel()
+	if err := starts.ConfirmBlockerStart(settleCtx, issue.ID, issue.UpdatedAt, d.Now()); err != nil {
+		d.Logger.Warn("phaseStartNotRecorded", "ticket", issue.ID, "err", err.Error())
+	}
+	return nil
 }

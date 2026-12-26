@@ -707,5 +707,6 @@ func projectPhaseDeps(fsc *firestore.Client, queue *store.Queue, tickets dispatc
 		Archived:  tickets,
 		Completer: tickets,
 		DoneMarks: queue,
+		Starts:    store.NewBlockerStarts(fsc),
 	}
 }
