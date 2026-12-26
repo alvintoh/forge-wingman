@@ -204,6 +204,9 @@ func withLists(snap dispatcher.PhaseSnapshot) *dispatcher.PhaseSnapshot {
 	if snap.Eligible == nil {
 		snap.Eligible = []string{}
 	}
+	if snap.AlsoStarts == nil {
+		snap.AlsoStarts = []string{}
+	}
 	return &snap
 }
 

@@ -20,10 +20,11 @@ var phaseNow = time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
 type fakePhaseProjects struct {
 	listed   []PhaseProject
+	err      error
 	resolved []string
 }
 
-func (f *fakePhaseProjects) Listed(context.Context) ([]PhaseProject, error) { return f.listed, nil }
+func (f *fakePhaseProjects) Listed(context.Context) ([]PhaseProject, error) { return f.listed, f.err }
 
 func (f *fakePhaseProjects) ResolveStart(_ context.Context, repo string, _ time.Time, refusal string) error {
 	f.resolved = append(f.resolved, repo+":"+refusal)

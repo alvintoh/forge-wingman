@@ -231,6 +231,8 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
    the dispatcher is its one decider (`adr/0013`) — the poll both posts and matches.
 
 11. ~~**Delegate the queue's next ticket itself** (FRG-125).~~
+    > **Updated (2026-12-26):** one exception to the next line: a ticket the owner hands over covers its blockers, which the dispatcher delegates (step 13).
+
     > **Retired (2026-10-19):** the dispatcher never delegates a ticket; work starts only when the owner delegates one (`adr/0018`). The paragraph below describes what was built (FRG-125, FRG-164) and removed (FRG-181); the eligibility rule it used is in git at `bc77711` for the surface's START PHASE to restore from.
     The poll delegates the next eligible ticket to the app while today's claimed runs are
     below the daily bar it was configured with and the
@@ -297,6 +299,34 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     keeps them: a later poll tries again while the ticket's `updatedAt` is the one recorded, since
     the move then never landed, and otherwise leaves the ticket alone and logs
     `blockerMoveUnsettled` on every poll.
+
+13. **Start the blockers of a ticket the owner handed over** (*Added (2026-12-26), FRG-546*).
+    Handing over a ticket, in Linear or by START, covers its blockers, and nothing else starts by
+    itself (`adr/0018`). While a project is not stopped and its `clear_blockers` setting is on,
+    each poll delegates the open blockers of every open ticket handed over whose run waits for a
+    claim, and the blockers of those, in any phase of the same Linear project or in none. The next
+    poll queues them as it does any delegated ticket, so the limits and the claim order are the
+    same, and a blocked run still waits for its blocker.
+
+    **A blocker is started only if it passes the test START applies to a phase's ticket**, has no
+    run row, and its repository was reachable this poll. One that fails, `wingman:hold` included,
+    is left alone and its own blockers are still followed. One in another Linear project is
+    neither started nor followed.
+
+    **The chain begins only at the owner's hand-over.** Each blocker the poll starts has a
+    `blocker_starts/<ticket>` record, written before the delegation. A ticket with one begins no
+    chain, so taking back the first ticket ends the chain; runs already started go on. When a poll
+    finds a recorded ticket's delegate gone it writes `taken_back_at`: the ticket is never started
+    by the poll again, and if the owner hands it over later it is the owner's.
+
+    **A hand-over Linear refused is tried again by the next poll.** One whose outcome is unknown is
+    tried again only while the ticket's `updatedAt` is unchanged; otherwise it counts as taken back.
+
+    **Two repositories on one Linear project** both need the setting on. A stop holds only the
+    stopped repository's tickets, as waiting tickets and as blockers.
+
+    The snapshot's `also_starts` lists the blockers outside the current phase that start this way
+    once START has delegated the phase's eligible tickets. START leaves them to the next poll.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

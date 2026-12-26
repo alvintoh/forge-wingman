@@ -227,7 +227,7 @@ func TestProjectsListEmptySnapshotListsAsArrays(t *testing.T) {
 	s := startableProjects()
 	rec := httptest.NewRecorder()
 	newProjectsMux(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/projects", nil))
-	for _, field := range []string{`"phases":[]`, `"in_flight":[]`, `"eligible":[]`} {
+	for _, field := range []string{`"phases":[]`, `"in_flight":[]`, `"eligible":[]`, `"also_starts":[]`} {
 		if !strings.Contains(rec.Body.String(), field) {
 			t.Errorf("body lacks %s: %s", field, rec.Body.String())
 		}
