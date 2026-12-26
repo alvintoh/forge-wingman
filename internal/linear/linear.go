@@ -29,6 +29,10 @@ const (
 // GraphQL error whose extensions code is AUTHENTICATION_ERROR.
 var ErrUnauthenticated = errors.New("linear: unauthenticated")
 
+// ErrServer reports that Linear answered with a server error, so whether it carried
+// the operation out is unknown.
+var ErrServer = errors.New("linear: server error")
+
 // Client calls Linear with one token, sent as a bearer token.
 type Client struct {
 	// Endpoint overrides the API address; empty means Linear's own.
@@ -95,6 +99,8 @@ func (c Client) Do(ctx context.Context, query string, variables, out any) error 
 	}
 	var failure error
 	switch {
+	case res.StatusCode >= http.StatusInternalServerError:
+		failure = fmt.Errorf("%w: the Linear API answered %s: %s", ErrServer, res.Status, snippet(raw))
 	case res.StatusCode != http.StatusOK:
 		failure = fmt.Errorf("the Linear API answered %s: %s", res.Status, snippet(raw))
 	case decodeErr != nil:

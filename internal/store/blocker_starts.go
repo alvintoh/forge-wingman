@@ -14,26 +14,27 @@ import (
 
 const (
 	blockerStartsCollection = "blocker_starts"
+	startFromField          = "ticket_updated_at"
 	startConfirmedAtField   = "confirmed_at"
-	startTakenBackAtField   = "taken_back_at"
+	startOwnerAtField       = "owner_at"
 )
 
-// blockerStartDoc is one ticket's hand-over. It is kept once the ticket closes, so
+// blockerStartDoc is who handed one ticket over. It is kept once the ticket closes, so
 // one reopened is not handed over again.
 type blockerStartDoc struct {
 	From        time.Time `firestore:"ticket_updated_at"`
 	BegunAt     time.Time `firestore:"begun_at"`
 	ConfirmedAt time.Time `firestore:"confirmed_at,omitempty"`
-	TakenBackAt time.Time `firestore:"taken_back_at,omitempty"`
+	OwnerAt     time.Time `firestore:"owner_at,omitempty"`
 }
 
 func (d blockerStartDoc) start() dispatcher.BlockerStart {
-	return dispatcher.BlockerStart{From: d.From, Confirmed: !d.ConfirmedAt.IsZero(), TakenBack: !d.TakenBackAt.IsZero()}
+	return dispatcher.BlockerStart{From: d.From, Confirmed: !d.ConfirmedAt.IsZero(), Owner: !d.OwnerAt.IsZero()}
 }
 
-// BlockerStarts keeps one blocker_starts document per ticket the poll handed over
-// by itself, keyed by the ticket. A run row cannot hold it: none exists until the
-// poll after the hand-over.
+// BlockerStarts keeps one blocker_starts document per ticket handed over, by the
+// owner or by the poll itself, keyed by the ticket. A run row cannot hold it: none
+// exists until the poll after the hand-over.
 type BlockerStarts struct {
 	client *firestore.Client
 }
@@ -83,12 +84,12 @@ func (s *BlockerStarts) BeginBlockerStart(ctx context.Context, ticket string, fr
 			if err := snap.DataTo(&d); err != nil {
 				return err
 			}
-			if was := d.start(); was.Confirmed || was.TakenBack || !was.From.Equal(from) {
+			if was := d.start(); was.Confirmed || was.Owner || !was.From.Equal(from) {
 				return nil
 			}
 		}
 		begun = true
-		return tx.Set(s.doc(ticket), blockerStartDoc{From: from, BegunAt: at})
+		return tx.Set(s.doc(ticket), blockerStartDoc{From: from, BegunAt: storedTime(at)})
 	})
 	if err != nil {
 		return false, fmt.Errorf("recording the start of ticket %s's hand-over: %w", ticket, err)
@@ -96,30 +97,55 @@ func (s *BlockerStarts) BeginBlockerStart(ctx context.Context, ticket string, fr
 	return begun, nil
 }
 
-// ConfirmBlockerStart records that Linear confirmed ticket's delegation at at.
-func (s *BlockerStarts) ConfirmBlockerStart(ctx context.Context, ticket string, at time.Time) error {
-	return s.set(ctx, ticket, startConfirmedAtField, at)
+// ConfirmBlockerStart records that Linear confirmed, at at, the delegation of
+// ticket, last changed at from. It writes the record again when another poll
+// dropped it.
+func (s *BlockerStarts) ConfirmBlockerStart(ctx context.Context, ticket string, from, at time.Time) error {
+	return s.merge(ctx, ticket, map[string]any{startFromField: from, startConfirmedAtField: at})
 }
 
-// RecordTakenBack records that a poll found ticket's delegate removed at at.
-func (s *BlockerStarts) RecordTakenBack(ctx context.Context, ticket string, at time.Time) error {
-	return s.set(ctx, ticket, startTakenBackAtField, at)
+// RecordOwner records that at at ticket was found, or made, the owner's: handed
+// over by the owner or a start, or taken back.
+func (s *BlockerStarts) RecordOwner(ctx context.Context, ticket string, at time.Time) error {
+	return s.merge(ctx, ticket, map[string]any{startOwnerAtField: at})
 }
 
-// DropBlockerStart removes ticket's record, so a later poll may hand it over.
-func (s *BlockerStarts) DropBlockerStart(ctx context.Context, ticket string) error {
-	if _, err := s.doc(ticket).Delete(ctx); err != nil {
+// DropBlockerStart removes ticket's record of the hand-over begun at begun, so a
+// later poll may hand it over. One that was confirmed, begun again or made the
+// owner's since is kept.
+func (s *BlockerStarts) DropBlockerStart(ctx context.Context, ticket string, begun time.Time) error {
+	err := s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(s.doc(ticket))
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var d blockerStartDoc
+		if err := snap.DataTo(&d); err != nil {
+			return err
+		}
+		if is := d.start(); is.Confirmed || is.Owner || !d.BegunAt.Equal(storedTime(begun)) {
+			return nil
+		}
+		return tx.Delete(s.doc(ticket))
+	})
+	if err != nil {
 		return fmt.Errorf("dropping ticket %s's hand-over: %w", ticket, err)
 	}
 	return nil
 }
 
-func (s *BlockerStarts) set(ctx context.Context, ticket, field string, at time.Time) error {
-	if _, err := s.doc(ticket).Update(ctx, []firestore.Update{{Path: field, Value: at}}); err != nil {
-		return fmt.Errorf("writing %s of ticket %s's hand-over: %w", field, ticket, err)
+func (s *BlockerStarts) merge(ctx context.Context, ticket string, fields map[string]any) error {
+	if _, err := s.doc(ticket).Set(ctx, fields, firestore.MergeAll); err != nil {
+		return fmt.Errorf("writing ticket %s's hand-over: %w", ticket, err)
 	}
 	return nil
 }
+
+// storedTime is t as Firestore keeps it, to the microsecond.
+func storedTime(t time.Time) time.Time { return t.Truncate(time.Microsecond) }
 
 func (s *BlockerStarts) doc(ticket string) *firestore.DocumentRef {
 	return s.client.Collection(blockerStartsCollection).Doc(ticket)

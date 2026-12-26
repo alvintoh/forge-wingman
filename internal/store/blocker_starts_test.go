@@ -38,19 +38,19 @@ func TestABlockerStartIsBegunConfirmedAndTakenBack(t *testing.T) {
 	if begun, err := s.BeginBlockerStart(ctx, id, ticketFrom, queueAt); err != nil || !begun {
 		t.Fatalf("BeginBlockerStart = %v, %v, want it begun", begun, err)
 	}
-	if got, _ := readStart(t, s, id); !got.From.Equal(ticketFrom) || got.Confirmed || got.TakenBack {
+	if got, _ := readStart(t, s, id); !got.From.Equal(ticketFrom) || got.Confirmed || got.Owner {
 		t.Errorf("start = %+v, want one begun from %v", got, ticketFrom)
 	}
-	if err := s.ConfirmBlockerStart(ctx, id, queueAt); err != nil {
+	if err := s.ConfirmBlockerStart(ctx, id, ticketFrom, queueAt); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := readStart(t, s, id); !got.Confirmed || got.TakenBack || !got.From.Equal(ticketFrom) {
+	if got, _ := readStart(t, s, id); !got.Confirmed || got.Owner || !got.From.Equal(ticketFrom) {
 		t.Errorf("start = %+v, want it confirmed", got)
 	}
-	if err := s.RecordTakenBack(ctx, id, queueAt); err != nil {
+	if err := s.RecordOwner(ctx, id, queueAt); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := readStart(t, s, id); !got.Confirmed || !got.TakenBack {
+	if got, _ := readStart(t, s, id); !got.Confirmed || !got.Owner {
 		t.Errorf("start = %+v, want it taken back", got)
 	}
 }
@@ -64,9 +64,9 @@ func TestABlockerStartIsBegunAgainOnlyWhileItCannotHaveLanded(t *testing.T) {
 	}{
 		"never confirmed, the ticket unchanged": {nil, ticketFrom, true},
 		"never confirmed, the ticket changed":   {nil, ticketFrom.Add(time.Millisecond), false},
-		"confirmed":                             {func(s *BlockerStarts, id string) error { return s.ConfirmBlockerStart(ctx, id, queueAt) }, ticketFrom, false},
-		"taken back":                            {func(s *BlockerStarts, id string) error { return s.RecordTakenBack(ctx, id, queueAt) }, ticketFrom, false},
-		"dropped":                               {func(s *BlockerStarts, id string) error { return s.DropBlockerStart(ctx, id) }, ticketFrom.Add(time.Hour), true},
+		"confirmed":                             {func(s *BlockerStarts, id string) error { return s.ConfirmBlockerStart(ctx, id, ticketFrom, queueAt) }, ticketFrom, false},
+		"taken back":                            {func(s *BlockerStarts, id string) error { return s.RecordOwner(ctx, id, queueAt) }, ticketFrom, false},
+		"dropped":                               {func(s *BlockerStarts, id string) error { return s.DropBlockerStart(ctx, id, queueAt) }, ticketFrom.Add(time.Hour), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, id := blockerStarts(t)
@@ -82,5 +82,71 @@ func TestABlockerStartIsBegunAgainOnlyWhileItCannotHaveLanded(t *testing.T) {
 				t.Errorf("BeginBlockerStart = %v, %v, want %v", begun, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestAnOwnersHandOverIsRecordedWithNoStart(t *testing.T) {
+	s, id := blockerStarts(t)
+	ctx := context.Background()
+	if err := s.RecordOwner(ctx, id, queueAt); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readStart(t, s, id); !ok || !got.Owner || got.Confirmed {
+		t.Errorf("start = %+v, want the owner's", got)
+	}
+	if begun, err := s.BeginBlockerStart(ctx, id, ticketFrom, queueAt); err != nil || begun {
+		t.Errorf("BeginBlockerStart = %v, %v, want the owner's ticket left alone", begun, err)
+	}
+}
+
+// TestADropKeepsWhatAnotherPollRecorded: two polls may begin one hand-over from the
+// same read, and the one Linear refused must not erase the other's.
+func TestADropKeepsWhatAnotherPollRecorded(t *testing.T) {
+	ctx := context.Background()
+	later := queueAt.Add(time.Second)
+	for name, tt := range map[string]struct {
+		then func(*BlockerStarts, string) error
+		kept bool
+	}{
+		"its own, unconfirmed": {func(*BlockerStarts, string) error { return nil }, false},
+		"dropped already":      {func(s *BlockerStarts, id string) error { return s.DropBlockerStart(ctx, id, later) }, false},
+		"begun by another poll": {func(s *BlockerStarts, id string) error {
+			_, err := s.BeginBlockerStart(ctx, id, ticketFrom, later.Add(time.Second))
+			return err
+		}, true},
+		"confirmed since":   {func(s *BlockerStarts, id string) error { return s.ConfirmBlockerStart(ctx, id, ticketFrom, later) }, true},
+		"the owner's since": {func(s *BlockerStarts, id string) error { return s.RecordOwner(ctx, id, later) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, id := blockerStarts(t)
+			// Finer than the store keeps, as a real clock reads.
+			begun := later.Add(1500 * time.Nanosecond)
+			if name == "dropped already" {
+				begun = later
+			}
+			if _, err := s.BeginBlockerStart(ctx, id, ticketFrom, begun); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.then(s, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DropBlockerStart(ctx, id, begun); err != nil {
+				t.Fatal(err)
+			}
+			if _, kept := readStart(t, s, id); kept != tt.kept {
+				t.Errorf("kept = %v, want %v", kept, tt.kept)
+			}
+		})
+	}
+}
+
+func TestAConfirmedStartIsKeptAfterAnotherPollDroppedIt(t *testing.T) {
+	s, id := blockerStarts(t)
+	ctx := context.Background()
+	if err := s.ConfirmBlockerStart(ctx, id, ticketFrom, queueAt); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := readStart(t, s, id); !got.Confirmed || !got.From.Equal(ticketFrom) {
+		t.Errorf("start = %+v, want it confirmed from %v", got, ticketFrom)
 	}
 }

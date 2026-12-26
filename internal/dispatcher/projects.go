@@ -106,8 +106,8 @@ type PhaseSnapshot struct {
 	// and EligibleBlocked how many of them wait on an open blocker.
 	Eligible        []string `firestore:"eligible" json:"eligible"`
 	EligibleBlocked int      `firestore:"eligible_blocked" json:"eligible_blocked"`
-	// AlsoStarts is the ids of the blockers outside the current phase that start
-	// once the eligible tickets do, in number order.
+	// AlsoStarts is the ids of the blockers that start once the eligible tickets do
+	// and are not among them, in number order.
 	AlsoStarts []string  `firestore:"also_starts" json:"also_starts"`
 	Unreadable bool      `firestore:"unreadable" json:"unreadable"`
 	Reason     string    `firestore:"reason" json:"reason"`
@@ -478,7 +478,7 @@ func projectView(ctx context.Context, d Deps, p PhaseProject, projects []PhasePr
 		}
 	}
 	for _, b := range openBlockers(issues, v.snapshot.Eligible) {
-		if b.Milestone.Name != current && blockerRepository(projects, p, b, runs, marks) != "" {
+		if !slices.Contains(v.snapshot.Eligible, b.ID) && blockerRepository(projects, p, b, runs, marks) != "" {
 			v.snapshot.AlsoStarts = append(v.snapshot.AlsoStarts, b.ID)
 		}
 	}
@@ -550,9 +550,10 @@ func phaseEligible(issue Issue, repo string, run TicketRun) bool {
 // not read this poll or could not be, when the project has no current phase, when the current phase is
 // no longer the one the owner confirmed, or when nothing is eligible; otherwise
 // every eligible ticket is delegated. A delegation that fails leaves the request
-// pending, and the next poll skips what was already delegated. It returns the
-// tickets it tried to delegate.
-func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *RepoReach) (tried []string) {
+// pending, and the next poll skips what was already delegated. Each ticket is
+// recorded as the owner's first. It returns the tickets the request covers, reached
+// or not, or none when it is refused.
+func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *RepoReach) (covered []string) {
 	refusal := ""
 	switch {
 	case v.snapshot.Unreadable:
@@ -569,13 +570,13 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 		refusal = StartRefusedNoEligible
 	}
 	if refusal == "" {
+		covered = v.snapshot.Eligible
 		delegated := 0
 		for _, issue := range v.eligible {
-			tried = append(tried, issue.ID)
-			if err := d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID); err != nil {
+			if err := delegateForOwner(ctx, d, issue); err != nil {
 				d.Logger.Error("phaseDelegationFailed", "repo", p.Repository, "phase", p.StartPhase,
 					"delegated", delegated, "err", err.Error())
-				return tried
+				return covered
 			}
 			delegated++
 		}
@@ -587,5 +588,16 @@ func startPhase(ctx context.Context, d Deps, p PhaseProject, v phaseView, read *
 	if err := d.ProjectPhases.Projects.ResolveStart(ctx, p.Repository, p.StartRequestedAt, refusal); err != nil {
 		d.Logger.Warn("phaseStartNotSettled", "repo", p.Repository, "err", err.Error())
 	}
-	return tried
+	return covered
+}
+
+// delegateForOwner delegates issue, recorded first as the owner's: one taken back
+// before it has a run row leaves nothing else to tell it by.
+func delegateForOwner(ctx context.Context, d Deps, issue Issue) error {
+	if starts := d.ProjectPhases.Starts; starts != nil {
+		if err := starts.RecordOwner(ctx, issue.ID, d.Now()); err != nil {
+			return err
+		}
+	}
+	return d.ProjectPhases.Issues.DelegateIssue(ctx, issue.UUID)
 }

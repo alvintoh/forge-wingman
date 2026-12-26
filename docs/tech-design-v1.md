@@ -309,24 +309,41 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     same, and a blocked run still waits for its blocker.
 
     **A blocker is started only if it passes the test START applies to a phase's ticket**, has no
-    run row, and its repository was reachable this poll. One that fails, `wingman:hold` included,
-    is left alone and its own blockers are still followed. One in another Linear project is
-    neither started nor followed.
+    run row, and its repository was reachable this poll. One that fails is left alone and its own
+    blockers are still followed. One in another Linear project is neither started nor followed.
 
-    **The chain begins only at the owner's hand-over.** Each blocker the poll starts has a
-    `blocker_starts/<ticket>` record, written before the delegation. A ticket with one begins no
-    chain, so taking back the first ticket ends the chain; runs already started go on. When a poll
-    finds a recorded ticket's delegate gone it writes `taken_back_at`: the ticket is never started
-    by the poll again, and if the owner hands it over later it is the owner's.
+    **`wingman:hold` pauses the chain at the ticket that carries it.** A held ticket passes nothing
+    on, whether it is the waiting ticket or one part way along. Blockers already started keep going,
+    one that another waiting ticket needs still starts, and taking the label off resumes the chain
+    at the next poll.
 
-    **A hand-over Linear refused is tried again by the next poll.** One whose outcome is unknown is
-    tried again only while the ticket's `updatedAt` is unchanged; otherwise it counts as taken back.
+    **`blocker_starts/<ticket>` says who handed a ticket over**, and one rule reads it: the poll
+    never starts the owner's ticket, and only the owner's ticket has its blockers started. It is the
+    owner's (`owner_at`) in three cases: START recorded it before delegating it, a poll found it
+    delegated with no record, or a poll found a blocker it had started with its delegate gone. The
+    poll records its own hand-over before making it, so taking back the first ticket ends the chain,
+    and a blocker the owner takes back is not started again.
+
+    **What a poll cannot see.** Where two cases look the same, nothing is started, except the first:
+    - A ticket handed over by hand and taken back between two polls, or while the setting is off,
+      leaves no trace, so it can still be started as a blocker.
+    - A blocker the poll began to hand over and the owner then delegated by hand, or one taken back
+      and handed over again unseen, still reads as the poll's: its blockers do not start for it.
+      Taking it back for one poll, then handing it over, makes it the owner's.
+    - A ticket START recorded and Linear then refused is left to START, whose request stays pending.
+
+    **A hand-over Linear refused is tried again by the next poll.** One whose outcome is unknown, a
+    server error (5xx) included, is tried again only while the ticket's `updatedAt` is unchanged;
+    once it changes, the ticket counts as taken back.
 
     **Two repositories on one Linear project** both need the setting on. A stop holds only the
     stopped repository's tickets, as waiting tickets and as blockers.
 
-    The snapshot's `also_starts` lists the blockers outside the current phase that start this way
-    once START has delegated the phase's eligible tickets. START leaves them to the next poll.
+    The snapshot's `also_starts` lists the blockers that start this way once START has delegated the
+    eligible tickets, less those tickets: blockers in another phase or none, and those of the current
+    phase in another repository on the same Linear project. START leaves them to the next poll.
+
+    Each poll reads one record for every open ticket that is delegated or blocks another open one.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

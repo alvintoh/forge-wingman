@@ -56,6 +56,15 @@ func TestDoFails(t *testing.T) {
 	}
 }
 
+func TestDoMarksAServerError(t *testing.T) {
+	for status, want := range map[int]bool{500: true, 504: true, 429: false} {
+		err := Client{Endpoint: serve(t, status, "unavailable"), Token: "token-1"}.Do(context.Background(), "query", nil, &struct{}{})
+		if err == nil || errors.Is(err, ErrServer) != want || !strings.Contains(err.Error(), "unavailable") {
+			t.Errorf("%d: err = %v, want a server error %v", status, err, want)
+		}
+	}
+}
+
 func TestDoMarksARefusedToken(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply string

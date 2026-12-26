@@ -3,10 +3,13 @@ package dispatcher
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/linear"
 )
 
 const (
@@ -17,36 +20,41 @@ const (
 	startSettleTimeout = 10 * time.Second
 )
 
-// BlockerStart is what is recorded of a blocker the poll handed over by itself,
-// which tells it from a ticket the owner or a start handed over.
+// BlockerStart is the record of who handed a ticket over: the owner, or the poll
+// by itself because another ticket waits on it.
 type BlockerStart struct {
-	// From is the ticket's last change as read before the hand-over.
+	// Owner is whether the ticket is the owner's: the owner or a start handed it
+	// over, or the owner took it back. The poll never hands over the owner's
+	// ticket, and only the owner's ticket has its blockers started.
+	Owner bool
+	// From is the ticket's last change as read before the poll handed it over.
 	From time.Time
-	// Confirmed is whether Linear confirmed the delegation.
+	// Confirmed is whether Linear confirmed the poll's delegation.
 	Confirmed bool
-	// TakenBack is whether a later poll found the ticket's delegate removed.
-	TakenBack bool
 }
 
 // BlockerStarts keeps one BlockerStart per ticket.
 type BlockerStarts interface {
 	// BlockerStarts reads the named tickets' records; a ticket with none is absent.
 	BlockerStarts(ctx context.Context, tickets []string) (map[string]BlockerStart, error)
+	// RecordOwner records that the ticket is the owner's, over any record it has.
+	RecordOwner(ctx context.Context, ticket string, at time.Time) error
 	// BeginBlockerStart records that a ticket last changed at from is about to be
 	// handed over. It reports false when it was already, unless that hand-over was
 	// begun from the same time and never confirmed.
 	BeginBlockerStart(ctx context.Context, ticket string, from, at time.Time) (bool, error)
-	// ConfirmBlockerStart records that Linear confirmed the delegation.
-	ConfirmBlockerStart(ctx context.Context, ticket string, at time.Time) error
-	// DropBlockerStart takes back a hand-over Linear refused.
-	DropBlockerStart(ctx context.Context, ticket string) error
-	// RecordTakenBack records that the ticket's delegate was removed.
-	RecordTakenBack(ctx context.Context, ticket string, at time.Time) error
+	// ConfirmBlockerStart records that Linear confirmed the delegation of a ticket
+	// last changed at from.
+	ConfirmBlockerStart(ctx context.Context, ticket string, from, at time.Time) error
+	// DropBlockerStart takes back the hand-over begun at begun, which Linear
+	// refused. A record that was confirmed, begun again or made the owner's since
+	// is kept.
+	DropBlockerStart(ctx context.Context, ticket string, begun time.Time) error
 }
 
-// blockerMarks is what one poll read before it may hand over a blocker: the lower-cased
-// Linear projects the rule runs in, and their open tickets' records. The zero
-// value starts nothing.
+// blockerMarks is what one poll read before it may hand over a blocker: the
+// lower-cased Linear projects the rule runs in, and the records of their open
+// tickets that are delegated or block another. The zero value starts nothing.
 type blockerMarks struct {
 	projects map[string]bool
 	starts   map[string]BlockerStart
@@ -60,19 +68,20 @@ func (m blockerMarks) starting(project string) bool { return m.projects[strings.
 // landed. One that may have landed was read as taken back.
 func (m blockerMarks) allows(issue Issue) bool {
 	start, ok := m.starts[issue.ID]
-	return !ok || !start.TakenBack && !start.Confirmed
+	return !ok || !start.Owner && !start.Confirmed
 }
 
 // ownerHandedOver reports whether issue's delegate was set by the owner or a
 // start, and not by the rule.
 func (m blockerMarks) ownerHandedOver(issue Issue) bool {
-	start, ok := m.starts[issue.ID]
-	return issue.DelegatedTo != "" && (!ok || start.TakenBack)
+	return issue.DelegatedTo != "" && m.starts[issue.ID].Owner
 }
 
-// readBlockerMarks reads the records of the open tickets of every Linear project
-// whose clear-blockers setting is on, and records each handed-over ticket whose
-// delegate has gone since as taken back. A failed read starts nothing this poll.
+// readBlockerMarks reads those records for every Linear project whose
+// clear-blockers setting is on. It records as the owner's each delegated ticket
+// that has none, since the rule writes its own before it delegates, and each
+// ticket the rule handed over whose delegate has gone since. A failed read starts
+// nothing this poll.
 func readBlockerMarks(ctx context.Context, d Deps, projects []PhaseProject, issues []Issue) blockerMarks {
 	starts := d.ProjectPhases.Starts
 	if starts == nil {
@@ -84,42 +93,54 @@ func readBlockerMarks(ctx context.Context, d Deps, projects []PhaseProject, issu
 			m.projects[strings.ToLower(p.LinearProject)] = true
 		}
 	}
-	open := map[string]Issue{}
-	var ids []string
+	var open []Issue
+	blocks := map[string]bool{}
 	for _, issue := range issues {
 		if ticketOpen(issue.StateType) && m.starting(issue.Project) {
-			open[issue.ID] = issue
-			ids = append(ids, issue.ID)
+			open = append(open, issue)
+			for _, id := range issue.BlockedByOpen {
+				blocks[id] = true
+			}
 		}
 	}
-	if len(ids) == 0 {
+	open = slices.DeleteFunc(open, func(i Issue) bool { return i.DelegatedTo == "" && !blocks[i.ID] })
+	if len(open) == 0 {
 		return m
+	}
+	ids := make([]string, 0, len(open))
+	for _, issue := range open {
+		ids = append(ids, issue.ID)
 	}
 	var err error
 	if m.starts, err = starts.BlockerStarts(ctx, ids); err != nil {
 		d.Logger.Warn("blockerStartsUnread", "tickets", len(ids), "err", err.Error())
 		return blockerMarks{}
 	}
-	for id, start := range m.starts {
-		issue := open[id]
-		if start.TakenBack || issue.DelegatedTo != "" || start.From.Equal(issue.UpdatedAt) {
+	for _, issue := range open {
+		start, recorded := m.starts[issue.ID]
+		handedOver := !recorded && issue.DelegatedTo != ""
+		// A read no later than the hand-over cannot show its delegate gone.
+		takenBack := recorded && issue.DelegatedTo == "" && issue.UpdatedAt.After(start.From)
+		if start.Owner || !handedOver && !takenBack {
 			continue
 		}
-		start.TakenBack = true
-		m.starts[id] = start
-		if err := starts.RecordTakenBack(ctx, id, d.Now()); err != nil {
-			d.Logger.Warn("blockerTakenBackNotRecorded", "ticket", id, "err", err.Error())
+		start.Owner = true
+		m.starts[issue.ID] = start
+		if err := starts.RecordOwner(ctx, issue.ID, d.Now()); err != nil {
+			d.Logger.Warn("ticketOwnerNotRecorded", "ticket", issue.ID, "takenBack", takenBack, "err", err.Error())
 			continue
 		}
-		d.Logger.Info("blockerTakenBack", "ticket", id)
+		if takenBack {
+			d.Logger.Info("blockerTakenBack", "ticket", issue.ID)
+		}
 	}
 	return m
 }
 
 // startBlockers hands over the open blockers, direct and indirect, of each
 // waiting ticket the owner or a start handed over, in every project that is
-// running and has its clear-blockers setting on. tried is what a start already
-// tried this poll. A hand-over that fails is logged and tried again by the next
+// running and has its clear-blockers setting on. tried is what a start carried out
+// this poll covers. A hand-over that fails is logged and tried again by the next
 // poll, and no failure here fails this one.
 func startBlockers(ctx context.Context, d Deps, projects []PhaseProject, views []phaseView, reads map[string]RepoReach, marks blockerMarks, tried map[string]bool) {
 	ctx, cancel := context.WithTimeout(ctx, startBlockersTimeout)
@@ -188,7 +209,8 @@ func blockerRepository(projects []PhaseProject, p PhaseProject, issue Issue, run
 // while the ticket is unchanged since.
 func startBlocker(ctx context.Context, d Deps, repo string, blocker Issue) {
 	deps := d.ProjectPhases
-	begun, err := deps.Starts.BeginBlockerStart(ctx, blocker.ID, blocker.UpdatedAt, d.Now())
+	at := d.Now()
+	begun, err := deps.Starts.BeginBlockerStart(ctx, blocker.ID, blocker.UpdatedAt, at)
 	if err != nil {
 		d.Logger.Warn("blockerStartFailed", "ticket", blocker.ID, "repo", repo, "err", err.Error())
 		return
@@ -205,14 +227,15 @@ func startBlocker(ctx context.Context, d Deps, repo string, blocker Issue) {
 		states, readErr := d.TicketStates.TicketStateTypes(settleCtx, []string{blocker.ID})
 		state := states[blocker.ID]
 		delegated = readErr == nil && state.Delegated
-		refused = readErr == nil && state.StateType != "" && !state.Delegated && !unanswered(startErr)
+		refused = readErr == nil && state.StateType != "" && !state.Delegated &&
+			!unanswered(startErr) && !errors.Is(startErr, linear.ErrServer)
 	}
 	switch {
 	case delegated:
 		d.Logger.Info("blockerStarted", "ticket", blocker.ID, "repo", repo)
-		err = deps.Starts.ConfirmBlockerStart(settleCtx, blocker.ID, d.Now())
+		err = deps.Starts.ConfirmBlockerStart(settleCtx, blocker.ID, blocker.UpdatedAt, d.Now())
 	case refused:
-		err = deps.Starts.DropBlockerStart(settleCtx, blocker.ID)
+		err = deps.Starts.DropBlockerStart(settleCtx, blocker.ID, at)
 	}
 	if err != nil {
 		d.Logger.Warn("blockerStartNotSettled", "ticket", blocker.ID, "delegated", delegated, "err", err.Error())
@@ -221,7 +244,8 @@ func startBlocker(ctx context.Context, d Deps, repo string, blocker Issue) {
 
 // openBlockers is every open ticket of issues that a ticket named in from waits
 // on, directly or through another, once each and in number order. A blocker that
-// is not one of issues is not followed.
+// is not one of issues is not followed, and a ticket carrying the hold label passes
+// nothing on.
 func openBlockers(issues []Issue, from []string) []Issue {
 	byID := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -230,6 +254,9 @@ func openBlockers(issues []Issue, from []string) []Issue {
 	reached := map[string]bool{}
 	var out []Issue
 	for next := slices.Clone(from); len(next) > 0; next = next[1:] {
+		if carriesHoldLabel(byID[next[0]].Labels) {
+			continue
+		}
 		for _, id := range byID[next[0]].BlockedByOpen {
 			blocker, known := byID[id]
 			if !known || reached[id] || !ticketOpen(blocker.StateType) {
