@@ -17,13 +17,15 @@ type Issue struct {
 	Body     string
 	Priority int
 	Labels   []string
-	// StateType, DelegatedTo, Project and Milestone are read only by the project
-	// query: the Linear state type, the delegate's id, the project's name and the
-	// phase the issue belongs to.
+	// StateType, DelegatedTo, Project, Milestone and the two times are read only
+	// by the project query: the Linear state type, the delegate's id, the project's
+	// name, the phase the issue belongs to, and when it was created and last changed.
 	StateType   string
 	DelegatedTo string
 	Project     string
 	Milestone   Milestone
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	// BlockedBy and Blocks are the ids of the issues Linear relates to this
 	// one as blocking it and as blocked by it.
 	BlockedBy []string

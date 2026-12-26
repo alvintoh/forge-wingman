@@ -134,7 +134,11 @@ project's saved choice (`null` when the choices cannot be read), and `clear_bloc
 until the owner saves it off. `POST /api/projects/settings`
 `{repository, auto_merge?, clear_blockers?}` saves the settings it names and answers with
 both: the auto-merge choice where `runner auto-merge -repo` saves it, and `clear_blockers`
-on the project's owner-database document. Nothing acts on `clear_blockers`. `POST /api/projects/start`
+on the project's owner-database document. While `clear_blockers` is on, paused or not,
+each poll marks Done an open ticket of that project that blocks another open one, once its
+run's pull request has merged and nothing is left to check; `docs/tech-design-v1.md` gives
+the rule. A ticket a poll has seen Done is never moved again, so one the owner reopens stays open, and
+`wingman:hold` keeps one open. `POST /api/projects/start`
 `{repository, phase}` records a start request on the project's owner-database document
 (`start_phase`, `start_requested_at`) and delegates nothing. The next poll delegates the
 eligible tickets of the current phase, only if it is still the phase named, and clears the

@@ -578,12 +578,12 @@ func TestGitHubReadsEveryClosedPageAndFlagsATruncatedListing(t *testing.T) {
 		if page < pages {
 			w.Header().Set("Link", fmt.Sprintf(`<%s/repos/octo/scratch/pulls?state=closed&page=%d>; rel="next", <%s/x>; rel="last"`, srv.URL, page+1, srv.URL))
 		}
-		_, _ = fmt.Fprintf(w, `[{"number":%d,"title":"t","body":"","merged_at":null,"head":{"ref":"b"}}]`, page)
+		_, _ = fmt.Fprintf(w, `[{"number":%d,"title":"t","body":"","merged_at":null,"updated_at":"2026-10-01T12:00:0%dZ","head":{"ref":"b"}}]`, page, page%10)
 	}))
 	defer srv.Close()
 	g := GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}
 	prs, err := g.Closed(context.Background(), "octo/scratch")
-	if err != nil || len(prs) != 2 || prs[1].Number != 2 {
+	if err != nil || len(prs) != 2 || prs[1].Number != 2 || !prs[1].UpdatedAt.Equal(time.Date(2026, 10, 1, 12, 0, 2, 0, time.UTC)) {
 		t.Fatalf("Closed = %+v, %v, want both pages read", prs, err)
 	}
 	pages = 1000
