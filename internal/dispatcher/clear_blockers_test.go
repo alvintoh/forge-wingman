@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -47,12 +48,16 @@ type boardServer struct {
 	// movedOrder is the order the ticket is given in place of the one asked for.
 	movedOrder *float64
 	reads      int
+	// busy is held for a whole request, which a poll cut short does not wait for.
+	busy sync.Mutex
 }
 
 func newBoard(t *testing.T) *boardServer {
 	t.Helper()
 	b := &boardServer{state: "state-review", order: 12.5, team: teamStates(), updated: phaseNow.Add(-time.Hour)}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.busy.Lock()
+		defer b.busy.Unlock()
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("reading the request: %v", err)
@@ -256,7 +261,10 @@ func (c *clearing) poll(t *testing.T, ctx context.Context) {
 		Projects: &fakePhaseProjects{listed: c.projects}, Snapshots: c.snaps, Runs: c.runs,
 		Issues: &fakeProjectIssues{issues: issues}, Completer: c.board.linear(), DoneMarks: c.marks,
 	}
-	if _, err := Poll(ctx, d, c.config); err != nil && ctx.Err() == nil {
+	_, err := Poll(ctx, d, c.config)
+	c.board.busy.Lock()
+	defer c.board.busy.Unlock()
+	if err != nil && ctx.Err() == nil {
 		t.Fatal(err)
 	}
 }
