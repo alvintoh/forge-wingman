@@ -6,11 +6,12 @@ import type { Project, ProjectsRead } from "../project-list";
 const host = hookHost();
 const realRouter = { ...router };
 type Entry = { page: string; search: { project?: string }; state: object };
-type Move = Omit<Entry, "page"> & { replace?: boolean };
+type Move = Omit<Entry, "page"> & { replace?: boolean; resetScroll?: boolean };
 
 // The browser's history, as entries with the one on screen at `at`.
 let entries: Entry[] = [];
 let at = 0;
+let scrolledToTop = false;
 const arrive = (page: string, project?: string) => {
   entries = [...entries.slice(0, at + 1), { page, search: { project }, state: {} }];
   at = entries.length - 1;
@@ -24,7 +25,8 @@ mock.module("@tanstack/react-router", () => ({
   useSearch: () => entries[at]?.search,
   useNavigate:
     () =>
-    ({ search, state = {}, replace = false }: Move) => {
+    ({ search, state = {}, replace = false, resetScroll = true }: Move) => {
+      scrolledToTop = resetScroll;
       at += replace ? 0 : 1;
       entries = [...entries.slice(0, at), { page: "config", search, state }];
     },
@@ -98,6 +100,7 @@ describe("useProjectWindow", () => {
   it("opens a pressed row on an entry of its own, which Back leaves for the page and its row", () => {
     expect(use().open).toBeNull();
     use().show("acme/widgets");
+    expect(scrolledToTop).toBe(false);
     expect(here()).toEqual({ page: "config", project: "acme/widgets", at: 2 });
     expect(use().open).toMatchObject({ name: "widgets", auto_merge: true });
     expect(log).toEqual([]);

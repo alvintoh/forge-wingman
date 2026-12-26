@@ -188,8 +188,9 @@ describe("the Projects section", () => {
     expect(page.section()).not.toContain('role="switch"');
   });
 
-  it("opens a project's window from its row, which is one button", () => {
+  it("opens a project's window from its row, which is one button and tall enough to press", () => {
     const page = openPage([WIDGETS, GADGETS]);
+    expect(page.section().match(/<button[^>]*class="[^"]*\bmin-h-15\b/g)).toHaveLength(2);
     expect(page.section().match(/<button[^>]*aria-haspopup="dialog"/g)).toHaveLength(2);
     page.press("acme/gadgets");
     expect(page.opened).toEqual(["acme/gadgets"]);
