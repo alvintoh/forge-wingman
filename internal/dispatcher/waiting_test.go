@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 const waitingPull = "https://github.com/octo/widget/pull/7"
@@ -17,10 +20,13 @@ type fakeAutoMerge struct {
 	on    []string
 	err   error
 	reads int
+	// slow is how long a read takes.
+	slow time.Duration
 }
 
 func (f *fakeAutoMerge) AutoMergeAllowed(context.Context) (func(string) bool, error) {
 	f.reads++
+	time.Sleep(f.slow)
 	return func(repo string) bool { return slices.Contains(f.on, repo) }, f.err
 }
 
@@ -30,10 +36,16 @@ type summaryBranches struct {
 	summary PullSummary
 	err     error
 	asked   [][]PullRef
+	// hangs makes the first read wait for its context to end.
+	hangs bool
 }
 
-func (b *summaryBranches) PullSummaries(_ context.Context, refs []PullRef) (map[PullRef]PullSummary, error) {
+func (b *summaryBranches) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]PullSummary, error) {
 	b.asked = append(b.asked, refs)
+	if b.hangs && len(b.asked) == 1 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	out := map[PullRef]PullSummary{}
 	for _, ref := range refs {
 		out[ref] = b.summary
@@ -130,6 +142,7 @@ func TestPollSaysWhyATicketWaits(t *testing.T) {
 		}
 	}
 	none := func(*waitingPoll) {}
+	stopped := TicketRun{Ended: true, Retryable: true, UpdatedAt: phaseNow}
 	is := func(reason WaitingReason, needsMe bool) WaitingTicket { return on("FRG-20", reason, needsMe) }
 	staged := func(stage string) WaitingTicket {
 		e := is(WaitingRunning, false)
@@ -156,30 +169,43 @@ func TestPollSaysWhyATicketWaits(t *testing.T) {
 		"a ticket handed over and not yet admitted": {func(w *waitingPoll) { w.blocker().DelegatedTo = "agent-1" }, queued("P3")},
 		"a queued run held by the owner":            {both(held, run(TicketRun{Queued: true})), is(WaitingHeld, true)},
 		"a run waiting for an answer":               {both(held, run(TicketRun{Decision: true})), is(WaitingDecision, true)},
-		"a run that stopped":                        {both(state("started"), run(TicketRun{Ended: true})), is(WaitingStopped, true)},
-		"a run that stopped, its pulls unread":      {both(run(TicketRun{Ended: true}), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingStopped, true)},
-		"a pull request closed without merging":     {run(TicketRun{Ended: true, PullURL: waitingPull}), is(WaitingStopped, true)},
+		"a run that stopped":                        {both(state("started"), run(stopped)), is(WaitingStopped, true)},
+		"a run the inbox does not list":             {both(state("started"), run(TicketRun{Ended: true, UpdatedAt: phaseNow})), is(WaitingByHand, true)},
+		"a run stopped too long ago for the inbox": {run(TicketRun{Ended: true, Retryable: true, UpdatedAt: phaseNow.Add(-runner.TrailingWindow)}),
+			is(WaitingByHand, true)},
+		"a run that stopped, its pulls unread":      {both(run(stopped), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingStopped, true)},
+		"a pull request closed without merging":     {run(TicketRun{Ended: true, PullURL: waitingPull}), is(WaitingByHand, true)},
 		"a ready pull request":                      {func(w *waitingPoll) { w.opened(func(*TicketRun, *ClosedPR) {}) }, is(WaitingMerge, true)},
 		"a ready one whose title leaves out the id": {func(w *waitingPoll) { w.opened(func(_ *TicketRun, p *ClosedPR) { p.Title = "feat: a thing" }) }, is(WaitingMerge, true)},
-		"a draft":                                    {func(w *waitingPoll) { w.opened(func(_ *TicketRun, p *ClosedPR) { p.Draft = true }) }, is(WaitingDraft, true)},
-		"a pull request opened by hand":              {both(func(w *waitingPoll) { w.opened(func(*TicketRun, *ClosedPR) {}) }, func(w *waitingPoll) { delete(w.board.rows, "FRG-20") }), is(WaitingMerge, true)},
-		"a pull request merging by itself":           {marked(none), is(WaitingMerging, false)},
-		"one marked, its review still running":       {marked(func(w *waitingPoll) { w.branches.summary = PullSummary{State: PullStateOpen, ReviewRunning: true} }), is(WaitingMerging, false)},
-		"one marked, its request withdrawn":          {marked(func(w *waitingPoll) { w.branches.summary.AutoMergeRequested = false }), is(WaitingMerge, true)},
-		"one marked, in conflict":                    {marked(func(w *waitingPoll) { w.branches.summary.MergeState = MergeStateConflicting }), is(WaitingMerge, true)},
-		"one marked, a required check failed":        {marked(func(w *waitingPoll) { w.branches.summary.MergeCheckFailed = true }), is(WaitingMerge, true)},
-		"one marked, the settings not allowing it":   {marked(func(w *waitingPoll) { w.autoMerge.on = nil }), is(WaitingMerge, true)},
-		"one marked, the settings unread":            {marked(func(w *waitingPoll) { w.autoMerge.err = errors.New("firestore unavailable") }), is(WaitingMerge, true)},
-		"one marked, its state unread":               {marked(func(w *waitingPoll) { w.branches.err = errors.New("502") }), is(WaitingUnknown, false)},
-		"a pull request that merged":                 {both(state("started"), run(TicketRun{Ended: true, PullURL: waitingPull}), merged), is(WaitingMerged, true)},
-		"one that merged long ago":                   {both(state("started"), run(TicketRun{Ended: true, PullURL: waitingPull, Merged: true})), is(WaitingMerged, true)},
-		"one that merged with no run":                {both(state("started"), merged), is(WaitingMerged, true)},
-		"one merged and a second open":               {both(merged, func(w *waitingPoll) { w.opened(func(*TicketRun, *ClosedPR) {}) }), is(WaitingMerge, true)},
-		"one merged and held":                        {both(held, run(TicketRun{Ended: true, PullURL: waitingPull}), merged), is(WaitingMerged, true)},
-		"a started ticket with no run":               {state("started"), is(WaitingInProgress, false)},
-		"a started one marked held":                  {both(held, state("started")), is(WaitingInProgress, false)},
-		"a started one, its pulls unread":            {both(state("started"), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingUnknown, false)},
-		"a run's pull request, the open ones unread": {both(run(TicketRun{Ended: true, PullURL: waitingPull}), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingUnknown, false)},
+		"a draft":                                         {func(w *waitingPoll) { w.opened(func(_ *TicketRun, p *ClosedPR) { p.Draft = true }) }, is(WaitingDraft, true)},
+		"a pull request opened by hand":                   {both(func(w *waitingPoll) { w.opened(func(*TicketRun, *ClosedPR) {}) }, func(w *waitingPoll) { delete(w.board.rows, "FRG-20") }), is(WaitingMerge, true)},
+		"a pull request merging by itself":                {marked(none), is(WaitingMerging, false)},
+		"one marked, its review still running":            {marked(func(w *waitingPoll) { w.branches.summary = PullSummary{State: PullStateOpen, ReviewRunning: true} }), is(WaitingMerging, false)},
+		"one marked, its request withdrawn":               {marked(func(w *waitingPoll) { w.branches.summary.AutoMergeRequested = false }), is(WaitingMerge, true)},
+		"one marked, in conflict":                         {marked(func(w *waitingPoll) { w.branches.summary.MergeState = MergeStateConflicting }), is(WaitingMerge, true)},
+		"one marked, a required check failed":             {marked(func(w *waitingPoll) { w.branches.summary.MergeCheckFailed = true }), is(WaitingMerge, true)},
+		"one marked, the settings not allowing it":        {marked(func(w *waitingPoll) { w.autoMerge.on = nil }), is(WaitingMerge, true)},
+		"one marked, the settings unread":                 {marked(func(w *waitingPoll) { w.autoMerge.err = errors.New("firestore unavailable") }), is(WaitingMerge, true)},
+		"one marked, merged since it was listed":          {marked(func(w *waitingPoll) { w.branches.summary.State = PullStateMerged }), is(WaitingMerged, true)},
+		"one marked, closed since it was listed":          {marked(func(w *waitingPoll) { w.branches.summary.State = PullStateClosed }), is(WaitingByHand, true)},
+		"one not started, an earlier pull request merged": {merged, is(WaitingNotStarted, false)},
+		"one not started, a pull request of its own open": {func(w *waitingPoll) {
+			w.opened(func(*TicketRun, *ClosedPR) {})
+			w.blocker().StateType = "unstarted"
+			delete(w.board.rows, "FRG-20")
+		}, is(WaitingMerge, true)},
+		"one in triage": {state("triage"), is(WaitingByHand, true)},
+		"one in triage, an earlier pull request merged": {both(state("triage"), merged), is(WaitingByHand, true)},
+		"one marked, its state unread":                  {marked(func(w *waitingPoll) { w.branches.err = errors.New("502") }), is(WaitingUnknown, false)},
+		"a pull request that merged":                    {both(state("started"), run(TicketRun{Ended: true, PullURL: waitingPull}), merged), is(WaitingMerged, true)},
+		"one that merged long ago":                      {both(state("started"), run(TicketRun{Ended: true, PullURL: waitingPull, Merged: true})), is(WaitingMerged, true)},
+		"one that merged with no run":                   {both(state("started"), merged), is(WaitingMerged, true)},
+		"one merged and a second open":                  {both(merged, func(w *waitingPoll) { w.opened(func(*TicketRun, *ClosedPR) {}) }), is(WaitingMerge, true)},
+		"one merged and held":                           {both(held, run(TicketRun{Ended: true, PullURL: waitingPull}), merged), is(WaitingMerged, true)},
+		"a started ticket with no run":                  {state("started"), is(WaitingInProgress, false)},
+		"a started one marked held":                     {both(held, state("started")), is(WaitingInProgress, false)},
+		"a started one, its pulls unread":               {both(state("started"), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingUnknown, false)},
+		"a run's pull request, the open ones unread":    {both(run(TicketRun{Ended: true, PullURL: waitingPull}), func(w *waitingPoll) { w.open.err = errors.New("502") }), is(WaitingUnknown, false)},
 		"a run's pull request, the closed ones unread": {both(run(TicketRun{Ended: true, PullURL: waitingPull}),
 			func(w *waitingPoll) { w.closed.closedErr = errors.New("502") }), is(WaitingUnknown, false)},
 		"a run's pull request in a repository not read": {run(TicketRun{Ended: true, PullURL: "https://github.com/octo/moved/pull/7"}), is(WaitingUnknown, false)},
@@ -229,7 +255,7 @@ func TestPollSaysWhyATicketWaits(t *testing.T) {
 		"one the owner took back, nothing running": {both(inPhase, func(w *waitingPoll) {
 			w.waitingByHand()
 			w.marks.marks["FRG-20"] = BlockerStart{Owner: true}
-		}), byHand(WaitingByHand, true)},
+		}), byHand(WaitingNotStarted, false)},
 		"one of the phase reopened after its run, nothing running": {both(inPhase, func(w *waitingPoll) {
 			w.waitingByHand()
 		}, run(TicketRun{Ended: true, SetAside: true})), byHand(WaitingByHand, true)},
@@ -260,6 +286,9 @@ func TestPollSaysWhyATicketWaits(t *testing.T) {
 			w.add("FRG-41", "P1").StateType = "started"
 			w.board.rows["FRG-41"] = TicketRun{Stage: PhaseStageBuilding}
 		}), byHand(WaitingByHand, true)},
+		"one reopened after its run, the setting off": {both(run(TicketRun{Ended: true, SetAside: true}), func(w *waitingPoll) {
+			w.projects.listed[0].ClearBlockers = false
+		}), is(WaitingByHand, true)},
 		"one held":                  {held, is(WaitingHeld, true)},
 		"one held, the setting off": {both(held, func(w *waitingPoll) { w.projects.listed[0].ClearBlockers = false }), is(WaitingHeld, true)},
 		"one no run can build":      {func(w *waitingPoll) { w.blocker().Labels = []string{"size:XL", "repo:octo/widget"} }, is(WaitingByHand, true)},
@@ -318,6 +347,66 @@ func TestABlockerNotStartedBecauseItIsTheOwnersNeedsTheOwner(t *testing.T) {
 	}
 }
 
+// TestAnEligibleBlockerReadsAsStartedByStart ties the row to the list a start takes.
+func TestAnEligibleBlockerReadsAsStartedByStart(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change func(*waitingPoll)
+		want   WaitingReason
+	}{
+		"the owner's":          {func(*waitingPoll) {}, WaitingNotStarted},
+		"the records unread":   {func(w *waitingPoll) { w.marks.readErr = errors.New("firestore unavailable") }, WaitingNotStarted},
+		"while the phase runs": {func(w *waitingPoll) { w.waiting("FRG-41") }, WaitingByHand},
+		"in the other repository": {func(w *waitingPoll) {
+			w.secondRepository()
+			w.blocker().Labels = []string{"size:S", "repo:octo/gadget"}
+		}, WaitingNotStarted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWaiting()
+			w.waitingByHand()
+			w.blocker().Milestone = Milestone{ID: "P1", Name: "P1", SortOrder: 1}
+			w.marks.marks["FRG-20"] = BlockerStart{Owner: true}
+			tt.change(w)
+			snaps := w.poll(t)
+			if got := snaps[0].Waiting; len(got) != 1 || got[0].Reason != tt.want {
+				t.Errorf("waiting = %+v, want %s", got, tt.want)
+			}
+			if !slices.ContainsFunc(snaps, func(s PhaseSnapshot) bool { return slices.Contains(s.Eligible, "FRG-20") }) {
+				t.Error("the blocker is not listed as eligible")
+			}
+		})
+	}
+}
+
+func TestAStartOfTheOtherRepositoryBringsItsBlockers(t *testing.T) {
+	w := newWaiting()
+	w.secondRepository()
+	w.waitingByHand()
+	w.blocker().Labels = []string{"size:S", "repo:octo/gadget"}
+	w.add("FRG-42", "P1", "FRG-20").Labels = []string{"size:S", "repo:octo/gadget"}
+	got := w.poll(t)[0].Waiting
+	if len(got) != 2 || got[0].Reason != WaitingNotStarted || got[1].Reason != WaitingNotStarted {
+		t.Errorf("waiting = %+v, want both rows not started", got)
+	}
+}
+
+func TestReadsOfWhyATicketWaitsShareOneTimeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiting()
+		w.opened(func(r *TicketRun, _ *ClosedPR) { r.AutoMerged = true })
+		w.autoMerge.slow = waitingReadTimeout - time.Second
+		w.branches.hangs = true
+		began := time.Now()
+		got := w.poll(t)[0].Waiting
+		if took := time.Since(began); took != waitingReadTimeout {
+			t.Errorf("the poll took %v, want it cut at %v", took, waitingReadTimeout)
+		}
+		if want := []WaitingTicket{on("FRG-20", WaitingUnknown, false)}; !slices.Equal(got, want) {
+			t.Errorf("waiting = %+v, want %+v", got, want)
+		}
+	})
+}
+
 func TestMergesItselfNeedsTheMarkAndTheSettings(t *testing.T) {
 	merging := PullSummary{AutoMergeRequested: true, ReviewRunning: true}
 	if !MergesItself(true, true, merging) || MergesItself(false, true, merging) || MergesItself(true, false, merging) {
@@ -349,7 +438,7 @@ func TestATicketShowsTheBlockerThatNeedsTheOwnerFirst(t *testing.T) {
 	}{
 		"the first that needs the owner": {func(w *waitingPoll) {
 			w.board.rows["FRG-100"] = TicketRun{Decision: true}
-			w.board.rows["FRG-30"] = TicketRun{Ended: true}
+			w.board.rows["FRG-30"] = TicketRun{Ended: true, Retryable: true, UpdatedAt: phaseNow}
 		}, on("FRG-30", WaitingStopped, true)},
 		"else the first by number": {func(*waitingPoll) {}, on("FRG-3", WaitingNotStarted, false)},
 	} {
@@ -383,7 +472,9 @@ func TestTicketsBlockingEachOtherBothWait(t *testing.T) {
 
 func TestTwoRepositoriesOnOneProjectAgreeOnWhatWaits(t *testing.T) {
 	gadget := func(w *waitingPoll) { w.blocker().Labels = []string{"size:S", "repo:octo/gadget"} }
-	run := func(w *waitingPoll) { w.board.rows["FRG-20"] = TicketRun{Ended: true, PullURL: waitingPull} }
+	run := func(w *waitingPoll) {
+		w.board.rows["FRG-20"] = TicketRun{Ended: true, PullURL: waitingPull}
+	}
 	unread := func(repo string) func(*waitingPoll) {
 		return func(w *waitingPoll) {
 			w.blocker().StateType = "started"
@@ -410,7 +501,7 @@ func TestTwoRepositoriesOnOneProjectAgreeOnWhatWaits(t *testing.T) {
 		}}, []WaitingTicket{on("FRG-20", WaitingUnknown, false), on("FRG-20", WaitingUnknown, false)}},
 		"its run's pull request, the other closed ones unread": {[]func(*waitingPoll){run, func(w *waitingPoll) {
 			w.closed.closedErr, w.closed.failClosed = errors.New("502"), "octo/gadget"
-		}}, []WaitingTicket{on("FRG-20", WaitingStopped, true), on("FRG-20", WaitingStopped, true)}},
+		}}, []WaitingTicket{on("FRG-20", WaitingByHand, true), on("FRG-20", WaitingByHand, true)}},
 		"one naming no repository, one unread": {[]func(*waitingPoll){func(w *waitingPoll) { w.blocker().Labels = nil }, unread("octo/gadget")},
 			[]WaitingTicket{on("FRG-20", WaitingUnknown, false), on("FRG-20", WaitingUnknown, false)}},
 		"the setting off in one": {[]func(*waitingPoll){func(w *waitingPoll) { w.projects.listed[1].ClearBlockers = false }},

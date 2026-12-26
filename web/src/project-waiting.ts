@@ -75,7 +75,7 @@ export function reasonOf(
             "delegate it to Forge Wingman in Linear, or turn on Clear blockers automatically in Configuration.",
           );
     case "merge":
-      return mine("merge its pull request, in Actions on Overview.");
+      return mine("merge its pull request.");
     case "draft":
       return mine("its pull request is a draft. Finish it, then merge it.");
     case "merged":
@@ -87,7 +87,7 @@ export function reasonOf(
     case "stopped":
       return mine("its run stopped. Retry it, in Actions on Overview.");
     case "decision":
-      return mine("it is waiting for your answer, in Actions on Overview.");
+      return mine("it is waiting for your answer, in Linear.");
     case "held":
       return mine("remove its hold label in Linear.");
     case "by-hand":

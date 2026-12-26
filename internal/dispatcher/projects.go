@@ -142,6 +142,8 @@ type TicketRun struct {
 	AutoMerged bool
 	// Decision is whether the run waits for the owner's answer.
 	Decision bool
+	// Retryable is whether the inbox lists the ended run for the owner to retry.
+	Retryable bool
 	// Requeues is whether a later poll returns the ended run to the queue by itself.
 	Requeues bool
 	// SetAside is whether the ended run no longer speaks for its ticket: it was

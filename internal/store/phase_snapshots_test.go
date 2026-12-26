@@ -147,7 +147,7 @@ func TestTicketRunsReadsEndedQueuedAndInFlightAndLastActivity(t *testing.T) {
 	}
 	want := map[string]dispatcher.TicketRun{
 		queued:  {Queued: true},
-		stopped: {Ended: true},
+		stopped: {Ended: true, Retryable: true},
 		settled: {Ended: true},
 		running: {Stage: dispatcher.PhaseStagePlanning},
 	}
@@ -206,14 +206,19 @@ func TestTicketRunsReadsWhatAnEndedRunLeft(t *testing.T) {
 			dispatcher.TicketRun{Ended: true, Requeues: true}},
 		"one queued again after the fault": {map[string]any{stateField: stateQueued, transientField: string(runner.TransientClasses()[0])},
 			dispatcher.TicketRun{Queued: true}},
-		"a stopped run":   {map[string]any{stateField: stateStopped}, dispatcher.TicketRun{Ended: true}},
-		"a withdrawn run": {map[string]any{stateField: stateWithdrawn}, dispatcher.TicketRun{Ended: true, SetAside: true}},
+		"a stopped run": {map[string]any{stateField: stateStopped}, dispatcher.TicketRun{Ended: true, Retryable: true}},
+		"a claim that failed": {map[string]any{stateField: stateClaimed, outcomeField: string(runner.OutcomeAgentFailed), settledAtField: queueAt},
+			dispatcher.TicketRun{Ended: true, Retryable: true}},
+		"a stopped run the owner cancelled": {map[string]any{stateField: stateStopped, cancelledByOwnerAtField: queueAt}, dispatcher.TicketRun{Ended: true}},
+		"a run that made no changes":        {map[string]any{stateField: stateStopped, outcomeField: string(runner.OutcomeNoChanges)}, dispatcher.TicketRun{Ended: true}},
+		"an abandoned run":                  {map[string]any{stateField: stateAbandoned}, dispatcher.TicketRun{Ended: true}},
+		"a withdrawn run":                   {map[string]any{stateField: stateWithdrawn}, dispatcher.TicketRun{Ended: true, SetAside: true}},
 		"a stopped run whose ticket closed since": {map[string]any{stateField: stateStopped, queuedAtField: before, ticketClosedAtField: queueAt},
 			dispatcher.TicketRun{Ended: true, SetAside: true}},
 		"a run whose ticket was seen Done since": {map[string]any{stateField: stateStopped, queuedAtField: before, doneMarkedAtField: queueAt},
-			dispatcher.TicketRun{Ended: true, MarkedDone: true, SetAside: true}},
+			dispatcher.TicketRun{Ended: true, MarkedDone: true, Retryable: true, SetAside: true}},
 		"a run queued again after its ticket was seen Done": {map[string]any{stateField: stateStopped, queuedAtField: after, doneMarkedAtField: queueAt},
-			dispatcher.TicketRun{Ended: true, MarkedDone: true}},
+			dispatcher.TicketRun{Ended: true, MarkedDone: true, Retryable: true}},
 		"a run under way after its ticket was seen Done": {map[string]any{stateField: stateClaimed, queuedAtField: before, doneMarkedAtField: queueAt},
 			dispatcher.TicketRun{MarkedDone: true}},
 	} {

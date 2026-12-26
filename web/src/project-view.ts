@@ -175,6 +175,10 @@ export function describe(
   const nothingToStart =
     quiet && readable?.eligible.length === 0 && phase !== null && reach.status === REACH_REACHABLE;
 
+  // Only a ticket the snapshot lists as queued or in flight brings its blockers by itself: a run the
+  // queue alone counts is outside the phase.
+  const handedOver = queued > 0 || (readable?.in_flight.length ?? 0) > 0;
+
   const button: ProjectButton =
     idle || nothingToStart
       ? "START"
@@ -210,20 +214,27 @@ export function describe(
     startDisabled: (idle && !startable) || nothingToStart,
     clearBlockers,
     waiting,
-    starts: reach.status === REACH_REACHABLE ? blockerStarts(button, startable, pill) : null,
+    starts:
+      reach.status === REACH_REACHABLE ? blockerStarts(button, startable, pill, handedOver) : null,
     hasDetails: button === "STOP" || button === "RESUME" || waiting.length > 0,
     alsoStarts: clearBlockers ? alsoStartsWords(idsOf(readable?.also_starts)) : null,
   };
 }
 
 // blockerStarts follows the button shown, so a row never names one that is not there. A project that
-// is finishing, or whose START is disabled, promises nothing.
-function blockerStarts(button: ProjectButton, startable: boolean, pill: StatePill): BlockerStarts {
+// is finishing, whose START is disabled, or with nothing handed over while it runs or is stopped,
+// promises nothing: once stopped it still needs START after RESUME.
+function blockerStarts(
+  button: ProjectButton,
+  startable: boolean,
+  pill: StatePill,
+  handedOver: boolean,
+): BlockerStarts {
   if (button === "STOP") {
-    return "by itself";
+    return handedOver ? "by itself" : null;
   }
   if (button === "RESUME" && pill === "STOPPED") {
-    return "after RESUME";
+    return handedOver ? "after RESUME" : null;
   }
   return button === "START" && startable ? "after START" : null;
 }

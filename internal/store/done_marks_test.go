@@ -154,7 +154,7 @@ func TestTicketRunsNamesAPullRequestOnlyForARunThatEndedByOpeningOne(t *testing.
 	row := deliveredRow()
 	row[stateField], row[outcomeField] = stateStopped, string(runner.OutcomeStopped)
 	seedRow(t, client, id, row)
-	if got, want := ticketRun(t, q, id), (dispatcher.TicketRun{Ended: true}); got != want {
+	if got, want := ticketRun(t, q, id), (dispatcher.TicketRun{Ended: true, Retryable: true}); got != want {
 		t.Errorf("run = %+v, want %+v", got, want)
 	}
 }

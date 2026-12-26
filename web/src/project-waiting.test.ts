@@ -77,11 +77,11 @@ describe("reasonOf", () => {
   });
 
   it.each([
-    ["merge", "merge its pull request, in Actions on Overview."],
+    ["merge", "merge its pull request."],
     ["draft", "its pull request is a draft. Finish it, then merge it."],
     ["merged", "it is merged. Do the check its ticket still lists, then mark it Done in Linear."],
     ["stopped", "its run stopped. Retry it, in Actions on Overview."],
-    ["decision", "it is waiting for your answer, in Actions on Overview."],
+    ["decision", "it is waiting for your answer, in Linear."],
     ["held", "remove its hold label in Linear."],
     ["by-hand", "Install the app on the server"],
     ["other-project", "it is in another project. Start it there."],

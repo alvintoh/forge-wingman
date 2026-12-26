@@ -374,27 +374,42 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     | `running` | its run is planning or building | no |
     | `merging` | the inbox leaves its pull request out, since it merges by itself | no |
     | `draft`, `merge` | its pull request is open, from its run or named in the title | yes |
-    | `merged` | its pull request merged and the ticket is still open | yes |
-    | `stopped` | its run ended without a pull request, or with one closed unmerged | yes |
+    | `merged` | its pull request merged and the ticket is still open (below) | yes |
+    | `stopped` | its run ended and the inbox lists it for a retry | yes |
     | `in-progress` | started, with no run | no |
     | `other-project` | not started, in another Linear project | yes |
-    | `by-hand` | no run can build it, or neither the rule nor START will hand it over (below) | yes |
+    | `by-hand` | no run can build it, it is in triage, its run ended with nothing to retry, or neither the rule nor START will hand it over (below) | yes |
     | `not-started` | it starts by itself or with START | only while `clear_blockers` is off |
     | `unknown` | its pull requests, its state, or who handed it over could not be read | no |
 
     A live run decides first, then its pull request, then how the run ended, then the ticket's own
-    state; the hold label wins over `queued`, and `other-project` over the label. A run that was withdrawn, or whose ticket was seen closed after it was last queued, counts
-    as no run once its pull requests are ruled out: a reopened ticket reads by its own state.
+    state; the hold label wins over `queued`, and `other-project` over the label. A run that was
+    withdrawn, or whose ticket was seen closed after it was last queued, counts as no run once its
+    pull requests are ruled out: a reopened ticket reads by its own state.
 
-    **Nothing will hand a blocker over**, with the setting on, when it is the owner's (the
-    poll logs `handed-over-before`; START covers it again), when the hold label on the waiting ticket
-    pauses its chain and no other ticket brings it, or when it was left out of a phase whose runs are
-    still queued or in flight, since START is offered only once they end.
+    **`stopped` promises a retry**, so the inbox's own test decides it. A run that was cancelled or
+    abandoned, made no changes, had its pull request closed unmerged, or last changed before the
+    inbox's 30 days reads `by-hand`.
+
+    **A merged pull request that only names the ticket in its title** counts as the ticket's own once
+    the ticket was begun. One not started and with no run reads by its own state, since the poll may
+    start it. A ticket begun by hand whose first of several pull requests merged therefore reads
+    `merged`, though work is left: leave the ticket's id out of the title of any part but the last.
+
+    **Nothing will hand a blocker over**, with the setting on, when it is the owner's and
+    START would not take it (the poll logs `handed-over-before`), when the hold label on the waiting
+    ticket pauses its chain and no other ticket brings it, or when it was left out of a phase whose
+    runs are still queued or in flight, since START is offered only once they end. While none is, a
+    ticket the snapshot lists as `eligible` reads `not-started`, whoever handed it over before, unless
+    an open pull request names it.
 
     `merge` and `merging` are told apart by the function the inbox uses, so the two agree. That reads
     GitHub and the auto-merge settings once each a poll, and only while a blocker's pull request is
-    marked for auto-merge. Tickets that block each other each read as waiting on the other; nothing
-    marks a cycle.
+    marked for auto-merge. When GitHub does not answer within 15 seconds the row reads `unknown`.
+
+    **Only the direct blocker is shown.** A `queued` blocker can itself wait on a ticket that needs
+    the owner, which shows only on that blocker's own row, and only if it is in the current phase. Two
+    tickets that block each other each read as waiting on the other for ever; nothing marks the cycle.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

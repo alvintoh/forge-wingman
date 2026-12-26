@@ -1003,6 +1003,8 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 		row := snap.Data()
 		_, notEnded := requeueState(row)
 		ended := notEnded == nil
+		// The inbox's own test decides whether the owner is offered a retry.
+		entry, listed := inboxRun(snap.Ref.ID, row)
 		run := dispatcher.TicketRun{
 			Ended:      ended,
 			Queued:     !ended && slices.Contains(candidateStates, str(row, stateField)),
@@ -1011,6 +1013,7 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 			Merged:     mergedRow(row),
 			AutoMerged: markedToMerge(row),
 			Decision:   str(row, stateField) == stateWaiting,
+			Retryable:  listed && entry.Stopped,
 			Requeues:   ended && requeueDue(row),
 			SetAside:   ended && setAside(row),
 		}

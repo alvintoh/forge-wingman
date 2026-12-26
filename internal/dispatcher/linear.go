@@ -834,6 +834,9 @@ func (l Linear) listIssues(ctx context.Context, query string, vars map[string]an
 // closed ticket, like completed and canceled ones.
 const stateTypeDuplicate = "duplicate"
 
+// stateTypeTriage is the state type of a ticket still to be accepted into the team.
+const stateTypeTriage = "triage"
+
 // openArchivedQuery reads the archived tickets of the named projects that sit in
 // a milestone and are not closed, each with its team's workflow states, so the
 // canceled-type state is resolved per team.

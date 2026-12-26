@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // waitingReadTimeout bounds the reads that tell a merging pull request from one
@@ -82,11 +84,13 @@ func waitingNeedsMe(reason WaitingReason, clearBlockers bool) bool {
 
 // waitingFacts is what a poll read that says why a blocker is still open.
 type waitingFacts struct {
-	projects  []PhaseProject
-	issues    map[string]Issue
-	marks     blockerMarks
-	closed    []repoClosed
-	merged    []ClosedPR
+	projects []PhaseProject
+	issues   map[string]Issue
+	marks    blockerMarks
+	closed   []repoClosed
+	merged   []ClosedPR
+	// eligible is the tickets a start of each repository takes, as its snapshot lists them.
+	eligible  map[string][]string
 	openPulls map[string][]ClosedPR
 	// allowed and summaries are read only for the pull requests marked for auto-merge.
 	allowed   func(repository string) bool
@@ -98,7 +102,10 @@ type waitingFacts struct {
 // each, and only when a blocker's pull request is marked for auto-merge.
 func listWaiting(ctx context.Context, d Deps, projects []PhaseProject, views []phaseView, issues []Issue, marks blockerMarks, closed []repoClosed, openPulls map[string][]ClosedPR) {
 	f := waitingFacts{projects: projects, issues: make(map[string]Issue, len(issues)), marks: marks,
-		closed: closed, merged: mergedPulls(closed), openPulls: openPulls}
+		closed: closed, merged: mergedPulls(closed), openPulls: openPulls, eligible: map[string][]string{}}
+	for i, p := range projects {
+		f.eligible[p.Repository] = views[i].snapshot.Eligible
+	}
 	for _, issue := range issues {
 		f.issues[issue.ID] = issue
 	}
@@ -219,19 +226,25 @@ func (f waitingFacts) reason(p PhaseProject, v phaseView, blocker Issue, run Tic
 	case run.Stage != "" || has && !run.Ended:
 		return WaitingRunning
 	}
+	at := v.snapshot.At
 	if pr, ok := f.openPull(blocker.ID, run); ok {
-		return f.openReason(run, pr)
+		return f.openReason(run, pr, at)
 	}
-	if run.Merged || len(pullsNaming(f.merged, blocker.ID)) > 0 {
+	triage := blocker.StateType == stateTypeTriage
+	notStarted := triage || slices.Contains(unstartedStates, blocker.StateType)
+	// A merged pull request naming a ticket nobody began delivered an earlier part of it.
+	if run.Merged || (has || !notStarted) && len(pullsNaming(f.merged, blocker.ID)) > 0 {
 		return WaitingMerged
 	}
 	if has && !run.SetAside {
 		if run.PullURL != "" && !f.pullRead(blocker, run.PullURL) {
 			return WaitingUnknown
 		}
-		return WaitingStopped
+		return endedReason(run, at)
 	}
 	switch {
+	case triage:
+		return WaitingByHand
 	case blocker.StateType == "":
 		return WaitingUnknown
 	case slices.Contains(unstartedStates, blocker.StateType):
@@ -244,12 +257,28 @@ func (f waitingFacts) reason(p PhaseProject, v phaseView, blocker Issue, run Tic
 	return WaitingInProgress
 }
 
-// openReason is why an open pull request has not merged.
-func (f waitingFacts) openReason(run TicketRun, pr ClosedPR) WaitingReason {
+// endedReason is stopped for a run the inbox lists at at for a retry, and by-hand for
+// one that ended with nothing left to offer: cancelled, abandoned, without a change,
+// closed unmerged, or last changed before the inbox's window.
+func endedReason(run TicketRun, at time.Time) WaitingReason {
+	if run.Retryable && run.UpdatedAt.After(at.Add(-runner.TrailingWindow)) {
+		return WaitingStopped
+	}
+	return WaitingByHand
+}
+
+// openReason is why a pull request listed as open has not merged, or where it stands
+// when it merged or closed since.
+func (f waitingFacts) openReason(run TicketRun, pr ClosedPR, at time.Time) WaitingReason {
 	if ref, marked := markedPull(run, pr); marked {
 		summary, read := f.summaries[ref]
-		if !read {
+		switch {
+		case !read:
 			return WaitingUnknown
+		case summary.State == PullStateMerged:
+			return WaitingMerged
+		case summary.State == PullStateClosed:
+			return endedReason(run, at)
 		}
 		if MergesItself(marked, f.allowed(ref.Repo), summary) {
 			return WaitingMerging
@@ -281,7 +310,7 @@ func (f waitingFacts) unstartedReason(p PhaseProject, v phaseView, blocker Issue
 		return WaitingByHand
 	case handedOver:
 		return WaitingQueued
-	case !p.ClearBlockers:
+	case !p.ClearBlockers || v.idle() && f.startTakes(blocker.ID):
 		return WaitingNotStarted
 	case clearsProject(f.projects, p.LinearProject) && !f.marks.starting(p.LinearProject):
 		// Without its records a poll cannot tell a ticket the owner took back.
@@ -292,28 +321,36 @@ func (f waitingFacts) unstartedReason(p PhaseProject, v phaseView, blocker Issue
 	return WaitingByHand
 }
 
-// startsWithoutMe reports whether blocker, which passes a start's test, starts by
-// itself or with the next start of the current phase, in any repository of p's
+// idle reports whether v's project has no run queued or in flight. A start is offered
+// only then.
+func (v phaseView) idle() bool {
+	return !slices.ContainsFunc(v.issues, func(i Issue) bool { return v.runs[i.ID].Queued || v.runs[i.ID].Stage != "" })
+}
+
+// startTakes reports whether a snapshot lists ticket id as eligible, so a start
+// hands it over whoever handed it over before.
+func (f waitingFacts) startTakes(id string) bool {
+	for _, ids := range f.eligible {
+		if slices.Contains(ids, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsWithoutMe reports whether blocker, which passes a start's test but is not
+// taken by one, starts by itself or once a start is made, in any repository of p's
 // Linear project. A ticket handed over whose run waits brings its blockers, and so
-// do the tickets a start takes; no start is offered while a run is queued or in
-// flight. One the owner handed over or took back is left to the owner.
+// do the tickets a start takes. One the owner handed over or took back is left to
+// the owner.
 func (f waitingFacts) startsWithoutMe(p PhaseProject, v phaseView, blocker Issue) bool {
-	if f.marks.starts[blocker.ID].Owner {
-		return false
-	}
-	idle := !slices.ContainsFunc(v.issues, func(i Issue) bool { return v.runs[i.ID].Queued || v.runs[i.ID].Stage != "" })
-	if idle && blocker.Milestone.Name == v.snapshot.Current {
-		return true
-	}
 	for _, o := range f.projects {
 		if blockerRepository(f.projects, o, blocker, v.runs, f.marks) == "" {
 			continue
 		}
 		from := waitingTickets(o, v, f.marks)
-		for _, issue := range v.issues {
-			if idle && issue.Milestone.Name == v.snapshot.Current && phaseEligible(issue, o.Repository, v.runs[issue.ID]) {
-				from = append(from, issue.ID)
-			}
+		if v.idle() {
+			from = append(from, f.eligible[o.Repository]...)
 		}
 		if slices.ContainsFunc(openBlockers(v.issues, from), func(b Issue) bool { return b.ID == blocker.ID }) {
 			return true
