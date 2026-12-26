@@ -1,7 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import * as router from "@tanstack/react-router";
 import autonomyFixture from "../../fixtures/autonomy.json";
-import { ProjectWindow } from "../config/project-window";
 import { elementsOf, press } from "../element-tree";
 import { hookHost } from "../hook-host";
 import * as projectList from "../project-list";
@@ -54,6 +53,9 @@ mock.module("../stats/use-read", () => ({
   }),
 }));
 const { Configuration, SettingsCard } = await import("./config");
+// After the mocks, so these are the very components the page draws.
+const { ButtonPair } = await import("../action-button");
+const { ProjectWindow } = await import("../config/project-window");
 const realDocument = Reflect.get(globalThis, "document");
 afterAll(() => {
   mock.module("react", () => host.restored);
@@ -65,7 +67,7 @@ afterAll(() => {
 
 // drawn is the page's settings card, and the window open over it, if one is.
 function drawn() {
-  const all = elementsOf(host.render(Configuration), [SettingsCard, ProjectWindow]);
+  const all = elementsOf(host.render(Configuration), [SettingsCard, ProjectWindow, ButtonPair]);
   return {
     card: all.find(({ type }) => type === SettingsCard),
     window: all.find(({ type }) => type === ProjectWindow),

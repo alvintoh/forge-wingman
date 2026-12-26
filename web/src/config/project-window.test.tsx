@@ -2,11 +2,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } fr
 import * as router from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ActionButton, ButtonPair } from "../action-button";
 import { elementsOf, press } from "../element-tree";
 import { hookHost } from "../hook-host";
 import type { ProjectSwitches } from "./project-switches";
-import { SwitchRow } from "./switch";
 
 const host = hookHost();
 const realRouter = { ...router };
@@ -19,6 +17,9 @@ mock.module("@tanstack/react-router", () => ({
   },
 }));
 const { ProjectWindow } = await import("./project-window");
+// After the mocks, so these are the very components the window draws.
+const { ActionButton, ButtonPair } = await import("../action-button");
+const { SwitchRow } = await import("./switch");
 afterAll(() => {
   mock.module("react", () => host.restored);
   mock.module("@tanstack/react-router", () => realRouter);
