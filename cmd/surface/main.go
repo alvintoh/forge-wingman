@@ -104,7 +104,7 @@ func run(logger *slog.Logger) error {
 		projects = ProjectStores{
 			Projects: phases, Snapshots: store.NewPhaseSnapshots(fsc), Reaches: reaches,
 			Loads: queue, Activity: queue, Starts: phases, Pauses: phases,
-			Adds: projectList, Removes: projectList, Names: store.NewProjectNames(fsc),
+			Adds: projectList, Removes: projectList, Names: store.NewProjectNames(fsc), Blockers: phases,
 		}
 		runsCap = store.NewRunsPerRepo(fsc)
 		reviewWIP = store.NewReviewWIP(fsc)
@@ -289,6 +289,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/projects/resume", d.resumeProject)
 	mux.HandleFunc("POST /api/projects/add", d.addProject)
 	mux.HandleFunc("POST /api/projects/remove", d.removeProject)
+	mux.HandleFunc("POST /api/projects/settings", d.clearsMarkers(d.setProjectSettings))
 	mux.HandleFunc("POST /api/projects/recheck", d.recheckProjects)
 	mux.HandleFunc("GET /api/projects/options", d.projectOptions)
 	var inboxFlight singleflight.Group

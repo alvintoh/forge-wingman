@@ -1005,7 +1005,7 @@ sha: two shas are two prefixes, and nothing here says they warm each other.
 `surface.tf` holds the identity the surface runs under — the Cloud Run service
 that serves the SPA and the JSON views. Its views read the store, and it writes
 the two settings an owner switches from a page: `settings/auto-merge` for the
-auto-merge switch and `settings/peak-mode` for the peak mode, which
+auto-merge switch and each project's choice, and `settings/peak-mode` for the peak mode, which
 `cmd/surface`'s own handlers write and nothing else.
 
 **A Firestore grant is made at the project, and no role narrows one to a
