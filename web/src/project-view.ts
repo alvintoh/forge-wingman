@@ -1,5 +1,6 @@
 import { ago } from "./ago";
-import type { PhaseProgress, PhaseSnapshot, Project } from "./project-list";
+import type { PhaseProgress, PhaseSnapshot, Project, WaitingTicket } from "./project-list";
+import { alsoStartsWords, waitingFirst, waitingLine } from "./project-waiting";
 
 export const NOTHING_TO_START =
   "Cannot start as no ticket in this phase is ready to delegate. Please resolve them to start.";
@@ -35,8 +36,14 @@ export function projectState({ paused, queue, reach, snapshot }: Project): State
 
 // One status line of a card. The phone card keeps only the line marked `keep` (what is moving);
 // the others show from md up and sit behind Details on a phone. `parts` is a line that may break at
-// its semicolon, dropping it, where it does not fit on one line beside REMOVE.
-export type StatusLine = { text: string; keep: boolean; parts?: readonly [string, string] };
+// its semicolon, dropping it, where it does not fit on one line beside REMOVE. `moved` is the line of
+// what is moving once the waiting line has taken its place: the Overview shows it only in Details.
+export type StatusLine = {
+  text: string;
+  keep: boolean;
+  parts?: readonly [string, string];
+  moved?: boolean;
+};
 
 // The view of one project: derived here from the list's fields alone.
 export type ProjectView = {
@@ -47,6 +54,12 @@ export type ProjectView = {
   startable: boolean;
   notice: string | null;
   startDisabled: boolean;
+  // The project's Clear blockers automatically, which a server that does not hold it has on.
+  clearBlockers: boolean;
+  // The tickets waiting on a blocker, those that need me first.
+  waiting: WaitingTicket[];
+  // What START also starts from outside the phase, in words, or null.
+  alsoStarts: string | null;
 };
 
 // What a screen asks of describe: `doneLine` words a project whose phases are all done as one line,
@@ -74,9 +87,16 @@ export function describe(
     ? `Active ${ago(project.last_activity, now)}`
     : `Added ${ago(project.added_at, now)}`;
 
+  const clearBlockers = project.clear_blockers !== false;
+  const waiting = waitingFirst(readable?.waiting ?? [], clearBlockers);
+  const waits = waitingLine(waiting, clearBlockers);
+
   const lowerActivity = `${activity.charAt(0).toLowerCase()}${activity.slice(1)}`;
   const lines: StatusLine[] = [];
   const line = (text: string, keep = false) => lines.push({ text, keep });
+  // The line of what is moving, which gives its place to the waiting line.
+  const moving = (text: string) =>
+    lines.push(waits === null ? { text, keep: true } : { text, keep: false, moved: true });
   if (readable !== null && phases.length === 0) {
     line(`No phases yet; ${lowerActivity}`, true);
   } else if (doneLine && readable !== null && readable.current === "" && !working && !paused) {
@@ -97,15 +117,15 @@ export function describe(
           : `Phases ${index + 2}-${phases.length} locked`;
     if (pill === "STOPPING") {
       line("No new tickets start");
-      line(`${queue.in_flight} finishing, ${queue.held} queued held`, true);
+      moving(`${queue.in_flight} finishing, ${queue.held} queued held`);
     } else {
       if (phase !== null) {
         line(`${phase.done} of ${phase.total} tickets done`);
       }
       if (pill === "STOPPED" && queue.held > 0) {
-        line(`${queue.held} queued, held until resumed`, true);
+        moving(`${queue.held} queued, held until resumed`);
       } else if (working) {
-        line(`${queue.in_flight} in flight, ${queued} queued`, true);
+        moving(`${queue.in_flight} in flight, ${queued} queued`);
       } else if (locked !== null) {
         line(locked, true);
       }
@@ -113,6 +133,13 @@ export function describe(
     line(activity);
   } else {
     line(activity, true);
+  }
+  if (waits !== null) {
+    for (const other of lines) {
+      other.keep = false;
+    }
+    // Before the activity, which ends every row.
+    lines.splice(-1, 0, { text: waits, keep: true });
   }
   // A phone card always shows one status line: the last line when none is marked.
   if (!lines.some((l) => l.keep)) {
@@ -155,6 +182,9 @@ export function describe(
     startable,
     notice,
     startDisabled: (idle && !startable) || nothingToStart,
+    clearBlockers,
+    waiting,
+    alsoStarts: clearBlockers ? alsoStartsWords(readable?.also_starts ?? []) : null,
   };
 }
 

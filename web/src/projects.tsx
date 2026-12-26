@@ -6,6 +6,7 @@ import { hitAreaFocus, labelFocusRing, pillSetWidth } from "./button-style";
 import { describe, projectState, type StatePill } from "./project-view";
 import { showModalOnBack } from "./show-modal-on-back";
 import { AddProjectDialog } from "./add-project";
+import { ProjectDetails } from "./project-details";
 import { RemoveProjectDialog } from "./remove-project";
 import { ProjectsModal } from "./projects-modal";
 import {
@@ -50,6 +51,19 @@ const RADIO_INDENT = "pl-8 @max-[51.25rem]/page:pl-0";
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+// wholeIds keeps each ticket id in a sentence on one line, which a browser may split at its hyphen.
+function wholeIds(words: string): React.ReactNode[] {
+  return words.split(/([A-Z]+-\d+)/).map((part, i) =>
+    i % 2 === 1 ? (
+      <span key={i} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
 }
 
 // The state chip's fill, as the design draws it: the word is in white on a solid pill.
@@ -233,12 +247,15 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
       )
     );
 
+  // On the Overview the in flight line the waiting line replaced is in Details alone; the Projects
+  // modal shows it too where it is wide.
+  const shown = onRemoved ? view.lines : view.lines.filter((l) => !l.moved);
   const statusLines = (
     <div className={`${onRemoved ? "" : "mt-1.5 "}text-cap leading-4 text-ink2`}>
-      {view.lines.map((l, i) => (
+      {shown.map((l, i) => (
         <p
           key={i}
-          className={`${l.keep ? "" : "hidden @md:block"} ${i === view.lines.length - 1 ? "@md:text-muted" : ""}`}
+          className={`${l.keep ? "" : "hidden @md:block"} ${i === shown.length - 1 ? "@md:text-muted" : ""}`}
         >
           {l.parts ? (
             // Under the width where the line and REMOVE fit side by side, the line breaks at its
@@ -256,16 +273,17 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
       ))}
     </div>
   );
-  // Details only while a phase runs, drains or is held: it opens the tickets in flight, and on a
-  // compact card the status lines it leaves out (owner, 2026-10-22).
+  // Details only while a phase runs, drains or is held, or a ticket waits on a blocker: it opens
+  // those tickets, and on a compact card the status lines it leaves out (owner, 2026-10-22).
   const details = (view.pill === "RUNNING" ||
     view.pill === "STOPPING" ||
-    view.pill === "STOPPED") && (
+    view.pill === "STOPPED" ||
+    view.waiting.length > 0) && (
     <button
       type="button"
       aria-expanded={open}
       aria-controls={detailId}
-      aria-label={`${open ? "Hide details" : "Details"}: what is running in ${project.repository}`}
+      aria-label={`${open ? "Hide details" : "Details"}: what is running${view.waiting.length > 0 ? " and what waits" : ""} in ${project.repository}`}
       className={`${hitAreaFocus} relative -mb-3.5 -ml-1 -mt-1.5 flex w-fit min-h-11 min-w-11 cursor-pointer items-center px-1 text-label leading-4 text-accent`}
       onClick={() => setOpen((v) => !v)}
     >
@@ -305,35 +323,21 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
       )}
 
       {readable !== null && open && (
-        <div id={detailId} className="mt-4 border-t border-hair pt-3">
-          <div className="mb-3 text-cap text-ink2 @md:hidden">
-            {view.lines
-              .filter((l) => !l.keep)
-              .map((l, i) => (
-                <p key={i}>{l.text}</p>
-              ))}
-          </div>
-          <h4 className="font-mono text-label font-semibold text-ink2">IN FLIGHT NOW</h4>
-          {readable.in_flight.length === 0 ? (
-            <p className="mt-2 text-cap text-ink2">Nothing is running.</p>
-          ) : (
-            <ul className="mt-2 flex flex-col gap-2">
-              {readable.in_flight.map((ticket) => (
-                <li key={ticket.id} className="flex items-baseline gap-3 text-label">
-                  <span className="font-mono text-ink2">{ticket.id}</span>
-                  <span className="min-w-0 flex-1 break-words text-ink">{ticket.title}</span>
-                  <span className="text-cap text-ink2">{ticket.stage}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="mt-3 text-cap text-ink2">
-            {readable.queued} queued, {readable.queued_blocked} of them wait on a blocker
-          </p>
-        </div>
+        <ProjectDetails
+          id={detailId}
+          snapshot={readable}
+          waiting={view.waiting}
+          clearBlockers={view.clearBlockers}
+          lines={view.lines}
+          onOverview={onRemoved === undefined}
+        />
       )}
     </>
   );
+
+  // With what waits listed, only the short queue line at the foot shares its row with REMOVE, so the
+  // lists take the whole width: beside the pill's column a phone leaves a step a word a line.
+  const overlaid = open && view.waiting.length > 0;
 
   const pad = onRemoved ? "pb-[22px]" : "pb-4";
 
@@ -426,14 +430,14 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
             <div
               className={`${phase === null ? "-mt-[3.8px]" : "mt-1.5"} grid grid-cols-[minmax(0,1fr)_auto] gap-x-3`}
             >
-              <div className="min-w-0">
+              <div className={overlaid ? "col-span-2 col-start-1 row-start-1 min-w-0" : "min-w-0"}>
                 {statusLines}
                 {details}
                 {below}
               </div>
               <span
                 style={PROJECT_PILL_WIDTH}
-                className="relative h-4 self-end font-mono text-micro"
+                className={`relative h-4 self-end font-mono text-micro${overlaid ? " col-start-2 row-start-1" : ""}`}
               >
                 <span className="absolute top-1/2 right-0 flex -translate-y-1/2">
                   <SmallPill
@@ -522,6 +526,9 @@ function ProjectEntry({ project, all, now, refresh, filter, grouped, onRemoved }
               Delegates {plural(eligible, "ticket", "tickets")} to the runner. {blocked} wait on a
               blocker; the rest start as the run limits allow.
             </p>
+            {view.alsoStarts !== null && (
+              <p className="mt-2 text-body text-ink2">{wholeIds(view.alsoStarts)}</p>
+            )}
             {saveError && (
               <p role="alert" className="mt-3 text-body text-stop">
                 The start was not requested. Nothing changed; try again.

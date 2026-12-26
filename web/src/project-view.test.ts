@@ -1,5 +1,5 @@
 import { describe as suite, expect, it } from "bun:test";
-import type { PhaseSnapshot, Project } from "./project-list";
+import type { PhaseSnapshot, Project, WaitingTicket } from "./project-list";
 import { NOTHING_TO_START, describe } from "./project-view";
 
 const NOW = Date.parse("2026-11-02T00:00:00Z");
@@ -176,5 +176,101 @@ suite("a project the dispatcher cannot read", () => {
     expect(describe(p, NOW).notice).toBe(
       "alvintoh/forge-wingman was not found, or Forge Wingman's GitHub App cannot see it. Check its name and access on GitHub to start a phase.",
     );
+  });
+});
+
+suite("a project row whose tickets wait on a blocker", () => {
+  const row = (id: string, reason: string): WaitingTicket => ({
+    id,
+    title: "t",
+    blocker_id: "FRG-611",
+    blocker_title: "b",
+    reason,
+    stage: "",
+    phase: "",
+    needs_me: reason === "merge",
+  });
+  const waiting = [row("FRG-1", "in-progress"), row("FRG-2", "merge")];
+  const running = (over: Partial<PhaseSnapshot>) =>
+    project({
+      snapshot: snapshot({ queued: 4, ...over }),
+      queue: { in_flight: 2, held: 0 },
+    });
+  const moved = [
+    { text: "71 of 77 tickets done", keep: false },
+    { text: "2 in flight, 4 queued", keep: false, moved: true },
+    { text: "2 wait on a blocker; 1 needs you", keep: true },
+    { text: "Added 32d ago", keep: false },
+  ];
+
+  it("keeps the waiting line and moves the in flight line", () => {
+    const view = describe(running({ waiting }), NOW);
+    expect(view.lines).toEqual(moved);
+    expect(view.waiting.map((w) => w.id)).toEqual(["FRG-2", "FRG-1"]);
+  });
+
+  it("is today's row with the list absent, null or empty", () => {
+    const today = describe(running({}), NOW);
+    expect(today.lines).toEqual([
+      { text: "71 of 77 tickets done", keep: false },
+      { text: "2 in flight, 4 queued", keep: true },
+      { text: "Added 32d ago", keep: false },
+    ]);
+    for (const none of [null, []]) {
+      const view = describe(running({ waiting: none, also_starts: none }), NOW);
+      expect({ ...view, readable: today.readable }).toEqual(today);
+    }
+    expect(today.waiting).toEqual([]);
+    expect(today.alsoStarts).toBeNull();
+  });
+
+  it("moves the line of a stopped and a stopping project too", () => {
+    const paused = (inFlight: number) =>
+      describe(
+        project({
+          paused: true,
+          snapshot: snapshot({ waiting }),
+          queue: { in_flight: inFlight, held: 3 },
+        }),
+        NOW,
+      ).lines.filter((l) => l.moved);
+    expect(paused(0)).toEqual([{ text: "3 queued, held until resumed", keep: false, moved: true }]);
+    expect(paused(1)).toEqual([{ text: "1 finishing, 3 queued held", keep: false, moved: true }]);
+  });
+
+  it("keeps one line and moves none on an idle project", () => {
+    for (const over of [{ waiting }, { waiting, phases: [], current: "" }]) {
+      const { lines } = describe(project({ snapshot: snapshot(over) }), NOW);
+      expect(lines.filter((l) => l.keep).map((l) => l.text)).toEqual([
+        "2 wait on a blocker; 1 needs you",
+      ]);
+      expect(lines.some((l) => l.moved)).toBe(false);
+      expect(lines.at(-1)?.text.toLowerCase()).toContain("added 32d ago");
+    }
+  });
+
+  it("reads the switch as on unless it is saved off", () => {
+    const line = (clear: boolean | null | undefined) =>
+      describe(
+        project({
+          clear_blockers: clear,
+          snapshot: snapshot({ waiting: [row("FRG-1", "not-started")] }),
+        }),
+        NOW,
+      ).lines.find((l) => l.keep)?.text;
+    expect(line(undefined)).toBe("1 waits on a blocker");
+    expect(line(null)).toBe("1 waits on a blocker");
+    expect(line(true)).toBe("1 waits on a blocker");
+    expect(line(false)).toBe("1 waits on a blocker; 1 needs you");
+  });
+
+  it("names what START also starts, unless the switch is off", () => {
+    const also = (clear: boolean) =>
+      describe(
+        project({ clear_blockers: clear, snapshot: snapshot({ also_starts: ["FRG-611"] }) }),
+        NOW,
+      ).alsoStarts;
+    expect(also(true)).toBe("Also starts 1 blocker from outside this phase: FRG-611.");
+    expect(also(false)).toBeNull();
   });
 });
