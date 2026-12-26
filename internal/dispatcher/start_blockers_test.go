@@ -725,7 +725,7 @@ func TestStartDelegatesNothingItCannotRecord(t *testing.T) {
 	c.wantStarts(t, "FRG-20")
 }
 
-// starting is START covering FRG-20 and FRG-30, with nothing waiting beside them.
+// starting is START covering two tickets, with nothing waiting beside them.
 func starting() *chaining {
 	c := newChaining()
 	c.board.issues, c.board.rows = nil, map[string]TicketRun{}
@@ -740,8 +740,8 @@ func (c *chaining) takeBack(id string) {
 	b.DelegatedTo, b.UpdatedAt = "", b.UpdatedAt.Add(time.Minute)
 }
 
-// TestAPendingStartLeavesWhatTheOwnerTookBack: START stopped at FRG-30, and the
-// owner took FRG-20 back before the poll that carries the rest out.
+// TestAPendingStartLeavesWhatTheOwnerTookBack: START stopped at the second
+// ticket, and the owner took the first back before the poll that carries the rest out.
 func TestAPendingStartLeavesWhatTheOwnerTookBack(t *testing.T) {
 	for name, on := range map[string]bool{"the setting on": true, "the setting off": false} {
 		t.Run(name, func(t *testing.T) {
@@ -763,6 +763,15 @@ func TestAPendingStartLeavesWhatTheOwnerTookBack(t *testing.T) {
 			c.projects.listed[0].StartRequestedAt = c.now
 			c.wantStarts(t, "FRG-20")
 		})
+	}
+}
+
+func TestStartLeavesATicketWhoseRunWaitsForADecision(t *testing.T) {
+	c := starting()
+	c.board.rows["FRG-20"] = TicketRun{Decision: true}
+	c.wantStarts(t, "FRG-30")
+	if got, want := c.snaps.got[0].Eligible, []string{"FRG-30"}; !slices.Equal(got, want) {
+		t.Errorf("eligible = %v, want %v", got, want)
 	}
 }
 

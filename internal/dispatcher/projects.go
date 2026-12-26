@@ -551,12 +551,12 @@ func phaseProgress(issues []Issue) (progress []PhaseProgress, current string) {
 // the dispatcher sizes within the ceiling, with the project's repository label,
 // that nobody has begun, carries no hold label — which also withholds the claim
 // of a run already waiting — has no delegate yet and no run row that has ended,
-// is queued or is in flight. A workflow path in its body changes nothing.
+// is queued, waits for a decision or is in flight. A workflow path in its body changes nothing.
 func phaseEligible(issue Issue, repo string, run TicketRun) bool {
 	if !delegateLane.MatchString(issue.Title) ||
 		// An unknown state reads as started.
 		!slices.Contains(unstartedStates, issue.StateType) ||
-		issue.DelegatedTo != "" || run.Ended || run.Queued || run.Stage != "" || carriesHoldLabel(issue.Labels) {
+		issue.DelegatedTo != "" || run.Ended || run.Queued || run.Decision || run.Stage != "" || carriesHoldLabel(issue.Labels) {
 		return false
 	}
 	if _, reason, _ := repository(issue.Labels, []string{repo}); reason != "" {
