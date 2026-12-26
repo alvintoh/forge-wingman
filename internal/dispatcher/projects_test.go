@@ -2,9 +2,12 @@ package dispatcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -56,13 +59,15 @@ func (f *fakeProjectIssues) DelegateIssue(_ context.Context, id string) error {
 }
 
 type fakeClosures struct {
-	tickets [][]string
-	at      time.Time
-	err     error
+	tickets   [][]string
+	completed []string
+	at        time.Time
+	err       error
 }
 
-func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets []string, at time.Time) (int, error) {
+func (f *fakeClosures) RecordTicketsClosed(_ context.Context, tickets, completed []string, at time.Time) (int, error) {
 	f.tickets = append(f.tickets, tickets)
+	f.completed = append(f.completed, completed...)
 	f.at = at
 	return len(tickets), f.err
 }
@@ -207,6 +212,9 @@ func TestPollProjectsMarksTheRunsOfCompletedAndCanceledTickets(t *testing.T) {
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], []string{"FRG-1", "FRG-2"}) || !closures.at.Equal(phaseNow) {
 				t.Fatalf("marked closed %v at %v, want [FRG-1 FRG-2] once at %v", closures.tickets, closures.at, phaseNow)
 			}
+			if !slices.Equal(closures.completed, []string{"FRG-1"}) {
+				t.Errorf("seen completed = %v, want FRG-1 and not the canceled FRG-2", closures.completed)
+			}
 			if len(snaps.got) != 1 || snaps.got[0].Unreadable {
 				t.Errorf("snapshots = %+v, want the project's snapshot recorded whatever the marking did", snaps.got)
 			}
@@ -240,6 +248,9 @@ func TestPollProjectsMarksTheRunOfATicketAMergedPullRequestNames(t *testing.T) {
 			pollProjects(context.Background(), d, widgetReach, nil)
 			if len(closures.tickets) != 1 || !slices.Equal(closures.tickets[0], tt.want) {
 				t.Fatalf("marked closed %v, want %v once", closures.tickets, tt.want)
+			}
+			if !slices.Equal(closures.completed, []string{"FRG-1"}) {
+				t.Errorf("seen completed = %v, want FRG-1 alone: FRG-4 is open", closures.completed)
 			}
 		})
 	}
@@ -406,6 +417,25 @@ func TestStartDelegatesNothingWhenLinearCannotBeRead(t *testing.T) {
 	}
 	if want := []string{"octo/widget:linear-unreadable"}; !slices.Equal(projects.resolved, want) {
 		t.Errorf("resolved %v, want %v", projects.resolved, want)
+	}
+}
+
+func TestProjectIssuesReadsWhenEachTicketWasCreatedAndLastChanged(t *testing.T) {
+	created, updated := time.Date(2026, 10, 4, 9, 0, 0, 0, time.UTC), time.Date(2026, 10, 4, 9, 30, 0, 123_000_000, time.UTC)
+	node := linearNode("FRG-1", 2, "size:S")
+	node["createdAt"], node["updatedAt"] = "2026-10-04T09:00:00.000Z", "2026-10-04T09:30:00.123Z"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `createdAt\n`) || !strings.Contains(string(body), `updatedAt\n`) {
+			t.Errorf("the query asked for neither time: %s", body)
+		}
+		_ = json.NewEncoder(w).Encode(linearReply("agent-1", false, "", node))
+	}))
+	defer srv.Close()
+	l := Linear{Endpoint: srv.URL, Tokens: fixedToken("linear-token"), Delegate: "agent-1", Client: srv.Client()}
+	issues, err := l.ProjectIssues(context.Background(), []string{"Roadmap"})
+	if err != nil || len(issues) != 1 || !issues[0].CreatedAt.Equal(created) || !issues[0].UpdatedAt.Equal(updated) {
+		t.Fatalf("ProjectIssues = %+v, %v, want FRG-1 created %v and changed %v", issues, err, created, updated)
 	}
 }
 

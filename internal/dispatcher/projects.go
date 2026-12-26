@@ -122,8 +122,12 @@ type TicketRun struct {
 	// PullURL is the pull request the run opened, empty unless the run's last
 	// attempt ended by opening one.
 	PullURL string
-	// MarkedDone is whether a poll has moved the ticket to Done, or began to.
+	// MarkedDone is whether a poll has seen the ticket Done, moved there by it or not.
 	MarkedDone bool
+	// DoneBegun is whether a poll began to move the ticket to Done and has not
+	// seen it there, and DoneFrom the ticket's last change as read before the move.
+	DoneBegun bool
+	DoneFrom  time.Time
 }
 
 // ProjectPhaseDeps are the optional dependencies of the phase poll; it runs
@@ -177,11 +181,12 @@ type ProjectIssues interface {
 	DelegateIssue(ctx context.Context, issueID string) error
 }
 
-// TicketClosures marks, on each stopped run of the named tickets not marked
+// TicketClosures marks, on each stopped run of the closed tickets not marked
 // yet, when the poll found its ticket closed or delivered by a merged pull
-// request, and returns how many it marked.
+// request, and returns how many it marked. In the same pass it marks each ended
+// run of the completed tickets, those Linear holds completed, as seen Done.
 type TicketClosures interface {
-	RecordTicketsClosed(ctx context.Context, tickets []string, at time.Time) (int, error)
+	RecordTicketsClosed(ctx context.Context, closed, completed []string, at time.Time) (int, error)
 }
 
 // ArchivedTicket is an archived ticket still open in a milestone: Linear counts
@@ -292,17 +297,21 @@ func sweepArchived(ctx context.Context, d Deps, projects []PhaseProject) {
 
 // recordClosed marks the stopped runs of the tickets Linear holds completed or
 // canceled, and of the open tickets a merged pull request names in its title,
-// so the inbox stops offering a retry of work closed elsewhere. A failure is
-// logged and leaves the poll running.
+// so the inbox stops offering a retry of work closed elsewhere. Each ended run of
+// a completed ticket is marked as seen Done with them, so one reopened later is
+// never closed by clearBlockers. A failure is logged and leaves the poll running.
 func recordClosed(ctx context.Context, d Deps, issues []Issue, pulls []repoClosed, at time.Time) {
 	closures := d.ProjectPhases.Closures
 	if closures == nil {
 		return
 	}
-	var closed []string
+	var closed, completed []string
 	for _, issue := range issues {
 		if issue.StateType == stateTypeCompleted || issue.StateType == stateTypeCanceled {
 			closed = append(closed, issue.ID)
+		}
+		if issue.StateType == stateTypeCompleted {
+			completed = append(completed, issue.ID)
 		}
 	}
 	var prs []ClosedPR
@@ -313,7 +322,7 @@ func recordClosed(ctx context.Context, d Deps, issues []Issue, pulls []repoClose
 	if len(closed) == 0 {
 		return
 	}
-	marked, err := closures.RecordTicketsClosed(ctx, closed, at)
+	marked, err := closures.RecordTicketsClosed(ctx, closed, completed, at)
 	if err != nil {
 		d.Logger.Warn("ticketsClosedNotRecorded", "tickets", len(closed), "err", err.Error())
 		return
@@ -324,11 +333,22 @@ func recordClosed(ctx context.Context, d Deps, issues []Issue, pulls []repoClose
 }
 
 // repoClosed is one repository's closed pull requests as a poll read them, and
-// whether the listing is whole: neither failed nor truncated.
+// whether the listing is whole: neither failed nor truncated, and holding no pull
+// request twice, which a listing that moved between two pages does.
 type repoClosed struct {
 	repo  string
 	prs   []ClosedPR
 	whole bool
+	// since is the oldest last change a truncated listing reaches, zero for any
+	// other listing and for one holding a pull request whose time was not read.
+	since time.Time
+}
+
+// wholeFor reports whether the listing holds every closed pull request that can
+// name issue. A truncated one does for an issue created after its oldest entry
+// last changed, since whatever it left out changed no later than that.
+func (r repoClosed) wholeFor(issue Issue) bool {
+	return r.whole || !r.since.IsZero() && issue.CreatedAt.After(r.since)
 }
 
 // closedPullRequests reads the closed pull requests of each distinct repository
@@ -348,9 +368,29 @@ func closedPullRequests(ctx context.Context, d Deps, projects []PhaseProject) []
 			d.Logger.Warn("mergedPullRequestsUnread", "repo", p.Repository, "err", err.Error())
 			prs = nil
 		}
-		out = append(out, repoClosed{repo: p.Repository, prs: prs, whole: err == nil})
+		read := repoClosed{repo: p.Repository, prs: prs}
+		switch {
+		case repeatsPull(prs):
+		case err == nil:
+			read.whole = true
+		case len(prs) > 0:
+			read.since = slices.MinFunc(prs, func(a, b ClosedPR) int { return a.UpdatedAt.Compare(b.UpdatedAt) }).UpdatedAt
+		}
+		out = append(out, read)
 	}
 	return out
+}
+
+// repeatsPull reports whether prs holds one number twice.
+func repeatsPull(prs []ClosedPR) bool {
+	seen := make(map[int]bool, len(prs))
+	for _, pr := range prs {
+		if seen[pr.Number] {
+			return true
+		}
+		seen[pr.Number] = true
+	}
+	return false
 }
 
 // linearProjects is the distinct Linear project names the listed projects name.

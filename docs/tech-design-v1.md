@@ -261,24 +261,40 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     reverted, with nothing left to check. Whatever waited on it can be claimed by the next poll.
 
     **Something is left to check** when any merged, unreverted pull request whose title names
-    the ticket has an unticked checkbox, or a ⏳ or ❌ in its Verification section. HTML comments
-    and code fences are not read. The checks row (`check` job, or `make check`) does not count
-    when it is ⏳ only for open review findings; it does when it is ❌.
+    the ticket has an unticked checkbox, or a ⏳ or ❌ (or its shortcode) in its Verification
+    section. HTML comments and code fences are not read. The checks row (`check` job, or
+    `make check`) does not count when it is ⏳ only for open review findings; it does when it is ❌.
 
     **A runner's pull request lists only its check row**, so a merged one counts as nothing left
     to check unless the owner adds a ⏳ row to it, before or after the merge.
 
     **The ticket stays open** when a pull request naming it has no Verification table, or a
-    comment or fence that never closes; when an open pull request in any listed repository names
-    it; when it carries `wingman:hold`; when its run is queued, in flight or waiting for a
-    decision; when the setting is off or unreadable; or when any listed repository's open or
-    closed pull requests could not be read whole. A listing holds a repository's 1,000 most
-    recently updated closed pull requests, so once any listed repository passes that, the rule stops acting.
+    comment or fence whose end cannot be told; when an open pull request in any listed repository
+    names it; when it carries `wingman:hold`; when its run is queued, in flight or waiting for a
+    decision; or when the setting is off or unreadable.
 
-    **A ticket is moved once ever.** The run row records `ticket_done_begun_at` before the move
-    and `ticket_done_at` once Linear confirms it, and a requeue keeps both. A move Linear did not
-    make drops the first, so the next poll tries again; one whose outcome or record is lost keeps
-    it, so a ticket the owner reopens is never closed again by the poll.
+    **A revert keeps it open too**, whether GitHub's button made it or a person did: a merged pull
+    request with a line opening `Reverts #N` or `Reverts owner/repo#N`, with `This reverts commit
+    <sha>`, or whose title quotes the one it takes back. So does a merged pull request naming the
+    ticket whose own title is a revert, until the owner closes the ticket.
+
+    **A repository that could not be read holds only its own project's tickets**: those of a Linear
+    project it is listed under. Its open or closed pull requests failed to list, or the closed
+    listing held one twice. That listing stops at a repository's 1,000 most recently updated, and a
+    listing cut there still counts for a ticket created after the oldest one in it last changed.
+
+    **A ticket seen Done once is never moved again**, whoever moved it, so one the owner reopens
+    stays open. Each poll writes `ticket_done_at` on the ended run rows of the tickets Linear holds
+    completed, among the rows updated in the last 30 days that it already reads for the inbox. A
+    ticket closed and reopened between two polls is not seen.
+
+    **A move is recorded before it is made.** The run row takes `ticket_done_begun_at` and the
+    ticket's Linear `updatedAt` (`ticket_done_from`) first, and `ticket_done_at` once Linear confirms
+    the move; a requeue keeps all three. A move Linear refused drops the first two, so the next
+    poll tries again. One whose outcome is lost (a timeout, a broken connection, a poll cut short)
+    keeps them: a later poll tries again while the ticket's `updatedAt` is the one recorded, since
+    the move then never landed, and otherwise leaves the ticket alone and logs
+    `blockerMoveUnsettled` on every poll.
 
 **Why a Job and not a service:** nothing calls it over HTTP. It is started by the schedule or by the webhook's run request (`adr/0013`), and the public endpoint lives in the webhook service, not here.
 

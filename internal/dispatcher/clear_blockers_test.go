@@ -36,7 +36,14 @@ type boardServer struct {
 	// state read after the first with an error; onMove runs before the mutation is
 	// answered.
 	refuse, loseReply, readsFail bool
-	onMove                       func()
+	// drop leaves the ticket alone and answers the mutation only once the client
+	// has given up on it.
+	drop bool
+	// sever leaves the ticket alone and breaks the mutation's connection.
+	sever bool
+	// updated is when the ticket last changed.
+	updated time.Time
+	onMove  func()
 	// movedOrder is the order the ticket is given in place of the one asked for.
 	movedOrder *float64
 	reads      int
@@ -44,7 +51,7 @@ type boardServer struct {
 
 func newBoard(t *testing.T) *boardServer {
 	t.Helper()
-	b := &boardServer{state: "state-review", order: 12.5, team: teamStates()}
+	b := &boardServer{state: "state-review", order: 12.5, team: teamStates(), updated: phaseNow.Add(-time.Hour)}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -76,11 +83,22 @@ func newBoard(t *testing.T) *boardServer {
 				}
 			}
 			reply = ticketReply("uuid-FRG-1", b.state, "", kind, b.order, b.team...)
+			if strings.Contains(req.Query, "updatedAt") {
+				reply["data"].(map[string]any)["issue"].(map[string]any)["updatedAt"] = b.updated.Format("2006-01-02T15:04:05.000Z")
+			}
 		case setTicketStateMutation:
 			if b.onMove != nil {
 				b.onMove()
 			}
+			if b.sever {
+				panic(http.ErrAbortHandler)
+			}
+			if b.drop {
+				<-r.Context().Done()
+				return
+			}
 			if !b.refuse {
+				b.touch()
 				b.state, b.order = req.Variables.State, req.Variables.Order
 				if b.movedOrder != nil {
 					b.order = *b.movedOrder
@@ -106,6 +124,9 @@ func (b *boardServer) linear() Linear {
 	return Linear{Endpoint: b.URL + "/graphql", Tokens: fixedToken("linear-token"), Delegate: "agent-1", Client: b.Client()}
 }
 
+// touch is any change to the ticket, which moves its last-changed time.
+func (b *boardServer) touch() { b.updated = b.updated.Add(time.Minute) }
+
 // moves is how many times the board was asked to move the ticket.
 func (b *boardServer) moves() int {
 	n := 0
@@ -119,19 +140,22 @@ func (b *boardServer) moves() int {
 
 // fakeDoneMarks is the run rows' done marks as the store keeps them.
 type fakeDoneMarks struct {
-	begun, done         map[string]bool
+	// begun holds the ticket's last change each move was begun from.
+	begun               map[string]time.Time
+	done                map[string]bool
 	calls               []string
 	beginErr, settleErr error
 	notEnded            bool
 	settleCtxErr        error
 }
 
-func (f *fakeDoneMarks) BeginDone(_ context.Context, id string, _ time.Time) (bool, error) {
+func (f *fakeDoneMarks) BeginDone(_ context.Context, id string, from, _ time.Time) (bool, error) {
 	f.calls = append(f.calls, "begin "+id)
-	if f.beginErr != nil || f.notEnded || f.begun[id] || f.done[id] {
+	was, begun := f.begun[id]
+	if f.beginErr != nil || f.notEnded || f.done[id] || begun && !was.Equal(from) {
 		return false, f.beginErr
 	}
-	f.begun[id] = true
+	f.begun[id] = from
 	return true, nil
 }
 
@@ -153,7 +177,7 @@ func (f *fakeDoneMarks) DropDone(ctx context.Context, id string) error {
 	return f.settleErr
 }
 
-// markedRuns reads each run with the mark the fake store holds for it.
+// markedRuns reads each run with the marks the fake store holds for it.
 type markedRuns struct {
 	runs  map[string]TicketRun
 	marks *fakeDoneMarks
@@ -165,7 +189,9 @@ func (m *markedRuns) TicketRuns(_ context.Context, tickets []string) (map[string
 	m.asked = append(m.asked, tickets)
 	out := map[string]TicketRun{}
 	for id, run := range m.runs {
-		run.MarkedDone = run.MarkedDone || m.marks.begun[id] || m.marks.done[id]
+		run.MarkedDone = m.marks.done[id]
+		run.DoneFrom, run.DoneBegun = m.marks.begun[id]
+		run.DoneBegun = run.DoneBegun && !run.MarkedDone
 		out[id] = run
 	}
 	return out, m.err
@@ -190,8 +216,7 @@ func newClearing(t *testing.T) *clearing {
 	t.Helper()
 	blocked := phaseIssue("FRG-2", "unstarted", "P1", 1, "")
 	blocked.BlockedByOpen = []string{"FRG-1"}
-	blocked.BlockerStates = map[string]string{"FRG-1": "started"}
-	marks := &fakeDoneMarks{begun: map[string]bool{}, done: map[string]bool{}}
+	marks := &fakeDoneMarks{begun: map[string]time.Time{}, done: map[string]bool{}}
 	return &clearing{
 		board:    newBoard(t),
 		projects: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap", ClearBlockers: true}},
@@ -225,6 +250,7 @@ func (c *clearing) poll(t *testing.T, ctx context.Context) {
 	d.OpenPRs, d.PullRequests = c.open, c.pulls
 	issues := make([]Issue, len(c.issues))
 	copy(issues, c.issues)
+	issues[0].UpdatedAt = c.board.updated
 	d.ProjectPhases = ProjectPhaseDeps{
 		Projects: &fakePhaseProjects{listed: c.projects}, Snapshots: c.snaps, Runs: c.runs,
 		Issues: &fakeProjectIssues{issues: issues}, Completer: c.board.linear(), DoneMarks: c.marks,
@@ -329,13 +355,8 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 		"another open pull request": {func(c *clearing) {
 			c.open.pulls = map[string][]ClosedPR{"octo/widget": {{Number: 9, Title: "fix: FRG-1 more"}}}
 		}, kept + keptOpenPull},
-		"the open listing failed":         {func(c *clearing) { c.open.err = errors.New("github down") }, kept + keptPullsUnread},
-		"the closed listing is truncated": {func(c *clearing) { c.pulls.closedErr, c.pulls.keepOnErr = ErrClosedTruncated, true }, kept + keptPullsUnread},
-		"another repository's closed listing failed": {func(c *clearing) {
-			c.projects = append(c.projects, other)
-			c.config.Repos = append(c.config.Repos, "octo/other")
-			c.pulls.closedErr, c.pulls.failClosed = errors.New("github down"), "octo/other"
-		}, kept + keptPullsUnread},
+		"the open listing failed":                           {func(c *clearing) { c.open.err = errors.New("github down") }, kept + keptPullsUnread},
+		"the closed listing is truncated, its times unread": {func(c *clearing) { c.pulls.closedErr, c.pulls.keepOnErr = ErrClosedTruncated, true }, kept + keptPullsUnread},
 		"an open pull request in another repository": {func(c *clearing) {
 			c.projects = append(c.projects, other)
 			c.config.Repos = append(c.config.Repos, "octo/other")
@@ -348,9 +369,10 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 		"reverted by GitHub's button": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "Undo the widget", Body: "Reverts octo/widget#7"})
 		}, ""},
-		"reverted by hand": {func(c *clearing) {
+		"a merged revert names the ticket": {func(c *clearing) {
 			c.merge(ClosedPR{Title: `Revert "` + blockerTitle + `"`, Body: provenBody})
-		}, kept + keptRunNotMerged},
+		}, kept + keptRevert},
+		"the closed listing holds a pull request twice": {func(c *clearing) { c.merge(ClosedPR{Number: 7, Title: "docs: a page"}) }, kept + keptPullsUnread},
 		"no run row":        {func(c *clearing) { delete(c.runs.runs, "FRG-1") }, kept + keptNoRun},
 		"the run is queued": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, Queued: true, PullURL: blockerPull} }, kept + keptRunUnfinished},
 		"the run is in flight": {func(c *clearing) {
@@ -364,7 +386,6 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 		"only another pull request merged": {func(c *clearing) { c.merged().URL = "https://github.com/octo/widget/pull/70" }, kept + keptRunNotMerged},
 		"the run rows cannot be read":      {func(c *clearing) { c.runs.err = errFirestore }, "msg=blockerRunsUnread"},
 		"moved once before, then reopened": {func(c *clearing) { c.marks.done["FRG-1"] = true }, ""},
-		"a move begun and never settled":   {func(c *clearing) { c.marks.begun["FRG-1"] = true }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newClearing(t)
@@ -384,6 +405,117 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 				t.Errorf("recorded %d snapshots, want one per project", len(c.snaps.got))
 			}
 		})
+	}
+}
+
+// TestPollReadsHandMadeReverts merges one more pull request, or two, beside the
+// blocker's own and reads whether that takes the blocker's back.
+func TestPollReadsHandMadeReverts(t *testing.T) {
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
+	undo := func(body string) []ClosedPR { return []ClosedPR{{Title: "chore: undo the widget", Body: body}} }
+	for name, tt := range map[string]struct {
+		prs  []ClosedPR
+		done bool
+	}{
+		"the line, not the first":          {undo("Reverts octo/widget#5\nReverts octo/widget#7\n"), false},
+		"two on one line":                  {undo("Reverts #5 and #7."), false},
+		"a bare number":                    {undo("Breaks the build.\n\nReverts #7"), false},
+		"any letter case and a full stop":  {undo("reverts Octo/Widget#7."), false},
+		"behind a colon":                   {undo("Reverts: #7"), false},
+		"in a list":                        {undo("- [x] built\n  - Reverts #7, the widget"), false},
+		"quoted and emphasised":            {undo("> **Reverts #7**"), false},
+		"CRLF line endings":                {undo("Reverts #7\r\nbecause"), false},
+		"by its commit":                    {undo("This reverts commit " + sha + "."), false},
+		"by a short commit in capitals":    {undo("this reverts commit " + strings.ToUpper(sha[:7])), false},
+		"by title":                         {[]ClosedPR{{Title: `chore: Revert "` + blockerTitle + `"`, Body: provenBody}}, false},
+		"by title, behind another ticket":  {[]ClosedPR{{Title: `FRG-9: revert "` + blockerTitle + `" for now`, Body: provenBody}}, false},
+		"by a title carrying the number":   {[]ClosedPR{{Title: `Revert "feat: the widget (#7)"`}}, false},
+		"by a title in curly quotes":       {[]ClosedPR{{Title: "revert: \u201cfeat: the widget (#7)\u201d"}}, false},
+		"another number":                   {undo("Reverts #77"), true},
+		"another commit":                   {undo("This reverts commit 1123456."), true},
+		"a commit of six digits":           {undo("This reverts commit " + sha[:6]), true},
+		"a mention mid-sentence":           {undo("Unlike the job that reverts #7, this keeps it."), true},
+		"another title":                    {[]ClosedPR{{Title: `Revert "feat: another widget"`}}, true},
+		"the same number elsewhere, named": {undo("Reverts octo/other#7"), true},
+		"a title about reverting":          {[]ClosedPR{{Title: "feat(dispatcher): FRG-1 revert an auto-merge that turns main red", Body: provenBody}}, true},
+		"a conventional revert title":      {[]ClosedPR{{Title: "fix(widget)!: revert FRG-1", Body: provenBody}}, false},
+		"a plain revert title":             {[]ClosedPR{{Title: "Revert the FRG-1 widget", Body: provenBody}}, false},
+		"a word that opens like revert":    {[]ClosedPR{{Title: "fix: revertible FRG-1 settings", Body: provenBody}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			c.merged().MergeCommit = sha
+			c.merge(tt.prs...)
+			c.poll(t, context.Background())
+			if got := c.board.state == "state-done"; got != tt.done || !tt.done && len(c.board.bodies) != 0 {
+				t.Errorf("moved = %v after %d requests, want %v; logs %s", got, len(c.board.bodies), tt.done, c.logs)
+			}
+		})
+	}
+}
+
+func TestPollSkipsARevertThatNeverMerged(t *testing.T) {
+	c := newClearing(t)
+	c.pulls.closed["octo/widget"] = append(c.pulls.closed["octo/widget"], ClosedPR{Number: 20, Title: `Revert "` + blockerTitle + `"`, Body: "Reverts octo/widget#7"})
+	c.poll(t, context.Background())
+	if c.board.state != "state-done" {
+		t.Errorf("the blocker is in %s, want it done; logs %s", c.board.state, c.logs)
+	}
+}
+
+// otherRepo lists a second repository, under linearProject.
+func (c *clearing) otherRepo(linearProject string) {
+	c.projects = append(c.projects, PhaseProject{Repository: "octo/other", LinearProject: linearProject, ClearBlockers: true})
+	c.config.Repos = append(c.config.Repos, "octo/other")
+}
+
+func TestPollReadsARevertedNumberInItsOwnRepository(t *testing.T) {
+	for body, want := range map[string]string{"Reverts #7": "state-done", "Reverts octo/widget#7": "state-review"} {
+		c := newClearing(t)
+		c.otherRepo("Roadmap")
+		c.pulls.closed["octo/other"] = []ClosedPR{{Number: 8, Title: "chore: undo", Body: body, MergedAt: phaseNow}}
+		c.poll(t, context.Background())
+		if c.board.state != want {
+			t.Errorf("%q in another repository left the blocker in %s, want %s; logs %s", body, c.board.state, want, c.logs)
+		}
+	}
+}
+
+// TestAnUnreadRepositoryHoldsOnlyItsOwnProjectsTickets fails one listing of a
+// second repository, listed under the blocker's Linear project or another one.
+func TestAnUnreadRepositoryHoldsOnlyItsOwnProjectsTickets(t *testing.T) {
+	for name, tt := range map[string]struct {
+		project string
+		spoil   func(*clearing)
+		want    string
+	}{
+		"closed, its own project": {"roadmap", func(c *clearing) { c.pulls.closedErr, c.pulls.failClosed = errors.New("github down"), "octo/other" }, "state-review"},
+		"closed, another project": {"Elsewhere", func(c *clearing) { c.pulls.closedErr, c.pulls.failClosed = errors.New("github down"), "octo/other" }, "state-done"},
+		"open, its own project":   {"roadmap", func(c *clearing) { c.config.Repos = c.config.Repos[:1] }, "state-review"},
+		"open, another project":   {"Elsewhere", func(c *clearing) { c.config.Repos = c.config.Repos[:1] }, "state-done"},
+		"closed, another project, an open pull request there": {"Elsewhere", func(c *clearing) {
+			c.pulls.closedErr, c.pulls.failClosed = errors.New("github down"), "octo/other"
+			c.open.pulls = map[string][]ClosedPR{"octo/other": {{Number: 3, Title: "feat: FRG-1 the other half"}}}
+		}, "state-review"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			c.otherRepo(tt.project)
+			tt.spoil(c)
+			c.poll(t, context.Background())
+			if c.board.state != tt.want {
+				t.Errorf("the blocker is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
+			}
+		})
+	}
+}
+
+func TestPollMatchesTheRunsPullRequestInAnyLetterCase(t *testing.T) {
+	c := newClearing(t)
+	c.merged().URL = "https://github.com/Octo/Widget/pull/7"
+	c.poll(t, context.Background())
+	if c.board.state != "state-done" {
+		t.Errorf("the blocker is in %s, want it done; logs %s", c.board.state, c.logs)
 	}
 }
 
@@ -496,9 +628,111 @@ func TestPollNeverMovesAReopenedTicketAgain(t *testing.T) {
 				t.Errorf("logs = %s, want the failed record told", c.logs)
 			}
 			c.board.state, c.board.loseReply, c.board.readsFail, c.marks.settleErr = "state-review", false, false, nil
+			c.board.touch()
 			c.poll(t, context.Background())
 			if c.board.state != "state-review" || c.board.moves() != 1 {
 				t.Errorf("the reopened blocker is in %s after %d moves, want it left open", c.board.state, c.board.moves())
+			}
+			if unsettled := strings.Contains(c.logs.String(), "level=WARN msg=blockerMoveUnsettled ticket=FRG-1"); unsettled != (name != "recorded") {
+				t.Errorf("logs = %s, want a move never confirmed told, and only that", c.logs)
+			}
+		})
+	}
+}
+
+// TestPollTriesAgainAMoveThatNeverLanded leaves a move begun with its outcome
+// unknown and the ticket as it was; the next poll makes it.
+func TestPollTriesAgainAMoveThatNeverLanded(t *testing.T) {
+	for name, first := range map[string]func(*testing.T, *clearing){
+		"the poll was cut short": func(t *testing.T, c *clearing) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.board.drop, c.board.onMove = true, cancel
+			c.poll(t, ctx)
+		},
+		"the request timed out": func(t *testing.T, c *clearing) {
+			c.board.drop = true
+			c.board.Client().Timeout = 200 * time.Millisecond
+			c.poll(t, context.Background())
+		},
+		"the connection broke": func(t *testing.T, c *clearing) {
+			c.board.sever = true
+			c.poll(t, context.Background())
+		},
+		"the poll ended before the move": func(_ *testing.T, c *clearing) { c.marks.begun["FRG-1"] = c.board.updated },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			first(t, c)
+			if from, begun := c.marks.begun["FRG-1"]; !begun || !from.Equal(c.board.updated) || slices.Contains(c.marks.calls, "drop FRG-1") {
+				t.Fatalf("marks %v begun from %v, want the move kept as begun", c.marks.calls, c.marks.begun)
+			}
+			c.board.drop, c.board.sever, c.board.onMove = false, false, nil
+			c.poll(t, context.Background())
+			if c.board.state != "state-done" || !c.marks.done["FRG-1"] || strings.Contains(c.logs.String(), "blockerMoveUnsettled") {
+				t.Errorf("the next poll left the blocker in %s, marked %v, want it done; logs %s", c.board.state, c.marks.done, c.logs)
+			}
+		})
+	}
+}
+
+// TestPollLeavesAnUnsettledMoveOfAChangedTicket warns on every poll and asks
+// Linear nothing: whether the move landed cannot be told.
+func TestPollLeavesAnUnsettledMoveOfAChangedTicket(t *testing.T) {
+	for name, from := range map[string]time.Time{"changed since": phaseNow.Add(-2 * time.Hour), "its time was never read": {}} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			c.marks.begun["FRG-1"] = from
+			if from.IsZero() {
+				c.board.updated = from
+			}
+			for range 2 {
+				c.poll(t, context.Background())
+				if len(c.board.bodies) != 0 || len(c.marks.calls) != 0 {
+					t.Errorf("Linear received %v and marks %v, want nothing", c.board.bodies, c.marks.calls)
+				}
+				if !strings.Contains(c.logs.String(), "level=WARN msg=blockerMoveUnsettled ticket=FRG-1") {
+					t.Errorf("logs = %s, want the unsettled move told on each poll", c.logs)
+				}
+			}
+		})
+	}
+}
+
+// TestATruncatedListingIsWholeForATicketCreatedAfterIt lists pull requests down
+// to a time and reads the ticket created around it.
+func TestATruncatedListingIsWholeForATicketCreatedAfterIt(t *testing.T) {
+	oldest := phaseNow.Add(-48 * time.Hour)
+	for name, tt := range map[string]struct {
+		created time.Time
+		spoil   func(*clearing)
+		want    string
+	}{
+		"created after":           {oldest.Add(time.Second), nil, "state-done"},
+		"created at that time":    {oldest, nil, "state-review"},
+		"created before":          {oldest.Add(-time.Second), nil, "state-review"},
+		"created at no read time": {time.Time{}, nil, "state-review"},
+		"one listed at no read time": {oldest.Add(time.Second), func(c *clearing) {
+			c.pulls.closed["octo/widget"][1].UpdatedAt = time.Time{}
+		}, "state-review"},
+		"nothing listed": {oldest.Add(time.Second), func(c *clearing) {
+			c.otherRepo("Roadmap")
+			c.pulls.failClosed = "octo/other"
+		}, "state-review"},
+		"a number listed twice": {oldest.Add(time.Second), func(c *clearing) { c.pulls.closed["octo/widget"][1].Number = 7 }, "state-review"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			c.issues[0].CreatedAt = tt.created
+			c.merged().UpdatedAt = phaseNow
+			c.merge(ClosedPR{Title: "docs: a page", UpdatedAt: oldest})
+			c.pulls.closedErr, c.pulls.keepOnErr, c.pulls.failClosed = ErrClosedTruncated, true, "octo/widget"
+			if tt.spoil != nil {
+				tt.spoil(c)
+			}
+			c.poll(t, context.Background())
+			if c.board.state != tt.want {
+				t.Errorf("the blocker is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
 			}
 		})
 	}
@@ -551,8 +785,8 @@ func TestPollBoundsTheWholeStep(t *testing.T) {
 	d.PullRequests = c.pulls
 	d.ProjectPhases.Runs, d.ProjectPhases.Completer, d.ProjectPhases.DoneMarks = c.runs, deadline, c.marks
 	pollProjects(context.Background(), d, widgetReach, map[string][]ClosedPR{"octo/widget": nil})
-	if left := time.Until(deadline.at); deadline.at.IsZero() || left > clearBlockersTimeout {
-		t.Errorf("the step's deadline is %v away, want one within %v", left, clearBlockersTimeout)
+	if left := time.Until(deadline.at); deadline.at.IsZero() || left > 30*time.Second || left < 20*time.Second {
+		t.Errorf("the step's deadline is %v away, want 30 seconds", left)
 	}
 }
 

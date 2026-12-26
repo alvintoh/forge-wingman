@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -122,6 +124,8 @@ const projectIssuesQuery = `query ProjectIssues($projects: [String!]!, $first: I
       state {
         type
       }
+      createdAt
+      updatedAt
       delegate {
         id
       }
@@ -184,8 +188,8 @@ const delegateMutation = `mutation DelegateIssue($id: String!, $delegate: String
 }`
 
 // ticketStateQuery reads one ticket's own id, its state, the manual order a
-// state change rewrites, and its team's workflow states — the last so the In
-// Progress state's id is resolved per team rather than carried as a constant.
+// state change rewrites, when it last changed, and its team's workflow states —
+// the last so the In Progress state's id is resolved per team rather than carried as a constant.
 const ticketStateQuery = `query TicketState($id: String!) {
   issue(id: $id) {
     id
@@ -195,6 +199,7 @@ const ticketStateQuery = `query TicketState($id: String!) {
       type
     }
     sortOrder
+    updatedAt
     team {
       states {
         nodes {
@@ -295,11 +300,12 @@ type linearState struct {
 
 // linearTicket is one ticket as the state query carries it: Linear's own id for
 // it, which the move names, the state it holds, the manual order a state change
-// rewrites, and its team's workflow states.
+// rewrites, when it last changed, and its team's workflow states.
 type linearTicket struct {
 	ID        string      `json:"id"`
 	State     linearState `json:"state"`
 	SortOrder float64     `json:"sortOrder"`
+	UpdatedAt time.Time   `json:"updatedAt"`
 	Team      struct {
 		States struct {
 			Nodes []linearState `json:"nodes"`
@@ -321,8 +327,10 @@ type linearIssue struct {
 			Name string `json:"name"`
 		} `json:"nodes"`
 	} `json:"labels"`
-	State    linearState `json:"state"`
-	Delegate *struct {
+	State     linearState `json:"state"`
+	CreatedAt time.Time   `json:"createdAt"`
+	UpdatedAt time.Time   `json:"updatedAt"`
+	Delegate  *struct {
 		ID string `json:"id"`
 	} `json:"delegate"`
 	Project *struct {
@@ -569,17 +577,18 @@ func (l Linear) RestoreTicket(ctx context.Context, ticketID, stateID string) err
 	return l.setTicketState(ctx, ticket.ID, stateID, ticket.SortOrder)
 }
 
-// TicketMove is one ticket's move to another state: Linear's own ids, and the
-// manual order written back with it.
+// TicketMove is one ticket's move to another state: Linear's own ids, the manual
+// order written back with it, and when the ticket last changed before the move.
 type TicketMove struct {
 	IssueID string
 	StateID string
 	Order   float64
+	From    time.Time
 }
 
-// ErrMoveUnknown reports a move that failed and could not be read back, so the
-// ticket may stand in either state.
-var ErrMoveUnknown = errors.New("the ticket's state after a failed move is unknown")
+// ErrMoveUnknown reports a move Linear never answered, or a failed one that could
+// not be read back, so it may still land or have landed.
+var ErrMoveUnknown = errors.New("whether the ticket's move landed is unknown")
 
 // moveReadTimeout bounds the read that follows a failed move, which outlives the
 // poll's own deadline.
@@ -600,12 +609,13 @@ func (l Linear) CompletionMove(ctx context.Context, ticketID string) (TicketMove
 	if target == "" {
 		return TicketMove{}, false, fmt.Errorf("completing %s: its team has no completed state", ticketID)
 	}
-	return TicketMove{IssueID: ticket.ID, StateID: target, Order: ticket.SortOrder}, true, nil
+	return TicketMove{IssueID: ticket.ID, StateID: target, Order: ticket.SortOrder, From: ticket.UpdatedAt}, true, nil
 }
 
 // MoveTicket makes move on the ticket and reports whether Linear holds it in
 // move's state. A move that failed is read back, so one Linear made before the
-// reply was lost counts as made; one that cannot be read back is ErrMoveUnknown.
+// reply was lost counts as made. One that cannot be read back, or that Linear
+// never answered and has not made yet, is ErrMoveUnknown.
 // A ticket moved at another order is reported moved, with the error.
 func (l Linear) MoveTicket(ctx context.Context, ticketID string, move TicketMove) (bool, error) {
 	err := l.setTicketState(ctx, move.IssueID, move.StateID, move.Order)
@@ -618,12 +628,23 @@ func (l Linear) MoveTicket(ctx context.Context, ticketID string, move TicketMove
 	switch {
 	case readErr != nil:
 		return false, fmt.Errorf("%w: %w; %w", ErrMoveUnknown, err, readErr)
+	case ticket.State.ID != move.StateID && unanswered(err):
+		return false, fmt.Errorf("%w: %w", ErrMoveUnknown, err)
 	case ticket.State.ID != move.StateID:
 		return false, err
 	case ticket.SortOrder != move.Order:
 		return true, err
 	}
 	return true, nil
+}
+
+// unanswered reports whether a request ended with no answer from Linear: cut
+// short, timed out, or its connection lost.
+func unanswered(err error) bool {
+	var lost *url.Error
+	var network net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.As(err, &lost) || errors.As(err, &network) && network.Timeout()
 }
 
 // inProgressState is the team's In Progress state: the one named so, since a
@@ -694,6 +715,8 @@ func (n linearIssue) issue() Issue {
 		Body:      n.Description,
 		Priority:  n.Priority,
 		StateType: n.State.Type,
+		CreatedAt: n.CreatedAt,
+		UpdatedAt: n.UpdatedAt,
 	}
 	if n.Delegate != nil {
 		issue.DelegatedTo = n.Delegate.ID

@@ -43,7 +43,7 @@ func TestRecordTicketsClosedMarksOnlyStoppedRunsOfClosedTicketsOnce(t *testing.T
 	}
 	closed := []string{id("closed"), id("marked"), id("cancelled"), id("pr open")}
 
-	marked, err := q.RecordTicketsClosed(ctx, closed, inboxBase)
+	marked, err := q.RecordTicketsClosed(ctx, closed, nil, inboxBase)
 	if err != nil || marked != 1 {
 		t.Fatalf("marked = %d, %v, want only the stopped run of a closed ticket", marked, err)
 	}
@@ -61,7 +61,7 @@ func TestRecordTicketsClosedMarksOnlyStoppedRunsOfClosedTicketsOnce(t *testing.T
 			t.Fatalf("%s run's ticket-closed time = %v, want none", name, v)
 		}
 	}
-	if marked, err := q.RecordTicketsClosed(ctx, closed, inboxBase.Add(time.Minute)); err != nil || marked != 0 {
+	if marked, err := q.RecordTicketsClosed(ctx, closed, nil, inboxBase.Add(time.Minute)); err != nil || marked != 0 {
 		t.Fatalf("second poll marked = %d, %v, want nothing written again", marked, err)
 	}
 
@@ -98,7 +98,7 @@ func TestRecordTicketsClosedLeavesACancelledRunAndAMarkedRunAsTheyWere(t *testin
 	seedRow(t, client, cancelled, stopped(cancelled, map[string]any{cancelledByOwnerAtField: earlier, cancelledByField: "owner@example.com"}))
 	seedRow(t, client, marked, stopped(marked, map[string]any{ticketClosedAtField: earlier}))
 
-	if n, err := q.RecordTicketsClosed(context.Background(), []string{cancelled, marked}, inboxBase); err != nil || n != 0 {
+	if n, err := q.RecordTicketsClosed(context.Background(), []string{cancelled, marked}, nil, inboxBase); err != nil || n != 0 {
 		t.Fatalf("marked = %d, %v, want nothing written", n, err)
 	}
 	row := readRow(t, client, cancelled)
@@ -125,5 +125,71 @@ func TestRequeueClearsTheTicketClosedTime(t *testing.T) {
 	}
 	if v, ok := readRow(t, client, id)[ticketClosedAtField]; ok {
 		t.Fatalf("ticket-closed time = %v after a requeue, want it cleared", v)
+	}
+}
+
+// TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone reads the marks
+// back through TicketRuns, the way the poll that would move the ticket does.
+func TestRecordTicketsClosedMarksEachEndedRunOfACompletedTicketDone(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	prefix := fresh(fmt.Sprintf("ticket-completed-%d", time.Now().UnixNano()))
+	earlier := inboxBase.Add(-time.Hour)
+	with := func(row map[string]any, extra map[string]any) map[string]any {
+		for k, v := range extra {
+			row[k] = v
+		}
+		return row
+	}
+	stopped := map[string]any{stateField: stateStopped, outcomeField: string(runner.OutcomeStopped)}
+	rows := map[string]struct {
+		row    map[string]any
+		wantAt time.Time
+	}{
+		"delivered":     {deliveredRow(), inboxBase},
+		"begun":         {with(deliveredRow(), map[string]any{doneBegunAtField: earlier, doneFromField: earlier}), inboxBase},
+		"stopped":       {stopped, inboxBase},
+		"already-done":  {with(deliveredRow(), map[string]any{doneMarkedAtField: earlier}), earlier},
+		"no-outcome":    {map[string]any{stateField: stateClaimed, stopReasonField: string(runner.StopWaitingOnOwner), mergedByOwnerAtField: earlier}, inboxBase},
+		"in-flight":     {map[string]any{stateField: stateClaimed}, time.Time{}},
+		"waiting":       {map[string]any{stateField: stateWaiting}, time.Time{}},
+		"not-completed": {deliveredRow(), time.Time{}},
+	}
+	var closed, completed []string
+	for name, tt := range rows {
+		id := prefix + "-" + name
+		tt.row[ticketIDField], tt.row[updatedAtField] = id, earlier
+		seedRow(t, client, id, tt.row)
+		closed = append(closed, id)
+		if name != "not-completed" {
+			completed = append(completed, id)
+		}
+	}
+	if marked, err := q.RecordTicketsClosed(ctx, closed, completed, inboxBase); err != nil || marked != 1 {
+		t.Fatalf("marked = %d, %v, want the stopped run alone counted closed", marked, err)
+	}
+	for name, tt := range rows {
+		id := prefix + "-" + name
+		row := readRow(t, client, id)
+		if at, _ := row[doneMarkedAtField].(time.Time); !at.Equal(tt.wantAt) {
+			t.Errorf("%s: seen done at %v, want %v", name, at, tt.wantAt)
+		}
+		if at, _ := row[updatedAtField].(time.Time); !at.Equal(earlier) {
+			t.Errorf("%s: the row's own time moved to %v", name, at)
+		}
+		if got := ticketRun(t, q, id); got.MarkedDone != !tt.wantAt.IsZero() || got.DoneBegun {
+			t.Errorf("%s: run = %+v, want it done or untouched and no move begun", name, got)
+		}
+	}
+	id := prefix + "-stopped"
+	written, err := client.Collection(runsCollection).Doc(id).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RecordTicketsClosed(ctx, closed, completed, inboxBase.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := client.Collection(runsCollection).Doc(id).Get(ctx); err != nil || !again.UpdateTime.Equal(written.UpdateTime) {
+		t.Errorf("a second poll wrote the row again: %v", err)
 	}
 }

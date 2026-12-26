@@ -11,6 +11,9 @@ import (
 
 const donePull = "https://github.com/octo/widget/pull/7"
 
+// ticketFrom is when Linear last changed the ticket, to the millisecond it answers with.
+var ticketFrom = time.Date(2026, 10, 4, 9, 30, 0, 123_000_000, time.UTC)
+
 // deliveredRow is a run that ended by opening its pull request.
 func deliveredRow() map[string]any {
 	return map[string]any{stateField: stateClaimed, outcomeField: string(runner.OutcomePROpened), prURLField: donePull}
@@ -25,7 +28,7 @@ func ticketRun(t *testing.T, q *Queue, id string) dispatcher.TicketRun {
 	return runs[id]
 }
 
-func TestADoneMoveIsBegunOnceAndKeptThroughARequeue(t *testing.T) {
+func TestADoneMoveIsBegunConfirmedAndKeptThroughARequeue(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
 	id := fresh("done")
@@ -34,14 +37,11 @@ func TestADoneMoveIsBegunOnceAndKeptThroughARequeue(t *testing.T) {
 		t.Fatalf("run = %+v, want %+v", got, want)
 	}
 
-	if begun, err := q.BeginDone(ctx, id, queueAt); err != nil || !begun {
+	if begun, err := q.BeginDone(ctx, id, ticketFrom, queueAt); err != nil || !begun {
 		t.Fatalf("BeginDone = %v, %v, want it begun", begun, err)
 	}
-	if !ticketRun(t, q, id).MarkedDone {
-		t.Error("a move begun and not settled reads as never made")
-	}
-	if begun, err := q.BeginDone(ctx, id, queueAt); err != nil || begun {
-		t.Errorf("a second BeginDone = %v, %v, want it refused", begun, err)
+	if got := ticketRun(t, q, id); got.MarkedDone || !got.DoneBegun || !got.DoneFrom.Equal(ticketFrom) {
+		t.Errorf("run = %+v, want a move begun from %v and not confirmed", got, ticketFrom)
 	}
 	if err := q.ConfirmDone(ctx, id, queueAt.Add(time.Second)); err != nil {
 		t.Fatal(err)
@@ -56,8 +56,35 @@ func TestADoneMoveIsBegunOnceAndKeptThroughARequeue(t *testing.T) {
 	if _, err := q.Requeue(ctx, id, queueAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if !ticketRun(t, q, id).MarkedDone {
-		t.Error("a requeue forgot that the ticket was moved")
+	if got := ticketRun(t, q, id); !got.MarkedDone || got.DoneBegun {
+		t.Errorf("run = %+v, want a requeue to keep it done", got)
+	}
+}
+
+// TestAMoveBegunAndNotConfirmedBeginsAgainOnlyFromTheSameTime is a move whose
+// outcome was lost: only a ticket unchanged since may be moved again.
+func TestAMoveBegunAndNotConfirmedBeginsAgainOnlyFromTheSameTime(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		first, second time.Time
+		want          bool
+	}{
+		"unchanged":      {ticketFrom, ticketFrom, true},
+		"changed":        {ticketFrom, ticketFrom.Add(time.Millisecond), false},
+		"now unreadable": {ticketFrom, time.Time{}, false},
+		"never readable": {time.Time{}, time.Time{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := fresh("done-again")
+			seedRow(t, client, id, deliveredRow())
+			if begun, err := q.BeginDone(ctx, id, tt.first, queueAt); err != nil || !begun {
+				t.Fatalf("BeginDone = %v, %v, want it begun", begun, err)
+			}
+			if begun, err := q.BeginDone(ctx, id, tt.second, queueAt); err != nil || begun != tt.want {
+				t.Errorf("a second BeginDone = %v, %v, want %v", begun, err, tt.want)
+			}
+		})
 	}
 }
 
@@ -66,15 +93,18 @@ func TestADroppedDoneMoveMayBeginAgain(t *testing.T) {
 	ctx := context.Background()
 	id := fresh("done-dropped")
 	seedRow(t, client, id, deliveredRow())
-	for range 2 {
-		if begun, err := q.BeginDone(ctx, id, queueAt); err != nil || !begun {
+	for i := range 2 {
+		if begun, err := q.BeginDone(ctx, id, ticketFrom.Add(time.Duration(i)*time.Hour), queueAt); err != nil || !begun {
 			t.Fatalf("BeginDone = %v, %v, want it begun", begun, err)
 		}
 		if err := q.DropDone(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		if ticketRun(t, q, id).MarkedDone {
-			t.Fatal("a dropped move still reads as made")
+		if got := ticketRun(t, q, id); got.DoneBegun || got.MarkedDone || !got.DoneFrom.IsZero() {
+			t.Fatalf("run = %+v, want a dropped move to leave nothing", got)
+		}
+		if from, ok := readRow(t, client, id)[doneFromField]; ok {
+			t.Fatalf("a dropped move left the ticket's last change %v", from)
 		}
 	}
 }
@@ -91,7 +121,7 @@ func TestBeginDoneRefusesARunThatHasNotEndedOrIsAlreadyMarked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := fresh("done-" + name)
 			seedRow(t, client, id, row)
-			if begun, err := q.BeginDone(ctx, id, queueAt); err != nil || begun {
+			if begun, err := q.BeginDone(ctx, id, ticketFrom, queueAt); err != nil || begun {
 				t.Errorf("BeginDone = %v, %v, want it refused", begun, err)
 			}
 			if at := readRow(t, client, id)[doneBegunAtField]; at != nil {
@@ -99,7 +129,7 @@ func TestBeginDoneRefusesARunThatHasNotEndedOrIsAlreadyMarked(t *testing.T) {
 			}
 		})
 	}
-	if begun, err := q.BeginDone(ctx, fresh("done-absent"), queueAt); err != nil || begun {
+	if begun, err := q.BeginDone(ctx, fresh("done-absent"), ticketFrom, queueAt); err != nil || begun {
 		t.Errorf("BeginDone of an absent run = %v, %v, want it refused", begun, err)
 	}
 }
@@ -131,7 +161,7 @@ func TestARecordWriteKeepsTheDoneMarks(t *testing.T) {
 	q, client := queue(t)
 	id := fresh("done-rewritten")
 	row := deliveredRow()
-	row[doneBegunAtField] = queueAt
+	row[doneMarkedAtField] = queueAt
 	seedRow(t, client, id, row)
 	if err := NewRecords(client).PutRecord(context.Background(), id, runner.NewRecord(id, runner.Ticket{}, queueAt)); err != nil {
 		t.Fatal(err)

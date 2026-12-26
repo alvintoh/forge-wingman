@@ -1007,7 +1007,11 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 			Ended:      ended,
 			Queued:     !ended && slices.Contains(candidateStates, str(row, stateField)),
 			Stage:      stages[snap.Ref.ID],
-			MarkedDone: doneMarked(row),
+			MarkedDone: row[doneMarkedAtField] != nil,
+		}
+		if !run.MarkedDone && row[doneBegunAtField] != nil {
+			run.DoneBegun = true
+			run.DoneFrom, _ = row[doneFromField].(time.Time)
 		}
 		if str(row, outcomeField) == string(runner.OutcomePROpened) {
 			run.PullURL = str(row, prURLField)

@@ -10,18 +10,20 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// The times a poll began to move the run's ticket to Done and Linear confirmed
-// it. They sit outside runner.Record, and a requeue keeps them, so neither a
+// The time a poll began to move the run's ticket to Done, the ticket's last change
+// as read before that, and the time a poll saw it Done, whoever moved it. They sit outside runner.Record, and a requeue keeps them, so neither a
 // later attempt nor Finalize lets a poll move the ticket again.
 const (
 	doneBegunAtField  = "ticket_done_begun_at"
 	doneMarkedAtField = "ticket_done_at"
+	doneFromField     = "ticket_done_from"
 )
 
-// BeginDone records on run runID, at at, that a poll is about to move its ticket
-// to Done. It reports false, and writes nothing, when a move was ever begun or
-// made, when the run is not ended, or when there is no such run.
-func (q *Queue) BeginDone(ctx context.Context, runID string, at time.Time) (bool, error) {
+// BeginDone records on run runID, at at, that a poll is about to move its ticket,
+// last changed at from, to Done. It reports false, and writes nothing, when the
+// ticket was ever seen Done, when a move was begun from any other time, when the
+// run is not ended, or when there is no such run.
+func (q *Queue) BeginDone(ctx context.Context, runID string, from, at time.Time) (bool, error) {
 	ref := q.client.Collection(runsCollection).Doc(runID)
 	begun := false
 	err := q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
@@ -34,11 +36,11 @@ func (q *Queue) BeginDone(ctx context.Context, runID string, at time.Time) (bool
 			return err
 		}
 		row := snap.Data()
-		if _, notEnded := requeueState(row); notEnded != nil || doneMarked(row) {
+		if _, notEnded := requeueState(row); notEnded != nil || !mayBeginDone(row, from) {
 			return nil
 		}
 		begun = true
-		return tx.Update(ref, []firestore.Update{{Path: doneBegunAtField, Value: at}})
+		return tx.Update(ref, []firestore.Update{{Path: doneBegunAtField, Value: at}, {Path: doneFromField, Value: from}})
 	})
 	if err != nil {
 		return false, fmt.Errorf("recording the start of run %s's ticket's move to Done: %w", runID, err)
@@ -55,18 +57,24 @@ func (q *Queue) ConfirmDone(ctx context.Context, runID string, at time.Time) err
 // DropDone takes back the move BeginDone recorded on run runID, so a later poll
 // may try it again.
 func (q *Queue) DropDone(ctx context.Context, runID string) error {
-	return q.updateDone(ctx, runID, firestore.Update{Path: doneBegunAtField, Value: firestore.Delete})
+	return q.updateDone(ctx, runID, firestore.Update{Path: doneBegunAtField, Value: firestore.Delete},
+		firestore.Update{Path: doneFromField, Value: firestore.Delete})
 }
 
-func (q *Queue) updateDone(ctx context.Context, runID string, update firestore.Update) error {
-	if _, err := q.client.Collection(runsCollection).Doc(runID).Update(ctx, []firestore.Update{update}); err != nil {
-		return fmt.Errorf("writing %s on run %s: %w", update.Path, runID, err)
+func (q *Queue) updateDone(ctx context.Context, runID string, updates ...firestore.Update) error {
+	if _, err := q.client.Collection(runsCollection).Doc(runID).Update(ctx, updates); err != nil {
+		return fmt.Errorf("writing %s on run %s: %w", updates[0].Path, runID, err)
 	}
 	return nil
 }
 
-// doneMarked reports whether a poll moved row's ticket to Done, or began to and
-// never learned that it had not.
-func doneMarked(row map[string]any) bool {
-	return row[doneBegunAtField] != nil || row[doneMarkedAtField] != nil
+// mayBeginDone reports whether row's ticket, last changed at from, may be moved to
+// Done: no poll ever saw it there, and a move already begun was begun from that
+// same time, so it never landed.
+func mayBeginDone(row map[string]any, from time.Time) bool {
+	if row[doneMarkedAtField] != nil {
+		return false
+	}
+	was, _ := row[doneFromField].(time.Time)
+	return row[doneBegunAtField] == nil || !was.IsZero() && was.Equal(from)
 }

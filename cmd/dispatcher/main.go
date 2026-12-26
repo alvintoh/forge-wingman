@@ -601,19 +601,10 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				// and recorded where the surface reads them without a Linear credential.
 				LinearProjects: tickets,
 				ProjectRecords: store.NewProjectNames(fsc),
-				ProjectPhases: dispatcher.ProjectPhaseDeps{
-					Projects:  store.NewPhases(fsc),
-					Snapshots: store.NewPhaseSnapshots(fsc),
-					Runs:      queue,
-					Issues:    tickets,
-					Closures:  queue,
-					Archived:  tickets,
-					Completer: tickets,
-					DoneMarks: queue,
-				},
-				Estimator:  store.NewEstimates(fsc),
-				Visibility: gh,
-				Providers:  store.NewProviders(fsc),
+				ProjectPhases:  projectPhaseDeps(fsc, queue, tickets),
+				Estimator:      store.NewEstimates(fsc),
+				Visibility:     gh,
+				Providers:      store.NewProviders(fsc),
 				// Admission reads the OpenCode Go plan's live windows with the key the
 				// runs bill against, held in Secret Manager rather than the environment.
 				GoUsage: dispatcher.GoUsageClient{
@@ -702,4 +693,19 @@ func lastResortPlans() [][]string {
 		rungs = append(rungs, providers.LastResortModels(plan))
 	}
 	return rungs
+}
+
+// projectPhaseDeps wires the phase poll: the run rows and their marks to queue,
+// and the tickets read, moved and cancelled to tickets.
+func projectPhaseDeps(fsc *firestore.Client, queue *store.Queue, tickets dispatcher.Linear) dispatcher.ProjectPhaseDeps {
+	return dispatcher.ProjectPhaseDeps{
+		Projects:  store.NewPhases(fsc),
+		Snapshots: store.NewPhaseSnapshots(fsc),
+		Runs:      queue,
+		Issues:    tickets,
+		Closures:  queue,
+		Archived:  tickets,
+		Completer: tickets,
+		DoneMarks: queue,
+	}
 }

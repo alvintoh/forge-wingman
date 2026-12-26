@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/money"
 	"github.com/alvintoh/forge-wingman/internal/providers"
 	"github.com/alvintoh/forge-wingman/internal/runner"
+	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
 func envOf(kv map[string]string) func(string) string {
@@ -972,4 +974,15 @@ func TestGitHubTokenForPoll(t *testing.T) {
 			t.Fatalf("no githubAppTokenFallback log in:\n%s", logs.String())
 		}
 	})
+}
+
+// TestProjectPhaseDepsWiresEveryDependency: an optional one left unset turns its
+// step off without an error, so only this sees it go missing.
+func TestProjectPhaseDepsWiresEveryDependency(t *testing.T) {
+	deps := reflect.ValueOf(projectPhaseDeps(nil, store.NewQueue(nil), dispatcher.Linear{}))
+	for i := range deps.NumField() {
+		if deps.Field(i).IsNil() {
+			t.Errorf("%s is not wired", deps.Type().Field(i).Name)
+		}
+	}
 }
