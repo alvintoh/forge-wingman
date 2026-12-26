@@ -142,6 +142,7 @@ const projectIssuesQuery = `query ProjectIssues($projects: [String!]!, $first: I
           type
           issue {
             identifier
+            title
             state {
               type
             }
@@ -354,6 +355,7 @@ type linearIssue struct {
 			Type  string `json:"type"`
 			Issue struct {
 				Identifier string      `json:"identifier"`
+				Title      string      `json:"title"`
 				State      linearState `json:"state"`
 			} `json:"issue"`
 		} `json:"nodes"`
@@ -744,6 +746,12 @@ func (n linearIssue) issue() Issue {
 					issue.BlockerStates = map[string]string{}
 				}
 				issue.BlockerStates[rel.Issue.Identifier] = rel.Issue.State.Type
+				if rel.Issue.Title != "" {
+					if issue.BlockerTitles == nil {
+						issue.BlockerTitles = map[string]string{}
+					}
+					issue.BlockerTitles[rel.Issue.Identifier] = rel.Issue.Title
+				}
 			}
 		}
 	}
@@ -825,6 +833,9 @@ func (l Linear) listIssues(ctx context.Context, query string, vars map[string]an
 // stateTypeDuplicate is the state type a team's Duplicate state carries: a
 // closed ticket, like completed and canceled ones.
 const stateTypeDuplicate = "duplicate"
+
+// stateTypeTriage is the state type of a ticket still to be accepted into the team.
+const stateTypeTriage = "triage"
 
 // openArchivedQuery reads the archived tickets of the named projects that sit in
 // a milestone and are not closed, each with its team's workflow states, so the

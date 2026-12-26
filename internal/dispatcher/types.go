@@ -37,6 +37,9 @@ type Issue struct {
 	// BlockerStates maps each BlockedByOpen id to its Linear state type, empty
 	// when the reply did not carry one.
 	BlockerStates map[string]string
+	// BlockerTitles maps each BlockedByOpen id to its title, read only by the
+	// project query and empty when the reply did not carry one.
+	BlockerTitles map[string]string
 }
 
 // Refusal is why a delegated ticket was not admitted to the queue.

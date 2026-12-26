@@ -311,19 +311,44 @@ suite("a project row whose tickets wait on a blocker", () => {
   const away = { status: "unreachable", reason: "not-found" };
   const checking = { status: "checking" };
   const inFlight = { in_flight: 1, held: 0 };
+  const moving = snapshot({ in_flight: [{ id: "FRG-7", title: "A ticket", stage: "building" }] });
+  const held = snapshot({ queued: 1 });
   it.each([
-    ["running", project({ queue: inFlight }), "STOP", "by itself"],
+    ["running", project({ snapshot: moving, queue: inFlight }), "STOP", "by itself"],
+    ["running outside the phase alone", project({ queue: inFlight }), "STOP", null],
     ["queued", running({}), "STOP", "by itself"],
-    ["stopped", project({ paused: true }), "RESUME", "after RESUME"],
-    ["finishing", project({ paused: true, queue: inFlight }), "RESUME", null],
+    ["stopped", project({ paused: true, snapshot: held }), "RESUME", "after RESUME"],
+    ["stopped with nothing handed over", project({ paused: true }), "RESUME", null],
+    ["stopped, unread", project({ paused: true, snapshot: null }), "RESUME", null],
+    ["finishing", project({ paused: true, snapshot: held, queue: inFlight }), "RESUME", null],
     ["idle and startable", project({ snapshot: eligible }), "START", "after START"],
     ["idle with nothing to start", project(), "START", null],
     ["idle and checking", project({ snapshot: eligible, reach: checking }), "START", null],
     ["idle and unreachable", project({ snapshot: eligible, reach: away }), "START", null],
-    ["running and checking", project({ queue: inFlight, reach: checking }), null, null],
-    ["running and unreachable", project({ queue: inFlight, reach: away }), "STOP", null],
-    ["stopped and checking", project({ paused: true, reach: checking }), null, null],
-    ["stopped and unreachable", project({ paused: true, reach: away }), "RESUME", null],
+    [
+      "running and checking",
+      project({ snapshot: moving, queue: inFlight, reach: checking }),
+      null,
+      null,
+    ],
+    [
+      "running and unreachable",
+      project({ snapshot: moving, queue: inFlight, reach: away }),
+      "STOP",
+      null,
+    ],
+    [
+      "stopped and checking",
+      project({ snapshot: held, paused: true, reach: checking }),
+      null,
+      null,
+    ],
+    [
+      "stopped and unreachable",
+      project({ snapshot: held, paused: true, reach: away }),
+      "RESUME",
+      null,
+    ],
     [
       "just asked to start",
       project({ snapshot: eligible, start_requested_at: "2026-11-01T23:00:00Z" }),

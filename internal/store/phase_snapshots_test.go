@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"cloud.google.com/go/firestore"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 func TestPhaseSnapshotsRoundTripKeyedByLowerCasedRepository(t *testing.T) {
@@ -28,6 +30,8 @@ func TestPhaseSnapshotsRoundTripKeyedByLowerCasedRepository(t *testing.T) {
 		InFlight: []dispatcher.PhaseTicket{{ID: "FRG-3", Title: "Surface merges", Stage: dispatcher.PhaseStageBuilding}},
 		Queued:   1, QueuedBlocked: 1, Eligible: []string{"FRG-4"}, EligibleBlocked: 1,
 		AlsoStarts: []string{"FRG-7", "FRG-12"},
+		Waiting: []dispatcher.WaitingTicket{{ID: "FRG-4", Title: "Read the feed", BlockerID: "FRG-7", BlockerTitle: "Store the feed",
+			Reason: dispatcher.WaitingQueued, Stage: "a stage", Phase: "P3", NeedsMe: true}},
 	}
 	s := NewPhaseSnapshots(client)
 	if err := s.RecordSnapshots(ctx, []dispatcher.PhaseSnapshot{want}); err != nil {
@@ -39,7 +43,7 @@ func TestPhaseSnapshotsRoundTripKeyedByLowerCasedRepository(t *testing.T) {
 	}
 	read, ok := got[repoKey(repo)]
 	if !ok || read.Current != "P2" || !read.At.Equal(at) || !slices.Equal(read.Phases, want.Phases) ||
-		!slices.Equal(read.InFlight, want.InFlight) || read.Queued != 1 || read.QueuedBlocked != 1 || read.EligibleBlocked != 1 || !slices.Equal(read.Eligible, want.Eligible) || !slices.Equal(read.AlsoStarts, want.AlsoStarts) {
+		!slices.Equal(read.InFlight, want.InFlight) || read.Queued != 1 || read.QueuedBlocked != 1 || read.EligibleBlocked != 1 || !slices.Equal(read.Eligible, want.Eligible) || !slices.Equal(read.AlsoStarts, want.AlsoStarts) || !slices.Equal(read.Waiting, want.Waiting) {
 		t.Fatalf("read %+v (found %v), want %+v", read, ok, want)
 	}
 }
@@ -143,7 +147,7 @@ func TestTicketRunsReadsEndedQueuedAndInFlightAndLastActivity(t *testing.T) {
 	}
 	want := map[string]dispatcher.TicketRun{
 		queued:  {Queued: true},
-		stopped: {Ended: true},
+		stopped: {Ended: true, Retryable: true},
 		settled: {Ended: true},
 		running: {Stage: dispatcher.PhaseStagePlanning},
 	}
@@ -165,6 +169,69 @@ func TestTicketRunsReadsEndedQueuedAndInFlightAndLastActivity(t *testing.T) {
 	}
 	if at, err := q.LastActivity(ctx, "octo/"+fresh("quiet")); err != nil || !at.IsZero() {
 		t.Errorf("LastActivity of a repository with no run = %v, %v, want zero", at, err)
+	}
+}
+
+// TestTicketRunsReadsWhatAnEndedRunLeft: a row as the runner and the owner left it.
+func TestTicketRunsReadsWhatAnEndedRunLeft(t *testing.T) {
+	q, client := queue(t)
+	opened := func(more map[string]any) map[string]any {
+		row := deliveredRow()
+		maps.Copy(row, more)
+		return row
+	}
+	before, after := queueAt.Add(-time.Minute), queueAt.Add(time.Minute)
+	delivered := dispatcher.TicketRun{Ended: true, PullURL: donePull}
+	with := func(change func(*dispatcher.TicketRun)) dispatcher.TicketRun {
+		run := delivered
+		change(&run)
+		return run
+	}
+	for name, tt := range map[string]struct {
+		row  map[string]any
+		want dispatcher.TicketRun
+	}{
+		"an open pull request": {opened(nil), delivered},
+		"one marked for auto-merge": {opened(map[string]any{autoMergeField: true}),
+			with(func(r *dispatcher.TicketRun) { r.AutoMerged = true })},
+		"one marked that names a wait reason": {opened(map[string]any{autoMergeField: true, waitReasonField: "front-end"}), delivered},
+		"one a poll merged": {opened(map[string]any{rewriteMergedAtField: queueAt}),
+			with(func(r *dispatcher.TicketRun) { r.Merged = true })},
+		"one the owner merged": {opened(map[string]any{mergedByOwnerAtField: queueAt}),
+			with(func(r *dispatcher.TicketRun) { r.Merged = true })},
+		"one never merged, its time written empty": {opened(map[string]any{mergedByOwnerAtField: time.Time{}}), delivered},
+		"a run waiting for a decision":             {map[string]any{stateField: stateWaiting}, dispatcher.TicketRun{Decision: true}},
+		"a planned run":                            {map[string]any{stateField: statePlanned}, dispatcher.TicketRun{Queued: true}},
+		"a run stopped on a fault to retry": {map[string]any{stateField: stateStopped, transientField: string(runner.TransientClasses()[0])},
+			dispatcher.TicketRun{Ended: true, Requeues: true}},
+		"one queued again after the fault": {map[string]any{stateField: stateQueued, transientField: string(runner.TransientClasses()[0])},
+			dispatcher.TicketRun{Queued: true}},
+		"a stopped run": {map[string]any{stateField: stateStopped}, dispatcher.TicketRun{Ended: true, Retryable: true}},
+		"a claim that failed": {map[string]any{stateField: stateClaimed, outcomeField: string(runner.OutcomeAgentFailed), settledAtField: queueAt},
+			dispatcher.TicketRun{Ended: true, Retryable: true}},
+		"a stopped run the owner cancelled": {map[string]any{stateField: stateStopped, cancelledByOwnerAtField: queueAt}, dispatcher.TicketRun{Ended: true}},
+		"a run that made no changes":        {map[string]any{stateField: stateStopped, outcomeField: string(runner.OutcomeNoChanges)}, dispatcher.TicketRun{Ended: true}},
+		"an abandoned run":                  {map[string]any{stateField: stateAbandoned}, dispatcher.TicketRun{Ended: true}},
+		"a withdrawn run":                   {map[string]any{stateField: stateWithdrawn}, dispatcher.TicketRun{Ended: true, SetAside: true}},
+		"a stopped run whose ticket closed since": {map[string]any{stateField: stateStopped, queuedAtField: before, ticketClosedAtField: queueAt},
+			dispatcher.TicketRun{Ended: true, SetAside: true}},
+		"a run whose ticket was seen Done since": {map[string]any{stateField: stateStopped, queuedAtField: before, doneMarkedAtField: queueAt},
+			dispatcher.TicketRun{Ended: true, MarkedDone: true, Retryable: true, SetAside: true}},
+		"a run queued again after its ticket was seen Done": {map[string]any{stateField: stateStopped, queuedAtField: after, doneMarkedAtField: queueAt},
+			dispatcher.TicketRun{Ended: true, MarkedDone: true, Retryable: true}},
+		"a run under way after its ticket was seen Done": {map[string]any{stateField: stateClaimed, queuedAtField: before, doneMarkedAtField: queueAt},
+			dispatcher.TicketRun{MarkedDone: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := fresh("left")
+			forget(t, client, id)
+			if _, err := client.Collection(runsCollection).Doc(id).Set(context.Background(), tt.row); err != nil {
+				t.Fatal(err)
+			}
+			if got := ticketRun(t, q, id); got != tt.want {
+				t.Errorf("run = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 

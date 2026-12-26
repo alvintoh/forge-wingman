@@ -403,6 +403,49 @@ func TestABlankRepositoryIsNeverOn(t *testing.T) {
 	}
 }
 
+func TestAutoMergeAllowedTakesTheSwitchTheChoiceAndNoEscape(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	ctx := context.Background()
+	allowed := func() (scratch, other bool) {
+		t.Helper()
+		allows, err := a.AutoMergeAllowed(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return allows("Octo/Scratch"), allows("octo/other")
+	}
+	if err := a.SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	if scratch, other := allowed(); !scratch || other {
+		t.Errorf("allowed = %v, %v, want only the repository switched on", scratch, other)
+	}
+	if _, err := a.RecordEscape(ctx, dispatcher.MergeEscape{Repo: "octo/other", PR: 3, Reason: "reverted", At: noticeAt}); err != nil {
+		t.Fatal(err)
+	}
+	if scratch, _ := allowed(); scratch {
+		t.Error("allowed while an escape is latched")
+	}
+	if err := a.SetEnabled(ctx, true, noticeAt); err != nil {
+		t.Fatal(err)
+	}
+	if scratch, _ := allowed(); !scratch {
+		t.Error("not allowed once the escape is cleared")
+	}
+	if err := a.SetEnabled(ctx, false, noticeAt); err != nil {
+		t.Fatal(err)
+	}
+	if scratch, _ := allowed(); scratch {
+		t.Error("allowed with the switch off")
+	}
+	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Set(ctx, map[string]any{enabledField: "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AutoMergeAllowed(ctx); err == nil {
+		t.Error("a malformed document was read")
+	}
+}
+
 func TestAnyRepositoryOn(t *testing.T) {
 	for name, tt := range map[string]struct {
 		choices map[string]bool

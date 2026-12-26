@@ -207,6 +207,9 @@ func withLists(snap dispatcher.PhaseSnapshot) *dispatcher.PhaseSnapshot {
 	if snap.AlsoStarts == nil {
 		snap.AlsoStarts = []string{}
 	}
+	if snap.Waiting == nil {
+		snap.Waiting = []dispatcher.WaitingTicket{}
+	}
 	return &snap
 }
 
