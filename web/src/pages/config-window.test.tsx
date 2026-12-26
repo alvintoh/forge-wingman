@@ -36,7 +36,7 @@ mock.module("@tanstack/react-router", () => ({
   useNavigate: () => (to: { search: { project?: string } }) => {
     search = to.search;
   },
-  useRouter: () => ({}),
+  useRouter: () => ({ history: { location: { state: {} } } }),
   useCanGoBack: () => false,
 }));
 mock.module("../project-list", () => ({

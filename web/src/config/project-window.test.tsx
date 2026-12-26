@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import * as router from "@tanstack/react-router";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ActionButton, ButtonPair } from "../action-button";
@@ -8,10 +9,19 @@ import type { ProjectSwitches } from "./project-switches";
 import { SwitchRow } from "./switch";
 
 const host = hookHost();
+const realRouter = { ...router };
+let blocker: { shouldBlockFn: () => boolean; enableBeforeUnload: boolean } | undefined;
 mock.module("react", () => host.module);
+mock.module("@tanstack/react-router", () => ({
+  ...realRouter,
+  useBlocker: (options: typeof blocker) => {
+    blocker = options;
+  },
+}));
 const { ProjectWindow } = await import("./project-window");
 afterAll(() => {
   mock.module("react", () => host.restored);
+  mock.module("@tanstack/react-router", () => realRouter);
 });
 
 const WIDGETS: ProjectSwitches = {
@@ -249,6 +259,21 @@ describe("a project's settings window", () => {
     expect(window.draw().props["closedby"]).toBe("closerequest");
     press(window.draw(), "onClose");
     expect(window.log.at(-1)).toBe("closed");
+  });
+
+  it("holds the browser's Back only from the press on SAVE to its reply", async () => {
+    const window = openWindow();
+    expect(blocker?.enableBeforeUnload).toBe(false);
+    window.flip("Auto-merge");
+    expect(blocker?.shouldBlockFn()).toBe(false);
+    window.save();
+    expect(blocker?.shouldBlockFn()).toBe(true);
+    await replied(new Response("no", { status: 500 }));
+    expect(blocker?.shouldBlockFn()).toBe(false);
+    window.save();
+    // The window's close goes back itself, so a save that was made holds nothing either.
+    await replied(Response.json(ANSWER));
+    expect(blocker?.shouldBlockFn()).toBe(false);
   });
 
   it("holds the page behind it still, and ties SAVE and itself to the words that say more", () => {

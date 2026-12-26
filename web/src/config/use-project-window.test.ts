@@ -5,14 +5,37 @@ import type { Project, ProjectsRead } from "../project-list";
 
 const host = hookHost();
 const realRouter = { ...router };
-let search: { project?: string } = {};
+type Entry = { page: string; search: { project?: string }; state: object };
+type Move = Omit<Entry, "page"> & { replace?: boolean };
+
+// The browser's history, as entries with the one on screen at `at`.
+let entries: Entry[] = [];
+let at = 0;
+const arrive = (page: string, project?: string) => {
+  entries = [...entries.slice(0, at + 1), { page, search: { project }, state: {} }];
+  at = entries.length - 1;
+};
+const back = () => {
+  at -= 1;
+};
 mock.module("react", () => host.module);
 mock.module("@tanstack/react-router", () => ({
   ...realRouter,
-  useSearch: () => search,
-  useNavigate: () => (to: { search: { project?: string } }) => {
-    search = to.search;
-  },
+  useSearch: () => entries[at]?.search,
+  useNavigate:
+    () =>
+    ({ search, state = {}, replace = false }: Move) => {
+      at += replace ? 0 : 1;
+      entries = [...entries.slice(0, at), { page: "config", search, state }];
+    },
+  useRouter: () => ({
+    history: {
+      back,
+      get location() {
+        return entries[at];
+      },
+    },
+  }),
 }));
 const { useProjectWindow } = await import("./use-project-window");
 const realDocument = Reflect.get(globalThis, "document");
@@ -44,7 +67,9 @@ describe("useProjectWindow", () => {
 
   beforeEach(() => {
     host.reset();
-    search = {};
+    entries = [];
+    arrive("overview");
+    arrive("config");
     projects = [WIDGETS, GADGETS];
     status = "ready";
     log = [];
@@ -66,15 +91,47 @@ describe("useProjectWindow", () => {
   }
   const use = () => host.render(useHosted);
 
-  it("opens the pressed project by its address, and shutting it clears that and focuses the row", () => {
+  // here is the page on screen, the project its address names, and how many entries lie beneath.
+  const here = () => ({ page: entries[at]?.page, project: entries[at]?.search.project, at });
+  const FOCUSED = ["focus config-projects-acme/widgets"];
+
+  it("opens a pressed row on an entry of its own, which Back leaves for the page and its row", () => {
     expect(use().open).toBeNull();
     use().show("acme/widgets");
-    expect(search).toEqual({ project: "acme/widgets" });
+    expect(here()).toEqual({ page: "config", project: "acme/widgets", at: 2 });
     expect(use().open).toMatchObject({ name: "widgets", auto_merge: true });
-    use().shut();
-    expect(search).toEqual({});
-    expect(log).toEqual(["focus config-projects-acme/widgets"]);
+    expect(log).toEqual([]);
+    back();
     expect(use().open).toBeNull();
+    expect(here()).toEqual({ page: "config", project: undefined, at: 1 });
+    expect(log).toEqual(FOCUSED);
+    // Forward opens it again.
+    at += 1;
+    expect(use().open).toMatchObject({ name: "widgets" });
+  });
+
+  it("takes a row's entry off when the window closes itself, so one Back leaves the page", () => {
+    use().show("acme/widgets");
+    use().shut();
+    expect(use().open).toBeNull();
+    expect(here()).toEqual({ page: "config", project: undefined, at: 1 });
+    expect(log).toEqual(FOCUSED);
+    back();
+    expect(here().page).toBe("overview");
+  });
+
+  it("clears the address in place for a window a link opened, whose entry beneath is not its own", () => {
+    entries = [];
+    at = 0;
+    arrive("autonomy", "acme/widgets");
+    arrive("config", "acme/widgets");
+    expect(use().open).toMatchObject({ name: "widgets" });
+    use().shut();
+    expect(use().open).toBeNull();
+    expect(here()).toEqual({ page: "config", project: undefined, at: 1 });
+    expect(log).toEqual(FOCUSED);
+    back();
+    expect(here()).toMatchObject({ page: "autonomy", project: "acme/widgets" });
   });
 
   it("keeps an address until the list is read, then opens it or, unlisted, clears it", () => {
@@ -83,32 +140,32 @@ describe("useProjectWindow", () => {
       ["acme/gone", undefined],
     ] as const) {
       host.reset();
-      search = { project };
+      arrive("config", project);
       status = "loading";
       projects = [];
       expect(use()).toMatchObject({ open: null, rows: null });
-      expect(search).toEqual({ project });
+      expect(here().project).toBe(project);
       status = "ready";
       projects = [WIDGETS, GADGETS];
       expect(use().open?.repository).toBe(open);
-      expect(search).toEqual(open === undefined ? {} : { project });
+      expect(here().project).toBe(open);
     }
   });
 
   it("keeps the window of a project a later read drops, then focuses the heading", () => {
-    search = { project: "acme/widgets" };
+    arrive("config", "acme/widgets");
     use();
     projects = [GADGETS];
     onPage = ["config-projects"];
     expect(use().open).toMatchObject({ repository: "acme/widgets", name: "widgets" });
     expect(use().rows?.map(({ repository }) => repository)).toEqual(["acme/gadgets"]);
     use().shut();
+    expect(use().open).toBeNull();
     expect(log).toEqual(["focus config-projects"]);
-    expect(use().open).toBeNull();
     // Named again, it is one the list does not hold.
-    search = { project: "acme/widgets" };
+    arrive("config", "acme/widgets");
     expect(use().open).toBeNull();
-    expect(search).toEqual({});
+    expect(here().project).toBeUndefined();
   });
 
   it("shows an answer over the list on screen when it lands, until the next read", () => {

@@ -1,3 +1,4 @@
+import { useBlocker } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { ActionButton, ButtonPair } from "../action-button";
 import { LOCK_SCROLL, closeOnScrim } from "../dialog-close";
@@ -41,7 +42,7 @@ type WindowProps = {
  * ProjectWindow is one project's settings over Configuration: its name and repository, each switch
  * with what it does, and its own BACK and SAVE. It is open while it is mounted. SAVE sends only what
  * changed and closes it; a failed save keeps it open with what was chosen. Nothing closes it while a
- * save is under way, so the owner sees how it ended.
+ * save is under way, the browser's Back included, so the owner sees how it ended.
  */
 export function ProjectWindow({ project, mainOff, onClose, onAnswered, onEnded }: WindowProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -58,6 +59,9 @@ export function ProjectWindow({ project, mainOff, onClose, onAnswered, onEnded }
       dialog?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(),
     );
   }, []);
+
+  // enableBeforeUnload is off: a reload or a leave of the site is the browser's to make.
+  useBlocker({ shouldBlockFn: () => sendingRef.current, enableBeforeUnload: false });
 
   const shown = shownSwitches(project, chosen);
   const changes = changesOf(project, chosen);
