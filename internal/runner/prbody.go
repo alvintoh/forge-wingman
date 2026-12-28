@@ -82,8 +82,13 @@ type OpenFindings int
 // which holds the PR for the owner. protected names the protected paths the
 // branch changes, or that they could not be read, which holds it too.
 // unplannedGenerated are the changed files the plan does not name that the
-// checks file calls generated, which hold nothing.
-func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift, checksConfigChanged bool, protected ProtectedChange, unplannedGenerated []string) (string, error) {
+// checks file calls generated, which hold nothing. workflowChanges, when given,
+// are the dropped .github/workflows/ changes the notes name with their lines.
+func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail string, loopReady bool, overlap string, outOfPlan []string, writeSetUnread bool, frontEnd []string, noPlan bool, review []ReviewFinding, reviewOmitted int, secondRound *FixRoundCost, guardsUntested int, findingsOpen OpenFindings, provisional []Provisional, supersedes int, retried bool, rate, autoMergeHold string, drift *TicketDrift, checksConfigChanged bool, protected ProtectedChange, unplannedGenerated []string, workflowChanges ...[]WorkflowChange) (string, error) {
+	var droppedWorkflows []WorkflowChange
+	if len(workflowChanges) > 0 {
+		droppedWorkflows = workflowChanges[0]
+	}
 	summary := plainText(prSummary)
 	if summary == "" {
 		summary = "`" + t.ID + "`: " + t.Title
@@ -176,6 +181,10 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				notes = append(notes, "", "**Protected path changed:** the branch changes "+strings.Join(spans, ", ")+
 					", so this waits for the owner — the starting commit's "+codeSpan(ChecksConfigPath)+" protects it")
 			}
+			if len(droppedWorkflows) > 0 {
+				notes = append(notes, "")
+				notes = append(notes, workflowChangesNote(droppedWorkflows)...)
+			}
 			if noPlan {
 				notes = append(notes, "", "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run, so nothing it changed could be checked against one")
 			}
@@ -222,6 +231,56 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 		return "", errTemplate
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// maxWorkflowQuoteLines, maxWorkflowQuoteBytes and maxWorkflowQuoteLineBytes
+// bound what the PR quotes of dropped workflow lines, keeping the body under
+// GitHub's limit beside the ticket it copies.
+const (
+	maxWorkflowQuoteLines     = maxDriftQuoteLines
+	maxWorkflowQuoteBytes     = maxDriftQuoteBytes
+	maxWorkflowQuoteLineBytes = maxWorkflowLineBytes
+)
+
+// workflowChangesNote names every workflow file put back and quotes the dropped
+// lines, escaped and shortened like the body's other agent text.
+func workflowChangesNote(changes []WorkflowChange) []string {
+	out := []string{"**Workflow changes dropped:** the branch's changes under `" + workflowsDir +
+		"` were put back to its base commit, so make them by hand"}
+	quoted, used, omitted := 0, 0, 0
+	for _, c := range changes {
+		if c.Path == "" {
+			continue
+		}
+		out = append(out, "- "+codeSpan(c.Path))
+		for _, line := range c.Lines {
+			line = workflowMarkdownLine(line)
+			if quoted == maxWorkflowQuoteLines || used+len(line)+1 > maxWorkflowQuoteBytes {
+				omitted++
+				continue
+			}
+			quoted++
+			used += len(line) + 1
+			out = append(out, "  - "+line)
+		}
+	}
+	if omitted > 0 {
+		out = append(out, "", fmt.Sprintf("%d more lines omitted: the PR quotes at most %d lines of the dropped workflow changes", omitted, maxWorkflowQuoteLines))
+	}
+	return out
+}
+
+// workflowMarkdownLine renders one dropped diff line: a leading + or - stays a
+// diff marker while the agent's text is escaped and shortened.
+func workflowMarkdownLine(line string) string {
+	line = workflowDiffLine(line)
+	var out string
+	if len(line) > 0 && (line[0] == '+' || line[0] == '-') {
+		out = line[:1] + plainText(line[1:])
+	} else {
+		out = plainText(line)
+	}
+	return truncate(out, maxWorkflowQuoteLineBytes)
 }
 
 // maxGeneratedNamed is how many generated files a PR's notes name: a generated

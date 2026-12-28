@@ -127,6 +127,9 @@ type Summary struct {
 	// FixRounds is each fix round the runner made on the pull request after it
 	// opened (AC2, AC3, AC5), whose steps are in Steps.
 	FixRounds []ReviewFixRound `json:"fix_rounds,omitempty"`
+	// WorkflowChanges are the paths under .github/workflows/ the run put back
+	// to its base, where the PR body names them and their dropped lines.
+	WorkflowChanges []WorkflowChange `json:"workflow_changes,omitempty"`
 	// testsNest is set once the run's own tests left a nested repository in the
 	// worktree, so the commit leaves it out rather than losing the build, and
 	// leftOut is how many the commit left out.
@@ -418,6 +421,7 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
+	s.WorkflowChanges = capWorkflowChanges(s.WorkflowChanges)
 	for {
 		b, err := json.Marshal(s)
 		if err != nil {
@@ -431,6 +435,13 @@ func (s Summary) Encode() (string, error) {
 			s.ReadFiles = s.ReadFiles[:len(s.ReadFiles)/2]
 		case len(s.EditedFiles) > 0:
 			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
+		case len(s.WorkflowChanges) > 0:
+			last := len(s.WorkflowChanges) - 1
+			if n := len(s.WorkflowChanges[last].Lines); n > 1 {
+				s.WorkflowChanges[last].Lines = s.WorkflowChanges[last].Lines[:n/2]
+			} else {
+				s.WorkflowChanges = s.WorkflowChanges[:last]
+			}
 		case len(s.FixRounds) > 0:
 			s.FixRounds = s.FixRounds[1:]
 		case len(s.Steps) > 0:
@@ -533,6 +544,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
 	s.ReviewFindings = capFindings(s.ReviewFindings)
+	s.WorkflowChanges = capWorkflowChanges(s.WorkflowChanges)
 	return s, nil
 }
 
@@ -614,6 +626,22 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 	for _, r := range s.FixRounds {
 		if err := ValidateFixRound(attemptID, r); err != nil {
 			return err
+		}
+	}
+	if len(s.WorkflowChanges) > maxWorkflowChanges {
+		return fmt.Errorf("%d dropped workflow changes, over %d", len(s.WorkflowChanges), maxWorkflowChanges)
+	}
+	for _, c := range s.WorkflowChanges {
+		if !repoRelative(c.Path) || !isWorkflowPath(c.Path) || !printable(c.Path) {
+			return fmt.Errorf("dropped workflow path %q is not one under %s", truncate(c.Path, logErrorLimit), workflowsDir)
+		}
+		if len(c.Lines) > maxWorkflowChangeLines {
+			return fmt.Errorf("dropped workflow change %q holds %d lines, over %d", truncate(c.Path, logErrorLimit), len(c.Lines), maxWorkflowChangeLines)
+		}
+		for _, line := range c.Lines {
+			if !printable(line) {
+				return errors.New("a dropped workflow line is not one printable line")
+			}
 		}
 	}
 	if s.PeakContextTokens < 0 || s.PeakContextTokens > maxCount {

@@ -256,7 +256,13 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     a push GitHub ~~still~~ refuses is recorded as `workflow-push-refused` with GitHub's words.
     *Updated (2026-12-23):* the App no longer holds Workflows, because a branch's own workflow
     could report the required checks and merge itself, so a run that edits a workflow file
-    stops at its push and the ticket is the owner's.
+    stops at its push and the ticket is the owner's. *Updated (2026-12-28, FRG-573):* after the
+    build round and each fix round, every change under `.github/workflows/` is put back to the
+    run's base before the gates and the review; the PR body names each file put back and quotes
+    the dropped lines (escaped and shortened), and a run with nothing else changed stops with
+    `workflow-change` before any review. The commit verifies the branch differs from its base
+    nowhere under `.github/workflows/`, and a push GitHub still refuses stays
+    `workflow-push-refused`.
     *Updated (2026-12-23):* a run withdrawn because its ticket closed or was taken back is an
     ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
     the next poll, with no `runner requeue`.

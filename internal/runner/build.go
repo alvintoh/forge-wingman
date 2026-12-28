@@ -580,6 +580,18 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 			d.Logger.Warn("nestedRepositoriesLeftOut", "count", len(left), "paths", truncate(fmt.Sprintf("%q", left), logErrorLimit))
 		}
 	}
+	if _, err := dropWorkflowChanges(ctx, wt, sum); err != nil {
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if len(sum.WorkflowChanges) > 0 {
+		other, err := hasNonWorkflowChanges(ctx, wt)
+		if err != nil {
+			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+		}
+		if !other {
+			return "", workflowStop(sum.WorkflowChanges)
+		}
+	}
 	if msg.Subject == "" {
 		pending, err := wt.PendingFiles(ctx)
 		if err != nil {
@@ -594,6 +606,11 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 	}
 	sum.CommitSubject, sum.CommitBody, sum.PRSummary = msg.Subject, msg.Body, msg.Summary
 	sum.EditedFiles = files
+	if changed, err := workflowPathsChanged(ctx, wt, wt.Base, "HEAD"); err != nil {
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+	} else if len(changed) > 0 {
+		return "", workflowPathsStop(changed)
+	}
 	if len(files) > 0 {
 		if sum.DiffLines, err = wt.DiffLines(ctx); err != nil {
 			return "", stopWith(OutcomeInfraFailure, StopCommit, err)

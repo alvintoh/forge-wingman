@@ -157,8 +157,8 @@ const (
 	// StopCredentialAbsent reports a model whose plan's harnesses were all
 	// unready for want of their key.
 	StopCredentialAbsent StopReason = "credential-absent"
-	// StopWorkflowChange names a plan or build that touched a file under
-	// .github/workflows/; only stored rows carry it.
+	// StopWorkflowChange names a run whose changes under .github/workflows/
+	// were put back to its base and nothing else changed.
 	StopWorkflowChange StopReason = "workflow-change"
 	// StopWorkflowPushRefused reports GitHub refusing the pr job's push of a
 	// change to a workflow file, which the pushing App may not make.
