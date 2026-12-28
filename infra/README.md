@@ -700,8 +700,8 @@ every 15 minutes unless the owner saved 10 on the Configuration page; the webhoo
 starts a poll at once. One execution is one poll — admit every ticket Linear has
 delegated, then walk the queue in priority order and start every run admission
 lets start: the discovered concurrency limit, the platform cap, the owner's
-runs-per-repo cap (default 5, kept in the owner database), the large-run cap, a planned
-write set overlapping one in flight, blocking relations and the open-PR review
+runs-per-repo cap (default 5, kept in the owner database), the large-run cap,
+blocking relations and the open-PR review
 limit each withhold a run until a later poll. A run the plan's own allowance window or
 model cap would withhold starts on the plan's free models instead, a private
 repository's only after `runner plan-optin -private`. A dispatch GitHub refuses

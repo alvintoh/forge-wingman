@@ -58,11 +58,6 @@ func TestAdmitNamesTheConditionThatWithholdsACandidate(t *testing.T) {
 			in.Candidate.Repo = "octo/two"
 			in.InFlight[1].Stage = StagePlan
 		}, ConditionRepoCap},
-		"a planned write set overlaps one in flight": {func(in *AdmitInput) {
-			in.Candidate.Repo, in.Candidate.Stage, in.Candidate.Files =
-				"octo/two", StageBuild, []string{"a.go", "b.go"}
-			in.InFlight[1].Stage, in.InFlight[1].Files = StageBuild, []string{"b.go"}
-		}, ConditionRepoOverlap},
 		"it is blocked by a run in flight": {func(in *AdmitInput) { in.Candidate.BlockedBy = []string{"run-1"} }, ConditionBlocked},
 		"it blocks a run in flight":        {func(in *AdmitInput) { in.Candidate.Blocks = []string{"run-2"} }, ConditionBlocked},
 		"the review WIP is reached":        {func(in *AdmitInput) { in.Facts.OpenPRs = 3 }, ConditionReviewWIP},
@@ -212,18 +207,11 @@ func TestAdmitReportsTheEarlierOfTwoConditionsThatWithhold(t *testing.T) {
 			in.InFlight[1].Size = largeSize
 			in.Facts.Limits.RepoCap = 1
 		}, ConditionLargeCap},
-		"the repository cap before the overlap": {func(in *AdmitInput) {
+		"the repository cap before a blocking relation": {func(in *AdmitInput) {
 			in.Facts.Limits.RepoCap = 1
-			in.Candidate.Repo, in.Candidate.Stage, in.Candidate.Files =
-				"octo/two", StageBuild, []string{"a.go"}
-			in.InFlight[1].Stage, in.InFlight[1].Files = StageBuild, []string{"a.go"}
-		}, ConditionRepoCap},
-		"the overlap before a blocking relation": {func(in *AdmitInput) {
-			in.Candidate.Repo, in.Candidate.Stage, in.Candidate.Files =
-				"octo/two", StageBuild, []string{"a.go"}
-			in.InFlight[1].Stage, in.InFlight[1].Files = StageBuild, []string{"a.go"}
+			in.Candidate.Repo = "octo/two"
 			in.Candidate.BlockedBy = []string{"run-1"}
-		}, ConditionRepoOverlap},
+		}, ConditionRepoCap},
 		"a blocking relation before the review WIP": {func(in *AdmitInput) {
 			in.Candidate.BlockedBy = []string{"run-1"}
 			in.Facts.OpenPRs = 3
@@ -243,71 +231,56 @@ func TestAdmitReportsTheEarlierOfTwoConditionsThatWithhold(t *testing.T) {
 	}
 }
 
-// TestAdmitSharesARepositoryBelowTheCapUnlessTheWriteSetsOverlap checks the
-// repository rule: a run below the cap is admitted whether or not its
-// neighbours' write sets are known, and a candidate whose planned files share a
-// path with a run in flight is withheld. A plan-stage claim writes nothing, so it
-// overlaps nothing on either side.
-func TestAdmitSharesARepositoryBelowTheCapUnlessTheWriteSetsOverlap(t *testing.T) {
+// TestAdmitSharesARepositoryBelowTheCapWhateverTheWriteSets checks the
+// repository rule: a run below the cap is admitted whatever its neighbours'
+// write sets are, overlapping ones included.
+func TestAdmitSharesARepositoryBelowTheCapWhateverTheWriteSets(t *testing.T) {
 	planned := func(files ...string) Subject {
 		return Subject{Ticket: "run-9", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Files: files}
 	}
 	for name, tt := range map[string]struct {
 		candidate Subject
 		inFlight  []InFlight
-		want      bool
 	}{
 		"disjoint write sets share the repository": {
 			planned("a.go", "b.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Files: []string{"c.go"}}},
-			true,
 		},
-		"intersecting write sets do not share the repository": {
+		"intersecting write sets share the repository": {
 			planned("a.go", "b.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Files: []string{"b.go", "z.go"}}},
-			false,
 		},
-		"a candidate with no plan yet is not held by a planned run": {
+		"a candidate with no plan yet shares it with a planned run": {
 			Subject{Ticket: "run-9", Repo: "octo/scratch", Size: "M", Stage: StageBuild},
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Files: []string{"c.go"}}},
-			true,
 		},
 		"an in-flight run with no plan holds no candidate": {
 			planned("a.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild}},
-			true,
 		},
 		"a single-stage in-flight run holds no candidate": {
 			planned("a.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M"}},
-			true,
 		},
 		"a plan-stage run overlaps nothing, whatever files it carries": {
 			planned("a.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StagePlan, Files: []string{"a.go"}}},
-			true,
 		},
 		"a plan-stage candidate overlaps nothing, whatever files its row carries": {
 			Subject{Ticket: "run-9", Repo: "octo/scratch", Size: "M", Stage: StagePlan, Files: []string{"a.go"}},
 			[]InFlight{{Ticket: "run-1", Repo: "octo/scratch", Size: "M", Stage: StageBuild, Files: []string{"a.go"}}},
-			true,
 		},
-		"a run in another repository is not consulted": {
+		"a run in another repository does not hold it": {
 			planned("a.go"),
 			[]InFlight{{Ticket: "run-1", Repo: "octo/other", Size: "M", Stage: StageBuild, Files: []string{"a.go"}}},
-			true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := admittable()
 			in.Candidate = tt.candidate
 			in.InFlight = tt.inFlight
-			ok, binding := Admit(in)
-			if ok != tt.want {
-				t.Fatalf("ok = %v, binding = %q, want ok = %v", ok, binding, tt.want)
-			}
-			if !ok && binding != ConditionRepoOverlap {
-				t.Fatalf("binding = %q, want %s", binding, ConditionRepoOverlap)
+			if ok, binding := Admit(in); !ok {
+				t.Fatalf("withheld by %q, want the run admitted below the cap", binding)
 			}
 		})
 	}

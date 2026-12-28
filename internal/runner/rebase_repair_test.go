@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,19 @@ type repairSetup struct {
 	// secondConflict adds a second branch commit that conflicts too, on
 	// second.go, so a round that resolves the first meets another.
 	secondConflict bool
+	// mixedGenerated adds gen.txt that conflicts in the branch's first commit
+	// and main, alongside app.go, so checks can list it as generated while
+	// app.go stays one the agent must resolve.
+	mixedGenerated bool
+	// deletedGenerated has main delete gen.txt while the branch modifies it,
+	// alongside the app.go conflict.
+	deletedGenerated bool
+	// checks writes this checks file into the base commit, for a repository
+	// whose generate command and generated list the repair reads.
+	checks string
+	// mainChecks overwrites the checks file on the moved main commit, so a test
+	// can tell which commit the repair read it from.
+	mainChecks string
 }
 
 // repairFixture is one repair job's setup: a checkout whose origin main moved
@@ -91,6 +105,15 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	writeFile(t, filepath.Join(work, "app.go"), repairGoSource)
 	writeFile(t, filepath.Join(work, "app_test.go"), repairGoTest)
 	writeFile(t, filepath.Join(work, "notes.txt"), "notes\n")
+	if setup.mixedGenerated || setup.deletedGenerated {
+		writeFile(t, filepath.Join(work, "gen.txt"), "base\n")
+	}
+	if setup.checks != "" {
+		if err := os.MkdirAll(filepath.Join(work, filepath.Dir(ChecksConfigPath)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(work, ChecksConfigPath), setup.checks)
+	}
 	if setup.secondConflict {
 		writeFile(t, filepath.Join(work, "second.go"), repairSecondSource)
 	}
@@ -100,6 +123,9 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 
 	git(work, "checkout", "-q", "-b", repairBranch)
 	writeFile(t, filepath.Join(work, "app.go"), repairBranchSource)
+	if setup.mixedGenerated || setup.deletedGenerated {
+		writeFile(t, filepath.Join(work, "gen.txt"), "branch\n")
+	}
 	git(work, "commit", "-q", "-am", "the run's work")
 	if setup.secondConflict {
 		writeFile(t, filepath.Join(work, "second.go"), strings.Replace(repairSecondSource, `"base"`, `"branch"`, 1))
@@ -111,8 +137,21 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	git(dir, "clone", "-q", origin, repo)
 	git(dir, "clone", "-q", origin, other)
 	writeFile(t, filepath.Join(other, "app.go"), repairMainSource)
+	if setup.deletedGenerated {
+		if err := os.Remove(filepath.Join(other, "gen.txt")); err != nil {
+			t.Fatal(err)
+		}
+	} else if setup.mixedGenerated {
+		writeFile(t, filepath.Join(other, "gen.txt"), "main\n")
+	}
 	if setup.secondConflict {
 		writeFile(t, filepath.Join(other, "second.go"), strings.Replace(repairSecondSource, `"base"`, `"main"`, 1))
+	}
+	if setup.mainChecks != "" {
+		if err := os.MkdirAll(filepath.Join(other, filepath.Dir(ChecksConfigPath)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(other, ChecksConfigPath), setup.mainChecks)
 	}
 	git(other, "commit", "-q", "-am", "main moved")
 	git(other, "push", "-q", "origin", "HEAD:main")
@@ -971,6 +1010,442 @@ func TestRebaseRepairPromptFencesContentThatHoldsAFence(t *testing.T) {
 	if !strings.Contains(unended, "```\nno newline\n```\n") {
 		t.Fatalf("prompt = %q, want a side with no final newline closed on its own line", unended)
 	}
+}
+
+// TestRebaseRepairSettlesAGeneratedOnlyClashWithoutTheAgent is AC4: a clash
+// only in files the checks file lists as generated takes main's version and
+// runs the checks file's generate command, through the same gates, with no
+// agent called.
+func TestRebaseRepairSettlesAGeneratedOnlyClashWithoutTheAgent(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
+	generates := 0
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		cfg := checksConfigFrom(ctx)
+		if cfg == nil || len(cfg.Gates) != 1 || cfg.Gates[0].Name != gateGenerate ||
+			!slices.Equal(cfg.Gates[0].Argv, []string{"gen-cmd"}) {
+			return "", "", errors.New("the generate gate did not carry the checks file's command")
+		}
+		if cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		generates++
+		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+	var gatesSawGenerated bool
+	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+		raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gatesSawGenerated = strings.Contains(string(raw), `var Line = "branch"`)
+		return RunRepairGates(ctx, dir)
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want no agent for a generated-only clash", agent.calls)
+	}
+	if generates != 1 {
+		t.Fatalf("generate calls = %d, want one", generates)
+	}
+	if res.Resolved != 1 {
+		t.Fatalf("resolved = %d, want the one conflicted file", res.Resolved)
+	}
+	if !gatesSawGenerated {
+		t.Fatal("the gates ran before generate rewrote the generated file")
+	}
+	git := repairGit(t)
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	if content := git(fix.repo, "show", "refs/heads/repaired:app.go"); !strings.Contains(content, `var Line = "branch"`) {
+		t.Fatalf("resolved file = %q, want generate's output in the bundle", content)
+	}
+}
+
+// TestRebaseRepairShowsOnlyNonGeneratedConflictsAndGeneratesAfterTheRound is
+// AC5: a clash with both generated and other files shows the agent only the
+// others, and generate runs after its round.
+func TestRebaseRepairShowsOnlyNonGeneratedConflictsAndGeneratesAfterTheRound(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{
+		mixedGenerated: true,
+		checks:         repairGeneratedChecks(`["gen.txt"]`),
+	})
+	generatedAfterRound := false
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
+		if err != nil {
+			return "", "", err
+		}
+		generatedAfterRound = string(raw) == repairResolved
+		if err := os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("from-generate\n"), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+	var gatesSawGenerated bool
+	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+		raw, err := os.ReadFile(filepath.Join(dir, "gen.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gatesSawGenerated = string(raw) == "from-generate\n"
+		return RunRepairGates(ctx, dir)
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want the one round", agent.calls)
+	}
+	prompt := strings.Join(agent.prompts, "\n")
+	if !strings.Contains(prompt, "app.go") || strings.Contains(prompt, "gen.txt") {
+		t.Fatalf("prompt = %q, want only the non-generated conflict shown", prompt)
+	}
+	if !generatedAfterRound {
+		t.Fatal("generate did not run after the agent's round")
+	}
+	if !gatesSawGenerated {
+		t.Fatal("the gates did not see what generate wrote")
+	}
+	if res.Resolved != 2 {
+		t.Fatalf("resolved = %d, want both conflicted files", res.Resolved)
+	}
+	git := repairGit(t)
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	if got := git(fix.repo, "show", "refs/heads/repaired:gen.txt"); got != "from-generate" {
+		t.Fatalf("bundle gen.txt = %q, want generate's output", got)
+	}
+	if got := git(fix.repo, "show", "refs/heads/repaired:app.go"); !strings.Contains(got, `var Line = "branch"`) {
+		t.Fatalf("bundle app.go = %q, want the agent's resolution", got)
+	}
+}
+
+// TestRebaseRepairLeavesRebaseConflictWhenGenerateFails is AC6: a clash the
+// generate command cannot settle ends on rebase-conflict with its reason, and
+// writes no bundle.
+func TestRebaseRepairLeavesRebaseConflictWhenGenerateFails(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
+	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		return gateGenerate, "gen broke", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "generate") || !strings.Contains(err.Error(), "gen broke") {
+		t.Fatalf("err = %v, want the failing generate gate and its output named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want no agent for a generated-only clash", agent.calls)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairLeavesAGeneratedListWithoutGenerateToTheAgent is the
+// fail-closed split: a generated entry with no generate command cannot be
+// regenerated, so the agent resolves the conflict as before.
+func TestRebaseRepairLeavesAGeneratedListWithoutGenerateToTheAgent(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	const checks = `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"generated":["app.go"]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		return "", "", errors.New("generate ran without a generate command")
+	}
+
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want the one round", agent.calls)
+	}
+}
+
+// TestRebaseRepairRefusesAGeneratedClashWithoutAChecksRunner covers the
+// fail-closed guard: a checks file with generate needs the checks runner.
+func TestRebaseRepairRefusesAGeneratedClashWithoutAChecksRunner(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
+	fix.deps.Checks = nil
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "no checks runner") {
+		t.Fatalf("err = %v, want the missing checks runner named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want no agent", agent.calls)
+	}
+}
+
+// TestRebaseRepairStopsWhenGenerateChangesANonGeneratedFile keeps generate
+// bounded to its generated list during a repair too.
+func TestRebaseRepairStopsWhenGenerateChangesANonGeneratedFile(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stray.go"), []byte("package x\n"), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "generate changed files") || !strings.Contains(err.Error(), "stray.go") {
+		t.Fatalf("err = %v, want the stray file named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want no agent", agent.calls)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+}
+
+// TestRebaseRepairTakesMainDeletionForADeletedGeneratedFile covers the base's
+// deletion side of takeBaseVersion.
+func TestRebaseRepairTakesMainDeletionForADeletedGeneratedFile(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{
+		deletedGenerated: true,
+		checks:           repairGeneratedChecks(`["gen.txt"]`),
+	})
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			return "", "", cfg.beforeGates(ctx)
+		}
+		return "", "", nil
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	git := repairGit(t)
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	files := git(fix.repo, "ls-tree", "--name-only", "refs/heads/repaired")
+	if strings.Contains(files, "gen.txt") {
+		t.Fatalf("bundle holds gen.txt: %q, want main's deletion taken", files)
+	}
+	if got := git(fix.repo, "show", "refs/heads/repaired:app.go"); !strings.Contains(got, `var Line = "branch"`) {
+		t.Fatalf("bundle app.go = %q, want the agent's resolution", got)
+	}
+}
+
+// TestRebaseRepairSettlesAGeneratedConflictOnALaterCommit covers generated
+// conflicts met after the first commit's round.
+func TestRebaseRepairSettlesAGeneratedConflictOnALaterCommit(t *testing.T) {
+	const generatedSecond = "package x\n\n// Other is a second value both sides edit.\nvar Other = \"generated\"\n"
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{
+		secondConflict: true,
+		checks:         repairGeneratedChecks(`["second.go"]`),
+	})
+	generates := 0
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		generates++
+		if err := os.WriteFile(filepath.Join(dir, "second.go"), []byte(generatedSecond), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want one round for the first commit", agent.calls)
+	}
+	if generates != 1 {
+		t.Fatalf("generate calls = %d, want one for the later generated conflict", generates)
+	}
+	git := repairGit(t)
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	if got := git(fix.repo, "show", "refs/heads/repaired:second.go"); got != strings.TrimSpace(generatedSecond) {
+		t.Fatalf("bundle second.go = %q, want generate's output", got)
+	}
+}
+
+// TestRebaseRepairFallsBackWhenTheChecksFileIsInvalid keeps a non-generated
+// clash repairable when the base's checks file cannot be parsed.
+func TestRebaseRepairFallsBackWhenTheChecksFileIsInvalid(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{checks: "{not json"})
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("agent calls = %d, want the round to resolve the clash", agent.calls)
+	}
+}
+
+// TestRebaseRepairRunsSetupBeforeGenerate wires the setup command through the
+// repair's checks runner.
+func TestRebaseRepairRunsSetupBeforeGenerate(t *testing.T) {
+	agent := &fakeAgent{}
+	const checks = `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"setup":{"argv":["setup-cmd"]},"generate":{"argv":["gen-cmd"]},"generated":["app.go"]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	setups := 0
+	removed := false
+	fix.deps.Setup = func(_ context.Context, commit string, setup SetupCommand) (func() error, error) {
+		if commit == "" || !slices.Equal(setup.Argv, []string{"setup-cmd"}) {
+			return nil, errors.New("setup was not run over the base commit with the checks command")
+		}
+		setups++
+		return func() error {
+			removed = true
+			return nil
+		}, nil
+	}
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if setups != 1 || !removed {
+		t.Fatalf("setup calls = %d, removed = %v, want one run and its folder removed", setups, removed)
+	}
+}
+
+// TestResolveConflictsReportsATakeBaseVersionFailure keeps the base-side
+// checkout's error from being swallowed.
+func TestResolveConflictsReportsATakeBaseVersionFailure(t *testing.T) {
+	fix := newRepairFixture(t, &fakeAgent{}, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
+	cfg, err := ParseChecksConfig([]byte(repairGeneratedChecks(`["app.go"]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix.deps.ChecksConfig = cfg
+	wt, base := fix.worktree(t)
+	if _, err := wt.git(context.Background(), "-c", "core.editor=true", "rebase", base); err == nil {
+		t.Fatal("the fixture's branch did not conflict")
+	}
+	wt.GitDir = filepath.Join(t.TempDir(), "not-a-git-dir")
+	err = resolveConflicts(context.Background(), fix.deps, fix.cfg, wt,
+		[]rebaseConflict{{Path: "app.go"}}, []string{"-c", "core.editor=true"}, fix.now)
+	if err == nil || !strings.Contains(err.Error(), "listing the unmerged paths") {
+		t.Fatalf("resolveConflicts = %v, want the base-side read's failure", err)
+	}
+}
+
+// TestRebaseRepairReadsChecksFromTheBaseCommit keeps the generated list and
+// generate argv aligned with the tree being rebased onto, not the checkout's
+// older HEAD.
+func TestRebaseRepairReadsChecksFromTheBaseCommit(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent, repairSetup{
+		checks:     `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"generated":["other"]}`,
+		mainChecks: repairGeneratedChecks(`["app.go"]`),
+	})
+	generates := 0
+	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		generates++
+		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
+			return "", "", err
+		}
+		return "", "", nil
+	}
+
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want main's generated-only clash settled without the agent", agent.calls)
+	}
+	if generates != 1 {
+		t.Fatalf("generate calls = %d, want one", generates)
+	}
+}
+
+// TestResolveConflictsReportsFailuresContinuingTheRebase covers the guards
+// reading the conflict list and the worktree status after a continue fails.
+func TestResolveConflictsReportsFailuresContinuingTheRebase(t *testing.T) {
+	for name, tt := range map[string]struct {
+		script, want string
+	}{
+		"reading the conflicts": {
+			"#!/bin/sh\ncase \"$*\" in *\"rebase --continue\"*|*\"ls-files\"*) exit 1;; esac\nexit 0\n",
+			"reading the conflicted files",
+		},
+		"reading the worktree status": {
+			"#!/bin/sh\ncase \"$*\" in *\" status \"*) exit 1;; esac\nexit 0\n",
+			"reading the worktree's status",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "git")
+			if err := os.WriteFile(bin, []byte(tt.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			wt := Worktree{Dir: t.TempDir(), GitDir: t.TempDir(), gitBin: bin}
+			err := resolveConflicts(context.Background(), BuildDeps{}, BuildConfig{}, wt, nil,
+				[]string{"-c", "core.editor=true"}, time.Now())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("resolveConflicts = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// repairGeneratedChecks is a checks file whose generate command is gen-cmd and
+// whose generated list is generated.
+func repairGeneratedChecks(generated string) string {
+	return `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"generate":{"argv":["gen-cmd"]},"generated":` + generated + `}`
 }
 
 // TestRebaseRepairRefusesABundleWithAMalformedObject is the check on what the

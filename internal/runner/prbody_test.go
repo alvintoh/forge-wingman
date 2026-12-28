@@ -156,17 +156,20 @@ func TestPRBodyOmitsTheLoopDetailWhenClean(t *testing.T) {
 	}
 }
 
-// TestPRBodyNamesTheRunWhosePlanTheseFilesTouch covers the S-overlap draft's
-// own wording: the draft has to name the run it waits for, or the owner cannot
-// tell which two pull requests to read together.
+// TestPRBodyNamesTheRunWhosePlanTheseFilesTouch covers the concurrent-run note:
+// the body names the run whose plan touches these files as information, and
+// does not say it kept the PR a draft.
 func TestPRBodyNamesTheRunWhosePlanTheseFilesTouch(t *testing.T) {
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "FRG-79", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, ProtectedChange{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "\n\n**Concurrent run:** kept this a draft — `FRG-79`"+
+	if !strings.Contains(body, "\n\n**Concurrent run:** `FRG-79`"+
 		" plans to write some of these files\n") {
 		t.Fatalf("body does not name the concurrent run:\n%s", body)
+	}
+	if strings.Contains(body, "**Concurrent run:** kept this a draft") {
+		t.Fatalf("body says the concurrent run kept it a draft:\n%s", body)
 	}
 }
 

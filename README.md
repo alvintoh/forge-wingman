@@ -338,7 +338,7 @@ The gates and the guard probes' tests then get `/setup` read-only as their `HOME
 them can write there. If the command fails, cannot start or runs past 10 minutes, the run stops
 with `checks-run` and names it, and the build agent never starts. Setup runs before the build
 agent's first round, so an M or L run that came without a plan has paid for its plan stage by
-then. Its time counts against the build stage's budget. A plan-only run, a rebase repair and a
+then. Its time counts against the build stage's budget. A plan-only run and a
 fix round do not run it. A branch that needs another version of a tool fails its gate, because
 the folder comes from the starting commit.
 
@@ -354,7 +354,7 @@ agent had already edited, the run stops with `formatter-outside-diff` and names 
 repository it leaves behind always counts, and a file git ignores never does, because the commit
 would not take it. A plan need not name a file `generated` matches: the pull request lists such
 files, matched by name only, and does not wait for them. One that is also protected still waits
-for the owner. The guard probes, a rebase repair and a fix round after the pull request opens do
+for the owner. The guard probes and a fix round after the pull request opens do
 not run it.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s

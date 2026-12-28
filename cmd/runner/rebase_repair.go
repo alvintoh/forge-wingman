@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -32,7 +33,8 @@ var newStorageClient = func(ctx context.Context) (*storage.Client, error) { retu
 
 // rebaseRepair resolves a run's rebase onto current main: it fetches the run's
 // bundle and the remote's base, rebases the branch, and when the rebase conflicts
-// gives the agent one bounded round to resolve the conflicted files, writing the
+// resolves the conflicted files — an agent round for the others, main's version
+// and the checks file's generate command for generated ones — writing the
 // resolved commits as a bundle under -out. It never pushes — the job that reads
 // the bundle does — and it holds no GitHub token. A repair that cannot finish
 // fails the step with stop_reason rebase-conflict, so the run keeps the reason it
@@ -86,7 +88,9 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 				Projections: store.NewBucket(gcs, e.project+"-projections"),
 				Completions: store.NewBucket(gcs, e.project+"-completions"),
 				Agent:       runner.NewRouter(runner.ProfileBuild, contained...),
-				RepairGates: gates,
+				Checks:      gates.Run,
+				Setup:       gates.RunSetup,
+				RepairGates: gates.RunRepairGates,
 				AgentProbe:  probe,
 				Logger:      log,
 				Now:         time.Now,
@@ -109,36 +113,45 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	return err
 }
 
-// repairGateRunner is the repair gates in a container of image with no network:
-// the resolved branch's tests are code an agent wrote, and this job holds the
-// model identity's credentials file and the API keys. The gates run no lint gate
-// and no web step of their own, but their `go test ./...` runs the whole module's
-// tests, internal/runner's among them, and those exec golangci-lint, so the
-// host's linter is mounted into the container; it needs the module cache and the
-// repo's git common directory too, resolved now, before any agent runs.
-func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.RepairGateRunner, error) {
+// repairGateRunner is the repair gates and checks runner in a container of
+// image with no network: the resolved branch's tests are code an agent wrote,
+// and this job holds the model identity's credentials file and the API keys.
+// The gates run no lint gate and no web step of their own, but their
+// `go test ./...` runs the whole module's tests, internal/runner's among them,
+// and those exec golangci-lint, so the host's linter is mounted into the
+// container; it needs the module cache and the repo's git common directory too,
+// resolved now, before any agent runs. Bun is mounted only when the host has
+// it, so a generated-only repair needs no bun for a Go generate command.
+func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.ContainerChecks, error) {
 	linter, err := hostLinter()
 	if err != nil {
-		return nil, err
+		return runner.ContainerChecks{}, err
 	}
 	gitDir, err := runner.GitCommonDir(ctx, repo)
 	if err != nil {
-		return nil, fmt.Errorf("checks git common dir: %w", err)
+		return runner.ContainerChecks{}, fmt.Errorf("checks git common dir: %w", err)
 	}
 	modCache, err := filepath.Abs(filepath.Join(tempDir, "checks-modcache"))
 	if err != nil {
-		return nil, fmt.Errorf("checks module cache: %w", err)
+		return runner.ContainerChecks{}, fmt.Errorf("checks module cache: %w", err)
 	}
 	self, err := proxyBinary()
 	if err != nil {
-		return nil, err
+		return runner.ContainerChecks{}, err
 	}
 	c := runner.ContainerChecks{Image: image, ModCache: modCache, Linter: linter, GitCommonDir: gitDir,
+		SetupDir: filepath.Join(tempDir, "checks-setup"),
 		ProxyBin: self, EgressLogs: os.Stderr}
-	if err := c.ValidateRepair(); err != nil {
-		return nil, err
+	if bun, err := exec.LookPath("bun"); err == nil {
+		if abs, err := filepath.Abs(bun); err == nil {
+			c.Bun = abs
+			c.BunCache = filepath.Join(tempDir, "checks-bun-cache")
+		}
 	}
-	return c.RunRepairGates, nil
+	if err := c.ValidateRepair(); err != nil {
+		return runner.ContainerChecks{}, err
+	}
+	return c, nil
 }
 
 // finishRebaseRepair reports a repair to the step that reads it: the bundle and

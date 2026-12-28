@@ -58,9 +58,6 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// unreadPlanned records that the set of concurrent runs could not be read,
-	// which leaves the overlap unknown rather than absent.
-	unreadPlanned := false
 	if err := e.identity.CheckAccount(); err != nil {
 		return err
 	}
@@ -91,14 +88,18 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err != nil && !errors.Is(err, runner.ErrRecordNotFound) {
 		return err
 	}
+	// The set of concurrent runs is named in the PR body as information; a
+	// failed read leaves it unnamed rather than holding or drafting the PR.
 	planned, err := store.NewQueue(fsc).Planned(ctx)
 	if err != nil {
-		// A read that fails is an unknown set of concurrent runs, not an empty
-		// one: the overlap is left unread rather than the run stranded, the
-		// way an unreadable bundle is.
 		logger.Warn("plannedRunsUnread", "run", *runID, "err", err.Error())
-		planned, unreadPlanned = nil, true
+		planned = nil
 	}
+	// The build finishing now may still be claimed, so its own row can appear
+	// here; it is not a concurrent run to name.
+	planned = slices.DeleteFunc(planned, func(run dispatcher.InFlight) bool {
+		return run.Ticket == rec.Ticket().ID
+	})
 	provisional, err := store.NewQueue(fsc).ProvisionalDecisions(ctx, *runID)
 	unreadProvisional := err != nil
 	if unreadProvisional {
@@ -126,10 +127,10 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		Protected:           protectedChange(checks, checksErr, changed),
 		Planned:             planRecorded(plan),
 		Changed:             changed,
-		Unread:              err != nil || unreadPlanned,
+		Unread:              err != nil,
 		OutOfPlan:           outOfPlan(checks, plan, changed),
 		UnplannedGenerated:  unplannedGenerated(checks, plan, changed),
-		Overlap:             planOverlap(rec.Ticket().Size, *repository, changed, planned),
+		Overlap:             planOverlap(*repository, changed, planned),
 		FrontEnd:            frontEnd(logger, rec.Ticket().FrontEnd, *repository, *frontEndPaths, changed),
 		Provisional:         provisional,
 		ProvisionalUnread:   unreadProvisional,
@@ -223,7 +224,7 @@ type prCheck struct {
 	// and each declared path prefix the write set falls under.
 	FrontEnd []string
 	// Overlap names the in-flight run whose planned write set Changed touches,
-	// or "" when none does.
+	// or "" when none does. The PR body names it as information; it holds nothing.
 	Overlap string
 	// Unread is set when the branch's changes could not be read, which leaves
 	// the write set unknown rather than empty.
@@ -297,7 +298,7 @@ func protectedChange(checks *runner.ChecksConfig, readErr error, changed []strin
 
 // clear reports whether nothing about the run's write set holds the PR back.
 func (c prCheck) clear() bool {
-	return !c.Unread && len(c.OutOfPlan) == 0 && c.Overlap == ""
+	return !c.Unread && len(c.OutOfPlan) == 0
 }
 
 // planRecorded reports whether plan names a write set to check the branch against.
@@ -365,22 +366,13 @@ func unplannedGenerated(checks *runner.ChecksConfig, plan runner.PlanRecord, cha
 }
 
 // planOverlap names the in-flight run whose planned write set the branch's
-// changed files touch, or "" when none does.
-//
-// Only an S run asks. An M or L run whose plan shares a file with one in flight
-// is withheld when it is claimed, so it never starts beside that run; an S run
-// carries no write set for that claim to compare, and a run that planned after
-// it started was admitted against a repository that looked free.
-func planOverlap(size, repository string, changed []string, flight []dispatcher.InFlight) string {
-	if size != "S" || len(changed) == 0 {
-		return ""
-	}
+// changed files touch, or "" when none does. The PR body names it as
+// information; a shared file no longer holds admission or drafts the PR.
+func planOverlap(repository string, changed []string, flight []dispatcher.InFlight) string {
 	for _, run := range flight {
-		// The rule names a concurrent M or L run, and only a run with a
-		// recorded plan has a write set it could be named for: an S ticket is
-		// never planned, and an unplanned run's set is unknown rather than
-		// empty.
-		if run.Repo != repository || run.Size == "S" || !writeSetsTouch(run.Files, changed) {
+		// A run whose plan has not settled has no write set to be named for: an
+		// unplanned run's set is unknown rather than empty.
+		if run.Repo != repository || !writeSetsTouch(run.Files, changed) {
 			continue
 		}
 		return run.Ticket
@@ -400,10 +392,11 @@ func writeSetsTouch(planned, changed []string) bool {
 // draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop ended
 // not ready on something other than its findings or a state it marks for the
 // owner — a review that errored — the run's write set is not clear — an edit
-// outside the plan, a concurrent run's plan these files touch, or a write set
-// that could not be read — or the run's ticket changed after it read it. A run
-// held back by its open findings alone, or by a gate still failing after its
-// fix rounds, opens ready with them in its body.
+// outside the plan, or a write set that could not be read — or the run's ticket
+// changed after it read it. A concurrent run's plan touching these files is
+// named in the body as information and holds nothing. A run held back by its
+// open findings alone, or by a gate still failing after its fix rounds, opens
+// ready with them in its body.
 func draftPR(sum runner.Summary, check prCheck) bool {
 	return !runReady(sum) || !check.clear() || check.ticketChanged()
 }

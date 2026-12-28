@@ -110,12 +110,18 @@ func checksConfigFrom(ctx context.Context) *ChecksConfig {
 // The file is read from HEAD, never the worktree, so an agent's branch cannot
 // change the gates it is checked by.
 func LoadChecksConfig(ctx context.Context, repo string) (*ChecksConfig, error) {
+	return loadChecksConfig(ctx, repo, "HEAD")
+}
+
+// loadChecksConfig reads .wingman/checks.json from rev in repo, returning
+// (nil, nil) when rev carries no such file.
+func loadChecksConfig(ctx context.Context, repo, rev string) (*ChecksConfig, error) {
 	bin, err := exec.LookPath("git")
 	if err != nil {
 		return nil, fmt.Errorf("finding git: %w", err)
 	}
 	parent := path.Dir(ChecksConfigPath)
-	entry, err := runGit(ctx, bin, repo, nil, "ls-tree", "HEAD", "--", parent)
+	entry, err := runGit(ctx, bin, repo, nil, "ls-tree", rev, "--", parent)
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", parent, detail(err))
 	}
@@ -127,21 +133,21 @@ func LoadChecksConfig(ctx context.Context, repo string) (*ChecksConfig, error) {
 	if len(fields) < 2 || fields[1] != "tree" {
 		return nil, checksConfigErr("%s is not a directory in the starting commit", parent)
 	}
-	present, err := runGit(ctx, bin, repo, nil, "ls-tree", "--name-only", "HEAD", "--", ChecksConfigPath)
+	present, err := runGit(ctx, bin, repo, nil, "ls-tree", "--name-only", rev, "--", ChecksConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
 	}
 	if strings.TrimSpace(string(present)) == "" {
 		return nil, nil
 	}
-	kind, err := runGit(ctx, bin, repo, nil, "cat-file", "-t", "HEAD:"+ChecksConfigPath)
+	kind, err := runGit(ctx, bin, repo, nil, "cat-file", "-t", rev+":"+ChecksConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
 	}
 	if t := strings.TrimSpace(string(kind)); t != "blob" {
 		return nil, checksConfigErr("%s is a %s, not a file", ChecksConfigPath, t)
 	}
-	sizeOut, err := runGit(ctx, bin, repo, nil, "cat-file", "-s", "HEAD:"+ChecksConfigPath)
+	sizeOut, err := runGit(ctx, bin, repo, nil, "cat-file", "-s", rev+":"+ChecksConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
 	}
@@ -152,7 +158,7 @@ func LoadChecksConfig(ctx context.Context, repo string) (*ChecksConfig, error) {
 	if size > maxChecksConfigBytes {
 		return nil, checksConfigErr("the file is %d bytes, over the %d-byte size limit", size, maxChecksConfigBytes)
 	}
-	raw, err := runGit(ctx, bin, repo, nil, "cat-file", "blob", "HEAD:"+ChecksConfigPath)
+	raw, err := runGit(ctx, bin, repo, nil, "cat-file", "blob", rev+":"+ChecksConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
 	}
