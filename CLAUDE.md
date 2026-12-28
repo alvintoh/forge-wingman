@@ -317,8 +317,8 @@ commands instead.
 
 ## What waits for the owner
 
-A front-end runner PR, and one whose review graded a finding high, wait for the
-owner's merge. Findings graded med or low, a finding that disputes the ticket,
+A front-end runner PR while its project's Front-end changes choice is off, and one
+whose review graded a finding high, wait for the owner's merge. Findings graded med or low, a finding that disputes the ticket,
 size L, the review sample and a workflow edit merge themselves once go and web
 pass; a failing check, a changed ticket and an unconfirmed decision still hold,
 because none can merge safely. Of the review's own reporting only a high finding

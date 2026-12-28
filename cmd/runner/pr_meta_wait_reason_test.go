@@ -15,6 +15,78 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	for name, tt := range map[string]struct {
+		paths          string
+		wantAutoMerge  string
+		wantNeedsOwner string
+		wantWaitReason runner.WaitReason
+	}{
+		"a seeded project starts on": {"{}", "true", "", ""},
+		"unreadable paths hold":      {"web/", "false", "true", runner.WaitFrontEnd},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			client, err := store.OpenFirestore(ctx, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			settings := client.Collection("settings").Doc("auto-merge")
+			projects := store.NewProjects(client)
+			_, _ = settings.Delete(ctx)
+			_, _ = projects.Remove(ctx, "octo/scratch")
+			t.Cleanup(func() {
+				_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+				_, _ = settings.Delete(context.Background())
+				_, _ = projects.Remove(context.Background(), "octo/scratch")
+				_ = client.Close()
+			})
+			if err := projects.Add(ctx, "Scratch", "octo/scratch", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			records := store.NewRecords(client)
+			tk := prRecord.Ticket()
+			tk.Size, tk.FrontEnd = "S", true
+			if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, tk, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			queueRunForScratch(t, client, runID)
+			if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+			summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) { s.Ready = true })
+			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
+				"-front-end-paths", tt.paths, "-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+			if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
+				t.Fatalf("pr-meta failed: %v", err)
+			}
+			raw, err := os.ReadFile(env["GITHUB_OUTPUT"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := "\n" + string(raw)
+			if !strings.Contains(out, "\nauto_merge="+tt.wantAutoMerge+"\n") ||
+				!strings.Contains(out, "\nneeds_owner="+tt.wantNeedsOwner+"\n") {
+				t.Fatalf("GITHUB_OUTPUT = %q, want auto_merge=%s and needs_owner=%q", raw, tt.wantAutoMerge, tt.wantNeedsOwner)
+			}
+			got, err := records.GetRecord(ctx, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.WaitReason != tt.wantWaitReason {
+				t.Fatalf("WaitReason = %q, want %q", got.WaitReason, tt.wantWaitReason)
+			}
+		})
+	}
+}
+
 func TestPRMetaRecordsWhyThePRWaitsForTheOwner(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")

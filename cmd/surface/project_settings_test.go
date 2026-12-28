@@ -35,6 +35,7 @@ func newSettingsFixture() *settingsFixture {
 		autoMerge: &stubAutoMerge{
 			escaped:      dispatcher.MergeEscape{Repo: "octo/gadget", PR: 7, Reason: dispatcher.EscapeReverted},
 			repositories: map[string]bool{"octo/widget": true},
+			frontEnd:     map[string]bool{"octo/widget": false, "octo/gadget": true},
 		},
 		markers: &stubMarkers{},
 	}
@@ -49,7 +50,7 @@ func (f *settingsFixture) mux() *http.ServeMux {
 
 const settingsPath = "/api/projects/settings"
 
-// listedSettings is each listed project's two settings as the list's JSON carries them.
+// listedSettings is each listed project's settings as the list's JSON carries them.
 func listedSettings(t *testing.T, mux http.Handler) map[string]string {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -65,42 +66,98 @@ func listedSettings(t *testing.T, mux http.Handler) map[string]string {
 	}
 	out := map[string]string{}
 	for _, p := range body.Projects {
-		out[string(p["repository"])] = fmt.Sprintf("%s %s", p["auto_merge"], p["clear_blockers"])
+		out[string(p["repository"])] = fmt.Sprintf("%s %s %s", p["auto_merge"], p["front_end"], p["clear_blockers"])
 	}
 	return out
 }
 
 func TestProjectsListCarriesEachProjectsSettings(t *testing.T) {
 	f := newSettingsFixture()
-	want := map[string]string{`"Octo/Widget"`: "true false", `"octo/gadget"`: "false true"}
+	want := map[string]string{`"Octo/Widget"`: "true false false", `"octo/gadget"`: "false true true"}
 	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
-		t.Errorf("auto_merge and clear_blockers = %v, want %v", got, want)
+		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
+	}
+}
+
+func TestProjectsListShowsUnseededFrontEndDefaults(t *testing.T) {
+	f := newSettingsFixture()
+	f.autoMerge.frontEnd = nil
+	f.autoMerge.frontEndSeeded = false
+	f.autoMerge.readErr = nil
+	s := f.projects
+	mux := newMux(Deps{
+		SPA:          fstest.MapFS{},
+		Logger:       discardLogger(),
+		AutoMerge:    f.autoMerge,
+		ModelMarkers: f.markers,
+		Getenv: func(key string) string {
+			if key == "WINGMAN_FRONT_END_PATHS" {
+				return `{"octo/gadget":["web/"]}`
+			}
+			return ""
+		},
+		Projects: ProjectStores{
+			Projects: s, Snapshots: s, Reaches: s, Blockers: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s, Names: s,
+		},
+	})
+	want := map[string]string{`"Octo/Widget"`: "true true false", `"octo/gadget"`: "false false true"}
+	if got := listedSettings(t, mux); !maps.Equal(got, want) {
+		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
+	}
+	if want := []string{`[Octo/Widget octo/gadget]|{"octo/gadget":["web/"]}`}; !slices.Equal(f.autoMerge.seeded, want) {
+		t.Errorf("seeded = %v, want %v", f.autoMerge.seeded, want)
+	}
+}
+
+func TestProjectsListShowsASeededNewProjectOff(t *testing.T) {
+	f := newSettingsFixture()
+	f.autoMerge.frontEnd = map[string]bool{"octo/widget": true}
+	f.autoMerge.frontEndSeeded = true
+	want := map[string]string{`"Octo/Widget"`: "true true false", `"octo/gadget"`: "false false true"}
+	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
+		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
+	}
+}
+
+func TestProjectsListFailsClosedWhenFrontEndPathsCannotBeRead(t *testing.T) {
+	withoutEnv(t, "WINGMAN_FRONT_END_PATHS")
+	f := newSettingsFixture()
+	f.autoMerge.frontEnd = nil
+	f.autoMerge.frontEndSeeded = false
+	want := map[string]string{`"Octo/Widget"`: "true false false", `"octo/gadget"`: "false false true"}
+	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
+		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
 	}
 }
 
 func TestProjectsListServesNullAutoMergeWhenTheChoicesCannotBeRead(t *testing.T) {
 	f := newSettingsFixture()
 	f.autoMerge.readErr = errors.New("down")
-	want := map[string]string{`"Octo/Widget"`: "null false", `"octo/gadget"`: "null true"}
+	want := map[string]string{`"Octo/Widget"`: "null null false", `"octo/gadget"`: "null null true"}
 	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
-		t.Errorf("auto_merge and clear_blockers = %v, want %v", got, want)
+		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
 	}
 }
 
 func TestProjectSettingsSaveOnlyWhatIsNamed(t *testing.T) {
 	tests := []struct {
-		name     string
-		body     string
-		answer   string
-		choices  []string
-		blockers []string
+		name      string
+		body      string
+		answer    string
+		choices   []string
+		frontEnds []string
+		blockers  []string
 	}{
 		{"auto-merge alone", `{"repository":"octo/widget","auto_merge":false}`,
-			`{"repository":"Octo/Widget","auto_merge":false,"clear_blockers":false}`, []string{"Octo/Widget:false"}, nil},
+			`{"repository":"Octo/Widget","auto_merge":false,"front_end":false,"clear_blockers":false}`, []string{"Octo/Widget:false"}, nil, nil},
+		{"front-end alone", `{"repository":"octo/widget","front_end":true}`,
+			`{"repository":"Octo/Widget","auto_merge":true,"front_end":true,"clear_blockers":false}`, nil, []string{"Octo/Widget:true"}, nil},
 		{"clear blockers alone", `{"repository":"octo/widget","clear_blockers":true}`,
-			`{"repository":"Octo/Widget","auto_merge":true,"clear_blockers":true}`, nil, []string{"Octo/Widget:true"}},
+			`{"repository":"Octo/Widget","auto_merge":true,"front_end":false,"clear_blockers":true}`, nil, nil, []string{"Octo/Widget:true"}},
 		{"both", `{"repository":"OCTO/gadget","auto_merge":true,"clear_blockers":false}`,
-			`{"repository":"octo/gadget","auto_merge":true,"clear_blockers":false}`, []string{"octo/gadget:true"}, []string{"octo/gadget:false"}},
+			`{"repository":"octo/gadget","auto_merge":true,"front_end":true,"clear_blockers":false}`, []string{"octo/gadget:true"}, nil, []string{"octo/gadget:false"}},
+		{"all three", `{"repository":"octo/widget","auto_merge":false,"front_end":true,"clear_blockers":true}`,
+			`{"repository":"Octo/Widget","auto_merge":false,"front_end":true,"clear_blockers":true}`, []string{"Octo/Widget:false"}, []string{"Octo/Widget:true"}, []string{"Octo/Widget:true"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -110,8 +167,9 @@ func TestProjectSettingsSaveOnlyWhatIsNamed(t *testing.T) {
 			if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != tt.answer {
 				t.Fatalf("answered %d %s, want 200 %s", rec.Code, rec.Body.String(), tt.answer)
 			}
-			if !slices.Equal(f.autoMerge.choices, tt.choices) || !slices.Equal(f.projects.blockers, tt.blockers) {
-				t.Errorf("saved auto-merge %v and clear blockers %v, want %v and %v", f.autoMerge.choices, f.projects.blockers, tt.choices, tt.blockers)
+			if !slices.Equal(f.autoMerge.choices, tt.choices) || !slices.Equal(f.autoMerge.frontEnds, tt.frontEnds) || !slices.Equal(f.projects.blockers, tt.blockers) {
+				t.Errorf("saved auto-merge %v, front end %v and clear blockers %v, want %v, %v and %v",
+					f.autoMerge.choices, f.autoMerge.frontEnds, f.projects.blockers, tt.choices, tt.frontEnds, tt.blockers)
 			}
 			if f.autoMerge.enabled || !f.autoMerge.setAt.IsZero() || f.autoMerge.escaped != escaped {
 				t.Errorf("the main switch or the escape was written: %+v", f.autoMerge)
@@ -130,7 +188,7 @@ func TestProjectSettingsSaveClearBlockersWhenTheAutoMergeChoicesCannotBeRead(t *
 	f := newSettingsFixture()
 	f.autoMerge.readErr = errors.New("down")
 	rec := post(f.mux(), settingsPath, `{"repository":"octo/widget","clear_blockers":true}`)
-	const want = `{"repository":"Octo/Widget","auto_merge":null,"clear_blockers":true}`
+	const want = `{"repository":"Octo/Widget","auto_merge":null,"front_end":null,"clear_blockers":true}`
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
 		t.Fatalf("answered %d %s, want 200 %s", rec.Code, rec.Body.String(), want)
 	}
@@ -153,8 +211,10 @@ func TestProjectSettingsRefusalsSaveNothing(t *testing.T) {
 		{"an unknown field", "application/json", `{"repository":"octo/widget","auto_merge":true,"paused":true}`, http.StatusBadRequest},
 		{"neither setting", "application/json", `{"repository":"octo/widget"}`, http.StatusBadRequest},
 		{"a null auto-merge beside a valid setting", "application/json", `{"repository":"octo/widget","auto_merge":null,"clear_blockers":true}`, http.StatusBadRequest},
+		{"a null front-end beside a valid setting", "application/json", `{"repository":"octo/widget","front_end":null,"clear_blockers":true}`, http.StatusBadRequest},
 		{"a null clear blockers beside a valid setting", "application/json", `{"repository":"octo/widget","auto_merge":true,"clear_blockers":null}`, http.StatusBadRequest},
 		{"an auto-merge that is not a boolean", "application/json", `{"repository":"octo/widget","auto_merge":"true","clear_blockers":true}`, http.StatusBadRequest},
+		{"a front-end that is not a boolean", "application/json", `{"repository":"octo/widget","front_end":1,"clear_blockers":true}`, http.StatusBadRequest},
 		{"a clear blockers that is not a boolean", "application/json", `{"repository":"octo/widget","auto_merge":true,"clear_blockers":1}`, http.StatusBadRequest},
 		{"no repository", "application/json", `{"auto_merge":true}`, http.StatusBadRequest},
 		{"a repository not owner/name", "application/json", `{"repository":"widget","auto_merge":true}`, http.StatusBadRequest},
@@ -171,36 +231,43 @@ func TestProjectSettingsRefusalsSaveNothing(t *testing.T) {
 			if rec.Code != tt.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.want, rec.Body.String())
 			}
-			if len(f.autoMerge.choices) != 0 || len(f.projects.blockers) != 0 {
-				t.Errorf("a refused request saved auto-merge %v and clear blockers %v", f.autoMerge.choices, f.projects.blockers)
+			if len(f.autoMerge.choices) != 0 || len(f.autoMerge.frontEnds) != 0 || len(f.projects.blockers) != 0 {
+				t.Errorf("a refused request saved auto-merge %v, front end %v and clear blockers %v",
+					f.autoMerge.choices, f.autoMerge.frontEnds, f.projects.blockers)
 			}
 		})
 	}
 }
 
 func TestProjectSettingsAnswerAStoreFailure(t *testing.T) {
-	const both = `{"repository":"octo/widget","auto_merge":false,"clear_blockers":true}`
+	const both = `{"repository":"octo/widget","auto_merge":false,"front_end":true,"clear_blockers":true}`
 	tests := []struct {
-		name   string
-		change func(*settingsFixture)
-		want   int
+		name      string
+		body      string
+		change    func(*settingsFixture)
+		want      int
+		choices   []string
+		frontEnds []string
 	}{
-		{"the listed projects cannot be read", func(f *settingsFixture) { f.projects.listedErr = errors.New("down") }, http.StatusInternalServerError},
-		{"clear blockers is not saved", func(f *settingsFixture) { f.projects.blockersErr = errors.New("down") }, http.StatusInternalServerError},
-		{"auto-merge is not saved", func(f *settingsFixture) { f.autoMerge.choiceErr = errors.New("down") }, http.StatusInternalServerError},
-		{"the project is removed before the save", func(f *settingsFixture) {
+		{"the listed projects cannot be read", both, func(f *settingsFixture) { f.projects.listedErr = errors.New("down") }, http.StatusInternalServerError, nil, nil},
+		{"clear blockers is not saved", both, func(f *settingsFixture) { f.projects.blockersErr = errors.New("down") }, http.StatusInternalServerError, nil, nil},
+		{"auto-merge is not saved", both, func(f *settingsFixture) { f.autoMerge.choiceErr = errors.New("down") }, http.StatusInternalServerError, nil, nil},
+		{"front-end is not saved after auto-merge", both, func(f *settingsFixture) { f.autoMerge.frontEndErr = errors.New("down") }, http.StatusInternalServerError, []string{"Octo/Widget:false"}, nil},
+		{"front-end alone is not saved", `{"repository":"octo/widget","front_end":true}`, func(f *settingsFixture) { f.autoMerge.frontEndErr = errors.New("down") }, http.StatusInternalServerError, nil, nil},
+		{"the project is removed before the save", both, func(f *settingsFixture) {
 			f.projects.blockersErr = fmt.Errorf("%w: octo/widget", store.ErrRepositoryNotListed)
-		}, http.StatusNotFound},
+		}, http.StatusNotFound, nil, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSettingsFixture()
 			tt.change(f)
-			if rec := post(f.mux(), settingsPath, both); rec.Code != tt.want {
+			if rec := post(f.mux(), settingsPath, tt.body); rec.Code != tt.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.want, rec.Body.String())
 			}
-			if len(f.autoMerge.choices) != 0 {
-				t.Errorf("saved auto-merge %v after a failure", f.autoMerge.choices)
+			if !slices.Equal(f.autoMerge.choices, tt.choices) || !slices.Equal(f.autoMerge.frontEnds, tt.frontEnds) {
+				t.Errorf("saved auto-merge %v and front end %v after a failure, want %v and %v",
+					f.autoMerge.choices, f.autoMerge.frontEnds, tt.choices, tt.frontEnds)
 			}
 		})
 	}

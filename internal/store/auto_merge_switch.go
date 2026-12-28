@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,11 +26,14 @@ const (
 	escapedAtField       = "escaped_at"
 	clearedEscapesField  = "cleared_escapes"
 	repositoriesField    = "repositories"
+	frontEndChoicesField = "front_end"
+	frontEndSeededField  = "front_end_seeded"
 )
 
 // AutoMergeSetting is the owner's auto-merge document: the switch, each
-// repository's choice, and the auto-merged PR a later merge reverted or fixed,
-// which holds auto-merge off until the owner switches it on again.
+// repository's auto-merge and front-end choices, and the auto-merged PR a later
+// merge reverted or fixed, which holds auto-merge off until the owner switches
+// it on again.
 type AutoMergeSetting struct {
 	// Enabled is the owner's switch, on while no document is stored.
 	Enabled bool
@@ -38,6 +42,12 @@ type AutoMergeSetting struct {
 	// Repositories maps each repository with a saved choice, as a lower-case
 	// owner/name, to whether auto-merge is on for it.
 	Repositories map[string]bool
+	// FrontEnd maps each repository with a saved choice, as a lower-case
+	// owner/name, to whether front-end changes merge themselves for it.
+	FrontEnd map[string]bool
+	// FrontEndSeeded reports whether the listed projects' front-end defaults
+	// have been stored; a missing choice waits once it is set.
+	FrontEndSeeded bool
 }
 
 // RepositoryOn reports whether repository's saved choice is on, matched without
@@ -45,6 +55,39 @@ type AutoMergeSetting struct {
 // owner/name.
 func (s AutoMergeSetting) RepositoryOn(repository string) bool {
 	return ValidRepository(repository) && s.Repositories[strings.ToLower(repository)]
+}
+
+// FrontEndOn reports whether repository's saved front-end choice is on, matched
+// without letter case. It is false for one never saved and for a name that is
+// not owner/name.
+func (s AutoMergeSetting) FrontEndOn(repository string) bool {
+	return ValidRepository(repository) && s.FrontEnd[strings.ToLower(repository)]
+}
+
+// FrontEndChoiceOn reports a listed repository's front-end choice, using the
+// unseeded default when none is saved: off for one named in frontEndPaths and
+// on for another already listed project. Once seeded, a choice never saved is
+// off, as a newly listed project starts. Unknown or unreadable paths fail closed.
+func (s AutoMergeSetting) FrontEndChoiceOn(repository, frontEndPaths string, pathsKnown ...bool) bool {
+	if !ValidRepository(repository) {
+		return false
+	}
+	key := strings.ToLower(repository)
+	if on, saved := s.FrontEnd[key]; saved {
+		return on
+	}
+	if s.FrontEndSeeded {
+		return false
+	}
+	known := true
+	if len(pathsKnown) > 0 {
+		known = pathsKnown[0]
+	}
+	if !known {
+		return false
+	}
+	named, ok := frontEndRepositoriesOf(frontEndPaths)
+	return ok && !named[key]
 }
 
 // Allows reports whether the settings let a pull request of repository merge by
@@ -91,10 +134,11 @@ func (a *AutoMergeSwitches) doc() *firestore.DocumentRef {
 }
 
 // Read returns the owner's switch, the escape latch and every repository's
-// choice in one read. While no document is stored the switch is on, nothing is
-// latched and no repository is on. A field it does not name is left unread. A
-// switch or a choice that is not a boolean, a document without the switch, and
-// two choices for one repository are errors rather than guesses.
+// auto-merge and front-end choices in one read. While no document is stored the
+// switch is on, nothing is latched and no repository's choice is on. A field it
+// does not name is left unread. A switch or a choice that is not a boolean, a
+// document without the switch, and two choices for one repository are errors
+// rather than guesses.
 func (a *AutoMergeSwitches) Read(ctx context.Context) (AutoMergeSetting, error) {
 	out := AutoMergeSetting{Enabled: true}
 	snap, err := a.doc().Get(ctx)
@@ -127,24 +171,37 @@ func decodeAutoMergeSetting(row map[string]any) (AutoMergeSetting, error) {
 		return AutoMergeSetting{}, fmt.Errorf("%q is missing from a stored document", enabledField)
 	}
 	out.Escaped = escapedOf(row)
-	repositories, err := repositoriesOf(row)
+	repositories, err := choicesOf(row, repositoriesField)
 	if err != nil {
 		return AutoMergeSetting{}, err
 	}
 	out.Repositories = repositories
+	frontEnd, err := choicesOf(row, frontEndChoicesField)
+	if err != nil {
+		return AutoMergeSetting{}, err
+	}
+	out.FrontEnd = frontEnd
+	if raw, stored := row[frontEndSeededField]; stored {
+		seeded, ok := raw.(bool)
+		if !ok {
+			return AutoMergeSetting{}, fmt.Errorf("%q is not a boolean", frontEndSeededField)
+		}
+		out.FrontEndSeeded = seeded
+	}
 	return out, nil
 }
 
-// repositoriesOf reads the saved choices, none when the field is absent. Two
-// spellings of one repository are an error, since either could be the owner's.
-func repositoriesOf(row map[string]any) (map[string]bool, error) {
-	raw, stored := row[repositoriesField]
+// choicesOf reads the saved choices in field, none when the field is absent.
+// Two spellings of one repository are an error, since either could be the
+// owner's.
+func choicesOf(row map[string]any, field string) (map[string]bool, error) {
+	raw, stored := row[field]
 	if !stored {
 		return nil, nil
 	}
 	fields, ok := raw.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%q is not a map", repositoriesField)
+		return nil, fmt.Errorf("%q is not a map", field)
 	}
 	out := make(map[string]bool, len(fields))
 	for name, choice := range fields {
@@ -251,11 +308,7 @@ func (a *AutoMergeSwitches) SetRepositoryEnabled(ctx context.Context, repository
 		return fmt.Errorf("setting a repository's auto-merge choice: %q is not owner/name", repository)
 	}
 	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		row, _, err := a.escapeSnapshot(tx)
-		if err != nil {
-			return err
-		}
-		return tx.Set(a.doc(), repositoryChoiceWrite(row, repository, enabled), firestore.MergeAll)
+		return a.writeRepositoryChoice(tx, repository, enabled, repositoriesField, a.escapeSnapshot)
 	})
 	if err != nil {
 		return fmt.Errorf("setting a repository's auto-merge choice: %w", err)
@@ -263,20 +316,128 @@ func (a *AutoMergeSwitches) SetRepositoryEnabled(ctx context.Context, repository
 	return nil
 }
 
-// repositoryChoiceWrite is the merge that saves repository's choice over row.
-// MergeAll keeps every key a write does not name, so another spelling of the
-// same repository is deleted by name.
-func repositoryChoiceWrite(row map[string]any, repository string, enabled bool) map[string]any {
+// snapshot reads a transaction's stored document.
+type snapshot func(*firestore.Transaction) (map[string]any, bool, error)
+
+// writeRepositoryChoice saves repository's choice in field over the snapshot's row.
+func (a *AutoMergeSwitches) writeRepositoryChoice(tx *firestore.Transaction, repository string, enabled bool, field string, read snapshot) error {
+	row, _, err := read(tx)
+	if err != nil {
+		return err
+	}
+	return tx.Set(a.doc(), repositoryChoiceWrite(row, repository, enabled, field), firestore.MergeAll)
+}
+
+// SetRepositoryFrontEndEnabled stores whether repository's front-end changes
+// merge themselves, effective from the next pr-meta, and writes nothing else of
+// a stored document. When none is stored, or it is empty, the switch is written
+// on, since a document without the switch reads as an error.
+func (a *AutoMergeSwitches) SetRepositoryFrontEndEnabled(ctx context.Context, repository string, enabled bool) error {
+	if !ValidRepository(repository) {
+		return fmt.Errorf("setting a repository's front-end choice: %q is not owner/name", repository)
+	}
+	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		return a.writeRepositoryChoice(tx, repository, enabled, frontEndChoicesField, a.escapeSnapshot)
+	})
+	if err != nil {
+		return fmt.Errorf("setting a repository's front-end choice: %w", err)
+	}
+	return nil
+}
+
+// SeedFrontEndChoices stores a default front-end choice for every listed
+// repository the first time the document is read by a build carrying valid
+// frontEndPaths. A repository named in frontEndPaths starts off, and one
+// already listed and not named there starts on; later repositories have no
+// stored choice and wait. A saved choice is kept, and unreadable paths store
+// nothing so a later fix can seed.
+func (a *AutoMergeSwitches) SeedFrontEndChoices(ctx context.Context, repositories []string, frontEndPaths string) error {
+	named, pathsRead := frontEndRepositoriesOf(frontEndPaths)
+	if !pathsRead {
+		return errors.New("seeding the front-end choices: WINGMAN_FRONT_END_PATHS is not valid JSON")
+	}
+	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		return a.seedFrontEndChoices(tx, repositories, named, a.escapeSnapshot)
+	})
+	if err != nil {
+		return fmt.Errorf("seeding the front-end choices: %w", err)
+	}
+	return nil
+}
+
+// seedFrontEndChoices writes the seeded front-end choices over the snapshot's row.
+func (a *AutoMergeSwitches) seedFrontEndChoices(tx *firestore.Transaction, repositories []string, named map[string]bool, read snapshot) error {
+	row, _, err := read(tx)
+	if err != nil {
+		return err
+	}
+	if raw, stored := row[frontEndSeededField]; stored {
+		seeded, ok := raw.(bool)
+		if !ok {
+			return fmt.Errorf("%q is not a boolean", frontEndSeededField)
+		}
+		if seeded {
+			return nil
+		}
+	}
+	saved, err := choicesOf(row, frontEndChoicesField)
+	if err != nil {
+		return err
+	}
+	rawChoices, _ := row[frontEndChoicesField].(map[string]any)
+	choices := map[string]any{}
+	for name, value := range rawChoices {
+		choices[name] = value
+	}
+	for _, repository := range repositories {
+		if !ValidRepository(repository) {
+			continue
+		}
+		key := strings.ToLower(repository)
+		if _, exists := saved[key]; exists {
+			continue
+		}
+		choices[key] = !named[key]
+	}
+	write := map[string]any{frontEndChoicesField: choices, frontEndSeededField: true}
+	if len(row) == 0 {
+		write[enabledField] = true
+	}
+	return tx.Set(a.doc(), write, firestore.MergeAll)
+}
+
+// frontEndRepositoriesOf reads the repositories named in the
+// WINGMAN_FRONT_END_PATHS setting, as lower-case names. An unreadable setting
+// reports false so every repository starts off.
+func frontEndRepositoriesOf(setting string) (map[string]bool, bool) {
+	named := map[string]bool{}
+	if setting == "" {
+		return named, true
+	}
+	var byRepo map[string][]string
+	if err := json.Unmarshal([]byte(setting), &byRepo); err != nil {
+		return nil, false
+	}
+	for repository := range byRepo {
+		named[strings.ToLower(repository)] = true
+	}
+	return named, true
+}
+
+// repositoryChoiceWrite is the merge that saves repository's choice over row in
+// field. MergeAll keeps every key a write does not name, so another spelling of
+// the same repository is deleted by name.
+func repositoryChoiceWrite(row map[string]any, repository string, enabled bool, field string) map[string]any {
 	key := strings.ToLower(repository)
 	choices := map[string]any{}
-	saved, _ := row[repositoriesField].(map[string]any)
+	saved, _ := row[field].(map[string]any)
 	for name := range saved {
 		if strings.EqualFold(name, key) {
 			choices[name] = firestore.Delete
 		}
 	}
 	choices[key] = enabled
-	write := map[string]any{repositoriesField: choices}
+	write := map[string]any{field: choices}
 	if len(row) == 0 {
 		write[enabledField] = true
 	}

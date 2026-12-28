@@ -911,7 +911,7 @@ func TestPRReviewPostBoundsTheDecisionToOneWindow(t *testing.T) {
 
 func TestAFailedSettingsReadKeepsItsCauseInTheLog(t *testing.T) {
 	refused := errors.New("reading the auto-merge settings: permission denied")
-	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r").logDetail(); !strings.Contains(got, "permission denied") {
+	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r", false).logDetail(); !strings.Contains(got, "permission denied") {
 		t.Errorf("review detail = %q, want the cause", got)
 	}
 	var logs bytes.Buffer
@@ -990,12 +990,58 @@ func TestSettingsGateRequiresAnEnabledRepositoryChoice(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			note := settingsGate(tt.setting, nil, tt.repo)
+			note := settingsGate(tt.setting, nil, tt.repo, false)
 			if note.Reason != tt.want {
 				t.Fatalf("settingsGate = %+v, want reason %q", note, tt.want)
 			}
 			if tt.wantWord != "" && !strings.Contains(note.Words, tt.wantWord) {
 				t.Fatalf("settingsGate words = %q, want it to contain %q", note.Words, tt.wantWord)
+			}
+		})
+	}
+}
+
+// A front-end change waits when its project's Front-end changes choice is off,
+// and merges like any other PR when it is on.
+func TestSettingsGateChecksTheFrontEndChoiceOnlyForAFrontEndChange(t *testing.T) {
+	on := store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}, FrontEnd: map[string]bool{"o/r": true}}
+	off := on
+	off.FrontEnd = map[string]bool{"o/r": false}
+	if note := settingsGate(off, nil, "o/r", true); note.Reason != string(runner.WaitFrontEnd) {
+		t.Fatalf("front-end off note = %+v, want the front-end hold", note)
+	}
+	if note := settingsGate(off, nil, "o/r", false); note.Reason != "" {
+		t.Fatalf("other change note = %+v, want no hold", note)
+	}
+	if note := settingsGate(on, nil, "o/r", true); note.Reason != "" {
+		t.Fatalf("front-end on note = %+v, want no hold", note)
+	}
+}
+
+// Turning Front-end Off after pr-meta marked a PR eligible holds the merge and
+// withdraws a request already made, whether the body carries the visible note
+// or its hidden marker.
+func TestPRReviewPostHoldsAFrontEndChangeWhenItsChoiceTurnsOff(t *testing.T) {
+	off := func(context.Context) (store.AutoMergeSetting, error) {
+		return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}, FrontEnd: map[string]bool{"o/r": false}}, nil
+	}
+	for name, body := range map[string]string{
+		"the visible note": "**Front-end change:** waits for the owner — matched `web/`",
+		"the marker":       "Summary\n" + frontEndBodyMarker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := autoMergeRequested(openPull("t", body, headSHA, autoMergeEligibleLabel))
+			f := &fakePulls{pull: p}
+			getenv := f.start(t)
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
+			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, off, recordNothing, args); err != nil {
+				t.Fatal(err)
+			}
+			if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") || !strings.Contains(got, "disable_auto_merge=true") {
+				t.Fatalf("output = %q, want no merge requested and the existing request withdrawn", got)
+			}
+			if len(f.created) != 1 || !strings.Contains(f.created[0], "front-end changes wait for the owner") {
+				t.Fatalf("comment = %v, want the front-end hold named", f.created)
 			}
 		})
 	}

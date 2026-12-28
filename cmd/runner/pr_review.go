@@ -376,10 +376,10 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 
 // settingsGate is what the owner's auto-merge settings hold a merge on, in the
 // shape the review comment and the decline log both read: the zero note when the
-// switch and repository's choice are on and no escaped PR holds it. Settings
-// that cannot be read hold: eligibility was decided at pr-meta, and this is the
-// last look before the request.
-func settingsGate(setting store.AutoMergeSetting, err error, repository string) mergeNote {
+// switch and repository's choice are on, no escaped PR holds it and a front-end
+// change's project choice is on. Settings that cannot be read hold: eligibility
+// was decided at pr-meta, and this is the last look before the request.
+func settingsGate(setting store.AutoMergeSetting, err error, repository string, frontEnd bool) mergeNote {
 	switch {
 	case err != nil:
 		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: settingsUnreadDetail(err)}
@@ -389,8 +389,16 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string) 
 		return mergeNote{Reason: dispatcher.AutoMergeReasonEscaped, Words: setting.Escaped.Words(repository)}
 	case !setting.RepositoryOn(repository):
 		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: dispatcher.RepositoryOffWords}
+	case frontEnd && !setting.FrontEndOn(repository):
+		return mergeNote{Reason: string(runner.WaitFrontEnd), Words: "front-end changes wait for the owner"}
 	}
 	return mergeNote{}
+}
+
+// frontEndInBody reports whether a pull request body marks it as a front-end
+// change, by the note pr-meta adds while it waits or its hidden marker.
+func frontEndInBody(body string) bool {
+	return strings.Contains(body, frontEndBodyMarker) || strings.Contains(body, runner.FrontEndChangeNote)
 }
 
 // settingsUnreadDetail is what a CI job's log, which is public, says of a failed
@@ -446,11 +454,12 @@ type mergeNote struct {
 
 // mergeDecision decides whether a review requests the merge of p at the
 // reviewed head: the owner's switch and the repository's choice are on with no
-// escaped PR, and p is a run's, open, labelled eligible and still at the
-// reviewed head. Neither a check's result nor a finding below high takes part in
-// it: the review often posts before the checks finish, and main's rules hold the
-// requested merge until they pass. Every refusal names the gate that held it, in
-// the words the review comment carries.
+// escaped PR, a front-end change's project choice is on, and p is a run's, open,
+// labelled eligible and still at the reviewed head. Neither a check's result nor
+// a finding below high takes part in it: the review often posts before the
+// checks finish, and main's rules hold the requested merge until they pass.
+// Every refusal names the gate that held it, in the words the review comment
+// carries.
 //
 // The settings are read before the label, so a switch turned off or an escape
 // latched before the PR opened still names its own cause. Settings that hold also
@@ -458,7 +467,7 @@ type mergeNote struct {
 // it; one on a PR without the label is left alone.
 func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings, repository string) mergeNote {
 	setting, err := read(ctx)
-	if hold := settingsGate(setting, err, repository); hold.Reason != "" {
+	if hold := settingsGate(setting, err, repository, frontEndInBody(p.Body)); hold.Reason != "" {
 		hold.Withdraw = p.AutoMerge != nil && p.hasLabel(autoMergeEligibleLabel)
 		return hold
 	}
@@ -517,7 +526,7 @@ func highHeld(p pull, reviewedSHA string, g reviewGrades) bool {
 // one pr-meta marked eligible, except while what p changes of the protected paths
 // is unknown or generated files were left out of the diff, since the finding that
 // added it may be in one of them. A pull request without the eligible label keeps
-// it, so a front-end PR still waits for the owner.
+// it, so a front-end PR waiting for the owner keeps it.
 func needsOwnerAction(p pull, reviewedSHA string, g reviewGrades, gate mainGate, generatedLeftOut int) labelAction {
 	switch {
 	case highHeld(p, reviewedSHA, g):

@@ -37,6 +37,7 @@ type AutoMergeStore interface {
 	Read(ctx context.Context) (store.AutoMergeSetting, error)
 	SetEnabled(ctx context.Context, enabled bool, at time.Time) error
 	SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error
+	SetRepositoryFrontEndEnabled(ctx context.Context, repository string, enabled bool) error
 }
 
 // autonomy serves GET /api/autonomy: the auto-merge state, and the rewrite
@@ -57,10 +58,32 @@ func (d Deps) autonomy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reading the measured merges", http.StatusInternalServerError)
 		return
 	}
+	var listed []dispatcher.PhaseProject
+	listedRead := false
+	if d.Projects.Projects != nil {
+		if read, err := d.Projects.Projects.Listed(r.Context()); err == nil {
+			listed, listedRead = read, true
+			repositories := make([]string, len(listed))
+			for i, p := range listed {
+				repositories[i] = p.Repository
+			}
+			d.seedFrontEndChoices(r.Context(), repositories)
+		} else {
+			d.Logger.Warn("frontEndProjectsUnread", "err", err.Error())
+		}
+	}
 	setting, readErr := d.autoMergeReading(r.Context())
 	open := d.openRewritesReading(r.Context())
+	out := renderAutonomy(measured, open, repo, setting, readErr)
+	if listedRead && readErr == nil {
+		if paths, ok := d.frontEndPathsSetting(); ok {
+			out.AutoMerge.FrontEndOff = frontEndOffListed(setting, listed, paths)
+		} else {
+			out.AutoMerge.FrontEndOff = frontEndOffListed(setting, listed)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(renderAutonomy(measured, open, repo, setting, readErr))
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // openRewritesReading reads the open runner PRs beside the merged ones. A record
@@ -211,6 +234,9 @@ type autoMergeState struct {
 	// Reason is the first thing that turns auto-merge off: unreadable settings, an
 	// escaped PR, the switch off, or no repository's choice being on.
 	Reason string `json:"reason"`
+	// FrontEndOff names, in name order, the repositories whose front-end changes
+	// wait for the owner.
+	FrontEndOff []string `json:"front_end_off"`
 	// RateReason is the rate's own reason: whether it was read, where it sits
 	// against the guideline, or which condition stopped it being computed.
 	RateReason string `json:"rate_reason"`
@@ -238,6 +264,7 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		Window:        dispatcher.TrailingPRs,
 		Effective:     effective,
 		Reason:        reason,
+		FrontEndOff:   frontEndOff(setting, readErr),
 		RateReason:    rate.Reason,
 		EscapedPR:     setting.Escaped.PR,
 		EscapedRepo:   setting.Escaped.Repo,
@@ -245,6 +272,39 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		EscapedReason: setting.Escaped.Reason,
 		EscapeDays:    int(dispatcher.EscapeWindow / (24 * time.Hour)),
 	}
+}
+
+// frontEndOff names the repositories whose front-end changes wait for the owner,
+// in name order, empty when none or when the settings could not be read.
+func frontEndOff(setting store.AutoMergeSetting, readErr error) []string {
+	if readErr != nil {
+		return []string{}
+	}
+	off := make([]string, 0, len(setting.FrontEnd))
+	for _, repository := range slices.Sorted(maps.Keys(setting.FrontEnd)) {
+		if !setting.FrontEnd[repository] {
+			off = append(off, repository)
+		}
+	}
+	return off
+}
+
+// frontEndOffListed names the listed projects whose front-end changes wait for
+// the owner, in name order, using the unseeded default before the seed runs.
+func frontEndOffListed(setting store.AutoMergeSetting, listed []dispatcher.PhaseProject, frontEndPaths ...string) []string {
+	paths, known := "", false
+	if len(frontEndPaths) > 0 {
+		paths, known = frontEndPaths[0], true
+	}
+	off := make([]string, 0, len(listed))
+	for _, project := range listed {
+		key := strings.ToLower(project.Repository)
+		if !setting.FrontEndChoiceOn(project.Repository, paths, known) {
+			off = append(off, key)
+		}
+	}
+	slices.Sort(off)
+	return off
 }
 
 // autoMergeEffective reports whether auto-merge is on where chosen is whether the

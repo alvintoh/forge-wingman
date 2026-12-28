@@ -117,7 +117,61 @@ describe("MergeStatusCard", () => {
   it("says who merges what as drawn", async () => {
     const markup = await card();
     expect(markup).toContain("Merges itself: any size, including open review findings.");
-    expect(markup).toContain("You merge: front-end changes.");
+    expect(markup).not.toContain("You merge: front-end changes");
+  });
+
+  it("names up to two projects whose front-end changes wait when all projects are shown", async () => {
+    expect(await card()).not.toContain("You merge: front-end changes");
+    const one = await card({ merge: { ...merge, front_end_off: ["acme/widgets"] } });
+    expect(one).toContain("You merge: front-end changes in widgets.");
+    const two = await card({
+      merge: { ...merge, front_end_off: ["acme/widgets", "acme/gadgets"] },
+    });
+    expect(two).toContain("You merge: front-end changes in widgets and gadgets.");
+    const three = await card({
+      merge: { ...merge, front_end_off: ["acme/widgets", "acme/gadgets", "acme/sprockets"] },
+    });
+    expect(three).toContain("You merge: front-end changes in widgets, gadgets and 1 more.");
+    const four = await card({
+      merge: {
+        ...merge,
+        front_end_off: ["acme/widgets", "acme/gadgets", "acme/sprockets", "acme/parts"],
+      },
+    });
+    expect(four).toContain("You merge: front-end changes in widgets, gadgets and 2 more.");
+  });
+
+  it("says a chosen project's front-end changes wait only while its choice is off", async () => {
+    const waiting = await card({
+      merge: { ...merge, front_end_off: ["acme/widgets"] },
+      project: off,
+    });
+    expect(waiting).toContain("<li>You merge: front-end changes.</li>");
+    const merging = await card({
+      merge: { ...merge, front_end_off: ["acme/gadgets"] },
+      project: off,
+    });
+    expect(merging).not.toContain("You merge: front-end changes");
+  });
+
+  it("keeps the generic wait line while the settings cannot be read", async () => {
+    const unread = { ...merge, effective: false, reason: "switch-unread" };
+    expect(await card({ merge: unread })).toContain("<li>You merge: front-end changes.</li>");
+    expect(await card({ merge: unread, project: off })).toContain(
+      "<li>You merge: front-end changes.</li>",
+    );
+  });
+
+  it("uses owner/name when two waiting projects share a bare name", async () => {
+    const markup = await card({
+      merge: {
+        ...merge,
+        front_end_off: ["acme/widgets", "other/widgets", "acme/gadgets"],
+      },
+    });
+    expect(markup).toContain(
+      "You merge: front-end changes in acme/widgets, other/widgets and 1 more.",
+    );
   });
 
   it("links to Configuration, with the chosen project's own settings open", async () => {

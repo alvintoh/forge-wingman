@@ -56,10 +56,16 @@ const WIDGETS: Project = {
   snapshot: null,
   queue: { in_flight: 0, held: 0 },
   auto_merge: true,
+  front_end: true,
   clear_blockers: true,
 };
 const GADGETS: Project = { ...WIDGETS, repository: "acme/gadgets" };
-const ANSWER = { repository: "acme/widgets", auto_merge: false, clear_blockers: true };
+const ANSWER = {
+  repository: "acme/widgets",
+  auto_merge: false,
+  front_end: true,
+  clear_blockers: true,
+};
 
 describe("useProjectWindow", () => {
   let projects: Project[] = [];
@@ -186,6 +192,9 @@ describe("useProjectWindow", () => {
     expect(log).toEqual(["list", "config"]);
     log = [];
     use().ended({ auto_merge: false });
+    expect(log).toEqual(["list", "config", "autonomy"]);
+    log = [];
+    use().ended({ front_end: false });
     expect(log).toEqual(["list", "config", "autonomy"]);
   });
 });

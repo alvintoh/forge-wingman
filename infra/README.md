@@ -489,7 +489,7 @@ The switch and each repository's choice decide auto-merge: it is on for a PR exa
 the switch is on, that repository's choice is on and no escaped PR holds it, and a settings
 read that fails holds it off. Turning the switch off turns every repository off at once, and
 turning it on changes no repository whose choice is off or unsaved; `runner auto-merge`
-alone prints the switch and every saved choice. The trailing rewrite rate is a guideline
+alone prints the switch, every saved auto-merge choice and every saved front-end choice. The trailing rewrite rate is a guideline
 beside it, shown
 against a fixed 20% and holding nothing. It is taken over the thirty newest merged runner PRs,
 whoever merged them: a PR that merged itself counts with its owner lines, usually 0, and so
@@ -512,12 +512,13 @@ old `autonomy` field is read exactly as one that does not.
 
 With the switch and the repository's choice on, a run's PR of any size that edits
 nothing outside its recorded plan
-(an S run needs none), fails no check gate and is not a front-end change gets the
-`wingman:auto-merge-eligible` label, which must exist in the repository. Neither the
+(an S run needs none), fails no check gate and is not a front-end change waiting for the
+owner gets the `wingman:auto-merge-eligible` label, which must exist in the repository. Neither the
 size nor the review sample takes part any more (updated 2026-12-01). A size-M or L run
 with no recorded plan is never
 labelled, and its PR body says so; a size-S run is labelled without one.
-A front-end PR, and a run whose pre-open loop ended with a gate still failing after its fix
+A front-end PR while its project's Front-end changes choice is off, and a run whose
+pre-open loop ended with a gate still failing after its fix
 rounds, get the `wingman:needs-owner` label on the PR when it opens, which must exist in the
 repository; it is a mark for the owner and takes no part in the auto-merge decision. A finding graded high
 is `pr-review-post`'s to label, never the open step's, so the two never race. Findings left
@@ -530,8 +531,8 @@ high: then `pr-review-post` adds `wingman:needs-owner` and the post job withdraw
 already made (updated 2026-12-03). Settings that hold auto-merge withdraw one too, on a PR that
 carries the eligible label (updated 2026-12-23). `pr-review-post` first reads
 `settings/auto-merge` again and declines the request while the switch is off, the
-repository's choice is off or was never saved, an escaped PR holds it, or the document
-cannot be read, so its job needs the pr-review identity's credentials, the
+repository's choice is off or was never saved, a front-end change's project choice is off,
+an escaped PR holds it, or the document cannot be read, so its job needs the pr-review identity's credentials, the
 `GOOGLE_CLOUD_PROJECT` variable and read access to that document; without them it never requests a merge. A push to that branch
 removes the label and withdraws any request (`automerge-withdraw.yml`).
 
@@ -548,11 +549,16 @@ The review comment names each cause. The reads use the job's own token, whose `c
 private repository needs. The workflow's own step looks at `main`'s rules once more, for the same
 checks, before it requests the merge.
 
-A front-end change is held for the owner, still as a ready PR: a ticket labelled
-`area:fe` in Linear, or a PR that changes a file under a path prefix the
-`WINGMAN_FRONT_END_PATHS` variable declares for its repository, a JSON object such as
-`{"alvintoh/forge-wingman":["web/"]}`. Either one holds it, and a value that is not
-valid JSON holds every PR. The PR body names what matched.
+A front-end change is held for the owner, still as a ready PR, while its project's
+**Front-end changes** choice is off or cannot be read. A change is front-end when a ticket
+is labelled `area:fe` in Linear, a PR changes a file under a path prefix the
+`WINGMAN_FRONT_END_PATHS` variable declares for its repository (a JSON object such as
+`{"alvintoh/forge-wingman":["web/"]}`), or a changed file ends in `.css`, `.html`, `.jsx`,
+`.scss`, `.svelte`, `.templ`, `.tsx` or `.vue`. A path setting that is not valid JSON holds
+every PR. While the project's choice is on, a front-end change merges like any other PR.
+The choice lives in `settings/auto-merge` beside each repository's auto-merge choice: with
+no saved choice it is off for a repository named in `WINGMAN_FRONT_END_PATHS` and for a
+newly listed project, and on for a project already listed. The PR body names what matched.
 
 A run whose branch changes `web/` also screenshots it: run.yml's `shots` job builds `web/dist`
 and runs `tools/shots`, which writes `<width>/<route>.png` (widths s, m, l, xl), and the `pr`

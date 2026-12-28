@@ -15,6 +15,10 @@ import (
 // DefaultPRTemplate is the pull request template the pr job renders.
 const DefaultPRTemplate = ".github/pull_request_template.md"
 
+// FrontEndChangeNote prefixes the PR body's front-end hold note; pr-review
+// reads it to recognise a front-end change.
+const FrontEndChangeNote = "**Front-end change:**"
+
 const (
 	templateTicketLine   = "**Ticket:** closes <TEAM-n>"
 	templateSummary      = "## Summary"
@@ -159,7 +163,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				for i, m := range frontEnd {
 					spans[i] = codeSpan(m)
 				}
-				notes = append(notes, "", "**Front-end change:** waits for the owner — matched "+strings.Join(spans, ", ")+"; run /fe-sweep before reading the diff")
+				notes = append(notes, "", FrontEndChangeNote+" waits for the owner — matched "+strings.Join(spans, ", ")+"; run /fe-sweep before reading the diff")
 			}
 			if checksConfigChanged {
 				notes = append(notes, "", "**Gates file changed:** the branch's gates file changed at "+codeSpan(ChecksConfigPath)+

@@ -26,12 +26,47 @@ function Status({ on }: { on: boolean }) {
   );
 }
 
+// frontEndLine is the card's "You merge" line for front-end changes, or null
+// when every project merges them itself.
+function frontEndLine(merge: MergeState, project: MergeCardProject | undefined): string | null {
+  const off = merge.front_end_off ?? [];
+  if (project !== undefined) {
+    const repository = project.repository.toLowerCase();
+    const waits =
+      merge.reason === "switch-unread" || off.some((entry) => entry.toLowerCase() === repository);
+    return waits ? "You merge: front-end changes." : null;
+  }
+  if (off.length === 0) {
+    return merge.reason === "switch-unread" ? "You merge: front-end changes." : null;
+  }
+  const counts = new Map<string, number>();
+  for (const repository of off) {
+    const name = repository.slice(repository.lastIndexOf("/") + 1);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const names = off.map((repository) => {
+    const name = repository.slice(repository.lastIndexOf("/") + 1);
+    return (counts.get(name) ?? 0) > 1 ? repository : name;
+  });
+  const listed = names.slice(0, 2);
+  if (names.length > 2) {
+    listed.push(`${names.length - 2} more`);
+  }
+  const last = listed.pop();
+  let joined = "";
+  if (last !== undefined) {
+    joined = listed.length === 0 ? last : `${listed.join(", ")} and ${last}`;
+  }
+  return `You merge: front-end changes in ${joined}.`;
+}
+
 // Rules says who merges what while auto-merge is on.
-function Rules() {
+function Rules({ merge, project }: { merge: MergeState; project: MergeCardProject | undefined }) {
+  const line = frontEndLine(merge, project);
   return (
     <ul className="mt-3 list-disc space-y-1.5 pl-3.5 text-label leading-4.5 text-ink2 marker:text-ink">
       <li>Merges itself: any size, including open review findings.</li>
-      <li>You merge: front-end changes.</li>
+      {line !== null && <li>{line}</li>}
     </ul>
   );
 }
@@ -62,6 +97,8 @@ export type MergeStatusCardProps = {
   // The chosen project, whose own state and rate the card shows in place of the pooled ones.
   project?: ChosenProject & { name: string; repository: string };
 };
+
+type MergeCardProject = NonNullable<MergeStatusCardProps["project"]>;
 
 const CAPTION = `${captionClass} text-ink2`;
 
@@ -119,7 +156,7 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
           {widestProjectLine(merge)}
         </span>
       </p>
-      <Rules />
+      <Rules merge={merge} project={project} />
     </section>
   );
 }

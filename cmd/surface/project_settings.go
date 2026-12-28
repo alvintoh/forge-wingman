@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -23,15 +24,17 @@ type ClearBlockersSetter interface {
 type projectSettings struct {
 	repository    string
 	autoMerge     *bool
+	frontEnd      *bool
 	clearBlockers *bool
 }
 
-// projectSettingsResponse is the settings endpoint's wire shape: both saved
-// values, whichever the request named.
+// projectSettingsResponse is the settings endpoint's wire shape: each saved
+// value, whichever the request named.
 type projectSettingsResponse struct {
 	Repository string `json:"repository"`
-	// AutoMerge is null when the saved choices cannot be read.
+	// AutoMerge and FrontEnd are null when the saved choices cannot be read.
 	AutoMerge     *bool `json:"auto_merge"`
+	FrontEnd      *bool `json:"front_end"`
 	ClearBlockers bool  `json:"clear_blockers"`
 }
 
@@ -87,12 +90,27 @@ func (d Deps) setProjectSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.Logger.Info("projectAutoMergeSet", "repo", project.Repository, "auto_merge", *autoMerge)
-	} else {
+	}
+	frontEnd := named.frontEnd
+	if frontEnd != nil {
+		if err := d.AutoMerge.SetRepositoryFrontEndEnabled(r.Context(), project.Repository, *frontEnd); err != nil {
+			d.Logger.Error("projectFrontEndNotSet", "repo", project.Repository, "err", err.Error())
+			http.Error(w, "setting the project's front-end changes", http.StatusInternalServerError)
+			return
+		}
+		d.Logger.Info("projectFrontEndSet", "repo", project.Repository, "front_end", *frontEnd)
+	}
+	if autoMerge == nil || frontEnd == nil {
 		setting, readErr := d.autoMergeReading(r.Context())
-		autoMerge = autoMergeChoice(setting, readErr, project.Repository)
+		if autoMerge == nil {
+			autoMerge = autoMergeChoice(setting, readErr, project.Repository)
+		}
+		if frontEnd == nil {
+			frontEnd = d.frontEndChoiceFor(setting, readErr, project.Repository)
+		}
 	}
 	writeJSON(w, http.StatusOK, projectSettingsResponse{
-		Repository: project.Repository, AutoMerge: autoMerge, ClearBlockers: project.ClearBlockers,
+		Repository: project.Repository, AutoMerge: autoMerge, FrontEnd: frontEnd, ClearBlockers: project.ClearBlockers,
 	})
 }
 
@@ -103,25 +121,27 @@ func decodeProjectSettings(body io.Reader) (projectSettings, error) {
 	var fields struct {
 		Repository    string          `json:"repository"`
 		AutoMerge     json.RawMessage `json:"auto_merge"`
+		FrontEnd      json.RawMessage `json:"front_end"`
 		ClearBlockers json.RawMessage `json:"clear_blockers"`
 	}
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&fields); err != nil || !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return projectSettings{}, errors.New("the request body is not one JSON object naming a repository, auto_merge and clear_blockers alone")
+		return projectSettings{}, errors.New("the request body is not one JSON object naming a repository, auto_merge, front_end and clear_blockers alone")
 	}
 	if len(fields.Repository) > maxRepository || !store.ValidRepository(fields.Repository) {
 		return projectSettings{}, errors.New("repository is not owner/name")
 	}
 	autoMerge, autoMergeErr := settingOf(fields.AutoMerge)
+	frontEnd, frontEndErr := settingOf(fields.FrontEnd)
 	clearBlockers, clearBlockersErr := settingOf(fields.ClearBlockers)
 	switch {
-	case autoMergeErr != nil || clearBlockersErr != nil:
-		return projectSettings{}, errors.New("auto_merge and clear_blockers are each true or false")
-	case autoMerge == nil && clearBlockers == nil:
-		return projectSettings{}, errors.New("the request names neither auto_merge nor clear_blockers")
+	case autoMergeErr != nil || frontEndErr != nil || clearBlockersErr != nil:
+		return projectSettings{}, errors.New("auto_merge, front_end and clear_blockers are each true or false")
+	case autoMerge == nil && frontEnd == nil && clearBlockers == nil:
+		return projectSettings{}, errors.New("the request names none of auto_merge, front_end or clear_blockers")
 	}
-	return projectSettings{repository: fields.Repository, autoMerge: autoMerge, clearBlockers: clearBlockers}, nil
+	return projectSettings{repository: fields.Repository, autoMerge: autoMerge, frontEnd: frontEnd, clearBlockers: clearBlockers}, nil
 }
 
 // autoMergeChoice is repository's saved auto-merge choice, false when none was
@@ -131,6 +151,58 @@ func autoMergeChoice(setting store.AutoMergeSetting, readErr error, repository s
 		return nil
 	}
 	on := setting.RepositoryOn(repository)
+	return &on
+}
+
+// frontEndChoiceFor is repository's front-end choice, passing the paths setting
+// when the surface can read it and failing closed otherwise.
+func (d Deps) frontEndChoiceFor(setting store.AutoMergeSetting, readErr error, repository string) *bool {
+	if paths, ok := d.frontEndPathsSetting(); ok {
+		return frontEndChoice(setting, readErr, repository, paths)
+	}
+	return frontEndChoice(setting, readErr, repository)
+}
+
+// frontEndPathsSetting reads WINGMAN_FRONT_END_PATHS and whether it is set.
+func (d Deps) frontEndPathsSetting() (string, bool) {
+	if d.Getenv != nil {
+		return d.Getenv("WINGMAN_FRONT_END_PATHS"), true
+	}
+	return os.LookupEnv("WINGMAN_FRONT_END_PATHS")
+}
+
+// frontEndSeeder stores the listed projects' default front-end choices.
+type frontEndSeeder interface {
+	SeedFrontEndChoices(ctx context.Context, repositories []string, frontEndPaths string) error
+}
+
+// seedFrontEndChoices stores the listed projects' default front-end choices
+// when the paths setting is configured, so the surface reads the seeded values.
+func (d Deps) seedFrontEndChoices(ctx context.Context, repositories []string) {
+	paths, ok := d.frontEndPathsSetting()
+	if !ok || len(repositories) == 0 {
+		return
+	}
+	seeder, ok := d.AutoMerge.(frontEndSeeder)
+	if !ok {
+		return
+	}
+	if err := seeder.SeedFrontEndChoices(ctx, repositories, paths); err != nil {
+		d.Logger.Warn("frontEndChoicesNotSeeded", "err", err.Error())
+	}
+}
+
+// frontEndChoice is repository's front-end choice, using the unseeded default
+// for a listed project and nil when the choices could not be read.
+func frontEndChoice(setting store.AutoMergeSetting, readErr error, repository string, frontEndPaths ...string) *bool {
+	if readErr != nil {
+		return nil
+	}
+	paths, known := "", false
+	if len(frontEndPaths) > 0 {
+		paths, known = frontEndPaths[0], true
+	}
+	on := setting.FrontEndChoiceOn(repository, paths, known)
 	return &on
 }
 

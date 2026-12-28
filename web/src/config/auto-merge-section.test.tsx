@@ -32,9 +32,9 @@ function draw(on: boolean | null, read: Read<AutonomyView> = VIEW): string {
 }
 
 describe("the Auto-merge section", () => {
-  it("says any size merges itself except front-end changes while the switch is on", () => {
+  it("says any size merges itself and front-end changes follow each project's switch while on", () => {
     expect(draw(true)).toContain(
-      "<p>Any size merges itself while this and the project&#x27;s own auto-merge are on, except front-end changes.</p>",
+      "<p>Any size merges itself while this and the project&#x27;s own auto-merge are on. Front-end changes follow each project&#x27;s own switch.</p>",
     );
   });
 

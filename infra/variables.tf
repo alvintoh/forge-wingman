@@ -108,3 +108,10 @@ variable "dispatcher_settings" {
     error_message = "dispatcher_settings may only set the WINGMAN_ limits and tuning the dispatcher reads."
   }
 }
+
+# The repository variable WINGMAN_FRONT_END_PATHS, given to the surface so it
+# can seed and read each project's front-end change default.
+variable "wingman_front_end_paths" {
+  type    = string
+  default = "{\"alvintoh/forge-wingman\":[\"web/\"]}"
+}
