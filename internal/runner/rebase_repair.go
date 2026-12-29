@@ -93,16 +93,19 @@ type RebaseRepairResult struct {
 // generated files is settled by taking the base's side and running generate,
 // and a mixed clash shows the agent only the others and runs generate after
 // its round. The resolved commits are written as the repair bundle into
-// in.OutDir only when the repair gates pass on the worktree; every failure
-// that leaves the rebase unresolved is the run's own rebase-conflict stop, so
-// a repair that cannot finish leaves the run where it was.
+// in.OutDir only when the gates pass on the worktree: the checks file's gates
+// and services, read from the base commit, or the fixed Go repair gates when
+// the base carries none. Every failure that leaves the rebase unresolved is
+// the run's own rebase-conflict stop, so a repair that cannot finish leaves
+// the run where it was.
 //
-// The identity, the ticket, the model and the gate seam are checked before the
-// branch is fetched or any agent runs, and the branch is refused unless its name
-// is this run's. The worktree is removed however the job ends, so a failed repair
-// leaves the checkout as it found it. A conflict the round resolves but the rebase
-// then meets again on a later commit is left to the owner unless the later
-// conflict is generated-only: one agent round is all this job runs.
+// The identity, the ticket, the model and the branch name are checked before
+// the branch is fetched or any agent runs; the gate seam is required by the
+// checks file the base carries, or by the fixed gates when it carries none. The
+// worktree is removed however the job ends, so a failed repair leaves the
+// checkout as it found it. A conflict the round resolves but the rebase then
+// meets again on a later commit is left to the owner unless the later conflict
+// is generated-only: one agent round is all this job runs.
 func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepairInput) (RebaseRepairResult, error) {
 	return rebaseRepairWithin(ctx, d, c, in, rebaseRepairTotalLimit)
 }
@@ -145,16 +148,12 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 	if !ValidBranch(in.RunID, in.Branch) {
 		return RebaseRepairResult{}, fmt.Errorf("%w: %q", errBranchNotOurs, truncate(in.Branch, logErrorLimit))
 	}
-	if d.RepairGates == nil {
-		return RebaseRepairResult{}, rebaseConflictf("no repair gates are configured, so a resolution could not be verified")
-	}
 	if in.Remote == "" {
 		in.Remote = DefaultRepairRemote
 	}
 	if in.Base == "" {
 		in.Base = DefaultRepairBase
 	}
-	cfg := d.ChecksConfig
 	started := d.Now()
 	if err := os.MkdirAll(in.OutDir, 0o700); err != nil {
 		return RebaseRepairResult{}, fmt.Errorf("creating %s: %w", in.OutDir, err)
@@ -169,17 +168,49 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 	if err != nil {
 		return RebaseRepairResult{}, rebaseConflictf("%s", err.Error())
 	}
-	if cfg == nil {
-		loaded, err := loadChecksConfig(ctx, c.Repo, base)
-		if err != nil {
+	// The checks file always comes from the trusted base, never from the branch
+	// or a preset BuildDeps.ChecksConfig, so a branch cannot replace the gates
+	// it is checked by.
+	cfg, err := loadChecksConfig(ctx, c.Repo, base)
+	if err != nil {
+		if errors.Is(err, ErrChecksConfigInvalid) {
 			if d.Logger != nil {
-				d.Logger.Warn("repairChecksConfigUnread", "err", err.Error())
+				d.Logger.Error("checks-config-invalid", "err", truncate(err.Error(), logErrorLimit))
 			}
-		} else {
-			cfg = loaded
+			return RebaseRepairResult{}, stopWith(OutcomeStopped, StopChecksConfigInvalid, err)
 		}
+		if d.Logger != nil {
+			d.Logger.Warn("repairChecksConfigUnread", "err", err.Error())
+		}
+		return RebaseRepairResult{}, rebaseConflictf("reading the base commit's checks file: %w", err)
+	}
+	if cfg != nil {
+		if d.Checks == nil {
+			return RebaseRepairResult{}, rebaseConflictf("the checks file names gates, but no checks runner is configured")
+		}
+	} else if d.RepairGates == nil {
+		return RebaseRepairResult{}, rebaseConflictf("no repair gates are configured, so a resolution could not be verified")
 	}
 	d.ChecksConfig = cfg
+	if needsPostgres(cfg) {
+		if err := pullPostgres(ctx, d.postgres.withDefaults()); err != nil {
+			return RebaseRepairResult{}, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+		}
+	}
+	if cfg != nil && cfg.Setup != nil {
+		start := d.Now()
+		remove, err := runSetup(ctx, d, base, *cfg.Setup)
+		if err != nil {
+			return RebaseRepairResult{}, rebaseConflictf("%w", err)
+		}
+		started = started.Add(d.Now().Sub(start))
+		// runSetup returns a non-nil remover whenever it returns a nil error.
+		defer func() {
+			if err := remove(); err != nil && d.Logger != nil {
+				d.Logger.Warn("setupFolderNotRemoved", "err", truncate(err.Error(), logErrorLimit))
+			}
+		}()
+	}
 	dir := filepath.Join(c.TempDir, "rebase-wt")
 	// The head is the one this job resolved from the ref it just fetched, so a
 	// checkout failure is the worktree's, never a stale head.
@@ -216,14 +247,8 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 			return RebaseRepairResult{}, rebaseConflictf("checking the resolved commits for a secret: %w", err)
 		}
 	}
-	gctx, cancel := context.WithTimeout(ctx, rebaseRepairGatesLimit)
-	defer cancel()
-	gate, output, err := d.RepairGates(gctx, wt.Dir)
-	if err != nil {
-		return RebaseRepairResult{}, rebaseConflictf("running the repair gates: %w", err)
-	}
-	if gate != "" {
-		return RebaseRepairResult{}, rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
+	if err := repairGatesWithin(ctx, d, wt.Dir, rebaseRepairGatesLimit); err != nil {
+		return RebaseRepairResult{}, err
 	}
 	head, err = wt.HeadCommit(ctx)
 	if err != nil {
@@ -233,6 +258,39 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 		return RebaseRepairResult{}, rebaseConflictf("bundling the resolved commits: %w", err)
 	}
 	return RebaseRepairResult{Bundle: bundle, Head: head, Resolved: resolved}, nil
+}
+
+// repairGatesWithin runs the repair gates under limit, naming the limit when
+// it runs out and naming a failing gate and its output.
+func repairGatesWithin(ctx context.Context, d BuildDeps, dir string, limit time.Duration) error {
+	gctx, cancel := context.WithTimeoutCause(ctx, limit,
+		fmt.Errorf("the repair gates ran past their %s limit", limit))
+	defer cancel()
+	gate, output, err := runRepairGates(gctx, d, dir)
+	if err != nil {
+		return rebaseConflictf("running the repair gates: %w", checkGatesStopCause(gctx, err))
+	}
+	if gate != "" {
+		if cause := context.Cause(gctx); gctx.Err() != nil && cause != nil &&
+			!strings.Contains(output, cause.Error()) {
+			output = cause.Error() + "\n" + output
+		}
+		return rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
+	}
+	if gctx.Err() != nil {
+		return rebaseConflictf("running the repair gates: %w", checkGatesStopCause(gctx, gctx.Err()))
+	}
+	return nil
+}
+
+// runRepairGates runs the gates a resolved rebase must pass: a checks file's
+// gates and services through the checks runner, or the fixed Go repair gates
+// when the base carries no checks file.
+func runRepairGates(ctx context.Context, d BuildDeps, dir string) (string, string, error) {
+	if d.ChecksConfig != nil {
+		return d.Checks(withChecksConfig(ctx, d.ChecksConfig), dir, nil)
+	}
+	return d.RepairGates(ctx, dir)
 }
 
 // rebaseConflictf is a repair failure as the stop the run already carries: the
@@ -357,8 +415,7 @@ func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, ba
 func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, conflicts []rebaseConflict, editor []string, started time.Time) error {
 	generated, others := splitGeneratedConflicts(d.ChecksConfig, conflicts)
 	agentRound := false
-	gen := repairGenerator{d: d, base: wt.Base}
-	defer gen.close()
+	gen := repairGenerator{d: d}
 	for {
 		if len(generated) > 0 {
 			if err := takeBaseVersion(ctx, wt, conflictPaths(generated)); err != nil {
@@ -369,7 +426,7 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 			if agentRound {
 				return fmt.Errorf("the rebase conflicted again after the round resolved %d file(s)", len(conflicts))
 			}
-			if err := resolveAgentConflicts(ctx, d, c, wt, others, started.Add(gen.setupTook)); err != nil {
+			if err := resolveAgentConflicts(ctx, d, c, wt, others, started); err != nil {
 				return err
 			}
 			agentRound = true
@@ -498,16 +555,11 @@ func takeBaseVersion(ctx context.Context, wt Worktree, paths []string) error {
 	return nil
 }
 
-// repairGenerator runs the checks file's generate command for one repair. Its
-// setup command runs once, over the base's files, before the first generate.
+// repairGenerator runs the checks file's generate command for one repair.
 type repairGenerator struct {
-	d    BuildDeps
-	base string
+	d BuildDeps
 	// tree is the index the last generate left; empty when none ran.
-	tree        string
-	setupRan    bool
-	setupTook   time.Duration
-	removeSetup func() error
+	tree string
 }
 
 // run runs generate over the worktree and stages what it changed in the
@@ -516,9 +568,6 @@ func (g *repairGenerator) run(ctx context.Context, wt Worktree) error {
 	cfg := g.d.ChecksConfig
 	if g.d.Checks == nil {
 		return errors.New("the checks file has a generate command, but no checks runner is configured")
-	}
-	if err := g.setup(ctx); err != nil {
-		return err
 	}
 	gctx, cancel := context.WithTimeout(ctx, rebaseRepairGenerateLimit)
 	defer cancel()
@@ -547,22 +596,6 @@ func (g *repairGenerator) run(ctx context.Context, wt Worktree) error {
 	return nil
 }
 
-// setup runs the checks file's setup command, if it has one, the first time it
-// is called.
-func (g *repairGenerator) setup(ctx context.Context) error {
-	cfg := g.d.ChecksConfig
-	if g.setupRan || cfg.Setup == nil {
-		return nil
-	}
-	start := g.d.Now()
-	remove, err := runSetup(ctx, g.d, g.base, *cfg.Setup)
-	if err != nil {
-		return err
-	}
-	g.setupRan, g.setupTook, g.removeSetup = true, g.d.Now().Sub(start), remove
-	return nil
-}
-
 // finish runs generate over the rebased branch when a commit was replayed over
 // what it last wrote, and amends the last commit with what it changed. A
 // rebase that dropped every commit left the tree generate last wrote, so the
@@ -588,16 +621,6 @@ func (g *repairGenerator) finish(ctx context.Context, wt Worktree, editor []stri
 	return nil
 }
 
-// close removes the folder the setup command filled.
-func (g *repairGenerator) close() {
-	if g.removeSetup == nil {
-		return
-	}
-	if err := g.removeSetup(); err != nil && g.d.Logger != nil {
-		g.d.Logger.Warn("setupFolderNotRemoved", "err", truncate(err.Error(), logErrorLimit))
-	}
-}
-
 // sameTree reports whether two commits or trees hold the same files.
 func (w Worktree) sameTree(ctx context.Context, a, b string) (bool, error) {
 	out, err := w.git(ctx, "rev-parse", a+"^{tree}", b+"^{tree}")
@@ -609,8 +632,9 @@ func (w Worktree) sameTree(ctx context.Context, a, b string) (bool, error) {
 }
 
 // conflictMarkersLeft fails for a conflicted path the round left a conflict
-// marker in: the gates compile only Go, so a marker in any other file would be
-// bundled as resolved. A path the round deleted holds none.
+// marker in: a repository's configured gates may not read every file, so a
+// marker left in any of them would be bundled as resolved. A path the round
+// deleted holds none.
 func conflictMarkersLeft(dir string, paths []string) error {
 	for _, p := range paths {
 		raw, err := os.ReadFile(filepath.Join(dir, p))

@@ -94,9 +94,11 @@ func run(logger *slog.Logger) error {
 		measured = store.NewRewrites(fsc)
 		openRewrites = store.NewOpenRewrites(fsc)
 		peak = store.NewPeakModes(fsc)
-		autoMerge = store.NewAutoMergeSwitches(fsc)
+		switches := store.NewAutoMergeSwitches(fsc)
+		autoMerge = switches
 		phases, queue, reaches := store.NewPhases(fsc), store.NewQueue(fsc), store.NewReaches(fsc)
 		projectList := store.NewProjects(fsc)
+		seedFrontEndChoices(context.Background(), logger, phases, switches)
 		retries = queue
 		recommender = queue
 		running = queue

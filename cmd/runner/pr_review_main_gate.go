@@ -41,6 +41,9 @@ type mainGate struct {
 	Protected []string
 	// ProtectedUnread is set when the entries it changes are not known.
 	ProtectedUnread bool
+	// Changed are the files the pull request changes, a renamed one under both its
+	// names, and empty when they are not all known, which is itself a hold.
+	Changed []string
 	// Holds are what holds the merge, the first of them giving the reason.
 	Holds []mergeNote
 }
@@ -128,6 +131,7 @@ func (m *mainGate) judgeFiles(cfg *runner.ChecksConfig, files []changedFile, err
 		m.hold(filesUnreadReason, fmt.Sprintf("GitHub listed %d of the %d files it changes", len(listed), want), nil)
 		return
 	}
+	m.Changed = changed
 	m.Protected = cfg.ProtectedChanged(changed)
 	if runner.ChangesChecksConfig(changed) && !slices.Contains(m.Protected, runner.ChecksConfigPath) {
 		m.Protected = append(m.Protected, runner.ChecksConfigPath)

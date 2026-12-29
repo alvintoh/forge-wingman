@@ -37,6 +37,7 @@ type AutoMergeStore interface {
 	Read(ctx context.Context) (store.AutoMergeSetting, error)
 	SetEnabled(ctx context.Context, enabled bool, at time.Time) error
 	SetRepositoryEnabled(ctx context.Context, repository string, enabled bool) error
+	SetRepositoryFrontEndEnabled(ctx context.Context, repository string, enabled bool) error
 }
 
 // autonomy serves GET /api/autonomy: the auto-merge state, and the rewrite
@@ -59,8 +60,10 @@ func (d Deps) autonomy(w http.ResponseWriter, r *http.Request) {
 	}
 	setting, readErr := d.autoMergeReading(r.Context())
 	open := d.openRewritesReading(r.Context())
+	out := renderAutonomy(measured, open, repo, setting, readErr)
+	out.AutoMerge.FrontEndOff = d.frontEndOff(r.Context(), setting, readErr)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(renderAutonomy(measured, open, repo, setting, readErr))
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 // openRewritesReading reads the open runner PRs beside the merged ones. A record
@@ -211,6 +214,9 @@ type autoMergeState struct {
 	// Reason is the first thing that turns auto-merge off: unreadable settings, an
 	// escaped PR, the switch off, or no repository's choice being on.
 	Reason string `json:"reason"`
+	// FrontEndOff names, in name order, the listed repositories whose front-end
+	// changes wait for the owner. It is null when that could not be read.
+	FrontEndOff []string `json:"front_end_off"`
 	// RateReason is the rate's own reason: whether it was read, where it sits
 	// against the guideline, or which condition stopped it being computed.
 	RateReason string `json:"rate_reason"`
@@ -245,6 +251,27 @@ func renderAutoMerge(samples []dispatcher.Sample, setting store.AutoMergeSetting
 		EscapedReason: setting.Escaped.Reason,
 		EscapeDays:    int(dispatcher.EscapeWindow / (24 * time.Hour)),
 	}
+}
+
+// frontEndOff names the listed repositories whose front-end changes wait for the
+// owner, in name order, and is nil when the settings or the list cannot be read.
+func (d Deps) frontEndOff(ctx context.Context, setting store.AutoMergeSetting, readErr error) []string {
+	if readErr != nil || d.Projects.Projects == nil {
+		return nil
+	}
+	listed, err := d.Projects.Projects.Listed(ctx)
+	if err != nil {
+		d.Logger.Warn("frontEndProjectsUnread", "err", err.Error())
+		return nil
+	}
+	off := make([]string, 0, len(listed))
+	for _, p := range listed {
+		if !setting.FrontEndOn(p.Repository) {
+			off = append(off, p.Repository)
+		}
+	}
+	slices.SortFunc(off, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return off
 }
 
 // autoMergeEffective reports whether auto-merge is on where chosen is whether the

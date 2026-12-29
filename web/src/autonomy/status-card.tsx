@@ -1,5 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { captionClass } from "../caption";
+import { displayName } from "../project-list";
+import type { Project } from "../project-list";
 import { StatusMark } from "../status-mark";
 import type { ChosenProject } from "./chosen-project";
 import { projectRateLine, rateLine, widestProjectLine } from "./format";
@@ -26,12 +28,36 @@ function Status({ on }: { on: boolean }) {
   );
 }
 
+// The most projects the front-end line names before it counts the rest.
+const NAMED = 2;
+
+// frontEndLine says whose front-end changes wait for the owner, or null when none do. What the
+// server could not read waits, and is said without naming a project.
+function frontEndLine({ merge, project, projects }: MergeStatusCardProps): string | null {
+  const off = merge.front_end_off;
+  const unnamed = "You merge: front-end changes.";
+  if (off === null) {
+    return unnamed;
+  }
+  if (project !== undefined) {
+    return off.includes(project.repository) ? unnamed : null;
+  }
+  if (off.length === 0) {
+    return null;
+  }
+  const names = off.slice(0, NAMED).map((name) => displayName(name, projects));
+  const list =
+    off.length > NAMED ? `${names.join(", ")} and ${off.length - NAMED} more` : names.join(" and ");
+  return `You merge: front-end changes in ${list}.`;
+}
+
 // Rules says who merges what while auto-merge is on.
-function Rules() {
+function Rules(props: MergeStatusCardProps) {
+  const line = frontEndLine(props);
   return (
     <ul className="mt-3 list-disc space-y-1.5 pl-3.5 text-label leading-4.5 text-ink2 marker:text-ink">
       <li>Merges itself: any size, including open review findings.</li>
-      <li>You merge: front-end changes.</li>
+      {line !== null && <li className="wrap-anywhere">{line}</li>}
     </ul>
   );
 }
@@ -61,6 +87,8 @@ export type MergeStatusCardProps = {
   merge: MergeState;
   // The chosen project, whose own state and rate the card shows in place of the pooled ones.
   project?: ChosenProject & { name: string; repository: string };
+  // Every listed project, which the card names one among.
+  projects: readonly Project[];
 };
 
 const CAPTION = `${captionClass} text-ink2`;
@@ -91,7 +119,7 @@ function Caption({ id, name }: { id: string; name: string | undefined }) {
  * The page draws it once the state has been read; the wait and the failure are page text, not this
  * card.
  */
-export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
+export function MergeStatusCard({ merge, project, projects }: MergeStatusCardProps) {
   return (
     <section aria-labelledby="auto-merge-card" className="card-frame py-4 max-sm:-mx-2.5">
       <Caption id="auto-merge-card" name={project?.name} />
@@ -119,7 +147,7 @@ export function MergeStatusCard({ merge, project }: MergeStatusCardProps) {
           {widestProjectLine(merge)}
         </span>
       </p>
-      <Rules />
+      <Rules merge={merge} project={project} projects={projects} />
     </section>
   );
 }

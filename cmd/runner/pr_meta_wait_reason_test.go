@@ -15,6 +15,75 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
+// TestPRMetaReadsTheProjectsSavedFrontEndChoice runs the command, so dropping the
+// read, or its verdict before the outputs are written, fails it.
+func TestPRMetaReadsTheProjectsSavedFrontEndChoice(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	for name, tt := range map[string]struct {
+		save           func(context.Context, *store.AutoMergeSwitches) error
+		wantNeedsOwner string
+	}{
+		"on merges like any other": {func(ctx context.Context, s *store.AutoMergeSwitches) error {
+			return s.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", true)
+		}, ""},
+		"off waits": {func(ctx context.Context, s *store.AutoMergeSwitches) error {
+			return s.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", false)
+		}, "true"},
+		"never saved waits": {func(context.Context, *store.AutoMergeSwitches) error { return nil }, "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			client, err := store.OpenFirestore(ctx, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			settings := client.Collection("settings").Doc("auto-merge")
+			_, _ = settings.Delete(ctx)
+			t.Cleanup(func() {
+				_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
+				_, _ = settings.Delete(context.Background())
+				_ = client.Close()
+			})
+			records := store.NewRecords(client)
+			tk := prRecord.Ticket()
+			tk.Size, tk.FrontEnd = "S", true
+			if err := records.PutRecord(ctx, runID, runner.NewRecord(runID, tk, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			queueRunForScratch(t, client, runID)
+			switches := store.NewAutoMergeSwitches(client)
+			if err := switches.SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.save(ctx, switches); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
+			summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) { s.Ready = true })
+			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
+				"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+			if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
+				t.Fatalf("pr-meta failed: %v", err)
+			}
+			raw, err := os.ReadFile(env["GITHUB_OUTPUT"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains("\n"+string(raw), "\nneeds_owner="+tt.wantNeedsOwner+"\n") {
+				t.Fatalf("GITHUB_OUTPUT = %q, want needs_owner=%q", raw, tt.wantNeedsOwner)
+			}
+			if waits := strings.Contains(string(raw), "**Front-end change:**"); waits != (tt.wantNeedsOwner == "true") {
+				t.Fatalf("the body says the front-end change waits = %t: %q", waits, raw)
+			}
+		})
+	}
+}
+
 func TestPRMetaRecordsWhyThePRWaitsForTheOwner(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")

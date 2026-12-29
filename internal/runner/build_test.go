@@ -765,55 +765,34 @@ func TestBuildSkipsThePlanPhaseWhenTheTicketCarriesThePlanFiles(t *testing.T) {
 	if _, ok := rec.DurationsMS[string(PhasePlan)]; ok {
 		t.Fatal("a build handed its plan recorded a plan phase duration")
 	}
-}
-
-// TestBuildChecksAnEditedFileOutsideAHandedPlan is the same hand-off's other
-// half: the out-of-plan check still runs when planning was skipped.
-func TestBuildChecksAnEditedFileOutsideAHandedPlan(t *testing.T) {
-	buildAgent := &fakeAgent{edit: func(dir string) error {
-		return os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package x\n"), 0o600)
-	}}
-	deps, _, reported := testDeps(validObjects(), buildAgent)
-	deps.PlanAgent = &fakeAgent{}
-	c := testConfig(t, initRepo(t))
-	c.Ticket.Size = "M"
-	c.Ticket.PlanFiles = []string{"version.go"}
-
-	res, err := Build(context.Background(), deps, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec := reported.last(t); !res.Changed || rec.Ready {
-		t.Fatalf("changed %v, ready %v; want a committed draft", res.Changed, rec.Ready)
+	if !slices.Equal(rec.PlanFiles, []string{"version.go"}) {
+		t.Fatalf("plan files = %v, want the handed plan in the summary", rec.PlanFiles)
 	}
 }
 
-func TestBuildLeavesTheSummaryNotReadyForAnOutOfPlanEditAboveSizeS(t *testing.T) {
-	for _, tt := range []struct {
-		size      string
-		wantReady bool
-	}{{"S", true}, {"M", false}, {"L", false}} {
-		t.Run(tt.size, func(t *testing.T) {
+func TestBuildLeavesTheSummaryReadyForAnOutOfPlanEdit(t *testing.T) {
+	for _, size := range []string{"S", "M", "L"} {
+		t.Run(size, func(t *testing.T) {
 			buildAgent := &fakeAgent{edit: func(dir string) error {
 				return os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package x\n"), 0o600)
 			}}
 			deps, _, reported := testDeps(validObjects(), buildAgent)
 			deps.PlanAgent = &fakeAgent{}
 			c := testConfig(t, initRepo(t))
-			c.Ticket.Size = tt.size
+			c.Ticket.Size = size
 			c.Ticket.PlanFiles = []string{"version.go"}
 
 			if _, err := Build(context.Background(), deps, c); err != nil {
 				t.Fatal(err)
 			}
-			if got := reported.last(t).Ready; got != tt.wantReady {
-				t.Fatalf("ready = %v for an out-of-plan edit on a size %s ticket, want %v", got, tt.size, tt.wantReady)
+			if got := reported.last(t).Ready; !got {
+				t.Fatalf("ready = %v for an out-of-plan edit on a size %s ticket, want true", got, size)
 			}
 		})
 	}
 }
 
-func TestBuildCommitsADraftWhenTheBuildEditsOutsideThePlan(t *testing.T) {
+func TestBuildCommitsAnOutOfPlanEditReady(t *testing.T) {
 	planAgent := &fakeAgent{events: planEvent("```plan-files\nversion.go\n```")}
 	buildAgent := &fakeAgent{edit: func(dir string) error {
 		return os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package x\n"), 0o600)
@@ -830,11 +809,14 @@ func TestBuildCommitsADraftWhenTheBuildEditsOutsideThePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := reported.last(t)
-	if !res.Changed || rec.Ready {
-		t.Fatalf("changed %v, ready %v, want a committed draft", res.Changed, rec.Ready)
+	if !res.Changed || !rec.Ready {
+		t.Fatalf("changed %v, ready %v, want a committed ready build", res.Changed, rec.Ready)
 	}
-	if rec.Outcome != OutcomeBuilt || rec.Phase != PhaseCommit || rec.Ready {
-		t.Fatalf("record = %s at %s, ready %v, want built at commit and not ready", rec.Outcome, rec.Phase, rec.Ready)
+	if rec.Outcome != OutcomeBuilt || rec.Phase != PhaseCommit {
+		t.Fatalf("record = %s at %s, want built at commit", rec.Outcome, rec.Phase)
+	}
+	if !slices.Equal(rec.PlanFiles, []string{"version.go"}) {
+		t.Fatalf("plan files = %v, want the plan the build phase produced", rec.PlanFiles)
 	}
 }
 
@@ -2259,10 +2241,10 @@ func TestPrePRLoopMarksAGateStillFailingForTheOwnerNotFindingsOnly(t *testing.T)
 	}
 }
 
-// TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit holds that an edit
-// outside the run's plan keeps the draft whatever the review found: the write
-// set, not the findings, is what holds that PR.
-func TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit(t *testing.T) {
+// TestPrePRLoopRecordsFindingsOnlyBesideAnOutOfPlanEdit holds that an edit
+// outside the run's plan no longer clears the findings-only ending: the review
+// found open issues, so the run opens ready with them listed.
+func TestPrePRLoopRecordsFindingsOnlyBesideAnOutOfPlanEdit(t *testing.T) {
 	const finding = "the retry never bounds its attempts"
 	agent := &fakeAgent{
 		edit:   edit("extra.go", "package x\n"),
@@ -2278,9 +2260,9 @@ func TestPrePRLoopRecordsNoFindingsOnlyForAnOutOfPlanEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := reported.last(t)
-	if sum.Ready || sum.FindingsOnly || sum.ReviewFindingsOpen == 0 {
-		t.Fatalf("ready = %v, findings only = %v, open = %d, want a draft with the findings listed",
-			sum.Ready, sum.FindingsOnly, sum.ReviewFindingsOpen)
+	if sum.Ready || !sum.FindingsOnly || sum.NeedsOwner || sum.ReviewFindingsOpen == 0 {
+		t.Fatalf("ready = %v, findings only = %v, needs owner = %v, open = %d, want findings only with the findings listed",
+			sum.Ready, sum.FindingsOnly, sum.NeedsOwner, sum.ReviewFindingsOpen)
 	}
 	assertRecordable(t, c, sum)
 }
@@ -6584,21 +6566,21 @@ func TestFixPromptBoundsTheGatesOutput(t *testing.T) {
 	}
 }
 
-// TestPrePRLoopClearsNeedsOwnerForAStopOrAnOutOfPlanEdit holds that a gate
-// still failing after the fix rounds marks nothing for the owner once a stop or
-// an edit outside the plan holds the run: the summary carries that instead and
-// stays one the record job accepts.
-func TestPrePRLoopClearsNeedsOwnerForAStopOrAnOutOfPlanEdit(t *testing.T) {
+// TestPrePRLoopClearsNeedsOwnerForAStopAndKeepsItForAnOutOfPlanEdit holds that
+// a stop clears the owner flag a failing gate set, while an edit outside the
+// plan leaves it set so the PR opens ready marked for the owner.
+func TestPrePRLoopClearsNeedsOwnerForAStopAndKeepsItForAnOutOfPlanEdit(t *testing.T) {
 	const secret = "sk-test-0123456789"
 	for name, tt := range map[string]struct {
-		file, content string
-		configure     func(*BuildConfig)
-		wantStop      StopReason
+		file, content  string
+		configure      func(*BuildConfig)
+		wantStop       StopReason
+		wantNeedsOwner bool
 	}{
 		"a stop": {"version.go", "package x\nconst k = \"" + secret + "\"\n",
-			func(c *BuildConfig) { c.Secrets = []string{secret} }, StopSecretInBranch},
+			func(c *BuildConfig) { c.Secrets = []string{secret} }, StopSecretInBranch, false},
 		"an out-of-plan edit": {"extra.go", "package x\n",
-			func(c *BuildConfig) { c.Ticket.Size, c.Ticket.PlanFiles = "M", []string{"version.go"} }, ""},
+			func(c *BuildConfig) { c.Ticket.Size, c.Ticket.PlanFiles = "M", []string{"version.go"} }, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			agent := &fakeAgent{
@@ -6623,9 +6605,9 @@ func TestPrePRLoopClearsNeedsOwnerForAStopOrAnOutOfPlanEdit(t *testing.T) {
 
 			_, _ = Build(context.Background(), deps, c)
 			sum := reported.last(t)
-			if sum.NeedsOwner || sum.Ready || sum.StopReason != tt.wantStop {
-				t.Fatalf("needs owner = %v, ready = %v, stop = %q, want no needs-owner flag beside %q",
-					sum.NeedsOwner, sum.Ready, sum.StopReason, tt.wantStop)
+			if sum.NeedsOwner != tt.wantNeedsOwner || sum.Ready || sum.StopReason != tt.wantStop {
+				t.Fatalf("needs owner = %v, ready = %v, stop = %q, want needs owner %v beside stop %q",
+					sum.NeedsOwner, sum.Ready, sum.StopReason, tt.wantNeedsOwner, tt.wantStop)
 			}
 			if !strings.Contains(sum.LoopDetail, "checks: test failing after 2 fix rounds") && tt.wantStop == "" {
 				t.Fatalf("loop detail = %q, want the gate the loop left failing", sum.LoopDetail)

@@ -877,7 +877,7 @@ func TestReviewDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read, 0)
+	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read, 0, "")
 	if note.Requested || note.Reason != "pull-unread" {
 		t.Fatalf("note = %+v, want a refusal on the pull request the window closed on", note)
 	}
@@ -911,7 +911,7 @@ func TestPRReviewPostBoundsTheDecisionToOneWindow(t *testing.T) {
 
 func TestAFailedSettingsReadKeepsItsCauseInTheLog(t *testing.T) {
 	refused := errors.New("reading the auto-merge settings: permission denied")
-	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r").logDetail(); !strings.Contains(got, "permission denied") {
+	if got := settingsGate(store.AutoMergeSetting{}, refused, "o/r", false).logDetail(); !strings.Contains(got, "permission denied") {
 		t.Errorf("review detail = %q, want the cause", got)
 	}
 	var logs bytes.Buffer
@@ -990,12 +990,92 @@ func TestSettingsGateRequiresAnEnabledRepositoryChoice(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			note := settingsGate(tt.setting, nil, tt.repo)
+			note := settingsGate(tt.setting, nil, tt.repo, false)
 			if note.Reason != tt.want {
 				t.Fatalf("settingsGate = %+v, want reason %q", note, tt.want)
 			}
 			if tt.wantWord != "" && !strings.Contains(note.Words, tt.wantWord) {
 				t.Fatalf("settingsGate words = %q, want it to contain %q", note.Words, tt.wantWord)
+			}
+		})
+	}
+}
+
+// A front-end change waits when its project's Front-end changes choice is off,
+// and merges like any other PR when it is on.
+func TestSettingsGateChecksTheFrontEndChoiceOnlyForAFrontEndChange(t *testing.T) {
+	on := store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}, FrontEnd: map[string]bool{"o/r": true}}
+	off := on
+	off.FrontEnd = map[string]bool{"o/r": false}
+	if note := settingsGate(off, nil, "o/r", true); note.Reason != string(runner.WaitFrontEnd) {
+		t.Fatalf("front-end off note = %+v, want the front-end hold", note)
+	}
+	if note := settingsGate(off, nil, "o/r", false); note.Reason != "" {
+		t.Fatalf("other change note = %+v, want no hold", note)
+	}
+	if note := settingsGate(on, nil, "o/r", true); note.Reason != "" {
+		t.Fatalf("front-end on note = %+v, want no hold", note)
+	}
+}
+
+// Turning Front-end Off after pr-meta marked a PR eligible holds the merge and
+// withdraws a request already made.
+func TestPRReviewPostHoldsAFrontEndChangeWhenItsChoiceTurnsOff(t *testing.T) {
+	off := func(context.Context) (store.AutoMergeSetting, error) {
+		return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}, FrontEnd: map[string]bool{"o/r": false}}, nil
+	}
+	p := autoMergeRequested(openPull("t", frontEndBodyMarker+"\nSummary", headSHA, autoMergeEligibleLabel))
+	f := &fakePulls{pull: p}
+	getenv := f.start(t)
+	args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
+	if err := prReviewPostWith(context.Background(), quietLogger(), getenv, off, recordNothing, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := readOutput(t, getenv); !strings.Contains(got, "merge=false") || !strings.Contains(got, "disable_auto_merge=true") {
+		t.Fatalf("output = %q, want no merge requested and the existing request withdrawn", got)
+	}
+	if len(f.created) != 1 || !strings.Contains(f.created[0], "front-end changes wait for the owner") {
+		t.Fatalf("comment = %v, want the front-end hold named", f.created)
+	}
+}
+
+// A fix round can change a front-end file after the body was written without the
+// marker, so the files at the reviewed head decide too.
+func TestPRReviewPostHoldsAFrontEndFileTheBodyDoesNotMark(t *testing.T) {
+	const declared = `{"O/R":["web/"]}`
+	for name, tt := range map[string]struct {
+		on    bool
+		paths string
+		file  changedFile
+		want  string
+	}{
+		"off, a front-end file":                   {false, "", changedFile{Name: "web/a.tsx"}, "merge=false"},
+		"off, renamed from a front-end file":      {false, "", changedFile{Name: "a.go", Previous: "a.vue"}, "merge=false"},
+		"off, another file":                       {false, declared, changedFile{Name: "a.go"}, "merge=true"},
+		"on, a front-end file":                    {true, declared, changedFile{Name: "web/a.tsx"}, "merge=true"},
+		"off, under a declared path":              {false, declared, changedFile{Name: "web/x.ts"}, "merge=false"},
+		"off, renamed out of a declared path":     {false, declared, changedFile{Name: "x.ts", Previous: "web/x.ts"}, "merge=false"},
+		"on, under a declared path":               {true, declared, changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, under another repository's path":    {false, `{"o/other":["web/"]}`, changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, no declared paths":                  {false, "", changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, declared paths that cannot be read": {false, `{"o/r":`, changedFile{Name: "a.go"}, "merge=false"},
+		"on, declared paths that cannot be read":  {true, `{"o/r":`, changedFile{Name: "a.go"}, "merge=true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := func(context.Context) (store.AutoMergeSetting, error) {
+				return store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"o/r": true}, FrontEnd: map[string]bool{"o/r": tt.on}}, nil
+			}
+			f := &fakePulls{pull: eligible(), main: map[string]mainReply{filesURI: changing(tt.file)}}
+			getenv := f.start(t)
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success", "-front-end-paths", tt.paths}
+			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, read, recordNothing, args); err != nil {
+				t.Fatal(err)
+			}
+			if got := readOutput(t, getenv); !strings.Contains(got, tt.want) {
+				t.Fatalf("output = %q, want %s", got, tt.want)
+			}
+			if held := strings.Contains(f.created[0], "front-end changes wait for the owner"); held != (tt.want == "merge=false") {
+				t.Fatalf("the comment names the front-end hold = %t:\n%s", held, f.created[0])
 			}
 		})
 	}

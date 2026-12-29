@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -132,5 +133,59 @@ func TestProjectsRepositoriesReturnsEveryListedRepository(t *testing.T) {
 		if !slices.Contains(got, want) {
 			t.Fatalf("Repositories = %v, want it to include %s", got, want)
 		}
+	}
+}
+
+// A project listed again starts with no front-end choice, whatever was saved while it
+// was listed before. Every other choice and field stays.
+func TestProjectsAddForgetsTheFrontEndChoice(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	p := NewProjects(client)
+	ctx := context.Background()
+	repo := "Octo/" + fresh("Widget")
+	cleanupProjects(t, client, repo)
+	key := strings.ToLower(repo)
+	if err := p.Add(ctx, "Roadmap", repo, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	storeAutoMergeDocument(t, client, map[string]any{
+		enabledField: false, frontEndSeededField: true, escapedRepoField: "octo/other",
+		repositoriesField:    map[string]any{key: true},
+		frontEndChoicesField: map[string]any{key: true, repo: true, "octo/other": true},
+	})
+	stored := storedAutoMergeDocument(t, client)
+	if err := p.Add(ctx, "Roadmap", repo, time.Now()); !errors.Is(err, ErrRepositoryListed) {
+		t.Fatalf("Add of a listed repository = %v, want ErrRepositoryListed", err)
+	}
+	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("a refused add left %v, want %v", got, stored)
+	}
+	if _, err := p.Remove(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Add(ctx, "Roadmap", key, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stored[frontEndChoicesField] = map[string]any{"octo/other": true}
+	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("stored = %v, want %v", got, stored)
+	}
+	if setting, err := a.Read(ctx); err != nil || setting.FrontEndOn(repo) {
+		t.Fatalf("Read = %+v, %v, want the front-end choice off", setting, err)
+	}
+}
+
+// A document holding only the settings a listing wrote would read as an error, so
+// listing a project stores none.
+func TestProjectsAddStoresNoSettings(t *testing.T) {
+	_, client := autoMergeSwitchesOver(t)
+	repo := "Octo/" + fresh("Widget")
+	cleanupProjects(t, client, repo)
+	if err := NewProjects(client).Add(context.Background(), "Roadmap", repo, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(context.Background())
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("Get = %v, %v, want no settings document", snap, err)
 	}
 }

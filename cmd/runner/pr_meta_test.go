@@ -77,7 +77,7 @@ func TestAutoMerge(t *testing.T) {
 		{"an L run requests it", "L", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a findings-only run requests it", "M", "", findingsOnly, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a draft does not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
-		{"an out-of-plan edit does not", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, false},
+		{"an out-of-plan edit requests it", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, true},
 		{"a concurrent run's plan does not hold it", "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, true},
 		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
 		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
@@ -635,6 +635,35 @@ func TestRenderPRNamesWhatPRMetaComputedNotWhatTheModelClaimed(t *testing.T) {
 	}
 }
 
+// TestAnOutOfPlanEditOpensReadyListingTheFileInTheBody covers a green build
+// with an unplanned file: it opens ready, lists the file, and stays eligible
+// for auto-merge like any other PR.
+func TestAnOutOfPlanEditOpensReadyListingTheFileInTheBody(t *testing.T) {
+	now := time.Now()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sum := buildSummary(logger, encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	sum.Ready = true
+	check := prCheck{Planned: true, OutOfPlan: []string{"extra.go"}}
+	if draftPR(sum, check) {
+		t.Fatal("draftPR = true, want an out-of-plan edit to open ready")
+	}
+	tk := prRecord.Ticket()
+	tk.Size = "M"
+	if !autoMerge(true, tk, sum, "", check, autoMergeHold{}) {
+		t.Fatal("autoMerge = false, want an out-of-plan edit eligible like any other")
+	}
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "**Edited outside the plan:** `extra.go`") {
+		t.Fatalf("body does not list the out-of-plan file:\n%s", body)
+	}
+	if got := prOutputs("feat: x", tk, sum, "", true, false, check)["fix_rounds"]; got != "true" {
+		t.Fatalf("fix_rounds = %q, want true for an out-of-plan edit", got)
+	}
+}
+
 // The body names what holds auto-merge, so a reader sees why a PR that could
 // have merged itself did not (AC2, AC8). The words themselves are the hold's;
 // prbody escapes punctuation, so this checks the note and its prefix.
@@ -742,9 +771,12 @@ func TestDraftPR(t *testing.T) {
 		{"a findings-only run", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{}, false},
 		{"a review error", runner.Summary{LoopDetail: "review: agent exit status 1"}, prCheck{}, true},
 		{"a gate failing after the fix rounds", runner.Summary{NeedsOwner: true, LoopDetail: "checks: vet failing after 2 fix rounds (round limit reached)"}, prCheck{}, false},
-		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
+		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, false},
+		{"a failing gate with an out-of-plan edit", runner.Summary{NeedsOwner: true}, prCheck{Planned: true, OutOfPlan: []string{"b.go"}}, false},
 		{"a concurrent run's plan alone", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, false},
 		{"an unread write set", runner.Summary{Ready: true}, prCheck{Unread: true}, true},
+		{"an out-of-plan edit with an unread write set", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}, Unread: true}, true},
+		{"an out-of-plan edit with a ticket changed mid-run", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}, TicketChanged: &dispatcher.TicketChange{}}, true},
 		{"a front-end change", runner.Summary{Ready: true}, prCheck{FrontEnd: []string{"web/"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -925,7 +957,7 @@ func TestDraftPRNamesEveryReasonTheRunHoldsItBack(t *testing.T) {
 		"a clear write set":        {prCheck{}, false},
 		"no recorded plan":         {prCheck{Planned: false}, false},
 		"an unread write set":      {prCheck{Unread: true}, true},
-		"an edit outside the plan": {prCheck{OutOfPlan: []string{"a.go"}}, true},
+		"an edit outside the plan": {prCheck{OutOfPlan: []string{"a.go"}}, false},
 		"a concurrent run's plan":  {prCheck{Overlap: "FRG-79"}, false},
 		"a ticket changed mid-run": {prCheck{TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
 		"an unread ticket change":  {prCheck{TicketChangedUnread: true}, true},
@@ -1010,6 +1042,11 @@ func TestFrontEnd(t *testing.T) {
 		"the label alone":                     {true, "octo/repo", "", []string{"a.go"}, []string{"area:fe"}},
 		"the label and a prefix":              {true, "octo/repo", setting, changed, []string{"area:fe", "web/"}},
 		"a setting that is not JSON holds":    {false, "octo/repo", "web/", []string{"a.go"}, []string{"WINGMAN_FRONT_END_PATHS"}},
+		"a malformed setting keeps suffixes":  {false, "octo/repo", "web/", []string{"web/a.tsx"}, []string{"WINGMAN_FRONT_END_PATHS", ".tsx"}},
+		"a front-end suffix":                  {false, "octo/repo", "", []string{"web/a.tsx", "web/b.css"}, []string{".tsx", ".css"}},
+		"a front-end suffix in another case":  {false, "octo/repo", "", []string{"web/a.VUE"}, []string{".vue"}},
+		"a repeated front-end suffix once":    {false, "octo/repo", "", []string{"a.tsx", "b.tsx"}, []string{".tsx"}},
+		"a TypeScript file that is not tsx":   {false, "octo/repo", "", []string{"a.ts"}, nil},
 		"no changed files and no label":       {false, "octo/repo", setting, nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1018,6 +1055,14 @@ func TestFrontEnd(t *testing.T) {
 				t.Fatalf("frontEnd = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestEveryFrontEndFileTypeMarksAChange(t *testing.T) {
+	for _, suffix := range []string{".css", ".html", ".jsx", ".scss", ".svelte", ".templ", ".tsx", ".vue"} {
+		if got := frontEnd(quietLogger(), false, "octo/repo", "", []string{"docs/a.md", "app/page" + suffix}); !slices.Equal(got, []string{suffix}) {
+			t.Errorf("marks for a %s file = %v, want it named", suffix, got)
+		}
 	}
 }
 
@@ -1032,6 +1077,72 @@ func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
 	}
 	if !strings.Contains(body, "**Front-end change:** waits for the owner — matched `area:fe`, `web/`; run /fe-sweep before reading the diff") {
 		t.Fatalf("body = %q, want the front-end marks named", body)
+	}
+	if !strings.Contains(body, frontEndBodyMarker) {
+		t.Fatalf("body = %q, want the front-end marker for pr-review's recheck", body)
+	}
+}
+
+func TestPRBodyMarksAFrontEndChangeWhoseChoiceIsOnWithoutSayingItWaits(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "",
+		prCheck{FrontEnd: []string{"web/"}, FrontEndOn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "**Front-end change:**") {
+		t.Fatalf("body = %q, want no wait note while the choice is on", body)
+	}
+	if !strings.Contains(body, frontEndBodyMarker) {
+		t.Fatalf("body = %q, want the front-end marker kept for pr-review's recheck", body)
+	}
+}
+
+// The screenshots job rewrites everything from its heading to the next one, or to
+// the end of a body whose last section it is.
+func TestTheFrontEndMarkerOutlivesTheScreenshotsOfATemplateThatEndsWithThem(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(quietLogger(), encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	head, rest, _ := strings.Cut(prTemplate(t), "## Screenshots")
+	_, notes, _ := strings.Cut(rest, "## Notes")
+	_, body, err := renderPR(head+"## Notes"+notes+"\n## Screenshots\n", prRecord, sum, "", "https://example.test/run", "",
+		prCheck{FrontEnd: []string{"web/"}, FrontEndOn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot, err := runner.ReplaceScreenshots(body, "## Screenshots\n\nshots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !frontEndInBody(shot) {
+		t.Fatalf("body = %q, want the front-end marker kept", shot)
+	}
+}
+
+func TestUnreadSettingsStillHoldAFrontEndChange(t *testing.T) {
+	check := prCheck{Planned: true, FrontEnd: []string{"web/", ".tsx"}}
+	tk := prRecord.Ticket()
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
+	v := decideAutoMerge(context.Background(), quietLogger(), "run-1", "octo/scratch",
+		&fakeAutoMergeSwitchStore{readErr: errors.New("firestore is unreachable")}, fakeRecentRewrites{}, tk, sum, "", check)
+	if v.Merge || v.FrontEndOn || v.Hold.Reason != runner.WaitAutoMergeUnread || v.WaitReason != runner.WaitFrontEnd {
+		t.Fatalf("verdict = %+v, want the unread hold with the front-end wait first", v)
+	}
+	check.FrontEndOn = v.FrontEndOn
+	if got := prOutputs("feat: x", tk, sum, "", v.Merge, false, check); got["needs_owner"] != "true" || got["auto_merge"] != "false" {
+		t.Fatalf("outputs = %v, want needs_owner true and auto_merge false", got)
+	}
+	if fixRoundsEligible(tk, sum, "", check) {
+		t.Fatal("fixRoundsEligible = true, want false while the front-end choice is unread")
+	}
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "**Front-end change:** waits for the owner — matched `web/`, `.tsx`") {
+		t.Fatalf("body = %q, want the front-end wait with its marks", body)
 	}
 }
 
@@ -1076,6 +1187,28 @@ func TestPROutputsMarkAFrontEndPROrARedLoopForTheOwner(t *testing.T) {
 			t.Fatalf("auto_merge = %q, needs_owner = %q; want false and true", got["auto_merge"], got["needs_owner"])
 		}
 	})
+}
+
+func TestAFrontEndChoiceThatIsOnMakesAFrontEndChangeEligible(t *testing.T) {
+	on := &fakeAutoMergeSwitchStore{setting: store.AutoMergeSetting{
+		Enabled:      true,
+		Repositories: map[string]bool{"octo/scratch": true},
+		FrontEnd:     map[string]bool{"octo/scratch": true},
+	}}
+	tk := prRecord.Ticket()
+	sum := runner.Summary{Outcome: runner.OutcomeBuilt, Ready: true}
+	check := prCheck{Planned: true, FrontEnd: []string{"web/"}}
+	v := decideAutoMerge(context.Background(), quietLogger(), "run-1", "octo/scratch", on, fakeRecentRewrites{}, tk, sum, "", check)
+	if !v.Merge || v.WaitReason != "" || !v.FrontEndOn {
+		t.Fatalf("verdict = %+v, want the front-end change to merge with no wait", v)
+	}
+	check.FrontEndOn = v.FrontEndOn
+	if got := prOutputs("feat: x", tk, sum, "", v.Merge, false, check); got["auto_merge"] != "true" || got["needs_owner"] != "" {
+		t.Fatalf("auto_merge = %q, needs_owner = %q; want true and empty", got["auto_merge"], got["needs_owner"])
+	}
+	if !fixRoundsEligible(tk, sum, "", check) {
+		t.Fatal("fixRoundsEligible = false, want a front-end change with its choice on fixed like any other PR")
+	}
 }
 
 func TestSupersededOutputIsEmptyUnlessAPRIsReplaced(t *testing.T) {
@@ -1145,6 +1278,7 @@ func TestFixRoundsEligible(t *testing.T) {
 		{"a draft is not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, false},
 		{"a findings-only run is", "M", "", func(s *runner.Summary) { s.Ready, s.FindingsOnly, s.ReviewFindingsOpen = false, true, 1 }, prCheck{Planned: true}, true},
 		{"a failed gate is not", "M", "test", nil, prCheck{Planned: true}, false},
+		{"an out-of-plan edit is", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"extra.go"}}, true},
 		{"a front-end change is not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, false},
 		{"size M with no plan is not", "M", "", nil, prCheck{}, false},
 		{"size M with a plan is", "M", "", nil, prCheck{Planned: true}, true},

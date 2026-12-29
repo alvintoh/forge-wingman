@@ -41,7 +41,7 @@ const mainRef = "origin/main"
 //
 // The write set is this job's own: the files the branch changes, read out of the
 // bundle the model job uploaded, measured against the plan the run record
-// carries.
+// carries, or the plan the build's summary carries when the record has none.
 func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("pr-meta", flag.ContinueOnError)
 	runID := fs.String("run-id", "", "run record to read the ticket from")
@@ -114,6 +114,9 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		logger.Warn("supersededByRetryUnread", "run", *runID, "err", err.Error())
 	}
 	sum := buildSummary(logger, *summary, buildAttempt(logger, *attemptID, e), rec.Ticket(), time.Now())
+	if len(plan.Files) == 0 && len(sum.PlanFiles) > 0 {
+		plan.Files = sum.PlanFiles
+	}
 	changed, err := runner.Bundle{Path: *bundle, Repo: workRepo, Branch: *branch, Base: mainRef,
 		RunID: e.runID}.ChangedFiles(ctx)
 	if err != nil {
@@ -141,6 +144,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	}
 	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, runner.FailedGate(*checkReport), check)
+	check.FrontEndOn = verdict.FrontEndOn
 	check.Hold = verdict.Hold
 	check.Rate = verdict.RateWords
 	title, body, err := renderPR(string(tmpl), rec, sum, runner.FailedGate(*checkReport), *runURL, *loopDetail, check)
@@ -216,13 +220,18 @@ type prCheck struct {
 	Protected runner.ProtectedChange
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
 	// name and no generated entry matches, empty for a run no plan stage recorded.
+	// The PR body lists it; it holds nothing.
 	OutOfPlan []string
 	// UnplannedGenerated is what OutOfPlan leaves out for a generated entry. The
 	// PR body names it and it holds nothing.
 	UnplannedGenerated []string
-	// FrontEnd names what marks the change as front-end work: the ticket's label
-	// and each declared path prefix the write set falls under.
+	// FrontEnd names what marks the change as front-end work: the ticket's label,
+	// each declared path prefix the write set falls under and each front-end
+	// file suffix it changes.
 	FrontEnd []string
+	// FrontEndOn is the project's saved Front-end changes choice; false when it
+	// is off or could not be read, so front-end work waits for the owner.
+	FrontEndOn bool
 	// Overlap names the in-flight run whose planned write set Changed touches,
 	// or "" when none does. The PR body names it as information; it holds nothing.
 	Overlap string
@@ -275,9 +284,18 @@ func (c prCheck) unconfirmed() bool {
 	return c.ProvisionalUnread || slices.ContainsFunc(c.Provisional, func(p runner.Provisional) bool { return !p.Confirmed })
 }
 
-// frontEnd reports whether the change is front-end work, which waits for the owner.
+// frontEnd reports whether the change is front-end work that waits for the
+// owner: marked as front-end while the project's choice is off or unread.
 func (c prCheck) frontEnd() bool {
-	return len(c.FrontEnd) > 0
+	return len(c.FrontEnd) > 0 && !c.FrontEndOn
+}
+
+// frontEndMarks names why a front-end change waits, empty when it does not.
+func (c prCheck) frontEndMarks() []string {
+	if !c.frontEnd() {
+		return nil
+	}
+	return c.FrontEnd
 }
 
 // checksConfigChanged reports whether the branch changes the checks file, or puts
@@ -296,18 +314,21 @@ func protectedChange(checks *runner.ChecksConfig, readErr error, changed []strin
 	return runner.ProtectedChange{Paths: checks.ProtectedChanged(changed)}
 }
 
-// clear reports whether nothing about the run's write set holds the PR back.
-func (c prCheck) clear() bool {
-	return !c.Unread && len(c.OutOfPlan) == 0
-}
-
 // planRecorded reports whether plan names a write set to check the branch against.
 func planRecorded(plan runner.PlanRecord) bool { return len(plan.Files) > 0 }
 
+// frontEndSuffixes are the file suffixes that mark a change as front-end work.
+var frontEndSuffixes = []string{".css", ".html", ".jsx", ".scss", ".svelte", ".templ", ".tsx", ".vue"}
+
+// frontEndBodyMarker marks a front-end change in the pull request body for
+// pr-review to recheck after the project's choice changes. It is the first line,
+// because the screenshots job replaces everything from its own heading to the next.
+const frontEndBodyMarker = "<!-- wingman:front-end -->"
+
 // frontEnd names what marks a run as a front-end change: the ticket's label,
-// then each of repository's declared prefixes that changed has a file under. A
-// setting that cannot be read marks every change, so a typo holds a PR rather
-// than releasing it.
+// each of repository's declared prefixes that changed has a file under, and
+// each front-end file suffix changed. A setting that cannot be read marks every
+// change, so a typo holds a PR rather than releasing it.
 func frontEnd(logger *slog.Logger, labelled bool, repository, setting string, changed []string) []string {
 	var marks []string
 	if labelled {
@@ -317,7 +338,8 @@ func frontEnd(logger *slog.Logger, labelled bool, repository, setting string, ch
 	if setting != "" {
 		if err := json.Unmarshal([]byte(setting), &byRepo); err != nil {
 			logger.Warn("frontEndPathsUnreadable", "err", err.Error())
-			return append(marks, "WINGMAN_FRONT_END_PATHS")
+			marks = append(marks, "WINGMAN_FRONT_END_PATHS")
+			byRepo = nil
 		}
 	}
 	for repo, prefixes := range byRepo {
@@ -330,7 +352,20 @@ func frontEnd(logger *slog.Logger, labelled bool, repository, setting string, ch
 			}
 		}
 	}
-	return marks
+	return append(marks, frontEndSuffixesOf(changed)...)
+}
+
+// frontEndSuffixesOf is each front-end file suffix changed has, once, in the
+// order first met.
+func frontEndSuffixesOf(changed []string) []string {
+	var found []string
+	for _, file := range changed {
+		suffix := strings.ToLower(path.Ext(file))
+		if slices.Contains(frontEndSuffixes, suffix) && !slices.Contains(found, suffix) {
+			found = append(found, suffix)
+		}
+	}
+	return found
 }
 
 // underPrefix reports whether a file in files is prefix or sits under it. A
@@ -345,10 +380,12 @@ func underPrefix(files []string, prefix string) bool {
 }
 
 // outOfPlan is what the branch's changed files hold that the plan the run
-// record carries does not name. A run no plan stage recorded — an S ticket, and
+// record or the build's summary carries does not name. A run no plan stage
+// recorded — an S ticket, and
 // every run until the plan stage is switched on — has no trusted list to be
 // outside of, so nothing is out of plan. A file checks lists as generated is
-// not either; checks is nil when it was not read.
+// not either; checks is nil when it was not read. The PR body lists these
+// files and they hold nothing.
 func outOfPlan(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []string) []string {
 	if len(plan.Files) == 0 {
 		return nil
@@ -391,14 +428,14 @@ func writeSetsTouch(planned, changed []string) bool {
 
 // draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop ended
 // not ready on something other than its findings or a state it marks for the
-// owner — a review that errored — the run's write set is not clear — an edit
-// outside the plan, or a write set that could not be read — or the run's ticket
-// changed after it read it. A concurrent run's plan touching these files is
-// named in the body as information and holds nothing. A run held back by its
+// owner — a review that errored — the run's write set could not be read, or the
+// run's ticket changed after it read it. An edit outside the plan, a concurrent
+// run's plan touching these files and a generated file the plan does not name
+// are named in the body as information and hold nothing. A run held back by its
 // open findings alone, or by a gate still failing after its fix rounds, opens
 // ready with them in its body.
 func draftPR(sum runner.Summary, check prCheck) bool {
-	return !runReady(sum) || !check.clear() || check.ticketChanged()
+	return !runReady(sum) || check.Unread || check.ticketChanged()
 }
 
 // runReady reports whether the build left the run ready to open its PR: the
@@ -409,7 +446,8 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
 // the run read it — failing a check gate, a pre-open loop that ended red for the
-// owner, changing front-end code, changing the checks file or a protected path, holding a
+// owner, changing front-end code while the project's front-end choice is off,
+// changing the checks file or a protected path, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
 // recorded plan, or an auto-merge hold — the switch, its repository's choice,
 // its settings or the escape latch. A size-S run needs no plan: its write set
@@ -509,12 +547,12 @@ func rateAttrs(d dispatcher.AutoMergeDecision) []any {
 }
 
 // fixRoundsEligible reports whether the run's PR gets fix rounds after its
-// review: not front-end, not a draft, no failed check gate, and a recorded plan
-// unless it is size S. Neither the run's size nor the review sample holds a PR
-// any more, so a size-L or sampled PR is fixed like any other. It reads none of
-// the auto-merge decision — the switch, a hold, the rewrite rate or an
-// unconfirmed decision — so whether a PR is fixed and whether it merges itself
-// stay separate answers.
+// review: not a front-end change waiting for the owner, not a draft, no failed
+// check gate, and a recorded plan unless it is size S. Neither the run's size
+// nor the review sample holds a PR any more, so a size-L or sampled PR is fixed
+// like any other. It reads none of the auto-merge decision — the switch, a hold,
+// the rewrite rate or an unconfirmed decision — so whether a PR is fixed and
+// whether it merges itself stay separate answers.
 func fixRoundsEligible(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) bool {
 	return !check.frontEnd() &&
 		!draftPR(sum, check) &&
@@ -544,6 +582,9 @@ type autoMergeVerdict struct {
 	Hold autoMergeHold
 	// WaitReason is the run's wait reason, the first that holds.
 	WaitReason runner.WaitReason
+	// FrontEndOn is the project's saved Front-end changes choice, false when
+	// it is off or could not be read.
+	FrontEndOn bool
 }
 
 // decideAutoMerge reads the owner's settings — the switch, each repository's
@@ -555,6 +596,7 @@ type autoMergeVerdict struct {
 func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository string, switches autoMergeSwitchStore, rewrites recentRewrites,
 	t runner.Ticket, sum runner.Summary, failedGate string, check prCheck) autoMergeVerdict {
 	setting, err := switches.Read(ctx)
+	check.FrontEndOn = err == nil && setting.FrontEndOn(repository)
 	hold := autoMergeHold{}
 	switch {
 	case err != nil:
@@ -574,6 +616,7 @@ func decideAutoMerge(ctx context.Context, logger *slog.Logger, runID, repository
 		RateWords:  rateWords(rate),
 		Hold:       hold,
 		WaitReason: waitReason(sum, check, hold.Reason),
+		FrontEndOn: check.FrontEndOn,
 	}
 }
 
@@ -626,19 +669,24 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // renderPR is the PR's title and body for rec's ticket, taken from the build's
 // summary: the record gains the build's fields only after the PR opens.
 // loopDetail is the pre-PR loop's report of what it left open, and check names
-// what pr-meta established about the write set — each of which keeps it a
-// draft, except the loop's findings and a gate it marks for the owner, which the
-// body lists while the PR opens ready. The summary's own findings travel with it: the pre-open review's
-// report is part of the body whether or not they kept it a draft.
+// what pr-meta established about the write set — an unread write set keeps it a
+// draft, while out-of-plan files and other write-set notes are listed in the
+// body and hold nothing; the loop's findings and a gate it marks for the owner
+// are listed while the PR opens ready. The summary's own findings travel with
+// it: the pre-open review's report is part of the body whether or not they kept
+// it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,
-		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
+		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.frontEndMarks(),
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
 		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated, sum.WorkflowChangesNote()...)
 	if err != nil {
 		return "", "", err
+	}
+	if len(check.FrontEnd) > 0 {
+		body = frontEndBodyMarker + "\n" + body
 	}
 	return prTitle(sum, t), body, nil
 }

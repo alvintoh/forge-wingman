@@ -116,12 +116,13 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 // repairGateRunner is the repair gates and checks runner in a container of
 // image with no network: the resolved branch's tests are code an agent wrote,
 // and this job holds the model identity's credentials file and the API keys.
-// The gates run no lint gate and no web step of their own, but their
-// `go test ./...` runs the whole module's tests, internal/runner's among them,
-// and those exec golangci-lint, so the host's linter is mounted into the
-// container; it needs the module cache and the repo's git common directory too,
-// resolved now, before any agent runs. Bun is mounted only when the host has
-// it, so a generated-only repair needs no bun for a Go generate command.
+// The gates run no lint gate and no web step of their own, but the default
+// repair gates' `go test ./...` runs the whole module's tests, internal/runner's
+// among them, and those exec golangci-lint, so the host's linter is mounted
+// into the container; it needs the module cache and the repo's git common
+// directory too, resolved now, before any agent runs. Bun is mounted only when
+// the host has it, so a generated-only repair needs no bun for a Go generate
+// command, and a checks file's gates get it when they run.
 func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.ContainerChecks, error) {
 	linter, err := hostLinter()
 	if err != nil {

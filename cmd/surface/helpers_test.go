@@ -103,11 +103,15 @@ type stubAutoMerge struct {
 	enabled      bool
 	escaped      dispatcher.MergeEscape
 	repositories map[string]bool
+	frontEnd     map[string]bool
 	readErr      error
 	setErr       error
-	// choices is each repository choice a write saved, as repository:choice.
+	// choices is each repository auto-merge choice a write saved, as repository:choice.
 	choices   []string
 	choiceErr error
+	// frontEnds is each repository front-end choice a write saved, as repository:choice.
+	frontEnds   []string
+	frontEndErr error
 	// reads is how many times the settings were read.
 	reads int
 	// setAt is when the last write happened, zero while none did.
@@ -119,7 +123,12 @@ func (s *stubAutoMerge) Read(context.Context) (store.AutoMergeSetting, error) {
 	if s.readErr != nil {
 		return store.AutoMergeSetting{}, s.readErr
 	}
-	return store.AutoMergeSetting{Enabled: s.enabled, Escaped: s.escaped, Repositories: s.repositories}, nil
+	return store.AutoMergeSetting{
+		Enabled:      s.enabled,
+		Escaped:      s.escaped,
+		Repositories: s.repositories,
+		FrontEnd:     s.frontEnd,
+	}, nil
 }
 
 func (s *stubAutoMerge) SetEnabled(_ context.Context, enabled bool, at time.Time) error {
@@ -143,6 +152,22 @@ func (s *stubAutoMerge) SetRepositoryEnabled(_ context.Context, repository strin
 	}
 	s.repositories[strings.ToLower(repository)] = enabled
 	s.choices = append(s.choices, fmt.Sprintf("%s:%t", repository, enabled))
+	return nil
+}
+
+// SetRepositoryFrontEndEnabled saves the front-end choice under the lower-case repository.
+func (s *stubAutoMerge) SetRepositoryFrontEndEnabled(_ context.Context, repository string, enabled bool) error {
+	if s.frontEndErr != nil {
+		return s.frontEndErr
+	}
+	if s.choiceErr != nil {
+		return s.choiceErr
+	}
+	if s.frontEnd == nil {
+		s.frontEnd = map[string]bool{}
+	}
+	s.frontEnd[strings.ToLower(repository)] = enabled
+	s.frontEnds = append(s.frontEnds, fmt.Sprintf("%s:%t", repository, enabled))
 	return nil
 }
 

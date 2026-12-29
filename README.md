@@ -253,8 +253,11 @@ wherever CI's `web` job would.
 A repository names its own gates in `.wingman/checks.json`, which replace those defaults:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
-  stops the plan or build before any model runs, and the log names `checks-config-invalid`
-  and the rule it broke.
+  stops the plan, build or rebase repair before any model runs, and the log names
+  `checks-config-invalid` and the rule it broke. A rebase repair reads the file from the
+  trusted base commit it rebases onto, never the branch, and runs its gates and services;
+  without one it runs the fixed Go repair gates. A failing gate names itself and writes no
+  bundle, and the repair's time limit names itself when it runs out.
 - The gates run in the file's order and stop at the first failure. Each command is a list,
   run without a shell. One round of them may take 22 minutes in all; a gate still running
   then has failed.
@@ -285,8 +288,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   password. The runner chooses the image and how it starts.
 - `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
   network, before the build agent starts, for a tool the gates need and no package manager
-  covers. Its `argv` has a gate's limits. A rebase repair runs it only when a generated file
-  conflicts, on `main`'s files.
+  covers. Its `argv` has a gate's limits. A rebase repair runs it over `main`'s files before
+  its configured gates and any generate command, and keeps its folder through those gates.
 - `"format": {"argv": ["make", "fmt"]}`, beside `gates`, is a command that formats the code
   before each round of gates, so a badly formatted file costs no agent round. Its `argv` has a
   gate's limits, and a gate may be named `format` too.
@@ -314,8 +317,8 @@ within five minutes, and a failed pull stops the run with `checks-run`. If the s
 no connection within 60 seconds, or has exited when a gate fails, the run stops with
 `checks-run` and names Postgres, and the agent is not told a gate failed. The database lives in
 memory: its files share `/tmp`, which holds at most half the host's memory, and `/dev/shm`,
-which parallel queries use, holds 64 MB. The rebase repair gates and the web guard probes get no
-Postgres. A runner killed outright leaves its `wingman-postgres-*`
+which parallel queries use, holds 64 MB. The web guard probes get no Postgres. A runner killed
+outright leaves its `wingman-postgres-*`
 container running until the host goes or someone removes it.
 
 The run's `check` job runs the same file once more on the finished branch, services included, with

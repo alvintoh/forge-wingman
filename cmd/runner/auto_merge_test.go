@@ -71,6 +71,12 @@ func TestAutoMergeSwitchPrintsTheCurrentSettingsWhenNothingIsNamed(t *testing.T)
 			}},
 			"on, octo/other off, octo/scratch on\n",
 		},
+		"saved front-end choices": {
+			store.AutoMergeSetting{Enabled: true, FrontEnd: map[string]bool{
+				"octo/scratch": true, "octo/other": false,
+			}},
+			"on, octo/other front-end off, octo/scratch front-end on\n",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer

@@ -105,8 +105,8 @@ func runAutoMergeSwitch(ctx context.Context, logger *slog.Logger, out io.Writer,
 }
 
 // autoMergeSettingWords prints the settings as the command's one line: the
-// switch, every saved repository choice sorted by repository, and the escaped
-// PR while one holds auto-merge off.
+// switch, every saved repository auto-merge and front-end choice sorted by
+// repository, and the escaped PR while one holds auto-merge off.
 func autoMergeSettingWords(s store.AutoMergeSetting) string {
 	word := modeOff
 	if s.Enabled {
@@ -119,6 +119,13 @@ func autoMergeSettingWords(s store.AutoMergeSetting) string {
 			choice = modeOn
 		}
 		line += fmt.Sprintf(", %s %s", repository, choice)
+	}
+	for _, repository := range slices.Sorted(maps.Keys(s.FrontEnd)) {
+		choice := modeOff
+		if s.FrontEnd[repository] {
+			choice = modeOn
+		}
+		line += fmt.Sprintf(", %s front-end %s", repository, choice)
 	}
 	if s.Escaped.PR > 0 {
 		line += fmt.Sprintf(", escaped %s#%d until switched on again", s.Escaped.Repo, s.Escaped.PR)

@@ -6,6 +6,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { renderToString } from "react-dom/server";
+import type { Project } from "../project-list";
 import { MergeStatusCard, type MergeStatusCardProps } from "./status-card";
 import type { MergeState, Tile } from "./types";
 
@@ -22,12 +23,13 @@ const merge: MergeState = {
   escaped_by: 0,
   escaped_reason: "",
   escape_days: 7,
+  front_end_off: [],
 };
 
 // The settings pill is a router Link, so the card renders inside a one-route memory router.
 async function card(props: Partial<MergeStatusCardProps> = {}): Promise<string> {
   const root = createRootRoute({
-    component: () => <MergeStatusCard merge={merge} {...props} />,
+    component: () => <MergeStatusCard merge={merge} projects={[]} {...props} />,
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory() });
   await router.load();
@@ -51,6 +53,23 @@ const off = { ...on, effective: false, reason: "repository-off" };
 // shownLine is the rate line a reader sees, not the invisible ones that size the card.
 function shownLine(markup: string): string | undefined {
   return /<span class="col-start-1 row-start-1 min-w-0 wrap-anywhere">([^<]*)</.exec(markup)?.[1];
+}
+
+// lines is the card's list of who merges what.
+function lines(markup: string): string[] {
+  return [...markup.matchAll(/<li[^>]*>([^<]*)</g)].map((line) => line[1] ?? "");
+}
+
+function listed(repository: string): Project {
+  return {
+    repository,
+    linear_project: repository,
+    added_at: "2026-01-20T10:00:00Z",
+    paused: false,
+    reach: { status: "reachable" },
+    snapshot: null,
+    queue: { in_flight: 0, held: 0 },
+  };
 }
 
 function stateWord(markup: string): string | undefined {
@@ -117,7 +136,38 @@ describe("MergeStatusCard", () => {
   it("says who merges what as drawn", async () => {
     const markup = await card();
     expect(markup).toContain("Merges itself: any size, including open review findings.");
-    expect(markup).toContain("You merge: front-end changes.");
+    expect(markup).not.toContain("You merge");
+  });
+
+  const WAITS = "You merge: front-end changes.";
+
+  it.each([
+    [["acme/widgets"], "widgets"],
+    [["acme/gadgets", "acme/widgets"], "gadgets and widgets"],
+    [["acme/gadgets", "acme/sprockets", "acme/widgets"], "gadgets, sprockets and 1 more"],
+    [["acme/gadgets", "acme/parts", "acme/sprockets", "acme/widgets"], "gadgets, parts and 2 more"],
+  ])("names the projects whose front-end changes wait: %j", async (front_end_off, names) => {
+    const markup = await card({ merge: { ...merge, front_end_off } });
+    expect(lines(markup)[1]).toBe(`You merge: front-end changes in ${names}.`);
+  });
+
+  it("names a waiting project in full while another listed one shares its name", async () => {
+    const projects = ["acme/widgets", "other/widgets"].map(listed);
+    const markup = await card({ merge: { ...merge, front_end_off: ["acme/widgets"] }, projects });
+    expect(lines(markup)[1]).toBe("You merge: front-end changes in acme/widgets.");
+  });
+
+  it("says a chosen project's front-end changes wait only while its choice is off", async () => {
+    const waiting = { ...merge, front_end_off: ["acme/widgets"] };
+    expect(lines(await card({ merge: waiting, project: off }))[1]).toBe(WAITS);
+    const other = { ...merge, front_end_off: ["acme/gadgets"] };
+    expect(lines(await card({ merge: other, project: off }))).toHaveLength(1);
+  });
+
+  it("says front-end changes wait while the choices are unread", async () => {
+    const unread = { ...merge, front_end_off: null };
+    expect(lines(await card({ merge: unread }))[1]).toBe(WAITS);
+    expect(lines(await card({ merge: unread, project: off }))[1]).toBe(WAITS);
   });
 
   it("links to Configuration, with the chosen project's own settings open", async () => {

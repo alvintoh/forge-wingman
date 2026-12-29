@@ -76,9 +76,11 @@ type BuildDeps struct {
 	Setup SetupRunner
 	// postgres is unset outside tests.
 	postgres postgresOptions
-	// RepairGates runs the gates a resolved rebase must pass before its commits
-	// are handed back: gofmt, go vet, the build and the package tests. nil
-	// refuses every repair, so a resolution is never bundled unverified.
+	// RepairGates runs the fixed Go gates a resolved rebase must pass before its
+	// commits are handed back when the base carries no checks file: gofmt, go
+	// vet, the build and the package tests. A checks file's gates run through
+	// Checks instead; nil refuses a repair whose base carries no checks file, so
+	// a resolution is never bundled unverified.
 	RepairGates RepairGateRunner
 	// Format fixes a failing formatting gate in place; nil leaves every gate
 	// failure to the build agent.
@@ -202,14 +204,14 @@ const localBranch = BranchPrefix + "wt"
 // The summary is reported on every return path, a panic included. The agent
 // never runs unless the identity matches, the ticket is buildable, the model is
 // well formed and the projection was found and valid. A build that edits a
-// file outside its plan is still committed, but never ready, and names those
-// files in its summary. A build stopped by its budget, its agent's deadline or
-// its agent's lack of progress still commits and bundles what it edited, never
-// ready, keeping that stop.
+// file outside its plan is still committed and its summary stays ready; the
+// pull request body lists those files and they hold nothing. A build stopped by
+// its budget, its agent's deadline or its agent's lack of progress still commits
+// and bundles what it edited, never ready, keeping that stop.
 //
 // A ticket carrying plan files was already planned by the plan stage,
-// so Build skips planning and checks what it edited against the list it was
-// handed instead.
+// so Build skips planning. Either way the plan's file list rides in the summary
+// for pr-meta, which checks the branch's write set against it.
 //
 // A checks file's setup command runs once, before the build agent's first round
 // and on the starting commit's files. Its time comes out of the build budget.
@@ -404,6 +406,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 				return BuildResult{}, err
 			}
 		}
+		sum.PlanFiles = planFiles
 	}
 
 	var checksOK bool
@@ -447,7 +450,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		var bundle string
 		if cerr := timed(PhaseCommit, nil, "", func() error {
 			var cerr error
-			bundle, cerr = commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
+			bundle, cerr = commitWork(ctx, d, c, wt, &sum, msg, pushBranch)
 			return cerr
 		}); cerr != nil {
 			return BuildResult{}, cerr
@@ -509,7 +512,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
 	wt.leaveNested = sum.testsNest
 	if err := timed(PhaseCommit, nil, "", func() error {
-		bundle, err := commitWork(ctx, d, c, wt, &sum, msg, planFiles, pushBranch)
+		bundle, err := commitWork(ctx, d, c, wt, &sum, msg, pushBranch)
 		if err != nil {
 			return err
 		}
@@ -560,7 +563,7 @@ func leftOutDetail(n int) string {
 // bundles them as pushBranch, recording the commit on sum. It returns the
 // bundle's path, empty when the commit held no file. A nested repository the
 // commit leaves out holds the PR as a draft.
-func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, msg CommitMessage, planFiles []string, pushBranch string) (bundle string, err error) {
+func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, msg CommitMessage, pushBranch string) (bundle string, err error) {
 	if err := wt.Verify(ctx); err != nil {
 		switch {
 		case errors.Is(err, ErrGitTampered):
@@ -617,14 +620,6 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 	d.Logger.Info("changesCommitted", "files", len(files))
 	if len(files) == 0 {
 		return "", nil
-	}
-	if c.Ticket.Size != "S" {
-		if extra := d.ChecksConfig.OutOfPlanFiles(files, planFiles); len(extra) > 0 {
-			// An edit outside the plan holds the PR itself, so neither open
-			// findings nor a failing gate is the reason it is a draft.
-			sum.Ready, sum.FindingsOnly, sum.NeedsOwner = false, false, false
-			d.Logger.Info("outOfPlanEdits", "files", len(extra))
-		}
 	}
 	for _, secret := range c.Secrets {
 		if err := wt.CheckSecret(ctx, secret); err != nil {

@@ -502,3 +502,14 @@ func TestPRReviewWorkflowCarriesTheGeneratedCount(t *testing.T) {
 		}
 	}
 }
+
+// The post step judges the files at the reviewed head by the declared front-end paths,
+// so it reads the variable run.yml's pr-meta step reads.
+func TestPRReviewWorkflowPassesTheFrontEndPaths(t *testing.T) {
+	step := stepText(t, workflowJob(t, "pr-review.yml", "post"), "        name: Post the review and its status\n")
+	for _, want := range []string{"          FRONT_END_PATHS: ${{ vars.WINGMAN_FRONT_END_PATHS }}\n", `-front-end-paths "$FRONT_END_PATHS"`} {
+		if !strings.Contains(step, want) {
+			t.Errorf("pr-review.yml's post step lacks %q", want)
+		}
+	}
+}

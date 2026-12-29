@@ -716,7 +716,7 @@ func TestACommitThatLeavesARepositoryOutIsADraft(t *testing.T) {
 			deps, _, _ := testDeps(validObjects(), &fakeAgent{})
 			c := testConfig(t, w.Dir)
 			c.Ticket.Size = "S"
-			if _, err := commitWork(context.Background(), deps, c, w, &sum, CommitMessage{}, nil, "wingman/pushed"); err != nil {
+			if _, err := commitWork(context.Background(), deps, c, w, &sum, CommitMessage{}, "wingman/pushed"); err != nil {
 				t.Fatal(err)
 			}
 			if sum.Ready || sum.FindingsOnly || sum.NeedsOwner || sum.leftOut != 1 {
