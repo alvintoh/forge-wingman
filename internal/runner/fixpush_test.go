@@ -496,3 +496,34 @@ func TestFixPushPushesAnotherFileBesideTheChecksFile(t *testing.T) {
 		t.Fatalf("FixPush = %v, want a file the gates never read pushed", err)
 	}
 }
+
+// A merge that deletes the branch leaves the checkout without the round's parent,
+// so the bundle cannot be fetched: the merge is what the push reports.
+func TestFixPushNamesTheMergeWhenTheBranchIsGone(t *testing.T) {
+	f := newPushFixture(t)
+	bundle := f.goodRound(t)
+	clone := filepath.Join(t.TempDir(), "clone")
+	mustGit(t, f.work, "init", "-q", clone)
+	in := f.input(bundle)
+	in.Repo = clone
+	in.Head = func(context.Context) (FixPushHead, error) {
+		return FixPushHead{Ref: pushBranch, SHA: f.expected, Merged: true}, nil
+	}
+	_, err := FixPush(context.Background(), in)
+	wantRefusal(t, err, FixPushMerged)
+}
+
+func TestFixPushReadsTheHeadAgainJustBeforeItPushes(t *testing.T) {
+	f := newPushFixture(t)
+	in := f.input(f.goodRound(t))
+	reads := 0
+	in.Head = func(context.Context) (FixPushHead, error) {
+		reads++
+		return FixPushHead{Ref: pushBranch, SHA: f.expected, Merged: reads > 1}, nil
+	}
+	_, err := FixPush(context.Background(), in)
+	wantRefusal(t, err, FixPushMerged)
+	if got := f.originHead(t); got != f.expected {
+		t.Fatalf("the branch is at %s, want it left at %s", got, f.expected)
+	}
+}

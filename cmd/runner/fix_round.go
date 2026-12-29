@@ -18,7 +18,7 @@ import (
 
 func init() {
 	registerCommand("fix-round",
-		"-branch <b> -head <sha> [-state <path>] [-started <RFC3339>] -findings <text> -out <dir> -ticket-file <path> -agent-image <ref> -model <m>  run one fix round at a head and write its commit as fix.bundle and its state as fix-state.json",
+		"-branch <b> -head <sha> [-state <path>] [-started <RFC3339>] -findings <text> -out <dir> -ticket-file <path> -agent-image <ref> -checks-image <ref> -model <m>  run one fix round at a head, check it and write its commit as fix.bundle and its state as fix-state.json",
 		envStage, runWithEnv(fixRound), withRates())
 }
 
@@ -45,6 +45,7 @@ func fixRound(ctx context.Context, logger *slog.Logger, e env, args []string) er
 	ticketFile := fs.String("ticket-file", "", "path to the run's ticket, as the ticket subcommand wrote it")
 	out := fs.String("out", "", "directory to write the round's artifact to")
 	agentImage := fs.String("agent-image", "", agentImageRequiredUsage)
+	checksImage := fs.String("checks-image", "", "Go image, pinned by digest, to run the round's checks in; required")
 	agentEgress := fs.String("agent-egress", "", agentEgressUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -76,7 +77,11 @@ func fixRound(ctx context.Context, logger *slog.Logger, e env, args []string) er
 	if state == nil {
 		logger.Warn("fixRoundStartDefaulted", "attempt", e.attemptID)
 	}
-	if err := requireImages(map[string]string{"agent-image": *agentImage}); err != nil {
+	if err := requireImages(map[string]string{"agent-image": *agentImage, "checks-image": *checksImage}); err != nil {
+		return fail(err)
+	}
+	checks, err := containerChecks(ctx, *checksImage, e.tempDir, ".")
+	if err != nil {
 		return fail(err)
 	}
 	t, err := readTicket(*ticketFile)
@@ -96,6 +101,9 @@ func fixRound(ctx context.Context, logger *slog.Logger, e env, args []string) er
 				Projections: store.NewBucket(gcs, e.project+"-projections"),
 				Completions: store.NewBucket(gcs, e.project+"-completions"),
 				Agent:       runner.NewRouter(runner.ProfileBuild, contained...),
+				Checks:      checks.Run,
+				Format:      checks.Format,
+				Setup:       checks.RunSetup,
 				AgentProbe:  probe,
 				Logger:      logger,
 				Now:         time.Now,
@@ -148,7 +156,8 @@ func fixLoopState(prev *runner.FixRoundsState, started string, now time.Time) (*
 // finishFixRound reports a round to the step that reads it: the commit (empty
 // when none), the round the loop is at, the fix stop when the loop ended here and
 // the stop reason and detail when the round failed. A loop that ended — its
-// budget spent, its cap reached, a round that changed no file — returns nil;
+// budget spent, its cap reached, a round that changed no file or failed a gate —
+// returns nil;
 // anything else is a failed run, logged once here.
 func finishFixRound(logger *slog.Logger, output string, round int, res runner.FixRoundResult, err error) error {
 	reason, detail := "", res.Detail

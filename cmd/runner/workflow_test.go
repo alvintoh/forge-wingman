@@ -458,9 +458,18 @@ func TestFixRoundWorkflowGivesEachJobOneCredential(t *testing.T) {
 	for _, w := range []string{
 		"id-token: write",
 		"service_account: ${{ vars.GCP_MODEL_SERVICE_ACCOUNT }}",
-		`git branch "$BRANCH" "refs/remotes/origin/${BRANCH}"`,
+		// A branch deleted by a merge is left to fix-round, which stops on it.
+		`! git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}" || git branch "$BRANCH" "refs/remotes/origin/${BRANCH}"`,
 		`[[ -z "$STATE_ARTIFACT" ]] || state=(-state "$RUNNER_TEMP/previous/fix-state.json")`,
 		"name: fix-${{ inputs.round }}",
+		// The gates run in model.yml's checks image, pulled before the round, with the linter they mount.
+		"CHECKS_IMAGE: " + checksImage(t) + "\n",
+		"uses: $/.github/actions/golangci-lint\n",
+		`docker pull "$CHECKS_IMAGE"`,
+		// Both pulls are waited for before either failure ends the step.
+		"          failed=0\n          wait \"$checks\" || failed=1\n          wait \"$agent\" || failed=1\n          exit \"$failed\"\n",
+		`-checks-image "$CHECKS_IMAGE"`,
+		"--filter name=^wingman-checks- --filter name=^wingman-postgres-",
 		// hashFiles cannot see RUNNER_TEMP, so the state is tested in the shell.
 		`[[ -f "$state" ]] || exit 0`,
 		"if: ${{ !cancelled() && steps.state.outputs.written == 'true' }}",
