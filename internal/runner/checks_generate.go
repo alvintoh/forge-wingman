@@ -157,6 +157,15 @@ func cleanGenerated(entry string) (string, error) {
 // generate commands, for each it has. A generate that failed is the failing
 // gate, and the checks do not run.
 func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []string) (gate, output string, err error) {
+	if gate, output, err = rewriteBeforeChecks(ctx, d, wt, changed); gate != "" || err != nil {
+		return gate, output, err
+	}
+	return d.Checks(ctx, wt.Dir, changed)
+}
+
+// rewriteBeforeChecks runs the starting commit's format and generate commands on
+// wt, for each it has, and returns the one that failed.
+func rewriteBeforeChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []string) (gate, output string, err error) {
 	if d.ChecksConfig != nil && d.ChecksConfig.Format != nil {
 		if gate, output, err = runFormat(ctx, d, wt, changed); gate != "" || err != nil {
 			return gate, output, err
@@ -170,7 +179,7 @@ func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []st
 			return gate, output, err
 		}
 	}
-	return d.Checks(ctx, wt.Dir, changed)
+	return "", "", nil
 }
 
 // runGenerate runs cfg's generate command on wt as checks runs a gate, and

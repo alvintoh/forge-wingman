@@ -49,11 +49,17 @@ const rebaseRepairGenerateLimit = 3 * time.Minute
 
 // rebaseRepairTotalLimit bounds the whole repair, setup and every generate
 // included, so it stops with its reason before the step's own timeout kills it.
-// It holds the round's budget and the gates' limit whole.
+// It holds the round's budget and the gates' limit whole, and it is a gate
+// repair's only limit on its gates.
 const rebaseRepairTotalLimit = 22 * time.Minute
 
 // gateRepairRounds is the most agent rounds a gate repair takes.
 const gateRepairRounds = 2
+
+// gateRepairGatesReserve is the least of the total limit a gate repair holds back
+// for a round's gates before its agent starts: a little over this repository's
+// 4.6 minutes. With the 8-minute round it leaves a second round about 4.
+const gateRepairGatesReserve = 5 * time.Minute
 
 // rebaseRepairJobTimeout is rebase-repair.yml's repair job timeout-minutes, which
 // must agree with it: the longest a round can run, so a recorded time past it
@@ -160,7 +166,7 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 	if in.Bundle == "" {
 		return RebaseRepairResult{}, errors.New("a rebase repair needs the run's bundle")
 	}
-	if in.repairsGate() && (in.Gate == "" || strings.TrimSpace(in.GateOutput) == "") {
+	if in.repairsGate() && (!gateNamePattern.MatchString(in.Gate) || strings.TrimSpace(in.GateOutput) == "") {
 		return RebaseRepairResult{}, errors.New("a gate repair needs the failing gate's name and its output")
 	}
 	failf := func(format string, args ...any) error {
@@ -310,10 +316,11 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 
 // repairGate gives the agent up to gateRepairRounds rounds to fix the failing
 // gate on wt, cut at the branch's head, and commits what they changed once every
-// gate passes. After each round it runs the format, generate and gates a build
-// round does: base's checks file's, or the default ones when it has none, since
-// the fixed repair gates leave out lint and web, which may be what failed. The
-// repair's total limit, counted from began, bounds the rounds.
+// gate passes. After each round it runs repairChecks, with base's checks file or
+// the default gates when it has none, since the fixed repair gates leave out lint
+// and web, which may be what failed. The repair's total limit, counted from
+// began, bounds the rounds and their gates; no round starts without
+// gateRepairGatesReserve, or the time the last gates took, left for its own.
 func repairGate(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepairInput, wt Worktree, base string, began time.Time, limit time.Duration) error {
 	build := wt
 	build.Base = base
@@ -328,32 +335,40 @@ func repairGate(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepair
 	sum := Summary{DurationsMS: map[string]int64{}, StartedAt: began}
 	order := buildOrder(c)
 	gate, output, session, step := in.Gate, in.GateOutput, "", 0
+	reserve := gateRepairGatesReserve
 	for round := 1; gate != ""; round++ {
 		if round > gateRepairRounds {
 			return fmt.Errorf("the repair used its %d rounds with the %s gate still failing:\n%s",
 				gateRepairRounds, gate, truncate(output, checkFeedbackLimit))
 		}
 		now := d.Now()
-		budget := min(rebaseRepairLimit, limit-now.Sub(began))
+		budget := min(rebaseRepairLimit, limit-now.Sub(began)-reserve)
 		timeout, ok := roundTimeout(c.AgentTimeout, now, now, budget, rebaseRepairFloor)
 		if !ok {
-			return fmt.Errorf("the repair's %s limit leaves too little time for round %d", limit, round)
+			return fmt.Errorf("the repair's %s limit leaves too little time for round %d and its gates", limit, round)
 		}
-		call := agentCall{Phase: PhaseRebase, Round: step + 1, Model: order[0], Session: session, Rules: rules,
+		call := agentCall{Phase: PhaseGateRepair, Round: step + 1, Model: order[0], Session: session, Rules: rules,
 			Detail: truncate(gate, stopDetailLimit), Timeout: timeout}
 		if _, session, step, err = runAgentInOrder(ctx, d, c, call, order, d.Agent, wt.Dir, gateRepairPrompt(gate, output, built),
 			&sum, now, budget, rebaseRepairFloor); err != nil {
 			return fmt.Errorf("round %d: %w", round, err)
 		}
+		// An ignored file is never committed, so a gate must not pass because of one.
+		if _, err := wt.git(ctx, "clean", "-ffdXq"); err != nil {
+			return fmt.Errorf("removing the ignored files round %d left: %w", round, err)
+		}
 		if err := checkGateRepair(ctx, d, wt, built); err != nil {
 			return err
 		}
-		gate, output, err = gatesWithin(ctx, rebaseRepairGatesLimit, func(ctx context.Context) (string, string, error) {
-			return generatedChecks(withChecksConfig(ctx, d.ChecksConfig), d, wt, built)
-		})
-		if err != nil {
-			return err
+		start := d.Now()
+		gate, output, err = repairChecks(withChecksConfig(ctx, d.ChecksConfig), d, wt, built)
+		if ctx.Err() != nil {
+			return fmt.Errorf("time ran out during round %d's gates: %w", round, ctx.Err())
 		}
+		if err != nil {
+			return fmt.Errorf("running round %d's gates: %w", round, err)
+		}
+		reserve = max(reserve, d.Now().Sub(start))
 		// Format, generate and the branch's own tests write to the worktree too.
 		if err := checkGateRepair(ctx, d, wt, built); err != nil {
 			return err
@@ -363,6 +378,29 @@ func repairGate(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepair
 		return fmt.Errorf("committing the repair: %w", err)
 	}
 	return nil
+}
+
+// repairChecks runs the format, generate and gates a build round does. A pass
+// whose gates changed a file is an error: they did not all see what is committed.
+func repairChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []string) (gate, output string, err error) {
+	if gate, output, err = rewriteBeforeChecks(ctx, d, wt, changed); gate != "" || err != nil {
+		return gate, output, err
+	}
+	before, err := wt.fileStates(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("reading the worktree before the gates: %w", err)
+	}
+	if gate, output, err = d.Checks(ctx, wt.Dir, changed); gate != "" || err != nil {
+		return gate, output, err
+	}
+	after, err := wt.fileStates(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("reading the worktree after the gates: %w", err)
+	}
+	if names := changedOutside(func(string) bool { return false }, before, after); len(names) > 0 {
+		return "", "", fmt.Errorf("the gates passed on files the gates changed: %s", namedFiles(names))
+	}
+	return "", "", nil
 }
 
 // checkGateRepair refuses a repair that moved the branch off wt.Base, the head it
@@ -404,7 +442,7 @@ func checkGateRepair(ctx context.Context, d BuildDeps, wt Worktree, built []stri
 // output, as a build's own rebuild round gets them, and the files it may edit.
 func gateRepairPrompt(gate, output string, built []string) string {
 	return checkFeedbackPrompt(gate, output) + "\n\nRun no git command, and edit only these files, which the build changed:\n\n" +
-		strings.Join(built, "\n")
+		truncate(strings.Join(built, "\n"), checkFeedbackLimit)
 }
 
 // mergeBase is the commit a and b both build on.
@@ -420,38 +458,24 @@ func mergeBase(ctx context.Context, repo, a, b string) (string, error) {
 // repairGatesWithin runs the repair gates under limit, naming the limit when
 // it runs out and naming a failing gate and its output.
 func repairGatesWithin(ctx context.Context, d BuildDeps, dir string, limit time.Duration) error {
-	gate, output, err := gatesWithin(ctx, limit, func(ctx context.Context) (string, string, error) {
-		return runRepairGates(ctx, d, dir)
-	})
-	if err != nil {
-		return rebaseConflictf("%w", err)
-	}
-	if gate != "" {
-		return rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
-	}
-	return nil
-}
-
-// gatesWithin is run's result under limit. Once limit has passed, a gate that
-// failed names it ahead of its output, and no failing gate is an error.
-func gatesWithin(ctx context.Context, limit time.Duration, run func(context.Context) (string, string, error)) (gate, output string, err error) {
 	gctx, cancel := context.WithTimeoutCause(ctx, limit,
 		fmt.Errorf("the repair gates ran past their %s limit", limit))
 	defer cancel()
-	gate, output, err = run(gctx)
-	if err == nil && gate == "" {
-		err = gctx.Err()
-	}
+	gate, output, err := runRepairGates(gctx, d, dir)
 	if err != nil {
-		return "", "", fmt.Errorf("running the repair gates: %w", checkGatesStopCause(gctx, err))
+		return rebaseConflictf("running the repair gates: %w", checkGatesStopCause(gctx, err))
 	}
 	if gate != "" {
 		if cause := context.Cause(gctx); gctx.Err() != nil && cause != nil &&
 			!strings.Contains(output, cause.Error()) {
 			output = cause.Error() + "\n" + output
 		}
+		return rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
 	}
-	return gate, output, nil
+	if gctx.Err() != nil {
+		return rebaseConflictf("running the repair gates: %w", checkGatesStopCause(gctx, gctx.Err()))
+	}
+	return nil
 }
 
 // runRepairGates runs the gates a resolved rebase must pass: a checks file's

@@ -263,10 +263,13 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   command, generate command and gates run as in a build: those of the checks file in the
   `main` commit the branch started from, or the default gates without one. It writes the
   bundle only when every gate passes, and otherwise says whether its rounds or a time limit
-  ran out. It refuses an empty output, and a repair that touches a file the build did not, a
-  protected path, the checks file or a workflow. Like a rebase repair, it refuses to start
-  beside a GitHub token and uploads each round's transcript under the rebase phase; neither
-  adds its agent cost to the run record.
+  ran out: 22 minutes in all, of which each round keeps at least 5 for its gates. It refuses
+  an empty flag, a repair that touches a file the build did not, a protected path, the checks
+  file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
+  a round leaves before the gates run. Cut the output to under 128 KiB, the most Linux passes
+  in one argument. Like a rebase repair, it refuses to start beside a GitHub token and uploads
+  each call's transcript, under the `gate-repair` phase; neither adds its agent cost to the
+  run record.
 - The gates run in the file's order and stop at the first failure. Each command is a list,
   run without a shell. One round of them may take 22 minutes in all; a gate still running
   then has failed.

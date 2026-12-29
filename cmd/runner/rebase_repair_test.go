@@ -331,17 +331,22 @@ func TestRebaseRepairHandsTheJobItsFailingGate(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairReportsAGateRepairAsItsOwnStop covers a failure before the job
-// and one the job returns without a reason.
+// TestRebaseRepairReportsAGateRepairAsItsOwnStop covers a failure the job returns
+// without a reason, and a flag set without the other or empty, which must never
+// become a rebase.
 func TestRebaseRepairReportsAGateRepairAsItsOwnStop(t *testing.T) {
 	linterOnPath(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
 	orig := rebaseRepairJob
 	t.Cleanup(func() { rebaseRepairJob = orig })
+	ran := false
 	rebaseRepairJob = func(context.Context, runner.BuildDeps, runner.BuildConfig, runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
-		return runner.RebaseRepairResult{}, errors.New("no output")
+		ran = true
+		return runner.RebaseRepairResult{}, errors.New("no reason given")
 	}
-	for _, extra := range [][]string{{"-gate", "lint", "-gate-output", "failed", "-bundle", ""}, {"-gate", "lint"}, {"-gate-output", "failed"}} {
+	for _, extra := range [][]string{{"-gate", "lint", "-gate-output", "failed"}, {"-gate", "lint"}, {"-gate-output", "failed"},
+		{"-gate", "", "-gate-output", ""}, {"-gate", ""}, {"-gate-output", ""}} {
+		ran = false
 		output := filepath.Join(t.TempDir(), "output")
 		err := run(context.Background(), quietLogger(), rebaseRepairArgs(t, extra...), rebaseRepairEnv(output, nil))
 		if !errors.Is(err, errRunFailed) {
@@ -350,6 +355,9 @@ func TestRebaseRepairReportsAGateRepairAsItsOwnStop(t *testing.T) {
 		raw, _ := os.ReadFile(output)
 		if !strings.Contains(string(raw), "stop_reason=gate-repair\n") {
 			t.Fatalf("%q: outputs = %q, want the gate-repair stop", extra, raw)
+		}
+		if both := len(extra) == 4 && extra[1] != ""; ran != both {
+			t.Fatalf("%q: the job ran = %t, want %t", extra, ran, both)
 		}
 	}
 }

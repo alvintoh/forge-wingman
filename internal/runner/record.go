@@ -35,10 +35,13 @@ const (
 	PhaseFix Phase = "fix"
 	// PhaseRebase is a rebase-repair round: an agent call the rebase-repair
 	// subcommand makes to resolve a branch's rebase that conflicts with the
-	// base, or to fix a gate the branch fails, before the branch is pushed.
+	// base, before the branch is pushed.
 	PhaseRebase Phase = "rebase"
-	PhaseCommit Phase = "commit"
-	PhasePR     Phase = "pr"
+	// PhaseGateRepair is an agent call the same subcommand makes to fix a gate the
+	// branch fails. One attempt may make both, so their transcripts' names differ.
+	PhaseGateRepair Phase = "gate-repair"
+	PhaseCommit     Phase = "commit"
+	PhasePR         Phase = "pr"
 	// PhaseHandoff is a finished build's last progress report, written when its
 	// reporter stops: it tells a reader the build ended rather than the reporter
 	// going silent.
@@ -49,7 +52,7 @@ const (
 func KnownPhase(p Phase) bool {
 	switch p {
 	case PhaseProjection, PhaseWorktree, PhaseAgentStart, PhasePlan, PhaseBuild, PhaseReview, PhaseFixReview, PhaseFix,
-		PhaseRebase, PhaseCommit, PhasePR, PhaseHandoff:
+		PhaseRebase, PhaseGateRepair, PhaseCommit, PhasePR, PhaseHandoff:
 		return true
 	}
 	return false

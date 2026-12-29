@@ -105,7 +105,7 @@ func meanEstimate(recs []runner.Record) dispatcher.Estimate {
 }
 
 // addRoles adds each step's cost to the role its phase ran in: the build model
-// also makes the fix and rebase rounds. A step of another phase, or one whose
+// also makes the fix, rebase and gate-repair rounds. A step of another phase, or one whose
 // amount is not a sound dollar figure, is left out of every role.
 func addRoles(roles *dispatcher.RoleCosts, steps []runner.Step) {
 	for _, s := range steps {
@@ -116,7 +116,7 @@ func addRoles(roles *dispatcher.RoleCosts, steps []runner.Step) {
 		switch s.Phase {
 		case runner.PhasePlan:
 			roles.Plan = roles.Plan.Plus(cost)
-		case runner.PhaseBuild, runner.PhaseFix, runner.PhaseRebase:
+		case runner.PhaseBuild, runner.PhaseFix, runner.PhaseRebase, runner.PhaseGateRepair:
 			roles.Build = roles.Build.Plus(cost)
 		case runner.PhaseReview:
 			roles.Review = roles.Review.Plus(cost)

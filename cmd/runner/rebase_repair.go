@@ -19,7 +19,7 @@ import (
 
 func init() {
 	registerCommand("rebase-repair",
-		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text>]  resolve a rebase that conflicts with main in one bounded agent round, or fix a failing gate in up to two, and write the resolved bundle",
+		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text>]  resolve a rebase that conflicts with main in one bounded agent round, or fix a failing gate in up to two (its output cut to under 128 KiB), and write the resolved bundle",
 		envStage, runWithEnv(rebaseRepair))
 }
 
@@ -56,9 +56,20 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	agentEgress := fs.String("agent-egress", "", agentEgressUsage)
 	checksImage := fs.String("checks-image", "", "Go toolchain image, pinned by digest, that the repair gates run in with no network")
 	gate := fs.String("gate", "", "a gate the branch fails, to fix instead of rebasing; needs -gate-output")
-	gateOutput := fs.String("gate-output", "", "what the failing gate printed, as text")
+	gateOutput := fs.String("gate-output", "", "what the failing gate printed, as text, cut to under 128 KiB")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	gateFlags := 0
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "gate" || f.Name == "gate-output" {
+			gateFlags++
+		}
+	})
+	// A caller whose gate values came out empty must not get a rebase instead.
+	if gateFlags > 0 && (*gate == "" || *gateOutput == "") {
+		return finishRebaseRepair(logger, e.output, runner.StopGateRepair, runner.RebaseRepairResult{},
+			errors.New("a gate repair needs both -gate and -gate-output"))
 	}
 	in := runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID, Remote: *remote, Base: *base, OutDir: *out,
 		Gate: *gate, GateOutput: *gateOutput}
