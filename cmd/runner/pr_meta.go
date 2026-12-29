@@ -41,7 +41,7 @@ const mainRef = "origin/main"
 //
 // The write set is this job's own: the files the branch changes, read out of the
 // bundle the model job uploaded, measured against the plan the run record
-// carries.
+// carries, or the plan the build's summary carries when the record has none.
 func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("pr-meta", flag.ContinueOnError)
 	runID := fs.String("run-id", "", "run record to read the ticket from")
@@ -114,6 +114,9 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		logger.Warn("supersededByRetryUnread", "run", *runID, "err", err.Error())
 	}
 	sum := buildSummary(logger, *summary, buildAttempt(logger, *attemptID, e), rec.Ticket(), time.Now())
+	if len(plan.Files) == 0 && len(sum.PlanFiles) > 0 {
+		plan.Files = sum.PlanFiles
+	}
 	changed, err := runner.Bundle{Path: *bundle, Repo: workRepo, Branch: *branch, Base: mainRef,
 		RunID: e.runID}.ChangedFiles(ctx)
 	if err != nil {
@@ -217,6 +220,7 @@ type prCheck struct {
 	Protected runner.ProtectedChange
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
 	// name and no generated entry matches, empty for a run no plan stage recorded.
+	// The PR body lists it; it holds nothing.
 	OutOfPlan []string
 	// UnplannedGenerated is what OutOfPlan leaves out for a generated entry. The
 	// PR body names it and it holds nothing.
@@ -310,11 +314,6 @@ func protectedChange(checks *runner.ChecksConfig, readErr error, changed []strin
 	return runner.ProtectedChange{Paths: checks.ProtectedChanged(changed)}
 }
 
-// clear reports whether nothing about the run's write set holds the PR back.
-func (c prCheck) clear() bool {
-	return !c.Unread && len(c.OutOfPlan) == 0
-}
-
 // planRecorded reports whether plan names a write set to check the branch against.
 func planRecorded(plan runner.PlanRecord) bool { return len(plan.Files) > 0 }
 
@@ -381,10 +380,12 @@ func underPrefix(files []string, prefix string) bool {
 }
 
 // outOfPlan is what the branch's changed files hold that the plan the run
-// record carries does not name. A run no plan stage recorded — an S ticket, and
+// record or the build's summary carries does not name. A run no plan stage
+// recorded — an S ticket, and
 // every run until the plan stage is switched on — has no trusted list to be
 // outside of, so nothing is out of plan. A file checks lists as generated is
-// not either; checks is nil when it was not read.
+// not either; checks is nil when it was not read. The PR body lists these
+// files and they hold nothing.
 func outOfPlan(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []string) []string {
 	if len(plan.Files) == 0 {
 		return nil
@@ -427,14 +428,14 @@ func writeSetsTouch(planned, changed []string) bool {
 
 // draftPR reports whether the PR opens as a draft (FR-5): the pre-PR loop ended
 // not ready on something other than its findings or a state it marks for the
-// owner — a review that errored — the run's write set is not clear — an edit
-// outside the plan, or a write set that could not be read — or the run's ticket
-// changed after it read it. A concurrent run's plan touching these files is
-// named in the body as information and holds nothing. A run held back by its
+// owner — a review that errored — the run's write set could not be read, or the
+// run's ticket changed after it read it. An edit outside the plan, a concurrent
+// run's plan touching these files and a generated file the plan does not name
+// are named in the body as information and hold nothing. A run held back by its
 // open findings alone, or by a gate still failing after its fix rounds, opens
 // ready with them in its body.
 func draftPR(sum runner.Summary, check prCheck) bool {
-	return !runReady(sum) || !check.clear() || check.ticketChanged()
+	return !runReady(sum) || check.Unread || check.ticketChanged()
 }
 
 // runReady reports whether the build left the run ready to open its PR: the
@@ -668,10 +669,12 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // renderPR is the PR's title and body for rec's ticket, taken from the build's
 // summary: the record gains the build's fields only after the PR opens.
 // loopDetail is the pre-PR loop's report of what it left open, and check names
-// what pr-meta established about the write set — each of which keeps it a
-// draft, except the loop's findings and a gate it marks for the owner, which the
-// body lists while the PR opens ready. The summary's own findings travel with it: the pre-open review's
-// report is part of the body whether or not they kept it a draft.
+// what pr-meta established about the write set — an unread write set keeps it a
+// draft, while out-of-plan files and other write-set notes are listed in the
+// body and hold nothing; the loop's findings and a gate it marks for the owner
+// are listed while the PR opens ready. The summary's own findings travel with
+// it: the pre-open review's report is part of the body whether or not they kept
+// it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,

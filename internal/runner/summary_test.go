@@ -275,6 +275,10 @@ func TestParseSummaryRejects(t *testing.T) {
 		{"an edited file above the repository", func(s *Summary) { s.EditedFiles = []string{"../x"} }},
 		{"an edited file through a parent segment", func(s *Summary) { s.EditedFiles = []string{"a/../b"} }},
 		{"an edited file ending in a parent segment", func(s *Summary) { s.EditedFiles = []string{"a/.."} }},
+		{"an empty plan file", func(s *Summary) { s.PlanFiles = []string{""} }},
+		{"a plan file with a NUL", func(s *Summary) { s.PlanFiles = []string{"a\x00b"} }},
+		{"an absolute plan file", func(s *Summary) { s.PlanFiles = []string{"/etc/passwd"} }},
+		{"a plan file through a parent segment", func(s *Summary) { s.PlanFiles = []string{"a/../b"} }},
 		{"an absolute read file", func(s *Summary) { s.ReadFiles = []string{"/etc/passwd"} }},
 		{"a read file through a parent segment", func(s *Summary) { s.ReadFiles = []string{"a/../b"} }},
 		{"a negative peak context", func(s *Summary) { s.PeakContextTokens = -1 }},
@@ -428,6 +432,8 @@ func TestParseSummaryRejectsMalformedJSON(t *testing.T) {
 		"oversized":     strings.Repeat(" ", maxSummaryBytes+1),
 		"too many edited files": strings.Replace(good, `"edited_files":["version.go"]`,
 			`"edited_files":[`+strings.Repeat(`"a",`, maxEditedFiles)+`"a"]`, 1),
+		"too many plan files": strings.Replace(good, `"edited_files":["version.go"]`,
+			`"edited_files":["version.go"],"plan_files":[`+strings.Repeat(`"a",`, maxEditedFiles)+`"a"]`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err == nil {
@@ -477,6 +483,7 @@ func TestParseSummaryCapsEveryFilePath(t *testing.T) {
 	s := validSummary()
 	long := strings.Repeat("a", 3*maxPathBytes)
 	s.EditedFiles = []string{long}
+	s.PlanFiles = []string{long}
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
@@ -485,9 +492,14 @@ func TestParseSummaryCapsEveryFilePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range got.EditedFiles {
-		if len(f) > maxPathBytes+len("…") {
-			t.Fatalf("file path of %d bytes survived the cap", len(f))
+	for _, files := range [][]string{got.EditedFiles, got.PlanFiles} {
+		if len(files) != 1 {
+			t.Fatalf("files = %v, want one", files)
+		}
+		for _, f := range files {
+			if len(f) > maxPathBytes+len("…") {
+				t.Fatalf("file path of %d bytes survived the cap", len(f))
+			}
 		}
 	}
 }
@@ -498,6 +510,7 @@ func TestEncodeFitsTheLimitAndStaysOnOneLine(t *testing.T) {
 	for i := range s.EditedFiles {
 		s.EditedFiles[i] = strings.Repeat("\n", 2*maxPathBytes)
 	}
+	s.PlanFiles = s.EditedFiles
 	raw, err := s.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -509,9 +522,11 @@ func TestEncodeFitsTheLimitAndStaysOnOneLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &encoded); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range encoded.EditedFiles {
-		if len(f) > maxPathBytes+len("…") {
-			t.Fatalf("encoded a file path of %d bytes", len(f))
+	for _, files := range [][]string{encoded.EditedFiles, encoded.PlanFiles} {
+		for _, f := range files {
+			if len(f) > maxPathBytes+len("…") {
+				t.Fatalf("encoded a file path of %d bytes", len(f))
+			}
 		}
 	}
 	if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
@@ -562,7 +577,7 @@ func TestParseSummaryRejectsEndingsABuildCannotReach(t *testing.T) {
 		// forces a draft and the build proceeds to PhaseCommit instead (FR-5).
 		{OutcomeStopped, StopReviewInvalid, PhaseReview},
 		{OutcomeInfraFailure, StopChecksRun, PhaseReview},
-		// An out-of-plan build commits a draft rather than stopping.
+		// A stop reason the build never defines is rejected at commit.
 		{OutcomeStopped, "out-of-plan", PhaseCommit},
 	} {
 		s := Summary{Outcome: e.outcome, StopReason: e.reason, Phase: e.phase, StartedAt: finalizeNow}

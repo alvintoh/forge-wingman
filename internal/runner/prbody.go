@@ -54,11 +54,11 @@ type OpenFindings int
 // pre-PR loop's report of what it left open (FR-5), empty when nothing. overlap
 // names the in-flight run whose plan these files touch, named in the notes as
 // information, empty when none does. outOfPlan are the edited files the run's
-// plan did not name,
-// which also keep it a draft. frontEnd names what held a front-end change for
-// the owner, empty when nothing did. noPlan is set for a run no plan stage
-// recorded a write set for, which waits for the owner rather than merging
-// itself. review is what the pre-open review found and how the run left it,
+// plan did not name, listed in the notes and holding nothing. frontEnd names
+// what held a front-end change for the owner, empty when nothing did. noPlan is
+// set for a run no plan stage recorded a write set for, which waits for the
+// owner rather than merging itself. review is what the pre-open review found
+// and how the run left it,
 // listed in the notes and empty for a run whose review found nothing, and
 // reviewOmitted is how many more findings the summary's cap left out of it.
 // secondRound is what the review's one extra fix round cost, nil for a run that

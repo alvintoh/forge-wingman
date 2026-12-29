@@ -77,7 +77,7 @@ func TestAutoMerge(t *testing.T) {
 		{"an L run requests it", "L", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a findings-only run requests it", "M", "", findingsOnly, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a draft does not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
-		{"an out-of-plan edit does not", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, false},
+		{"an out-of-plan edit requests it", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, true},
 		{"a concurrent run's plan does not hold it", "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, true},
 		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
 		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
@@ -635,6 +635,35 @@ func TestRenderPRNamesWhatPRMetaComputedNotWhatTheModelClaimed(t *testing.T) {
 	}
 }
 
+// TestAnOutOfPlanEditOpensReadyListingTheFileInTheBody covers a green build
+// with an unplanned file: it opens ready, lists the file, and stays eligible
+// for auto-merge like any other PR.
+func TestAnOutOfPlanEditOpensReadyListingTheFileInTheBody(t *testing.T) {
+	now := time.Now()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sum := buildSummary(logger, encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	sum.Ready = true
+	check := prCheck{Planned: true, OutOfPlan: []string{"extra.go"}}
+	if draftPR(sum, check) {
+		t.Fatal("draftPR = true, want an out-of-plan edit to open ready")
+	}
+	tk := prRecord.Ticket()
+	tk.Size = "M"
+	if !autoMerge(true, tk, sum, "", check, autoMergeHold{}) {
+		t.Fatal("autoMerge = false, want an out-of-plan edit eligible like any other")
+	}
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "**Edited outside the plan:** `extra.go`") {
+		t.Fatalf("body does not list the out-of-plan file:\n%s", body)
+	}
+	if got := prOutputs("feat: x", tk, sum, "", true, false, check)["fix_rounds"]; got != "true" {
+		t.Fatalf("fix_rounds = %q, want true for an out-of-plan edit", got)
+	}
+}
+
 // The body names what holds auto-merge, so a reader sees why a PR that could
 // have merged itself did not (AC2, AC8). The words themselves are the hold's;
 // prbody escapes punctuation, so this checks the note and its prefix.
@@ -742,9 +771,12 @@ func TestDraftPR(t *testing.T) {
 		{"a findings-only run", runner.Summary{FindingsOnly: true, ReviewFindingsOpen: 1}, prCheck{}, false},
 		{"a review error", runner.Summary{LoopDetail: "review: agent exit status 1"}, prCheck{}, true},
 		{"a gate failing after the fix rounds", runner.Summary{NeedsOwner: true, LoopDetail: "checks: vet failing after 2 fix rounds (round limit reached)"}, prCheck{}, false},
-		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
+		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, false},
+		{"a failing gate with an out-of-plan edit", runner.Summary{NeedsOwner: true}, prCheck{Planned: true, OutOfPlan: []string{"b.go"}}, false},
 		{"a concurrent run's plan alone", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, false},
 		{"an unread write set", runner.Summary{Ready: true}, prCheck{Unread: true}, true},
+		{"an out-of-plan edit with an unread write set", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}, Unread: true}, true},
+		{"an out-of-plan edit with a ticket changed mid-run", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}, TicketChanged: &dispatcher.TicketChange{}}, true},
 		{"a front-end change", runner.Summary{Ready: true}, prCheck{FrontEnd: []string{"web/"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -925,7 +957,7 @@ func TestDraftPRNamesEveryReasonTheRunHoldsItBack(t *testing.T) {
 		"a clear write set":        {prCheck{}, false},
 		"no recorded plan":         {prCheck{Planned: false}, false},
 		"an unread write set":      {prCheck{Unread: true}, true},
-		"an edit outside the plan": {prCheck{OutOfPlan: []string{"a.go"}}, true},
+		"an edit outside the plan": {prCheck{OutOfPlan: []string{"a.go"}}, false},
 		"a concurrent run's plan":  {prCheck{Overlap: "FRG-79"}, false},
 		"a ticket changed mid-run": {prCheck{TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
 		"an unread ticket change":  {prCheck{TicketChangedUnread: true}, true},
@@ -1246,6 +1278,7 @@ func TestFixRoundsEligible(t *testing.T) {
 		{"a draft is not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, false},
 		{"a findings-only run is", "M", "", func(s *runner.Summary) { s.Ready, s.FindingsOnly, s.ReviewFindingsOpen = false, true, 1 }, prCheck{Planned: true}, true},
 		{"a failed gate is not", "M", "test", nil, prCheck{Planned: true}, false},
+		{"an out-of-plan edit is", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"extra.go"}}, true},
 		{"a front-end change is not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, false},
 		{"size M with no plan is not", "M", "", nil, prCheck{}, false},
 		{"size M with a plan is", "M", "", nil, prCheck{Planned: true}, true},
