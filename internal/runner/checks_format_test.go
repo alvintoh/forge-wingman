@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -76,7 +77,7 @@ func TestBuildFormatsBeforeGenerateAndTheGatesInEveryRound(t *testing.T) {
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"format", "generate", "a", "format", "generate", "a"}; !slices.Equal(checks.gates, want) {
+	if want := []string{rewriteFormat, "generate", "a", rewriteFormat, "generate", "a"}; !slices.Equal(checks.gates, want) {
 		t.Errorf("ran %v, want %v", checks.gates, want)
 	}
 	if agent.calls != 2 {
@@ -129,7 +130,7 @@ func TestBuildStopsWhenFormatLeavesTheDiff(t *testing.T) {
 				!strings.HasSuffix(rec.StopDetail, `outside the run's diff: "`+tt.stray+`"`) {
 				t.Errorf("record = %s at %s, detail %q, want only %s named", rec.StopReason, rec.Phase, rec.StopDetail, tt.stray)
 			}
-			if last := checks.gates[len(checks.gates)-1]; last != "format" {
+			if last := checks.gates[len(checks.gates)-1]; last != rewriteFormat {
 				t.Errorf("%s ran after the stop", last)
 			}
 		})
@@ -162,7 +163,7 @@ func TestAFailedFormatLeavesTheVerdictToTheGates(t *testing.T) {
 			if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"format", "generate", "a"}; !slices.Equal(checks.gates[:3], want) {
+			if want := []string{rewriteFormat, "generate", "a"}; !slices.Equal(checks.gates[:3], want) {
 				t.Errorf("ran %v, want %v first", checks.gates, want)
 			}
 			if !fixed && (agent.calls != 2 || !strings.Contains(agent.prompts[1], "gate output")) {
@@ -184,7 +185,7 @@ func TestFormatThatCannotRunIsAnInfrastructureFailure(t *testing.T) {
 	d.Checks = checks.run
 	_, _, err := checksFormatted(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, generateWorktree(t), 1)
 	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopChecksRun || !slices.Equal(checks.gates, []string{"format"}) {
+	if !errors.As(err, &stop) || stop.Reason != StopChecksRun || !slices.Equal(checks.gates, []string{rewriteFormat}) {
 		t.Errorf("checksFormatted = %v after %v, want a checks-run stop", err, checks.gates)
 	}
 }
@@ -199,7 +200,7 @@ func TestARoundThatRunsOutInFormat(t *testing.T) {
 		}}
 		d := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Checks: checks.run, ChecksConfig: cfg}
 		gate, output, err := timedChecks(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, wt, 1)
-		if gate != "format" || output != "format stopped" || err != nil || !slices.Equal(checks.gates, []string{"format"}) {
+		if gate != "format command" || output != "format stopped" || err != nil || !slices.Equal(checks.gates, []string{rewriteFormat}) {
 			t.Errorf("timedChecks = %q, %q, %v after %v, want the command failing and nothing after it", gate, output, err, checks.gates)
 		}
 	})
@@ -231,6 +232,120 @@ func TestAGateLimitStopsTheContainer(t *testing.T) {
 	if gate != "format" || err != nil || !strings.Contains(output, "format stopped after 1s: its own limit of 1s ran out") {
 		t.Errorf("Run = %q, %q, %v", gate, output, err)
 	}
+}
+
+// TestAFetchThatEndsBeforeFormatIsTheRoundsResult hangs the package fetch ahead
+// of the command, which must neither blame the command nor fetch again.
+func TestAFetchThatEndsBeforeFormatIsTheRoundsResult(t *testing.T) {
+	for name, tt := range map[string]struct{ hang, wantGate, wantOut string }{
+		"go modules":   {"download", "format command", "go mod download: stopped after 1s"},
+		"bun packages": {"install", "web", "bun install: stopped after 1s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wt := generateWorktree(t)
+			writeRepoFile(t, wt.Dir, "go.mod", "module x\n")
+			writeRepoFile(t, wt.Dir, "web/package.json", "{}")
+			logFile := fakeDocker(t)
+			t.Setenv("DOCKER_FAKE_HANG", tt.hang)
+			c := testContainerChecks(t)
+			c.GateTimeout = time.Second
+			cfg := formatConfig(t)
+			cfg.Gates = []CheckGate{{Name: "web", Argv: []string{"bun", "test"}, Dir: "web"}}
+			var logs strings.Builder
+			d := BuildDeps{Now: time.Now, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Checks: c.Run, ChecksConfig: cfg}
+			gate, out, err := timedChecks(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, wt, 1)
+			if gate != tt.wantGate || err != nil || !strings.Contains(out, tt.wantOut) {
+				t.Errorf("timedChecks = %q, %q, %v, want %q with %q", gate, out, err, tt.wantGate, tt.wantOut)
+			}
+			calls := dockerCalls(t, logFile)
+			if n := len(callsRunning(calls, tt.hang)); n != 1 {
+				t.Errorf("fetched %d times, want once", n)
+			}
+			if strings.Contains(logs.String(), "formatFailed") || !strings.Contains(logs.String(), "ran=false") {
+				t.Errorf("the log blames a command that never started:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// TestAFormatContainerDockerCannotKillStopsTheRun hangs the command, whose
+// container may then outlive the reading of what it changed.
+func TestAFormatContainerDockerCannotKillStopsTheRun(t *testing.T) {
+	for name, tt := range map[string]struct {
+		hang, killError string
+		stops           bool
+		gate            string
+	}{
+		"docker cannot kill it":      {"fmt-cmd", "Cannot connect to the Docker daemon", true, ""},
+		"it had already gone":        {"fmt-cmd", "Error response from daemon: No such container: x", false, ""},
+		"it had already stopped":     {"fmt-cmd", "Error response from daemon: container x is not running", false, ""},
+		"generate, judged as before": {"gen-cmd", "Cannot connect to the Docker daemon", false, "generate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logFile := fakeDocker(t)
+			t.Setenv("DOCKER_FAKE_HANG", tt.hang)
+			t.Setenv("DOCKER_FAKE_KILL_ERROR", tt.killError)
+			c := testContainerChecks(t)
+			c.GateTimeout = time.Second
+			cfg := formatConfig(t)
+			cfg.Gates[0].Argv = []string{"gate-cmd"}
+			d := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Checks: c.Run, ChecksConfig: cfg}
+			gate, _, err := checksFormatted(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, generateWorktree(t), 1)
+			var stop *StopError
+			if stopped := errors.As(err, &stop) && stop.Outcome == OutcomeInfraFailure && stop.Reason == StopChecksRun; stopped != tt.stops || gate != tt.gate {
+				t.Errorf("checksFormatted = %q, %v, want a stop %v", gate, err, tt.stops)
+			}
+			if tt.stops && (err == nil || !strings.Contains(err.Error(), tt.killError)) {
+				t.Errorf("err = %v, want docker's own reason", err)
+			}
+			calls := dockerCalls(t, logFile)
+			if ran := len(callsRunning(calls, "gate-cmd")) == 1; ran != (!tt.stops && tt.gate == "") {
+				t.Errorf("the gate ran %v after %v", ran, calls)
+			}
+		})
+	}
+}
+
+// TestNothingIsCommittedWhileFormatMayStillRun has docker lose the command's
+// container in each stage, and as the review's time runs out.
+func TestNothingIsCommittedWhileFormatMayStillRun(t *testing.T) {
+	lost := fmt.Errorf("stopping format command: %w", errContainerNotKilled)
+	for round, phase := range map[int]Phase{1: PhaseBuild, 2: PhaseReview} {
+		t.Run(string(phase), func(t *testing.T) {
+			repo := initRepo(t)
+			commitChecksFile(t, repo, formatChecksFile)
+			agent := &fakeAgent{edit: edit("version.go", "package x\n")}
+			deps, _, reported := testDeps(validObjects(), agent)
+			deps.ReviewAgent = &fakeAgent{events: reviewEvent("the retry never bounds its attempts")}
+			deps.Checks = (&checkCalls{generate: writes(t, nil), format: func(context.Context, string) (bool, string, error) {
+				if agent.calls == round {
+					return false, "", lost
+				}
+				return false, "", nil
+			}}).run
+			res, err := Build(context.Background(), deps, testConfig(t, repo))
+			if !errors.Is(err, errContainerNotKilled) || res.BundlePath != "" {
+				t.Errorf("Build = %+v, %v, want a stop and no bundle", res, err)
+			}
+			if rec := reported.last(t); rec.Outcome != OutcomeInfraFailure || rec.StopReason != StopChecksRun || rec.Phase != phase {
+				t.Errorf("record = %s/%s at %s", rec.Outcome, rec.StopReason, rec.Phase)
+			}
+		})
+	}
+	t.Run("the budget ran out", func(t *testing.T) {
+		wt, cfg := generateWorktree(t), formatConfig(t)
+		synctest.Test(t, func(t *testing.T) {
+			checks := &checkCalls{format: func(ctx context.Context, _ string) (bool, string, error) {
+				<-ctx.Done()
+				return false, "", lost
+			}}
+			d := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Checks: checks.run, ChecksConfig: cfg}
+			_, _, err := checksWithin(t.Context(), d, wt, &Summary{DurationsMS: map[string]int64{}}, time.Now().Add(time.Minute), 1, reviewBudgetSpent(time.Minute))
+			if !errors.Is(err, errContainerNotKilled) {
+				t.Errorf("checksWithin = %v, want the container that may still run", err)
+			}
+		})
+	})
 }
 
 func TestFormatNeverRunsOnTheHost(t *testing.T) {

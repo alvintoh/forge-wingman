@@ -425,12 +425,12 @@ func formatInPlace(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, 
 // checksWithin runs the checks on what round changed under deadline — what the
 // budget that paid for round leaves from now — so a round started near its
 // budget's end cannot run them past it. A budget that ran out under the checks
-// is spent, never an infrastructure failure, unless outsideDiff stopped them.
+// is spent, never an infrastructure failure, unless commitsNothing says so.
 func checksWithin(ctx context.Context, d BuildDeps, wt Worktree, sum *Summary, deadline time.Time, round int, spent error) (gate, output string, err error) {
 	cctx, cancel := context.WithTimeout(ctx, deadline.Sub(d.Now()))
 	defer cancel()
 	gate, output, err = checksFormatted(cctx, d, sum, wt, round)
-	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && !outsideDiff(err) {
+	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && !commitsNothing(err) {
 		return "", "", spent
 	}
 	return gate, output, err
@@ -465,6 +465,12 @@ func gateNote(failing gateFailure, rounds int, why string) string {
 func outsideDiff(err error) bool {
 	var s *StopError
 	return errors.As(err, &s) && s.Reason == StopFormatterOutsideDiff
+}
+
+// commitsNothing reports whether err leaves the worktree unfit to commit: a
+// command changed a file it may not, or may still be running and do so.
+func commitsNothing(err error) bool {
+	return outsideDiff(err) || errors.Is(err, errContainerNotKilled)
 }
 
 // budgetSpent reports whether err stopped on a budget running out under it: the

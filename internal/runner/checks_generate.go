@@ -189,8 +189,9 @@ func runGenerateCompare(ctx context.Context, checks CheckRunner, cfg, allowed *C
 	if allowed == nil {
 		outside = "generate changed files"
 	}
-	return runRewrite(ctx, checks, cfg, rewrite{name: gateGenerate, argv: cfg.Generate.Argv,
+	gate, output, _, err = runRewrite(ctx, checks, cfg, rewrite{name: gateGenerate, argv: cfg.Generate.Argv,
 		mayChange: allowed.isGenerated, outside: outside}, wt, bounded)
+	return gate, output, err
 }
 
 // rewrite is a checks file's command that edits the worktree: the files it may
@@ -205,8 +206,9 @@ type rewrite struct {
 
 // runRewrite runs r on wt as checks runs a gate, and stops the run when it
 // changed a file it may not. The before snapshot is taken after the gates'
-// packages are fetched, so a fetch's writes are not the command's.
-func runRewrite(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, r rewrite, wt Worktree, bounded bool) (gate, output string, err error) {
+// packages are fetched, so a fetch's writes are not the command's. started is
+// false when what came before the command, such as a fetch, ended the step.
+func runRewrite(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, r rewrite, wt Worktree, bounded bool) (gate, output string, started bool, err error) {
 	var before map[string]fileState
 	only := *cfg
 	only.Gates = []CheckGate{{Name: r.name, Argv: r.argv, Dir: "."}}
@@ -227,7 +229,7 @@ func runRewrite(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, r re
 		if gate == "" && err == nil {
 			err = fmt.Errorf("%s ran with the worktree unread", r.name)
 		}
-		return gate, output, err // the command never started
+		return gate, output, false, err
 	}
 
 	// The command may have used up ctx, and its changes still have to be judged
@@ -240,14 +242,14 @@ func runRewrite(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, r re
 	defer cancel()
 	after, aerr := wt.fileStates(actx)
 	if aerr != nil {
-		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+		return "", "", true, stopWith(OutcomeStopped, StopFormatterOutsideDiff,
 			fmt.Errorf("cannot tell which files %s changed: %w", r.name, aerr))
 	}
 	if outside := changedOutside(r.mayChange, before, after); len(outside) > 0 {
-		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+		return "", "", true, stopWith(OutcomeStopped, StopFormatterOutsideDiff,
 			fmt.Errorf("%s: %s", r.outside, namedFiles(outside)))
 	}
-	return gate, output, err
+	return gate, output, true, err
 }
 
 // changedOutside is every path that differs between before and after and that

@@ -510,9 +510,12 @@ func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, p
 		ctx, cancel = context.WithTimeoutCause(ctx, limit, fmt.Errorf("its own limit of %s ran out", limit))
 		defer cancel()
 	}
-	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
+	stdout, stderr, failed, killErr, err := c.runKillable(ctx, g.Name, func(name string) hardenedRun {
 		return pg.join(c.withSetup(ctx, c.configGateRun(name, dir, cache, g)))
 	})
+	if limit > 0 && killErr != nil {
+		return "", false, fmt.Errorf("stopping %s: %w", g.Name, killErr)
+	}
 	var start *containerStartError
 	if errors.As(err, &start) && (start.code != dockerFailed || !dockerReported(start.stderr)) {
 		return start.stdout + start.stderr, true, nil
@@ -562,32 +565,47 @@ func boundedTimeout(ctx context.Context, limit time.Duration) time.Duration {
 // failing to start as an error. A timeout is said ahead of the output, whose end
 // a prompt cuts off, and names whichever limit ran out.
 func (c ContainerChecks) runContainer(ctx context.Context, gate string, build func(name string) hardenedRun) (stdout, stderr string, failed bool, err error) {
+	stdout, stderr, failed, _, err = c.runKillable(ctx, gate, build)
+	return stdout, stderr, failed, err
+}
+
+// runKillable is runContainer that also reports, as killErr, a stopped container
+// docker could not kill, which may still be writing to its mounts.
+func (c ContainerChecks) runKillable(ctx context.Context, gate string, build func(name string) hardenedRun) (stdout, stderr string, failed bool, killErr, err error) {
 	timeout := boundedTimeout(ctx, c.gateTimeout())
 	gctx, cancel := context.WithTimeoutCause(ctx, c.gateTimeout(), fmt.Errorf("its own limit of %s ran out", c.gateTimeout()))
 	defer cancel()
 
 	name, err := containerName(checksContainerPrefix)
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, nil, err
 	}
 	outBuf, errBuf := cappedBuffer{limit: maxContainerOutput}, cappedBuffer{limit: maxContainerOutput}
 	cmd := hardenedRunCommand(gctx, build(name))
 	cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+	stop := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stop()
+		if errors.Is(err, errContainerNotKilled) {
+			killErr = err
+		}
+		return err
+	}
 	runErr := cmd.Run()
 
 	stdout, stderr = outBuf.String(), errBuf.String()
 	var exitErr *exec.ExitError
 	switch {
 	case gctx.Err() != nil:
-		return fmt.Sprintf("%s stopped after %s: %v\n", gate, timeout.Round(time.Second), context.Cause(gctx)) + stdout, stderr, true, nil
+		return fmt.Sprintf("%s stopped after %s: %v\n", gate, timeout.Round(time.Second), context.Cause(gctx)) + stdout, stderr, true, killErr, nil
 	case runErr == nil:
-		return stdout, stderr, false, nil
+		return stdout, stderr, false, nil, nil
 	case errors.As(runErr, &exitErr) && dockerCannotRun(exitErr.ExitCode()):
-		return "", "", false, &containerStartError{gate: gate, code: exitErr.ExitCode(), stdout: stdout, stderr: stderr}
+		return "", "", false, nil, &containerStartError{gate: gate, code: exitErr.ExitCode(), stdout: stdout, stderr: stderr}
 	case errors.As(runErr, &exitErr):
-		return stdout, stderr, true, nil
+		return stdout, stderr, true, nil, nil
 	default:
-		return "", "", false, fmt.Errorf("docker run %s: %w", gate, runErr)
+		return "", "", false, nil, fmt.Errorf("docker run %s: %w", gate, runErr)
 	}
 }
 
@@ -724,15 +742,23 @@ func containerName(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(b), nil
 }
 
+// errContainerNotKilled reports a container that may still be running after
+// docker was told to kill it.
+var errContainerNotKilled = errors.New("the container may still be running")
+
 // killContainer stops a gate's container, on a context of its own since the
-// gate's has already ended.
+// gate's has already ended. One that had already ended is not an error.
 func killContainer(ctx context.Context, name string) error {
 	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerKillTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(kctx, "docker", "kill", name)
 	cmd.Env = filterEnv(os.Environ(), dockerEnvNames)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("docker kill %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+		text := strings.TrimSpace(string(out))
+		if strings.Contains(text, "No such container") || strings.Contains(text, "is not running") {
+			return nil
+		}
+		return fmt.Errorf("docker kill %s: %w: %w: %s", name, errContainerNotKilled, err, text)
 	}
 	return nil
 }

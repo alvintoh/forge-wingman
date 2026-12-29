@@ -78,7 +78,8 @@ type ChecksConfig struct {
 	fetchFor []CheckGate
 	// beforeGates runs after the fetches, just before the first gate, if set.
 	beforeGates func(context.Context) error
-	// gateLimit bounds each gate below the runner's own limit, zero for none.
+	// gateLimit bounds each gate below the runner's own limit, zero for none. A
+	// gate it bounds is an error when docker cannot kill its container.
 	gateLimit time.Duration
 }
 
