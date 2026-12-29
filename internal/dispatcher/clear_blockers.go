@@ -18,7 +18,7 @@ const (
 	doneMarkTimeout = 10 * time.Second
 )
 
-// Why a merged blocker is left open, beside the reasons leftToCheck gives.
+// Why a merged ticket is left open, beside the reasons leftToCheck gives.
 const (
 	keptPullsUnread   = "pull-requests-unread"
 	keptHeld          = "held"
@@ -53,13 +53,12 @@ func (p ProjectPhaseDeps) clearsBlockers() bool {
 	return p.Completer != nil && p.DoneMarks != nil
 }
 
-// clearBlockers marks Done each open ticket that blocks another open one, was
-// built by a run whose pull request merged, and has nothing left to check, in
-// every project whose clear-blockers setting is on, paused or not. It takes each
-// from issues' open blockers, so this poll's snapshots read what it unblocked. A
-// ticket seen closed once is never moved again, a move whose outcome was lost is made
-// again only while the ticket is unchanged since, and any doubt leaves it open. No
-// failure here fails the poll.
+// clearBlockers marks Done each open ticket that was built by a run whose pull
+// request merged and has nothing left to check, in every project whose
+// clear-blockers setting is on, paused or not. It takes each from issues, so this
+// poll's snapshots read what it closed. A ticket seen closed once is never moved
+// again, a move whose outcome was lost is made again only while the ticket is
+// unchanged since, and any doubt leaves it open. No failure here fails the poll.
 func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues []Issue, closed []repoClosed, openPulls map[string][]ClosedPR) {
 	deps := d.ProjectPhases
 	if !deps.clearsBlockers() {
@@ -72,7 +71,7 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 	var candidates []string
 	changed := map[string]time.Time{}
 	for _, issue := range issues {
-		if !ticketOpen(issue.StateType) || !clearsProject(projects, issue.Project) || !blocksOpenTicket(issues, issue.ID) {
+		if !ticketOpen(issue.StateType) || !clearsProject(projects, issue.Project) {
 			continue
 		}
 		pulls := pullsNaming(merged, issue.ID)
@@ -80,7 +79,7 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 			continue
 		}
 		if reason := keepOpen(issue, projects, pulls, closed, openPulls); reason != "" {
-			d.Logger.Info("mergedBlockerKeptOpen", "ticket", issue.ID, "reason", reason)
+			d.Logger.Info("mergedTicketKeptOpen", "ticket", issue.ID, "reason", reason)
 			continue
 		}
 		candidates = append(candidates, issue.ID)
@@ -91,28 +90,32 @@ func clearBlockers(ctx context.Context, d Deps, projects []PhaseProject, issues 
 	}
 	runs, err := deps.Runs.TicketRuns(ctx, candidates)
 	if err != nil {
-		d.Logger.Warn("blockerRunsUnread", "tickets", len(candidates), "err", err.Error())
+		d.Logger.Warn("mergedTicketRunsUnread", "tickets", len(candidates), "err", err.Error())
 		return
 	}
+	var movable []string
 	for _, id := range candidates {
 		run, ok := runs[id]
 		if run.MarkedDone {
 			continue
 		}
 		if run.DoneBegun && (run.DoneFrom.IsZero() || !run.DoneFrom.Equal(changed[id])) {
-			d.Logger.Warn("blockerMoveUnsettled", "ticket", id)
+			d.Logger.Warn("mergedTicketMoveUnsettled", "ticket", id)
 			continue
 		}
 		if reason := runKeepsOpen(run, ok, id, pullsNaming(merged, id), closed, d.Now()); reason != "" {
-			d.Logger.Info("mergedBlockerKeptOpen", "ticket", id, "reason", reason)
+			d.Logger.Info("mergedTicketKeptOpen", "ticket", id, "reason", reason)
 			continue
 		}
+		movable = append(movable, id)
+	}
+	for i, id := range movable {
 		if ctx.Err() != nil {
-			d.Logger.Warn("blockersNotAllCleared", "err", ctx.Err().Error())
+			d.Logger.Warn("mergedTicketsNotAllMarked", "tickets", len(movable)-i, "err", ctx.Err().Error())
 			return
 		}
 		if markDone(ctx, d, id) {
-			closeBlocker(issues, id)
+			markIssueCompleted(issues, id)
 		}
 	}
 }
@@ -174,7 +177,7 @@ func markDone(ctx context.Context, d Deps, id string) bool {
 	deps := d.ProjectPhases
 	move, open, err := deps.Completer.CompletionMove(ctx, id)
 	if err != nil {
-		d.Logger.Warn("blockerNotMarkedDone", "ticket", id, "err", err.Error())
+		d.Logger.Warn("mergedTicketNotMarkedDone", "ticket", id, "err", err.Error())
 		return false
 	}
 	if !open {
@@ -182,7 +185,7 @@ func markDone(ctx context.Context, d Deps, id string) bool {
 	}
 	begun, err := deps.DoneMarks.BeginDone(ctx, id, move.From, d.Now())
 	if err != nil {
-		d.Logger.Warn("blockerNotMarkedDone", "ticket", id, "err", err.Error())
+		d.Logger.Warn("mergedTicketNotMarkedDone", "ticket", id, "err", err.Error())
 		return false
 	}
 	if !begun {
@@ -190,13 +193,13 @@ func markDone(ctx context.Context, d Deps, id string) bool {
 	}
 	moved, moveErr := deps.Completer.MoveTicket(ctx, id, move)
 	if moveErr != nil {
-		d.Logger.Warn("blockerMoveFailed", "ticket", id, "moved", moved, "err", moveErr.Error())
+		d.Logger.Warn("mergedTicketMoveFailed", "ticket", id, "moved", moved, "err", moveErr.Error())
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), doneMarkTimeout)
 	defer cancel()
 	switch {
 	case moved:
-		d.Logger.Info("blockerMarkedDone", "ticket", id)
+		d.Logger.Info("mergedTicketMarkedDone", "ticket", id)
 		err = deps.DoneMarks.ConfirmDone(settleCtx, id, d.Now())
 	case !errors.Is(moveErr, ErrMoveUnknown):
 		err = deps.DoneMarks.DropDone(settleCtx, id)
@@ -230,16 +233,9 @@ func listedUnder(projects []PhaseProject, repo, project string) bool {
 	})
 }
 
-// blocksOpenTicket reports whether an open ticket of issues waits on id.
-func blocksOpenTicket(issues []Issue, id string) bool {
-	return slices.ContainsFunc(issues, func(i Issue) bool {
-		return ticketOpen(i.StateType) && slices.Contains(i.BlockedByOpen, id)
-	})
-}
-
-// closeBlocker marks ticket id completed in issues and takes it from what the
+// markIssueCompleted marks ticket id completed in issues and takes it from what the
 // others wait on.
-func closeBlocker(issues []Issue, id string) {
+func markIssueCompleted(issues []Issue, id string) {
 	for i := range issues {
 		if issues[i].ID == id {
 			issues[i].StateType = stateTypeCompleted
