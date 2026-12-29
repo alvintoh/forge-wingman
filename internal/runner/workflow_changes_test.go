@@ -40,10 +40,10 @@ func bodyWithDroppedWorkflows(t *testing.T, sum Summary) string {
 func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
 	body := bodyWithDroppedWorkflows(t, Summary{WorkflowFilesOmitted: 4, WorkflowChanges: []WorkflowChange{
 		{Path: ".github/workflows/ci.yml", Lines: []string{"-on: push", "+  - run: echo ```", "+## Notes @someone"}},
-		{Path: ".github/workflows/other.yml", Omitted: 7}}})
+		{Path: ".github/workflows/other.yml", Omitted: 7, Class: WorkflowSecrets}}})
 	for _, want := range []string{
 		"\n\n`.github/workflows/ci.yml`\n\n````diff\n-on: push\n+  - run: echo ```\n+## Notes @someone\n````\n",
-		"\n\n`.github/workflows/other.yml`\n\nat least 4 more files put back and not named here\n\n7 more lines omitted",
+		"\n\n`.github/workflows/other.yml`, class `secrets`\n\nat least 4 more files put back and not named here\n\n7 more lines omitted",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
@@ -56,7 +56,7 @@ func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
 
 func TestSummaryRoundTripsDroppedWorkflowChanges(t *testing.T) {
 	s := validSummary()
-	s.WorkflowChanges = []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"-old", "+new"}, Omitted: 3}}
+	s.WorkflowChanges = []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"-old", "+new"}, Omitted: 3, Class: WorkflowTrigger}}
 	raw, err := s.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +80,7 @@ func TestParseSummaryRejectsAMalformedWorkflowChange(t *testing.T) {
 		{"a path with a newline", WorkflowChange{Path: ".github/workflows/a\nb"}},
 		{"an absolute path", WorkflowChange{Path: "/etc/passwd"}},
 		{"a line with a newline", WorkflowChange{Path: ".github/workflows/ci.yml", Lines: []string{"+a\nb"}}},
+		{"a class there is not", WorkflowChange{Path: ".github/workflows/ci.yml", Class: "fine"}},
 		{"a negative omitted count", WorkflowChange{Path: ".github/workflows/ci.yml", Omitted: -1}},
 	}
 	for _, tt := range tests {
@@ -306,7 +307,7 @@ func TestDropWorkflowChangesPutsBackEveryShapeOfChange(t *testing.T) {
 		}, []WorkflowChange{{Path: deploy, Lines: []string{"-on: push", "+on: pull_request"}}}, false},
 		{"a nested repository", func(t *testing.T, dir string) {
 			nested(t, filepath.Join(dir, ".github/workflows/lib"))
-		}, []WorkflowChange{{Path: ".github/workflows/lib", Lines: []string{"(a nested git repository)"}}}, true},
+		}, []WorkflowChange{{Path: ".github/workflows/lib", Lines: []string{"(a nested git repository)"}, Class: WorkflowFileShape}}, true},
 		{"the directory replaced by a staged repository", func(t *testing.T, dir string) {
 			must(t, os.RemoveAll(filepath.Join(dir, workflowsDir)))
 			nested(t, filepath.Join(dir, workflowsDir))
@@ -335,6 +336,9 @@ func TestDropWorkflowChangesPutsBackEveryShapeOfChange(t *testing.T) {
 			}
 			for i, want := range tt.want {
 				got := sum.WorkflowChanges[i]
+				if got.Class == "" || want.Class != "" && got.Class != want.Class {
+					t.Fatalf("class = %q, want %q", got.Class, want.Class)
+				}
 				if got.Path != want.Path || want.Lines != nil && !slices.Equal(got.Lines, want.Lines) {
 					t.Fatalf("dropped %+v, want %+v", got, want)
 				}
@@ -387,7 +391,7 @@ func TestBuildDropsAWorkflowChangeAfterEveryAgentRound(t *testing.T) {
 	if agent.calls != 4 || len(checked) != 4 {
 		t.Fatalf("%d agent rounds, gates after %v, want build, rebuild, fix and repair rounds each checked", agent.calls, checked)
 	}
-	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}}}
+	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}, Class: WorkflowFileShape}}
 	if got := reported.last(t).WorkflowChanges; !reflect.DeepEqual(got, want) {
 		t.Fatalf("dropped %+v, want the repeated edit named once: %+v", got, want)
 	}
@@ -705,5 +709,73 @@ func TestSummaryKeepsDroppedWorkflowPathsWhenItMustShrink(t *testing.T) {
 	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Omitted: maxWorkflowLines}}
 	if !reflect.DeepEqual(got.WorkflowChanges, want) || len(got.ReviewFindings) != maxReviewFindings/2 {
 		t.Fatalf("changes = %+v with %d findings, want the lines given up first and counted", got.WorkflowChanges, len(got.ReviewFindings))
+	}
+}
+
+// TestDroppedWorkflowChangesNameTheirClass drops edits git lists in every form:
+// changed, added, removed, linked, given a mode, and past what a summary names.
+func TestDroppedWorkflowChangesNameTheirClass(t *testing.T) {
+	repo := initRepo(t)
+	for _, name := range []string{"added-to", "guarded", "linked", "mode", "removed", "signed"} {
+		writeWorkflowFile(t, repo, workflowsDir+"/"+name+".yml", classBase)
+	}
+	commitAll(t, repo, "workflows")
+	wt := fixWorktree(t, repo)
+	at := func(name string) string { return filepath.Join(wt.Dir, workflowsDir, name+".yml") }
+	writeWorkflowFile(t, wt.Dir, workflowsDir+"/added-to.yml", edited(t, lastGoStep, lastGoStep+"      - run: echo more\n"))
+	writeWorkflowFile(t, wt.Dir, workflowsDir+"/guarded.yml", edited(t, "echo done", "echo ok"))
+	writeWorkflowFile(t, wt.Dir, workflowsDir+"/signed.yml", edited(t, "contents: read", "id-token: write"))
+	writeWorkflowFile(t, wt.Dir, workflowsDir+"/new.yml", classBase)
+	for _, err := range []error{
+		os.Chmod(at("mode"), 0o700), //nolint:gosec // the executable bit is the change
+		os.Remove(at("removed")), os.Remove(at("linked")), os.Symlink("signed.yml", at("linked")),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range maxWorkflowChanges {
+		writeWorkflowFile(t, wt.Dir, fmt.Sprintf("%s/z%02d.yml", workflowsDir, i), classBase)
+	}
+	changes, err := wt.workflowChanges(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]WorkflowClass{}
+	for _, c := range changes {
+		got[strings.TrimSuffix(filepath.Base(c.Path), ".yml")] = c.Class
+	}
+	for name, want := range map[string]WorkflowClass{
+		"added-to": WorkflowOrdinary, "guarded": WorkflowRequiredCheck, "signed": WorkflowCloudSignIn, "new": WorkflowFileShape,
+		"mode": WorkflowFileShape, "removed": WorkflowFileShape, "linked": WorkflowFileShape,
+		"z00": WorkflowFileShape, "z19": WorkflowUnclassified,
+	} {
+		if got[name] != want {
+			t.Errorf("%s: class = %q, want %q", name, got[name], want)
+		}
+	}
+}
+
+// TestALaterRoundsClassNeverHidesAnEarlierOne: a summary names the most serious
+// class any round's edit of the file had, a repeat of the same lines included.
+func TestALaterRoundsClassNeverHidesAnEarlierOne(t *testing.T) {
+	const p = ".github/workflows/ci.yml"
+	for _, tt := range []struct {
+		first, later, want WorkflowClass
+	}{
+		{WorkflowPermissions, WorkflowOrdinary, WorkflowPermissions},
+		{WorkflowOrdinary, WorkflowSecrets, WorkflowSecrets},
+		{WorkflowOrdinary, WorkflowUnclassified, WorkflowUnclassified},
+	} {
+		var sum Summary
+		sum.addWorkflowChanges([]WorkflowChange{{Path: p, Lines: []string{"+a"}, Class: tt.first}})
+		sum.addWorkflowChanges([]WorkflowChange{{Path: p, Lines: []string{"+a"}, Class: tt.later}})
+		if got := sum.WorkflowChanges[0].Class; got != tt.want {
+			t.Errorf("%s then %s: class = %q, want %q", tt.first, tt.later, got, tt.want)
+		}
+	}
+	committed := (&committedWorkflowsError{paths: []string{p}}).changes()
+	if committed[0].Class != WorkflowUnclassified {
+		t.Errorf("class = %q for a file read only by name, want %q", committed[0].Class, WorkflowUnclassified)
 	}
 }

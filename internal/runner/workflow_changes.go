@@ -27,6 +27,9 @@ type WorkflowChange struct {
 	Path    string   `json:"path"`
 	Lines   []string `json:"lines,omitempty"`
 	Omitted int      `json:"omitted,omitempty"`
+	// Class is what the edit touches, WorkflowUnclassified when the run did not
+	// read it. The machine that ran the model reports it, so it permits nothing.
+	Class WorkflowClass `json:"class,omitempty"`
 }
 
 // isWorkflowPath reports whether p is the workflows directory or a path under it.
@@ -92,7 +95,7 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 	for _, p := range splitNUL(untracked) {
 		if isRepositoryEntry(p) {
 			// Never staged, so git never runs inside it.
-			changes = append(changes, WorkflowChange{Path: droppedPath(strings.TrimSuffix(p, "/"), secrets), Lines: []string{"(a nested git repository)"}})
+			changes = append(changes, WorkflowChange{Path: droppedPath(strings.TrimSuffix(p, "/"), secrets), Lines: []string{"(a nested git repository)"}, Class: WorkflowFileShape})
 			continue
 		}
 		files = append(files, p)
@@ -103,14 +106,16 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 			return nil, err
 		}
 	}
-	changed, err := w.git(ctx, "--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", ignoreDirtySubmodules, w.Base, "--", workflowsDir)
+	raw, err := w.git(ctx, "--literal-pathspecs", "diff", "--raw", "-z", "--no-renames", ignoreDirtySubmodules, w.Base, "--", workflowsDir)
 	if err != nil {
 		return nil, err
 	}
-	paths := splitNUL(changed)
-	for i, p := range paths {
-		change := WorkflowChange{Path: droppedPath(p, secrets)}
-		if i >= maxWorkflowChanges {
+	// Each entry is ":<old mode> <new mode> <old id> <new id> <status>", then its path.
+	entries := splitNUL(raw)
+	for i := 0; i+1 < len(entries); i += 2 {
+		modes, p := strings.Fields(strings.TrimPrefix(entries[i], ":")), entries[i+1]
+		change := WorkflowChange{Path: droppedPath(p, secrets), Class: WorkflowUnclassified}
+		if i/2 >= maxWorkflowChanges {
 			// Past what a summary names, so it is only counted there.
 			changes = append(changes, change)
 			continue
@@ -123,9 +128,30 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 		}
 		// Redacted before the lines are cut, so no cut can leave part of a secret.
 		change.Lines = droppedLines(redactedTail(out, len(out), secrets))
+		if change.Class, err = w.workflowClass(ctx, p, modes[0], modes[1]); err != nil {
+			return nil, err
+		}
 		changes = append(changes, change)
 	}
 	return changes, nil
+}
+
+// workflowClass classifies the working tree's edit of the file at p, which git
+// lists with mode before in the base and after now. The required checks are not
+// known here, since reading them takes a call to GitHub, so every job counts as one.
+func (w Worktree) workflowClass(ctx context.Context, p, before, after string) (WorkflowClass, error) {
+	old, edited := workflowVersion{Mode: before}, workflowVersion{Mode: after}
+	if before == regularFileMode && after == regularFileMode {
+		var err error
+		if old.Content, err = w.git(ctx, "cat-file", "blob", w.Base+":"+p); err != nil {
+			return "", err
+		}
+		// Git calls both sides regular files, so no link is followed here.
+		if edited.Content, err = os.ReadFile(filepath.Join(w.Dir, p)); err != nil {
+			return "", err
+		}
+	}
+	return classifyWorkflowEdit(p, old, edited, nil), nil
 }
 
 // droppedPath is p, a path isWorkflowPath accepts, as a summary may carry it: a
@@ -214,7 +240,7 @@ func (e *committedWorkflowsError) Error() string {
 func (e *committedWorkflowsError) changes() []WorkflowChange {
 	changes := make([]WorkflowChange, len(e.paths))
 	for i, p := range e.paths {
-		changes[i] = WorkflowChange{Path: p, Lines: []string{"(changed as the round was committed, so the whole round was dropped)"}}
+		changes[i] = WorkflowChange{Path: p, Lines: []string{"(changed as the round was committed, so the whole round was dropped)"}, Class: WorkflowUnclassified}
 	}
 	return changes
 }
@@ -245,6 +271,7 @@ func (s *Summary) addWorkflowChanges(changes []WorkflowChange) {
 			continue
 		}
 		have := &s.WorkflowChanges[i]
+		have.Class = firstClass(have.Class, c.Class)
 		shared := min(len(c.Lines), len(have.Lines))
 		if len(c.Lines)+c.Omitted == len(have.Lines)+have.Omitted && slices.Equal(c.Lines[:shared], have.Lines[:shared]) {
 			continue
@@ -281,7 +308,7 @@ func capWorkflowLines(changes []WorkflowChange) []WorkflowChange {
 			lines++
 			size += len(line) + 1
 		}
-		out[i] = WorkflowChange{Path: truncate(c.Path, maxPathBytes), Lines: kept, Omitted: c.Omitted + len(c.Lines) - len(kept)}
+		out[i] = WorkflowChange{Path: truncate(c.Path, maxPathBytes), Lines: kept, Omitted: c.Omitted + len(c.Lines) - len(kept), Class: c.Class}
 	}
 	return out
 }
@@ -310,6 +337,9 @@ func validateWorkflowChanges(changes []WorkflowChange, filesOmitted int) error {
 	for _, c := range changes {
 		if !repoRelative(c.Path) || !isWorkflowPath(c.Path) || !printable(c.Path) {
 			return fmt.Errorf("dropped workflow path %q is not one under %s", truncate(c.Path, logErrorLimit), workflowsDir)
+		}
+		if c.Class != "" && !slices.Contains(workflowClasses, c.Class) {
+			return fmt.Errorf("dropped workflow class %q is not one", truncate(string(c.Class), logErrorLimit))
 		}
 		if c.Omitted < 0 || int64(c.Omitted) > maxCount {
 			return fmt.Errorf("%d omitted workflow lines is out of range", c.Omitted)
@@ -340,7 +370,11 @@ func (s Summary) WorkflowChangesNote() []string {
 		"/`, so these files are unchanged on this branch; make the edits by hand"}
 	omitted := 0
 	for _, c := range s.WorkflowChanges {
-		notes = append(notes, "", codeSpan(c.Path))
+		name := codeSpan(c.Path)
+		if c.Class != "" {
+			name += ", class " + codeSpan(string(c.Class))
+		}
+		notes = append(notes, "", name)
 		omitted += c.Omitted
 		if len(c.Lines) > 0 {
 			diff := strings.Join(c.Lines, "\n")
