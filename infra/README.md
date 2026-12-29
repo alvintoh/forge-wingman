@@ -837,7 +837,8 @@ The notice for a check that failed on a merge commit reads GraphQL's `statusChec
 instead, with the App's installation token. On a private repository that needs the App's
 **Checks: Read-only** permission, accepted on the installation; it has not been tried on one yet.
 A read GitHub refuses is logged as `mergeChecksUnread reason=refused` with GitHub's message, and
-sends no notice.
+what it refused sends no notice. Data that arrived beside the refusal is still used, so another
+pull request's failed check in the same reply is still told.
 
 `secrets.tf` creates four more, empty and readable by no identity until the code
 that reads each lands and grants its own (`notice.tf` grants the dispatcher

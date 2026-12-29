@@ -734,7 +734,7 @@ func TestChecksThatLeaveTheWorktreeUnreadableDoNotPass(t *testing.T) {
 	deps.Checks = func(context.Context, string, []string) (string, string, error) {
 		return "", "", os.WriteFile(filepath.Join(w.GitDir, "index"), []byte("garbage"), 0o600)
 	}
-	if gate, _, err := timedChecks(context.Background(), deps, &Summary{DurationsMS: map[string]int64{}}, w, 1); err == nil {
+	if gate, _, err := timedChecks(context.Background(), deps, &Summary{DurationsMS: map[string]int64{}, StartedAt: deps.Now()}, w, 1); err == nil {
 		t.Fatalf("gate = %q with no error, want the unreadable worktree reported", gate)
 	}
 }

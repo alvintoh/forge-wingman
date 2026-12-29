@@ -348,7 +348,7 @@ func (s Summary) WorkflowChangesNote() []string {
 		}
 	}
 	if s.WorkflowFilesOmitted > 0 {
-		notes = append(notes, "", fmt.Sprintf("%d more files put back and not named here", s.WorkflowFilesOmitted))
+		notes = append(notes, "", fmt.Sprintf("at least %d more files put back and not named here", s.WorkflowFilesOmitted))
 	}
 	if omitted > 0 {
 		notes = append(notes, "", fmt.Sprintf("%d more lines omitted: the PR quotes at most %d dropped workflow lines", omitted, maxWorkflowLines))

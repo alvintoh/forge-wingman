@@ -181,6 +181,8 @@ func TestTheNoteJobHoldsOneCredentialAndCannotFailTheRun(t *testing.T) {
 		"          permission-pull-requests: write\n",
 		"          AUTHOR: ${{ steps.app-token.outputs.app-slug }}[bot]\n",
 		"          pattern: fix-*\n",
+		"      - id: states\n        uses: actions/download-artifact@",
+		"          DOWNLOAD: ${{ steps.states.outcome }}\n",
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("the job lacks %q", want)
@@ -202,11 +204,14 @@ func TestTheNoteJobHoldsOneCredentialAndCannotFailTheRun(t *testing.T) {
 func TestTheNoteStepHandsOverTheLastRoundsState(t *testing.T) {
 	_, script, _ := strings.Cut(stepText(t, workflowJob(t, "run.yml", "note-fix-rounds"), "      - name: Name the dropped workflow edits\n"), "        run: |\n")
 	for name, tt := range map[string]struct {
-		rounds []string
-		want   string
+		rounds   []string
+		download string
+		want     string
 	}{
-		"no round wrote one": {nil, "note-fix-rounds -pr 7 -author a[bot]"},
-		"two rounds did":     {[]string{"fix-1", "fix-2"}, "note-fix-rounds -pr 7 -author a[bot] -state TEMP/fix/fix-2/fix-state.json"},
+		"no round wrote one": {nil, "success", "note-fix-rounds -pr 7 -author a[bot]"},
+		"two rounds did":     {[]string{"fix-1", "fix-2"}, "success", "note-fix-rounds -pr 7 -author a[bot] -state TEMP/fix/fix-2/fix-state.json"},
+		"the download failed": {nil, "failure", "::warning::the fix rounds' states did not download, so a workflow edit they dropped may not be named on the PR\n" +
+			"note-fix-rounds -pr 7 -author a[bot]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			temp := t.TempDir()
@@ -214,7 +219,7 @@ func TestTheNoteStepHandsOverTheLastRoundsState(t *testing.T) {
 				mustRun(t, temp, "mkdir -p fix/"+r+" && echo {} > fix/"+r+"/fix-state.json")
 			}
 			mustRun(t, temp, `printf '#!/bin/sh\necho "$@"\n' > runner && chmod +x runner`)
-			out, err := runIn(t, temp, script, "", "RUNNER_TEMP="+temp, "PR=7", "AUTHOR=a[bot]")
+			out, err := runIn(t, temp, script, "", "RUNNER_TEMP="+temp, "PR=7", "AUTHOR=a[bot]", "DOWNLOAD="+tt.download)
 			if got := strings.ReplaceAll(strings.TrimSpace(out), temp, "TEMP"); err != nil || got != tt.want {
 				t.Fatalf("ran %q, %v, want %q", got, err, tt.want)
 			}

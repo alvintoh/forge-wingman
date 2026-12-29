@@ -56,8 +56,8 @@ type FixRoundsState struct {
 	// travels with it from one job to the next.
 	Rounds []ReviewFixRound `json:"rounds,omitempty"`
 	// WorkflowChanges is every workflow edit the rounds dropped, the round that
-	// stopped the loop included, and WorkflowFilesOmitted how many more files
-	// they dropped than it names.
+	// stopped the loop included, and WorkflowFilesOmitted at least how many more
+	// files they dropped than it names.
 	WorkflowChanges      []WorkflowChange `json:"workflow_changes,omitempty"`
 	WorkflowFilesOmitted int              `json:"workflow_files_omitted,omitempty"`
 }
@@ -98,13 +98,14 @@ func (s FixRoundsState) WithRound(round ReviewFixRound) FixRoundsState {
 }
 
 // withDropped returns s with the workflow edits one round dropped added to the
-// earlier rounds', held to the caps a summary's are.
+// earlier rounds', held to the caps a summary's are. Rounds may leave out the
+// same files, so the count kept is the largest one round left out.
 func (s FixRoundsState) withDropped(changes []WorkflowChange) FixRoundsState {
 	all := s.dropped()
-	all.WorkflowChanges = slices.Clone(all.WorkflowChanges)
+	all.WorkflowChanges, all.WorkflowFilesOmitted = slices.Clone(all.WorkflowChanges), 0
 	all.addWorkflowChanges(changes)
 	all.capWorkflowFiles()
-	s.WorkflowChanges, s.WorkflowFilesOmitted = all.WorkflowChanges, all.WorkflowFilesOmitted
+	s.WorkflowChanges, s.WorkflowFilesOmitted = all.WorkflowChanges, max(s.WorkflowFilesOmitted, all.WorkflowFilesOmitted)
 	return s
 }
 

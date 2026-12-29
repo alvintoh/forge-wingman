@@ -142,8 +142,19 @@ func TestTheLargestDroppedStateIsOneTheNextRoundReads(t *testing.T) {
 	if err := writeFixState(filepath.Join(t.TempDir(), FixStateName), state); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.WorkflowChanges) != maxWorkflowChanges || state.WorkflowFilesOmitted != 5*maxWorkflowChanges {
-		t.Fatalf("%d files named and %d omitted, want %d and the rest", len(state.WorkflowChanges), state.WorkflowFilesOmitted, maxWorkflowChanges)
+	if len(state.WorkflowChanges) != maxWorkflowChanges || state.WorkflowFilesOmitted != 2*maxWorkflowChanges {
+		t.Fatalf("%d files named and %d omitted, want %d and the most one round left out", len(state.WorkflowChanges), state.WorkflowFilesOmitted, maxWorkflowChanges)
+	}
+}
+
+func TestFilesPastTheCapAreCountedOnceWhenDroppedAgain(t *testing.T) {
+	var changes []WorkflowChange
+	for i := range maxWorkflowChanges + 5 {
+		changes = append(changes, WorkflowChange{Path: fmt.Sprintf("%s/%d.yml", workflowsDir, i), Lines: []string{"+x"}})
+	}
+	state := FixRoundsState{}.withDropped(changes).withDropped(changes)
+	if state.WorkflowFilesOmitted != 5 || !strings.Contains(state.WorkflowChangesNote(), "at least 5 more files") {
+		t.Fatalf("%d omitted, want at least 5 named:\n%s", state.WorkflowFilesOmitted, state.WorkflowChangesNote())
 	}
 }
 
