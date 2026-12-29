@@ -167,7 +167,7 @@ type ProjectPhaseDeps struct {
 	Closures TicketClosures
 	// Archived is optional: left unset, no archived ticket is cancelled.
 	Archived ArchivedTickets
-	// Completer and DoneMarks are optional: with either unset, no merged blocker
+	// Completer and DoneMarks are optional: with either unset, no merged ticket
 	// is marked Done.
 	Completer TicketCompleter
 	DoneMarks DoneMarks
@@ -244,7 +244,7 @@ type phaseView struct {
 // project's snapshot, and carries out each pending start request. A Linear read
 // that fails writes an unreadable snapshot and delegates nothing; no failure
 // here fails the poll. A start on a repository this poll did not find reachable
-// is refused. Between the read and the snapshots, each merged blocker with
+// is refused. Between the read and the snapshots, each merged ticket with
 // nothing left to check is marked Done; openPulls is each repository's open pull
 // requests as this poll read them, with no entry for one it could not read. The
 // blockers of the waiting tickets are handed over last, after any start.

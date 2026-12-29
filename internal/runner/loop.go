@@ -282,6 +282,13 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 		return false, "", "", round, err
 	}
 	msg.adopt(text, c.Ticket.ID)
+	only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if derr != nil {
+		return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
+	}
+	if only {
+		return false, "", session, round, nil
+	}
 
 	dirty, err := wt.Dirty(ctx)
 	if err != nil {
@@ -313,6 +320,13 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 			return false, "", session, round, err
 		}
 		msg.adopt(text, c.Ticket.ID)
+		only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
+		if derr != nil {
+			return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
+		}
+		if only {
+			return false, "", session, round, nil
+		}
 	}
 	return false, checkGiveUpDetail(lastGate, lastOutput, round), session, round, nil
 }
@@ -375,7 +389,8 @@ func (s *Summary) noteTestsNest(ctx context.Context, wt Worktree) {
 // checksFormatted is timedChecks with a formatter pass: a failing gofmt or
 // web-fmt-check gate is fixed in place and the checks run again, spending no
 // rebuild round. A gate still failing after its pass is returned for the build
-// agent. Every error it returns is a *StopError.
+// agent. A checks file's repository gets its own format command instead, which
+// timedChecks runs. Every error it returns is a *StopError.
 func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	formatted := map[string]bool{}
 	for {
@@ -424,12 +439,12 @@ func formatInPlace(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, 
 // checksWithin runs the checks on what round changed under deadline — what the
 // budget that paid for round leaves from now — so a round started near its
 // budget's end cannot run them past it. A budget that ran out under the checks
-// is spent, never an infrastructure failure, unless outsideDiff stopped them.
+// is spent, never an infrastructure failure, unless commitsNothing says so.
 func checksWithin(ctx context.Context, d BuildDeps, wt Worktree, sum *Summary, deadline time.Time, round int, spent error) (gate, output string, err error) {
 	cctx, cancel := context.WithTimeout(ctx, deadline.Sub(d.Now()))
 	defer cancel()
 	gate, output, err = checksFormatted(cctx, d, sum, wt, round)
-	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && !outsideDiff(err) {
+	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) && !commitsNothing(err) {
 		return "", "", spent
 	}
 	return gate, output, err
@@ -466,6 +481,12 @@ func outsideDiff(err error) bool {
 	return errors.As(err, &s) && s.Reason == StopFormatterOutsideDiff
 }
 
+// commitsNothing reports whether err leaves the worktree unfit to commit: a
+// command changed a file it may not, or may still be running and do so.
+func commitsNothing(err error) bool {
+	return outsideDiff(err) || errors.Is(err, errContainerNotKilled)
+}
+
 // budgetSpent reports whether err stopped on a budget running out under it: the
 // review stage's time, or the run cap a repair round is paid from.
 func budgetSpent(err error) bool {
@@ -498,7 +519,7 @@ func repairCapSpent() error {
 // timeout. ran is false when it started none. The returned round and session
 // are the round it ran as and the session it reported, and a valid
 // commit-message block from it replaces msg.
-func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, dir string, sum *Summary, rules, session string, round int,
+func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, session string, round int,
 	msg *CommitMessage, gate, output string) (string, int, bool, error) {
 	// Both the start rule and the deadline are measured against repairBudget
 	// less repairCheckRoom, so the round starts while repairBudget leaves
@@ -511,7 +532,7 @@ func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, dir string, su
 	}
 	round++
 	call := agentCall{Phase: PhaseBuild, Round: round, Model: buildOrder(c)[0], Session: session, Rules: rules, Detail: gate, Timeout: timeout}
-	text, resumed, round, err := runAgentInOrder(ctx, d, c, call, buildOrder(c), d.Agent, dir,
+	text, resumed, round, err := runAgentInOrder(ctx, d, c, call, buildOrder(c), d.Agent, wt.Dir,
 		withCommitInstruction(checkFeedbackPrompt(gate, output)), sum, sum.StartedAt, budget, minStart)
 	if err != nil {
 		var s *StopError
@@ -521,6 +542,13 @@ func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, dir string, su
 		return session, round, true, err
 	}
 	msg.adopt(text, c.Ticket.ID)
+	only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if derr != nil {
+		return resumed, round, true, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
+	}
+	if only {
+		return resumed, round, true, workflowStop(sum.WorkflowChanges)
+	}
 	d.Logger.Info("repairRoundRan", "gate", gate, "round", round)
 	return resumed, round, true, nil
 }
@@ -1105,6 +1133,13 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		round, session = ran, resumed
 		msg.adopt(fixText, c.Ticket.ID)
 		findings = stateReadings(fixText, findings)
+		only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
+		if derr != nil {
+			return failed(stopWith(OutcomeInfraFailure, StopChecksRun, derr))
+		}
+		if only {
+			return false, "", workflowStop(sum.WorkflowChanges)
+		}
 		if n > 1 {
 			// The one extra round this run took is priced in the PR notes, so the
 			// owner sees what it cost before deciding to keep it.
@@ -1135,7 +1170,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		if (d.ChecksConfig == nil || gate == checkNestedRepository) && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
-			session, round, ranRepair, err = repairRound(ctx, d, c, wt.Dir, sum, rules, session, round, msg, gate, output)
+			session, round, ranRepair, err = repairRound(ctx, d, c, wt, sum, rules, session, round, msg, gate, output)
 			if err != nil {
 				if budgetSpent(err) {
 					return outOfTime(n, &inProgress, notChecked, runTimeSpent)

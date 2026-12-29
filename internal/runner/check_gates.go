@@ -53,7 +53,8 @@ type CheckGatesResult struct {
 // gates from the starting commit's .wingman/checks.json: it checks the branch
 // out under the temp directory, runs setup over the starting commit's files
 // once, runs generate once before the gates when the file has one, and then
-// runs the gates in the file's order with its services. A starting commit with
+// runs the gates in the file's order with its services. The file's format
+// command never runs: its edits would not be in the branch. A starting commit with
 // no checks file reports default and runs nothing. A gates file that cannot be
 // read or parsed, an absent branch, an unpinned image, or a failing service,
 // setup command or docker reports check and logs why.

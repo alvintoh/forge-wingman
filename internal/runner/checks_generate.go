@@ -153,10 +153,15 @@ func cleanGenerated(entry string) (string, error) {
 	return entry, nil
 }
 
-// generatedChecks runs d's checks on wt after the starting commit's generate
-// command, if it has one. A command that failed is the failing gate, and the
-// checks do not run.
+// generatedChecks runs d's checks on wt after the starting commit's format and
+// generate commands, for each it has. A generate that failed is the failing
+// gate, and the checks do not run.
 func generatedChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []string) (gate, output string, err error) {
+	if d.ChecksConfig != nil && d.ChecksConfig.Format != nil {
+		if gate, output, err = runFormat(ctx, d, wt, changed); gate != "" || err != nil {
+			return gate, output, err
+		}
+	}
 	if cfg := d.ChecksConfig; cfg != nil && cfg.Generate != nil {
 		start := d.Now()
 		gate, output, err = runGenerate(ctx, d.Checks, cfg, wt)
@@ -178,19 +183,43 @@ func runGenerate(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, wt 
 
 // runGenerateCompare is runGenerate comparing before and after against allowed
 // instead of cfg, and when bounded is true judging the after read under ctx's
-// own deadline rather than WithoutCancel. The before snapshot is taken after
-// the gates' packages are fetched, so a fetch's writes are not generate's.
+// own deadline rather than WithoutCancel.
 func runGenerateCompare(ctx context.Context, checks CheckRunner, cfg, allowed *ChecksConfig, wt Worktree, bounded bool) (gate, output string, err error) {
+	outside := "generate changed files its generated list does not match"
+	if allowed == nil {
+		outside = "generate changed files"
+	}
+	gate, output, _, err = runRewrite(ctx, checks, cfg, rewrite{name: gateGenerate, argv: cfg.Generate.Argv,
+		mayChange: allowed.isGenerated, outside: outside}, wt, bounded)
+	return gate, output, err
+}
+
+// rewrite is a checks file's command that edits the worktree: the files it may
+// change, what a stop says of any other, and its own limit, zero for a gate's.
+type rewrite struct {
+	name      string
+	argv      []string
+	limit     time.Duration
+	mayChange func(name string) bool
+	outside   string
+}
+
+// runRewrite runs r on wt as checks runs a gate, and stops the run when it
+// changed a file it may not. The before snapshot is taken after the gates'
+// packages are fetched, so a fetch's writes are not the command's. started is
+// false when what came before the command, such as a fetch, ended the step.
+func runRewrite(ctx context.Context, checks CheckRunner, cfg *ChecksConfig, r rewrite, wt Worktree, bounded bool) (gate, output string, started bool, err error) {
 	var before map[string]fileState
 	only := *cfg
-	only.Gates = []CheckGate{{Name: gateGenerate, Argv: cfg.Generate.Argv, Dir: "."}}
+	only.Gates = []CheckGate{{Name: r.name, Argv: r.argv, Dir: "."}}
+	only.gateLimit = r.limit
 	only.fetchFor = cfg.Gates
 	only.beforeGates = func(ctx context.Context) error {
 		bctx, cancel := context.WithTimeout(ctx, compareTimeout)
 		defer cancel()
 		states, err := wt.fileStates(bctx)
 		if err != nil {
-			return fmt.Errorf("reading the worktree before generate: %w", err)
+			return fmt.Errorf("reading the worktree before %s: %w", r.name, err)
 		}
 		before = states
 		return nil
@@ -198,9 +227,9 @@ func runGenerateCompare(ctx context.Context, checks CheckRunner, cfg, allowed *C
 	gate, output, err = checks(withChecksConfig(ctx, &only), wt.Dir, nil)
 	if before == nil {
 		if gate == "" && err == nil {
-			err = errors.New("generate ran with the worktree unread")
+			err = fmt.Errorf("%s ran with the worktree unread", r.name)
 		}
-		return gate, output, err // the command never started
+		return gate, output, false, err
 	}
 
 	// The command may have used up ctx, and its changes still have to be judged
@@ -213,33 +242,29 @@ func runGenerateCompare(ctx context.Context, checks CheckRunner, cfg, allowed *C
 	defer cancel()
 	after, aerr := wt.fileStates(actx)
 	if aerr != nil {
-		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
-			fmt.Errorf("cannot tell which files generate changed: %w", aerr))
+		return "", "", true, stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+			fmt.Errorf("cannot tell which files %s changed: %w", r.name, aerr))
 	}
-	if outside := outsideGenerated(allowed, before, after); len(outside) > 0 {
-		if allowed == nil {
-			return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
-				fmt.Errorf("generate changed files: %s", namedFiles(outside)))
-		}
-		return "", "", stopWith(OutcomeStopped, StopFormatterOutsideDiff,
-			fmt.Errorf("generate changed files its generated list does not match: %s", namedFiles(outside)))
+	if outside := changedOutside(r.mayChange, before, after); len(outside) > 0 {
+		return "", "", true, stopWith(OutcomeStopped, StopFormatterOutsideDiff,
+			fmt.Errorf("%s: %s", r.outside, namedFiles(outside)))
 	}
-	return gate, output, err
+	return gate, output, true, err
 }
 
-// outsideGenerated is every path that differs between before and after and is
-// not cfg's generated output, sorted. A new git repository never is, and a file
+// changedOutside is every path that differs between before and after and that
+// mayChange refuses, sorted. A new git repository is always refused, and a file
 // after could not read counts as different.
-func outsideGenerated(cfg *ChecksConfig, before, after map[string]fileState) []string {
+func changedOutside(mayChange func(string) bool, before, after map[string]fileState) []string {
 	var outside []string
 	for name, now := range after {
 		changed := now != before[name] || now.kind == kindUnreadable
-		if changed && (now.kind == kindRepository || !cfg.isGenerated(name)) {
+		if changed && (now.kind == kindRepository || !mayChange(name)) {
 			outside = append(outside, name)
 		}
 	}
 	for name := range before {
-		if _, ok := after[name]; !ok && !cfg.isGenerated(name) {
+		if _, ok := after[name]; !ok && !mayChange(name) {
 			outside = append(outside, name)
 		}
 	}

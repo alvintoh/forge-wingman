@@ -212,6 +212,9 @@ func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (str
 	if cfg.Setup != nil {
 		return "", "", errors.New("the checks file has a setup command, which only the checks container can run")
 	}
+	if cfg.Format != nil {
+		return "", "", errors.New("the checks file has a format command, which only the checks container can run")
+	}
 	if cfg.Generate != nil {
 		return "", "", errors.New("the checks file has a generate command, which only the checks container can run")
 	}

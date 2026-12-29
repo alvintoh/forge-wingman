@@ -182,8 +182,8 @@ describe("the Projects section", () => {
     expect(headings.slice(0, 3)).toEqual(["Auto-merge", "Projects", "Models"]);
     expect(page.section()).toContain(">Choose a project to change its settings.</p>");
     expect(page.rows()).toEqual([
-      "widgets Auto-merge on, Auto-clear blockers on",
-      "gadgets Auto-merge off, Auto-clear blockers on",
+      "widgets Auto-merge on, Auto-clear blockers and mark merged tickets Done on",
+      "gadgets Auto-merge off, Auto-clear blockers and mark merged tickets Done on",
     ]);
     expect(page.section()).not.toContain('role="switch"');
   });
@@ -200,20 +200,20 @@ describe("the Projects section", () => {
     const page = openPage([WIDGETS, GADGETS]);
     page.flipAutoMerge();
     expect(page.rows()).toEqual([
-      "widgets Auto-merge on (off above), Auto-clear blockers on",
-      "gadgets Auto-merge off, Auto-clear blockers on",
+      "widgets Auto-merge on (off above), Auto-clear blockers and mark merged tickets Done on",
+      "gadgets Auto-merge off, Auto-clear blockers and mark merged tickets Done on",
     ]);
     // Not while the page's own value is unread.
     expect(openPage([WIDGETS], null).rows()).toEqual([
-      "widgets Auto-merge on, Auto-clear blockers on",
+      "widgets Auto-merge on, Auto-clear blockers and mark merged tickets Done on",
     ]);
   });
 
   it("names two projects that share a name by their whole repository", () => {
     const twin = { ...GADGETS, repository: "other/widgets", clear_blockers: false };
     expect(openPage([WIDGETS, twin]).rows()).toEqual([
-      "acme/widgets Auto-merge on, Auto-clear blockers on",
-      "other/widgets Auto-merge off, Auto-clear blockers off",
+      "acme/widgets Auto-merge on, Auto-clear blockers and mark merged tickets Done on",
+      "other/widgets Auto-merge off, Auto-clear blockers and mark merged tickets Done off",
     ]);
   });
 
@@ -221,7 +221,7 @@ describe("the Projects section", () => {
     const { clear_blockers: _left, ...older } = WIDGETS;
     expect(openPage([older, { ...GADGETS, auto_merge: null }]).rows()).toEqual([
       "widgets Auto-merge on",
-      "gadgets Auto-clear blockers on",
+      "gadgets Auto-clear blockers and mark merged tickets Done on",
     ]);
   });
 

@@ -34,7 +34,7 @@ describe("stopReasonOf", () => {
     );
   });
 
-  it("words a refused workflow push and a stored workflow-change stop", () => {
+  it("words a refused workflow push and a workflow-change stop", () => {
     expect(stopReasonOf({ ...run, stop_reason: "workflow-push-refused" })).toBe(
       "Stopped, GitHub refused its workflow change",
     );

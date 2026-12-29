@@ -22,7 +22,10 @@ var (
 	// untickedBox matches a list item, quoted or nested or not, that opens with an
 	// empty checkbox.
 	untickedBox = regexp.MustCompile(`^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)+\[[ \t]\](?:[ \t]|$)`)
-	tableRule   = regexp.MustCompile(`^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$`)
+	// unprovenCell matches a table row with a cell that opens with an empty checkbox,
+	// or whose last cell opens with the word pending.
+	unprovenCell = regexp.MustCompile(`(?i)(?:^|\|)[ \t]*\[[ \t]\](?:[ \t|]|$)|\|[ \t*_]*pending\b[^|]*\|?[ \t]*$`)
+	tableRule    = regexp.MustCompile(`^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$`)
 	// openFindingsRow is the whole checks row a runner's pull request carries when
 	// every gate passed and its review left findings open, with both counts.
 	openFindingsRow = regexp.MustCompile("^\\|[ \t]*`(?:check` job|make check`)[ \t]*\\|[^|⏳❌]*review findings still open: (\\d+)[ \t]*\\|[ \t]*⏳ (\\d+)[ \t]*\\|[ \t]*$")
@@ -32,10 +35,10 @@ var (
 
 // leftToCheck is why a merged pull request's body still leaves something to
 // check, or empty: an unticked checkbox, a line of its Verification section
-// marked ⏳ or ❌, or no Verification table at all. The checks row marked ⏳ for
-// open review findings alone leaves nothing. HTML comments and code fences are
-// not read, and a body whose comments or fences do not close cleanly leaves
-// something, since what it shows cannot be told.
+// marked ⏳, ❌, unticked or pending, or no Verification table at all. The checks
+// row marked ⏳ for open review findings alone leaves nothing. HTML comments and
+// code fences are not read, and a body whose comments or fences do not close
+// cleanly leaves something, since what it shows cannot be told.
 func leftToCheck(body string) string {
 	lines, ok := visibleLines(body)
 	if !ok {
@@ -57,7 +60,8 @@ func leftToCheck(body string) string {
 		if level == 0 {
 			continue
 		}
-		if line := markCodes.Replace(line); strings.ContainsAny(line, "⏳❌") && !onlyOpenFindings(line) {
+		marked := markCodes.Replace(line)
+		if unprovenCell.MatchString(line) || strings.ContainsAny(marked, "⏳❌") && !onlyOpenFindings(marked) {
 			return leftUnprovenRow
 		}
 		if tableRule.MatchString(line) && i > 0 && strings.Contains(lines[i-1], "|") &&

@@ -902,7 +902,7 @@ func TestMergePathsDropsPathsOutsideTheRepository(t *testing.T) {
 	}
 }
 
-func TestParseSummaryStillReadsARetiredWorkflowChangeStop(t *testing.T) {
+func TestParseSummaryAcceptsAStoredWorkflowChangeStop(t *testing.T) {
 	for _, phase := range []Phase{PhasePlan, PhaseCommit} {
 		raw := encoded(t, Summary{Outcome: OutcomeStopped, StopReason: StopWorkflowChange, Phase: phase,
 			Branch: BranchName(testTicket.BranchSegment(), "1-1"),

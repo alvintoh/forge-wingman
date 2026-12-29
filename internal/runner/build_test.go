@@ -1174,58 +1174,144 @@ func TestBuildBuildsAPlanNamingAWorkflowFile(t *testing.T) {
 	}
 }
 
-func TestBuildCommitsAndBundlesAWorkflowFileLikeAnyOther(t *testing.T) {
-	writeFile := func(name string) func(string) error {
-		return func(dir string) error {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
-				return err
-			}
-			return os.WriteFile(filepath.Join(dir, name), []byte("on: push\n"), 0o600)
+func TestBuildDropsWorkflowChangesBeforeGatesAndCommitsTheRest(t *testing.T) {
+	writeWorkflow := func(dir, name, content string) error {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			return err
 		}
+		return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 	}
 	tests := []struct {
-		name     string
-		size     string
-		plan     string
-		existing bool
-		edit     func(string) error
-		want     string
+		name      string
+		existing  bool
+		edit      func(dir string) error
+		wantPaths []string
 	}{
-		{"a small build adding one", "S", "", false, writeFile(".github/workflows/ci.yml"), ".github/workflows/ci.yml"},
-		{"a planned build editing one in its plan", "M", ".github/workflows/ci.yml", false, writeFile(".github/workflows/ci.yml"), ".github/workflows/ci.yml"},
-		{"a build moving one out of the directory", "S", "", true, func(dir string) error {
-			return os.Rename(filepath.Join(dir, ".github/workflows/ci.yml"), filepath.Join(dir, "ci.yml"))
-		}, "ci.yml"},
+		{"adding one", false, func(dir string) error {
+			if err := writeWorkflow(dir, ".github/workflows/ci.yml", "on: push\n"); err != nil {
+				return err
+			}
+			return edit("version.go", "package x\n")(dir)
+		}, []string{".github/workflows/ci.yml"}},
+		{"editing one", true, func(dir string) error {
+			if err := writeWorkflow(dir, ".github/workflows/ci.yml", "on: pull_request\n"); err != nil {
+				return err
+			}
+			return edit("version.go", "package x\n")(dir)
+		}, []string{".github/workflows/ci.yml"}},
+		{"deleting one", true, func(dir string) error {
+			if err := os.Remove(filepath.Join(dir, ".github/workflows/ci.yml")); err != nil {
+				return err
+			}
+			return edit("version.go", "package x\n")(dir)
+		}, []string{".github/workflows/ci.yml"}},
+		{"renaming one", true, func(dir string) error {
+			if err := os.Rename(filepath.Join(dir, ".github/workflows/ci.yml"), filepath.Join(dir, ".github/workflows/other.yml")); err != nil {
+				return err
+			}
+			return edit("version.go", "package x\n")(dir)
+		}, []string{".github/workflows/ci.yml", ".github/workflows/other.yml"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := initRepo(t)
 			if tt.existing {
-				if err := writeFile(".github/workflows/ci.yml")(repo); err != nil {
+				if err := writeWorkflow(repo, ".github/workflows/ci.yml", "name: ci\n"); err != nil {
 					t.Fatal(err)
 				}
 				mustGit(t, repo, "add", ".github")
 				mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "ci")
 			}
-			objects := validObjects()
-			objects["projections/"+testSHA+"/"+planProjectionFile] = []byte("# Plan rules\n\n" + ticketSentinel)
-			deps, _, reported := testDeps(objects, &fakeAgent{edit: tt.edit})
-			deps.PlanAgent = &fakeAgent{events: planEvent("```plan-files\n" + tt.plan + "\n```")}
+			base := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
+			checked := 0
+			deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: tt.edit})
+			deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+				checked++
+				if _, err := os.Stat(filepath.Join(dir, ".github/workflows/other.yml")); !os.IsNotExist(err) {
+					return "", "", errors.New("the workflow rename survived into the gates")
+				}
+				got, err := os.ReadFile(filepath.Join(dir, ".github/workflows/ci.yml"))
+				if tt.existing {
+					if err != nil || string(got) != "name: ci\n" {
+						return "", "", fmt.Errorf("the workflow file was not restored before the gates: %q, %v", got, err)
+					}
+				} else if !os.IsNotExist(err) {
+					return "", "", errors.New("the added workflow file survived into the gates")
+				}
+				return "", "", nil
+			}
 			c := testConfig(t, repo)
-			c.Ticket.Size = tt.size
 
 			res, err := Build(context.Background(), deps, c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(res.BundlePath); err != nil || !res.Changed {
-				t.Fatalf("changed %v, bundle %v, want the commit bundled", res.Changed, err)
+			if !res.Changed || res.BundlePath == "" {
+				t.Fatalf("result = %+v, want the rest of the build bundled", res)
+			}
+			if checked == 0 {
+				t.Fatal("checks never ran")
+			}
+			if diff := mustGit(t, repo, "diff", "--name-only", base, res.Branch, "--", workflowsDir); diff != "" {
+				t.Fatalf("pushed branch differs under %s: %q", workflowsDir, diff)
 			}
 			sum := reported.last(t)
-			if sum.Outcome != OutcomeBuilt || sum.StopReason != "" || !slices.Contains(sum.EditedFiles, tt.want) {
-				t.Fatalf("summary = %s/%s, edited %q, want a build committing %s", sum.Outcome, sum.StopReason, sum.EditedFiles, tt.want)
+			if sum.Outcome != OutcomeBuilt || sum.StopReason != "" || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
+				t.Fatalf("summary = %s/%s, edited %q, want only version.go committed", sum.Outcome, sum.StopReason, sum.EditedFiles)
+			}
+			assertRecordable(t, c, sum)
+			var paths []string
+			for _, c := range sum.WorkflowChanges {
+				paths = append(paths, c.Path)
+				if len(c.Lines) == 0 {
+					t.Fatalf("workflow change %q carries no dropped lines", c.Path)
+				}
+			}
+			slices.Sort(paths)
+			if !slices.Equal(paths, tt.wantPaths) {
+				t.Fatalf("dropped workflow paths = %q, want %q", paths, tt.wantPaths)
 			}
 		})
+	}
+}
+
+func TestBuildStopsOnAWorkflowOnlyChangeBeforeAnyReview(t *testing.T) {
+	agent := &fakeAgent{edit: func(dir string) error {
+		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".github/workflows/ci.yml"), []byte("on: push\n"), 0o600); err != nil {
+			return err
+		}
+		return nil
+	}}
+	deps, _, reported := testDeps(validObjects(), agent)
+	review := &fakeAgent{events: reviewEvent("")}
+	deps.ReviewAgent = review
+	checks := 0
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		checks++
+		return "", "", nil
+	}
+	c := testConfig(t, initRepo(t))
+
+	res, err := Build(context.Background(), deps, c)
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
+		t.Fatalf("err = %v, want a workflow-change stop", err)
+	}
+	if res.Changed || res.BundlePath != "" {
+		t.Fatalf("result = %+v, want nothing bundled", res)
+	}
+	if checks != 0 || review.calls != 0 || agent.calls != 1 {
+		t.Fatalf("checks = %d, review = %d, build = %d, want only the build round", checks, review.calls, agent.calls)
+	}
+	sum := reported.last(t)
+	if sum.Outcome != OutcomeStopped || sum.StopReason != StopWorkflowChange || sum.Phase != PhaseCommit {
+		t.Fatalf("summary = %s/%s at %s, want workflow-change at the commit", sum.Outcome, sum.StopReason, sum.Phase)
+	}
+	if len(sum.WorkflowChanges) != 1 || sum.WorkflowChanges[0].Path != ".github/workflows/ci.yml" {
+		t.Fatalf("dropped workflow changes = %+v, want the workflow file named", sum.WorkflowChanges)
 	}
 }
 
@@ -1706,7 +1792,10 @@ func TestPrePRLoopRecordsAProviderSettingStopOnAWorkflowChange(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
 			return err
 		}
-		return edit(".github/workflows/ci.yml", "on: push\n")(dir)
+		if err := edit(".github/workflows/ci.yml", "on: push\n")(dir); err != nil {
+			return err
+		}
+		return edit("version.go", "package x\n")(dir)
 	}
 	deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: workflow})
 	deps.ReviewAgent = &fakeAgent{stderr: "400 This Go model trains on request data", err: errors.New("exit status 1")}
@@ -1714,8 +1803,12 @@ func TestPrePRLoopRecordsAProviderSettingStopOnAWorkflowChange(t *testing.T) {
 	if _, err := Build(context.Background(), deps, goConfig(t)); err != nil {
 		t.Fatal(err)
 	}
-	if rec := reported.last(t); rec.Outcome != OutcomeStopped || rec.StopReason != StopProviderSetting {
+	rec := reported.last(t)
+	if rec.Outcome != OutcomeStopped || rec.StopReason != StopProviderSetting {
 		t.Fatalf("record = %s/%s, want the provider-setting stop", rec.Outcome, rec.StopReason)
+	}
+	if len(rec.WorkflowChanges) != 1 || rec.WorkflowChanges[0].Path != ".github/workflows/ci.yml" {
+		t.Fatalf("dropped workflow changes = %+v, want the workflow file named", rec.WorkflowChanges)
 	}
 }
 
@@ -5950,7 +6043,7 @@ func TestBuildCommitsTheEditsOfAStoppedBuildAsADraftKeepingTheStop(t *testing.T)
 	}
 }
 
-func TestBuildKeepsTheStopOfAKeptBuildThatTouchesAWorkflow(t *testing.T) {
+func TestBuildStopsOnAWorkflowOnlyKeptBuild(t *testing.T) {
 	agent := &fakeAgent{edit: func(dir string) error {
 		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
 			return err
@@ -5961,12 +6054,16 @@ func TestBuildKeepsTheStopOfAKeptBuildThatTouchesAWorkflow(t *testing.T) {
 	c := testConfig(t, initRepo(t))
 
 	res, err := Build(context.Background(), deps, c)
-	if err != nil || !res.Changed {
-		t.Fatalf("err = %v, changed %v, want the branch bundled as a draft", err, res.Changed)
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
+		t.Fatalf("err = %v, want a workflow-change stop", err)
+	}
+	if res.Changed || res.BundlePath != "" {
+		t.Fatalf("result = %+v, want nothing bundled", res)
 	}
 	sum := reported.last(t)
-	if sum.StopReason != StopAgentNoProgress || sum.Phase != PhaseBuild || sum.Ready {
-		t.Fatalf("summary = %s at %s, ready %v, want the build's own stop kept", sum.StopReason, sum.Phase, sum.Ready)
+	if sum.StopReason != StopWorkflowChange || sum.Phase != PhaseCommit || sum.Ready {
+		t.Fatalf("summary = %s at %s, ready %v, want workflow-change at the commit", sum.StopReason, sum.Phase, sum.Ready)
 	}
 }
 

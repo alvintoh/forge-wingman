@@ -380,7 +380,9 @@ describe("the page titles", () => {
       try {
         const html = await screen("/config", <Configuration />, InboxProvider, url);
         expect(html).toContain("No effect now: Auto-merge on Configuration is off.");
-        expect(html).toContain("Auto-merge on (off above), Auto-clear blockers on");
+        expect(html).toContain(
+          "Auto-merge on (off above), Auto-clear blockers and mark merged tickets Done on",
+        );
       } finally {
         listing = null;
         served = new Map();

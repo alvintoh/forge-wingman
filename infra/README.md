@@ -456,8 +456,10 @@ run.yml's pr job opens the PR with the run's GitHub App installation token
 The App must not hold the Workflows permission. With it, a build could push a branch whose own
 workflow reports `go` and `web` as passed, so the branch merges itself, and a workflow on `main`
 reads the keys; the `wingman` environment ([Workflow keys](#workflow-keys)) cannot stop that.
-Without it GitHub refuses the push, and the run stops as `workflow-push-refused` with GitHub's
-line as the detail, so a ticket that edits a workflow is the owner's to build. Each job also
+A run puts its edits under `.github/workflows/` back before its checks and names them on the PR,
+or stops as `workflow-change` when it changed nothing else, so a ticket that edits a workflow is
+the owner's to build. Should such an edit still reach the push, GitHub refuses it without that
+permission, and the run stops as `workflow-push-refused` with GitHub's line as the detail. Each job also
 asks the App only for the permissions it uses, never Workflows, so this holds before the
 permission is removed too.
 

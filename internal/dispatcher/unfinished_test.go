@@ -45,6 +45,11 @@ func TestPollReadsWhatAMergedPullRequestLeaves(t *testing.T) {
 		"text after a comment closes":            {tableHead + "<!-- a\nb --> | AC1 | x | ⏳ |\n" + green, leftUnprovenRow},
 		"a live row":                             {tableHead + green + "| Live: the inbox after the deploy | the deployed surface lists it | ⏳ after merge |\n", leftUnprovenRow},
 		"a failed row":                           {tableHead + "| AC1 | x | ❌ |\n", leftUnprovenRow},
+		"an unticked row":                        {tableHead + "| AC1 | x | [ ] |\n", leftUnprovenRow},
+		"an unticked row with a note":            {tableHead + "| AC1 | x | [ ] after merge |\n", leftUnprovenRow},
+		"an unticked first cell":                 {"## Verification\nDone | Check\n---|---\n[ ] | AC1\n", leftUnprovenRow},
+		"a row pending in words":                 {tableHead + "| AC1 | x | **Pending** the deploy |\n", leftUnprovenRow},
+		"a ticked row":                           {tableHead + "| AC1 | a pending run is listed, `[ ]string` | [x] |\n", ""},
 		"a mark before the last cell":            {tableHead + "| AC1 | ⏳ | after the apply |\n", leftUnprovenRow},
 		"a failing gate":                         {tableHead + "| `check` job · test | the check job reports the test gate failing, over the branch's own code: not proof; review findings still open: 2 | ❌ |\n", leftUnprovenRow},
 		"a checks row failed over findings":      {tableHead + "| `check` job | the check job reports every gate passing; review findings still open: 2 | ❌ 2 |\n", leftUnprovenRow},
@@ -95,7 +100,7 @@ func TestPollReadsWhatAMergedPullRequestLeaves(t *testing.T) {
 			c.poll(t, context.Background())
 			if tt.want == "" {
 				if c.board.state != "state-done" {
-					t.Errorf("the blocker is in %s, want it done; logs %s", c.board.state, c.logs)
+					t.Errorf("the ticket is in %s, want it done; logs %s", c.board.state, c.logs)
 				}
 				return
 			}
@@ -134,7 +139,7 @@ func TestPollReadsTheBodyARunnerWrites(t *testing.T) {
 			c.merged().Body = body
 			c.poll(t, context.Background())
 			if c.board.state != tt.want {
-				t.Errorf("the blocker is in %s, want %s; logs %s\n%s", c.board.state, tt.want, c.logs, body)
+				t.Errorf("the ticket is in %s, want %s; logs %s\n%s", c.board.state, tt.want, c.logs, body)
 			}
 		})
 	}

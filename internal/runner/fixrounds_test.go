@@ -946,9 +946,9 @@ func TestFixRoundsStopsOnAnAgentFailure(t *testing.T) {
 	}
 }
 
-// TestFixRoundsCommitsAndPushesAWorkflowChange: a round that touches a
-// workflow file commits and publishes it like any other file.
-func TestFixRoundsCommitsAndPushesAWorkflowChange(t *testing.T) {
+// TestFixRoundsStopsOnAWorkflowOnlyChange: a round that touches only a
+// workflow file puts it back and stops the loop with workflow-change.
+func TestFixRoundsStopsOnAWorkflowOnlyChange(t *testing.T) {
 	repo := initRepo(t)
 	agent := fixAgent()
 	agent.edit = func(dir string) error {
@@ -961,16 +961,59 @@ func TestFixRoundsCommitsAndPushesAWorkflowChange(t *testing.T) {
 	seams := &fixSeams{t: t, blocks: []string{""}}
 
 	wt := fixWorktree(t, repo)
+	head, err := wt.HeadCommit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := RunFixRounds(context.Background(), deps, testConfig(t, repo), wt,
+		fixLoop(t, wt, seams, findingRetry, 0))
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
+		t.Fatalf("err = %v, want a workflow-change stop", err)
+	}
+	if len(res.Rounds) != 0 || len(seams.pushed) != 0 {
+		t.Fatalf("result = %+v, pushed %q, want no round and no push", res, seams.pushed)
+	}
+	if got, err := wt.HeadCommit(context.Background()); err != nil || got != head {
+		t.Fatalf("worktree head = %q (%v), want unchanged %q", got, err, head)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Dir, ".github", "workflows", "ci.yml")); !os.IsNotExist(err) {
+		t.Fatalf("workflow file still present: %v", err)
+	}
+}
+
+// TestFixRoundsDropsAWorkflowChangeAndCommitsTheRest: a round that changes a
+// workflow file and other code puts the workflow back and commits only the code.
+func TestFixRoundsDropsAWorkflowChangeAndCommitsTheRest(t *testing.T) {
+	repo := initRepo(t)
+	agent := fixAgent()
+	agent.edit = func(dir string) error {
+		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yml"), []byte("name: ci\n"), 0o600); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, fmt.Sprintf("fix%d.go", agent.calls)), []byte("package x\n"), 0o600)
+	}
+	deps, _, _ := testDeps(validObjects(), agent)
+	seams := &fixSeams{t: t, blocks: []string{""}}
+
+	wt := fixWorktree(t, repo)
 	res, err := RunFixRounds(context.Background(), deps, testConfig(t, repo), wt,
 		fixLoop(t, wt, seams, findingRetry, 0))
 	if err != nil {
-		t.Fatalf("err = %v, want the round committed", err)
+		t.Fatalf("err = %v, want the round's code committed", err)
 	}
-	if len(res.Rounds) != 1 || res.Rounds[0].Commit == "" || !slices.Equal(seams.pushed, []string{res.Rounds[0].Commit}) {
-		t.Fatalf("result = %+v, pushed %q, want the round's commit published", res, seams.pushed)
+	if len(res.Rounds) != 1 || res.Rounds[0].Commit == "" {
+		t.Fatalf("result = %+v, want one commit", res)
 	}
-	if files := mustGit(t, repo, "show", "--name-only", "--format=", res.Rounds[0].Commit); !strings.Contains(files, ".github/workflows/ci.yml") {
-		t.Fatalf("round commit holds %q, want the workflow file", files)
+	files := mustGit(t, repo, "show", "--name-only", "--format=", res.Rounds[0].Commit)
+	if strings.Contains(files, ".github/workflows") || !strings.Contains(files, "fix1.go") {
+		t.Fatalf("round commit holds %q, want only the code change", files)
+	}
+	if diff := mustGit(t, wt.Dir, "diff", "--name-only", "HEAD~1", "HEAD", "--", workflowsDir); diff != "" {
+		t.Fatalf("round commit differs under %s: %q", workflowsDir, diff)
 	}
 }
 

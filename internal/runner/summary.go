@@ -127,6 +127,12 @@ type Summary struct {
 	// FixRounds is each fix round the runner made on the pull request after it
 	// opened (AC2, AC3, AC5), whose steps are in Steps.
 	FixRounds []ReviewFixRound `json:"fix_rounds,omitempty"`
+	// WorkflowChanges are the paths under .github/workflows/ the run put back
+	// to its base, where the PR body names them and their dropped lines.
+	WorkflowChanges []WorkflowChange `json:"workflow_changes,omitempty"`
+	// WorkflowFilesOmitted is how many more files the run put back than
+	// WorkflowChanges names.
+	WorkflowFilesOmitted int `json:"workflow_files_omitted,omitempty"`
 	// testsNest is set once the run's own tests left a nested repository in the
 	// worktree, so the commit leaves it out rather than losing the build, and
 	// leftOut is how many the commit left out.
@@ -361,10 +367,11 @@ var buildEndings = func() map[ending]bool {
 		{OutcomeStopped, StopFormatterOutsideDiff, PhaseBuild}:     true,
 		{OutcomeStopped, StopRunBudget, PhaseBuild}:                true,
 		// A review-phase failure ends a build at PhaseReview only for a formatter
-		// that left the run's diff, a provider-setting refusal, which still
+		// that left the run's diff or could not be stopped, a provider-setting refusal, which still
 		// bundles its draft, and a panic below: any other forces a draft and the
 		// build proceeds to PhaseCommit instead (FR-5).
 		{OutcomeStopped, StopFormatterOutsideDiff, PhaseReview}: true,
+		{OutcomeInfraFailure, StopChecksRun, PhaseReview}:       true,
 		{OutcomeStopped, StopProviderSetting, PhaseReview}:      true,
 
 		{OutcomeStopped, StopGitTampered, PhaseCommit}:    true,
@@ -413,11 +420,13 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 }
 
 // Encode renders the summary as one line of JSON within maxSummaryBytes: first
-// dropping edited file names from the end, then, once none are
-// left, dropping the oldest steps until it fits.
+// dropping edited file names from the end, then the lines of dropped workflow
+// changes, then the oldest steps, until it fits.
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
+	s.capWorkflowFiles()
+	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 	for {
 		b, err := json.Marshal(s)
 		if err != nil {
@@ -431,6 +440,7 @@ func (s Summary) Encode() (string, error) {
 			s.ReadFiles = s.ReadFiles[:len(s.ReadFiles)/2]
 		case len(s.EditedFiles) > 0:
 			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
+		case omitLastWorkflowLines(s.WorkflowChanges):
 		case len(s.FixRounds) > 0:
 			s.FixRounds = s.FixRounds[1:]
 		case len(s.Steps) > 0:
@@ -533,6 +543,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
 	s.ReviewFindings = capFindings(s.ReviewFindings)
+	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 	return s, nil
 }
 
@@ -615,6 +626,9 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 		if err := ValidateFixRound(attemptID, r); err != nil {
 			return err
 		}
+	}
+	if err := validateWorkflowChanges(s.WorkflowChanges, s.WorkflowFilesOmitted); err != nil {
+		return err
 	}
 	if s.PeakContextTokens < 0 || s.PeakContextTokens > maxCount {
 		return fmt.Errorf("peak context tokens %d is out of range", s.PeakContextTokens)

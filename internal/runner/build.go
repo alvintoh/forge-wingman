@@ -471,10 +471,10 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	if checksOK {
 		// Unlike the check loop above, a review-phase failure does not stop the
 		// build: it forces a draft naming the failure instead (FR-5). A formatter
-		// that touched a file outside the run's diff stops the build before the
-		// commit stages that file; a provider refusing the model over a plan
-		// setting keeps the draft but records the stop once the work is bundled.
-		var formatterStop *StopError
+		// that touched a file outside the run's diff, or may still be running,
+		// stops the build before the commit stages that file; a provider refusing
+		// the model over a plan setting keeps the draft but records the stop once the work is bundled.
+		var unfitStop *StopError
 		_ = timed(PhaseReview, d.ReviewAgent, c.ReviewModels[0], func() error {
 			var rerr error
 			ready, loopDetail, rerr = runReview(ctx, d, c, wt, &sum, rules, session, lastRound, &msg)
@@ -485,8 +485,8 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 				reason := StopReason("")
 				if errors.As(rerr, &s) {
 					reason = s.Reason
-					if reason == StopFormatterOutsideDiff {
-						formatterStop = s
+					if commitsNothing(rerr) {
+						unfitStop = s
 					}
 					if reason == StopProviderSetting {
 						settingStop = s
@@ -499,8 +499,8 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		// The fix-review pass runs inside the review phase but records its own
 		// time, so the review phase's time leaves it out.
 		sum.DurationsMS[string(PhaseReview)] -= sum.DurationsMS[string(PhaseFixReview)]
-		if formatterStop != nil {
-			return BuildResult{}, formatterStop
+		if unfitStop != nil {
+			return BuildResult{}, unfitStop
 		}
 	}
 
@@ -580,6 +580,13 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 			d.Logger.Warn("nestedRepositoriesLeftOut", "count", len(left), "paths", truncate(fmt.Sprintf("%q", left), logErrorLimit))
 		}
 	}
+	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if err != nil {
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if only {
+		return "", workflowStop(sum.WorkflowChanges)
+	}
 	if msg.Subject == "" {
 		pending, err := wt.PendingFiles(ctx)
 		if err != nil {
@@ -588,12 +595,20 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 		msg = FallbackCommitMessage(c.Ticket, pending)
 		d.Logger.Info("commitMessageFallback")
 	}
+	// Before the commit, for the agent's own commits, and after it, for what
+	// staging did to a workflow file.
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		return "", err
+	}
 	files, err := wt.Commit(ctx, msg.Text())
 	if err != nil {
 		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	sum.CommitSubject, sum.CommitBody, sum.PRSummary = msg.Subject, msg.Body, msg.Summary
 	sum.EditedFiles = files
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		return "", err
+	}
 	if len(files) > 0 {
 		if sum.DiffLines, err = wt.DiffLines(ctx); err != nil {
 			return "", stopWith(OutcomeInfraFailure, StopCommit, err)

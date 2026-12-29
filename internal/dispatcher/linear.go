@@ -279,7 +279,7 @@ const setTicketStateMutation = `mutation SetTicketState($id: String!, $state: St
 
 // Linear reads the issues delegated to one Linear agent and the issues of the
 // listed projects, delegates a ticket, and moves the tickets a claim starts and
-// restores and the merged blockers a poll completes.
+// restores and the merged tickets a poll completes.
 type Linear struct {
 	Endpoint string
 	Tokens   linear.TokenSource

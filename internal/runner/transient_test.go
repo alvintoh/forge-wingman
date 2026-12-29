@@ -149,6 +149,13 @@ func TestFinalizeRecordsTheClassTheFailingStepNames(t *testing.T) {
 			"",
 		},
 		{
+			"a workflow file the agent named after a fault is left to the owner",
+			Summary{Outcome: OutcomeStopped, StopReason: StopWorkflowChange, Phase: PhaseCommit, Branch: branch, Steps: step,
+				StopDetail: workflowStop([]WorkflowChange{{Path: ".github/workflows/unexpected eof.yml"}}).Error()},
+			FinalizeInput{},
+			"",
+		},
+		{
 			"a run that delivered its PR is never classified",
 			Summary{Outcome: OutcomeBuilt, Phase: PhaseCommit, Branch: branch, Steps: step, LoopDetail: gaveUp},
 			FinalizeInput{PRURL: "https://github.com/o/r/pull/1", RunResult: "success", PRResult: "success", FailedJobLog: proxyReadLog},
