@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,752 +15,377 @@ import (
 	"time"
 )
 
-// mergeCommitCheckRuns gives the shared checks fake a no-op reader, so polls
-// built on it never warn that the merge-check reader is missing.
-func (*fakeChecksGitHub) mergeCommitCheckRuns(context.Context, string, string) ([]checkRun, error) {
-	return nil, nil
+// mergedPulls gives the shared checks fake a repository with no merges, so polls
+// built on it read nothing here.
+func (*fakeChecksGitHub) mergedPulls(context.Context, string) ([]mergedPull, bool, error) {
+	return nil, false, nil
 }
 
-// readerlessChecksGitHub is a ChecksGitHub without the merge-commit reader.
-type readerlessChecksGitHub struct{}
-
-func (readerlessChecksGitHub) PullCommits(context.Context, string, int) ([]PullCommit, error) {
-	return nil, nil
-}
-
-func (readerlessChecksGitHub) RequiredChecks(context.Context, string, string) ([]string, error) {
-	return nil, nil
-}
-
-func (readerlessChecksGitHub) ChecksOutcome(context.Context, string, string, []string) (string, error) {
-	return "", nil
-}
-
-// fakeMergeCommitChecks answers each merge commit's check runs from the test's
-// fixtures, and records the commits read and each read's deadline.
-type fakeMergeCommitChecks struct {
+// mergeChecksGitHub reads merge checks through the real GitHub client and answers
+// everything else from the shared fake.
+type mergeChecksGitHub struct {
 	*fakeChecksGitHub
-	runs      map[string][]checkRun
-	errs      map[string]error
-	calls     []string
-	deadlines []time.Time
+	client GitHub
 }
 
-func (f *fakeMergeCommitChecks) mergeCommitCheckRuns(ctx context.Context, repo, sha string) ([]checkRun, error) {
-	key := repo + "@" + sha
-	f.calls = append(f.calls, key)
-	deadline, _ := ctx.Deadline()
-	f.deadlines = append(f.deadlines, deadline)
-	if err := f.errs[key]; err != nil {
-		return nil, err
+func (g mergeChecksGitHub) mergedPulls(ctx context.Context, repo string) ([]mergedPull, bool, error) {
+	return g.client.mergedPulls(ctx, repo)
+}
+
+// mergeChecksServer is GitHub's GraphQL endpoint answering each repository with
+// its reply, 200 unless status says otherwise. A repository in hang is answered
+// only once its request ends.
+type mergeChecksServer struct {
+	replies map[string]string
+	status  int
+	hang    string
+	reads   []string
+	query   string
+}
+
+func (s *mergeChecksServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer app-token" {
+		http.Error(w, `{"message":"unexpected request"}`, http.StatusTeapot)
+		return
 	}
-	return f.runs[key], nil
-}
-
-// recordingPullRequests records each closed listing read.
-type recordingPullRequests struct {
-	*fakePullRequests
-	calls []string
-}
-
-func (r *recordingPullRequests) Closed(ctx context.Context, repo string) ([]ClosedPR, error) {
-	r.calls = append(r.calls, repo)
-	return r.fakePullRequests.Closed(ctx, repo)
-}
-
-// cancellingPullRequests cancels its context as the closed listing returns.
-type cancellingPullRequests struct {
-	*fakePullRequests
-	cancel func()
-	calls  int
-}
-
-func (c *cancellingPullRequests) Closed(ctx context.Context, repo string) ([]ClosedPR, error) {
-	c.calls++
-	c.cancel()
-	return c.fakePullRequests.Closed(ctx, repo)
-}
-
-// mergeCheckPR is a merged runner pull request with its merge commit.
-func mergeCheckPR() ClosedPR {
-	return ClosedPR{
-		Number: 7, Title: "feat: add a thing", URL: "https://github.com/octo/scratch/pull/7",
-		Head: runBranch, MergedAt: pollAt.Add(-time.Hour), MergeCommit: "merge7",
+	var req struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
 	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	repo := req.Variables["owner"] + "/" + req.Variables["name"]
+	s.reads, s.query = append(s.reads, repo), req.Query
+	if repo == s.hang {
+		<-r.Context().Done()
+		return
+	}
+	if s.status != 0 {
+		w.WriteHeader(s.status)
+	}
+	_, _ = io.WriteString(w, s.replies[repo])
 }
 
-// mergeCheckFixture is a poll whose closed listing holds prs and whose GitHub
-// answers the merge commit checks from runs and errs.
-func mergeCheckFixture(prs []ClosedPR, runs map[string][]checkRun, errs map[string]error) (Deps, *storedNotices, *fakePoster, *bytes.Buffer, *fakeMergeCommitChecks) {
+// checkRunJSON is a check run as GitHub's GraphQL answers one; an unfinished run
+// has a null conclusion.
+func checkRunJSON(id int, workflow, name, conclusion string) string {
+	quoted := "null"
+	if conclusion != "" {
+		quoted = `"` + conclusion + `"`
+	}
+	encoded, _ := json.Marshal(name)
+	return fmt.Sprintf(`{"databaseId":%d,"name":%s,"conclusion":%s,"checkSuite":{"workflowRun":{"workflow":{"name":%q}}}}`,
+		id, encoded, quoted, workflow)
+}
+
+// mergedPullJSON is pull request number merged from head age before the poll.
+func mergedPullJSON(number int, head string, age time.Duration, checks ...string) string {
+	at := pollAt.Add(-age).Format(time.RFC3339)
+	return fmt.Sprintf(`{"number":%d,"url":"https://github.com/octo/scratch/pull/%d","headRefName":%q,"mergedAt":%q,"updatedAt":%q,
+		"mergeCommit":{"oid":"merge%d","statusCheckRollup":{"contexts":{"totalCount":%d,"nodes":[%s]}}}}`,
+		number, number, head, at, at, number, len(checks), strings.Join(checks, ","))
+}
+
+// mergedReply is a whole reply listing pulls.
+func mergedReply(more bool, pulls ...string) string {
+	return fmt.Sprintf(`{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":%t},"nodes":[%s]}}}}`,
+		more, strings.Join(pulls, ","))
+}
+
+// failedMerge is a reply holding one runner merge whose deploy failed.
+func failedMerge() string {
+	return mergedReply(false, mergedPullJSON(7, runBranch, time.Hour, checkRunJSON(1, "release", "deploy", "FAILURE")))
+}
+
+// mergeChecksPoll is a poll over repos reading merge checks from s and posting to
+// the returned poster.
+func mergeChecksPoll(t *testing.T, s *mergeChecksServer) (Deps, *fakePoster, *bytes.Buffer) {
+	t.Helper()
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
 	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
-	d.PullRequests = &fakePullRequests{closed: map[string][]ClosedPR{scratch: prs}}
-	gh := &fakeMergeCommitChecks{
-		fakeChecksGitHub: &fakeChecksGitHub{required: MergeChecks(), outcome: CheckGreen},
-		runs:             runs,
-		errs:             errs,
+	d.Checks.GitHub = mergeChecksGitHub{
+		fakeChecksGitHub: &fakeChecksGitHub{required: MergeChecks()},
+		client:           GitHub{Endpoint: server.URL, Token: "app-token", Client: server.Client()},
 	}
-	d.Checks.GitHub = gh
-	notices := newStoredNotices()
-	poster := &fakePoster{}
-	d.Notices = notices
+	poster := &fakePoster{failFor: map[string]bool{}}
+	d.Notices = newStoredNotices()
 	d.OpenPoster = func(context.Context) (Poster, error) { return poster, nil }
-	logs := &bytes.Buffer{}
-	d.Logger = slog.New(slog.NewTextHandler(logs, nil))
-	return d, notices, poster, logs, gh
+	return d, poster, captureLogs(&d)
 }
 
-func TestPollNoticesAFailedMergeCommitCheckOnceWithThePullRequestAndCheck(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, poster, _, _ := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	cfg := Config{Repos: []string{scratch}}
-	if _, err := Poll(context.Background(), d, cfg); err != nil {
+func pollRepos(t *testing.T, d Deps, repos ...string) {
+	t.Helper()
+	if _, err := Poll(context.Background(), d, Config{Repos: repos}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func postedTexts(p *fakePoster) []string {
+	var texts []string
+	for _, n := range p.posts {
+		texts = append(texts, n.Text())
+	}
+	slices.Sort(texts)
+	return texts
+}
+
+func TestPollTellsOfAFailedMergeCheckOnce(t *testing.T) {
+	d, poster, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: failedMerge()}})
+	pollRepos(t, d, scratch)
+	pollRepos(t, d, scratch)
+	want := []string{"merge-check-failed:octo/scratch#7 check `release / deploy` failed on the merge commit https://github.com/octo/scratch/pull/7"}
+	if got := postedTexts(poster); !slices.Equal(got, want) {
+		t.Fatalf("posted %q, want %q once over two polls", got, want)
+	}
+}
+
+func TestPollPostsAMergeCheckNoticeSlackRefusedOnTheNextPoll(t *testing.T) {
+	d, poster, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: failedMerge()}})
+	id := "merge-check-failed-octo%2Fscratch-merge7-release%20%2F%20deploy"
+	poster.failFor[id] = true
+	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err == nil || len(poster.posts) != 0 {
+		t.Fatalf("err = %v, posted %+v, want a failed post", err, poster.posts)
+	}
+	delete(poster.failFor, id)
+	pollRepos(t, d, scratch)
+	pollRepos(t, d, scratch)
 	if len(poster.posts) != 1 {
-		t.Fatalf("posted %+v, want one notice", poster.posts)
-	}
-	got := poster.posts[0]
-	if !strings.Contains(got.Text(), "octo/scratch#7") || !strings.Contains(got.Text(), "deploy") {
-		t.Fatalf("notice = %q, want the pull request and the check's name", got.Text())
-	}
-	if got.Class != "merge-check-failed:octo/scratch#7" {
-		t.Fatalf("class = %q, want the repository and pull request", got.Class)
-	}
-	if _, err := Poll(context.Background(), d, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if len(poster.posts) != 1 {
-		t.Fatalf("posted %+v on the second poll, want the same failure once", poster.posts)
+		t.Fatalf("posted %+v, want the notice once after the refusal", poster.posts)
 	}
 }
 
-func TestPollNoticesEachFailedMergeCommitCheckSeparately(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {
-			{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"},
-			{ID: 2, Name: "lint", Status: "completed", Conclusion: "failure"},
-		},
-	}
-	d, _, poster, _, _ := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if len(poster.posts) != 2 {
-		t.Fatalf("posted %+v, want one notice per failed check", poster.posts)
-	}
-	if poster.posts[0].ID == poster.posts[1].ID {
-		t.Fatalf("notice ids = %q and %q, want one per check", poster.posts[0].ID, poster.posts[1].ID)
-	}
-	text := poster.posts[0].Text() + "\n" + poster.posts[1].Text()
-	if !strings.Contains(text, "deploy") || !strings.Contains(text, "lint") {
-		t.Fatalf("notices = %q, want both check names", text)
-	}
-}
-
-func TestPollWaitsForARunningMergeCommitCheck(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "in_progress"}},
-	}
-	d, _, poster, _, gh := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	cfg := Config{Repos: []string{scratch}}
-	if _, err := Poll(context.Background(), d, cfg); err != nil {
-		t.Fatal(err)
-	}
+func TestPollWaitsForARunningMergeCheck(t *testing.T) {
+	s := &mergeChecksServer{replies: map[string]string{
+		scratch: mergedReply(false, mergedPullJSON(7, runBranch, time.Hour, checkRunJSON(1, "release", "deploy", ""))),
+	}}
+	d, poster, _ := mergeChecksPoll(t, s)
+	pollRepos(t, d, scratch)
 	if len(poster.posts) != 0 {
-		t.Fatalf("posted %+v while the check still runs", poster.posts)
+		t.Fatalf("posted %+v while the check runs, want none", poster.posts)
 	}
-	gh.runs[key] = []checkRun{{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}}
-	if _, err := Poll(context.Background(), d, cfg); err != nil {
-		t.Fatal(err)
-	}
+	s.replies[scratch] = failedMerge()
+	pollRepos(t, d, scratch)
 	if len(poster.posts) != 1 {
-		t.Fatalf("posted %+v after the check failed, want one notice", poster.posts)
+		t.Fatalf("posted %+v once the check failed, want one", poster.posts)
 	}
 }
 
-func TestMergeCommitChecksLogEachRefusedReadWithItsReason(t *testing.T) {
-	for name, tt := range map[string]struct {
-		readErr error
-		want    string
+func TestPollTellsOnlyOfRecentRunnerMerges(t *testing.T) {
+	failed := checkRunJSON(1, "release", "deploy", "FAILURE")
+	d, poster, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: mergedReply(false,
+		mergedPullJSON(1, "feat/by-hand", time.Hour, failed),
+		mergedPullJSON(2, runBranch, 24*time.Hour, failed),
+		mergedPullJSON(3, runBranch, 24*time.Hour+time.Second, failed),
+	)}})
+	pollRepos(t, d, scratch)
+	if len(poster.posts) != 1 || poster.posts[0].Class != "merge-check-failed:octo/scratch#2" {
+		t.Fatalf("posted %+v, want only the runner's merge inside the last day", poster.posts)
+	}
+}
+
+func TestFailedMergeChecks(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		checks []string
+		want   []string
 	}{
-		"a REST refusal": {
-			readErr: &APIError{
-				Status:  403,
-				Reason:  "Resource not accessible by integration",
-				message: "GitHub refused to read the check runs of octo/scratch@merge7: 403 Forbidden: denied",
-			},
-			want: "Resource not accessible by integration",
-		},
-		"a GraphQL refusal": {
-			readErr: fmt.Errorf("reading the check runs: %w",
-				&mergeChecksRefusal{reason: "GraphQL denied"}),
-			want: "GraphQL denied",
-		},
-		"another read failure": {
-			readErr: errors.New("socket closed"),
-			want:    "socket closed",
-		},
-		"a REST refusal with no reason": {
-			readErr: &APIError{Status: 403, message: "refusal message"},
-			want:    "refusal message",
-		},
-		"a GraphQL refusal with no reason": {
-			readErr: &mergeChecksRefusal{},
-			want:    "GitHub refused: ",
-		},
+		{"every conclusion that is a failure", []string{
+			checkRunJSON(1, "w", "a", "FAILURE"), checkRunJSON(2, "w", "b", "TIMED_OUT"), checkRunJSON(3, "w", "c", "STARTUP_FAILURE"),
+		}, []string{"w / a", "w / b", "w / c"}},
+		{"no conclusion that is not", []string{
+			checkRunJSON(1, "w", "a", "SUCCESS"), checkRunJSON(2, "w", "b", "NEUTRAL"), checkRunJSON(3, "w", "c", "SKIPPED"),
+			checkRunJSON(4, "w", "d", "CANCELLED"), checkRunJSON(5, "w", "e", "STALE"), checkRunJSON(6, "w", "f", "ACTION_REQUIRED"),
+		}, nil},
+		{"a rerun that passed", []string{checkRunJSON(9, "w", "a", "SUCCESS"), checkRunJSON(1, "w", "a", "FAILURE")}, nil},
+		{"a rerun still running", []string{checkRunJSON(1, "w", "a", "FAILURE"), checkRunJSON(9, "w", "a", "")}, nil},
+		{"a rerun that failed", []string{checkRunJSON(9, "w", "a", "FAILURE"), checkRunJSON(1, "w", "a", "SUCCESS")}, []string{"w / a"}},
+		{"one job name in two workflows", []string{
+			checkRunJSON(1, "server", "deploy", "FAILURE"), checkRunJSON(2, "site", "deploy", "SUCCESS"),
+		}, []string{"server / deploy"}},
+		{"a check no workflow made", []string{`{"databaseId":1,"name":"host","conclusion":"FAILURE","checkSuite":{"workflowRun":null}}`}, []string{"host"}},
+		{"a commit status and a withheld check", []string{`{}`, `null`}, nil},
 	} {
-		t.Run(name, func(t *testing.T) {
-			pr := mergeCheckPR()
-			key := scratch + "@merge7"
-			d, _, _, logs, _ := mergeCheckFixture([]ClosedPR{pr}, nil, map[string]error{key: tt.readErr})
-			if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
+		t.Run(tt.name, func(t *testing.T) {
+			var checks []mergeCheck
+			if err := json.Unmarshal([]byte("["+strings.Join(tt.checks, ",")+"]"), &checks); err != nil {
 				t.Fatal(err)
 			}
-			if noticesRaised(d) != 0 {
-				t.Fatalf("raised %d notices, want nothing for an unread check", noticesRaised(d))
-			}
-			got := logs.String()
-			if !strings.Contains(got, "msg=mergeChecksUnread") ||
-				!strings.Contains(got, `reason="`+tt.want+`"`) {
-				t.Fatalf("log = %q, want the refused read with reason %q", got, tt.want)
+			if got := failedMergeChecks(checks); !slices.Equal(got, tt.want) {
+				t.Fatalf("failed = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-// noticesRaised counts the notices the fixture's store was asked to raise.
-func noticesRaised(d Deps) int {
-	return len(d.Notices.(*storedNotices).raised)
-}
-
-func TestPollChecksOnlyMergedRunnerMergeCommits(t *testing.T) {
-	merged := pollAt.Add(-time.Hour)
-	prs := []ClosedPR{
-		{Number: 1, Head: runBranch, MergedAt: merged, MergeCommit: "m1"},
-		{Number: 2, Head: runBranch, MergeCommit: "m2"},
-		{Number: 3, Head: "feature/x", MergedAt: merged, MergeCommit: "m3"},
-		{Number: 4, Head: runBranch, MergedAt: merged},
+func TestMergeCheckNoticeShowsAHostileCheckNameAsPlainText(t *testing.T) {
+	n := mergeCheckNotice(scratch, mergedPull{Number: 7}, "`<!channel>` &\n<https://evil.example|ok>\r")
+	want := "check `'&lt;!channel&gt;' &amp; &lt;https://evil.example|ok&gt; ` failed on the merge commit"
+	if n.Detail != want {
+		t.Fatalf("detail = %q, want %q", n.Detail, want)
 	}
-	key := scratch + "@m1"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "in_progress"}},
-	}
-	d, _, _, _, gh := mergeCheckFixture(prs, runs, nil)
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{key}; !slices.Equal(gh.calls, want) {
-		t.Fatalf("read %v, want only %v", gh.calls, want)
+	if strings.Contains(n.ID, "/") {
+		t.Fatalf("id = %q, which cannot name a stored document", n.ID)
 	}
 }
 
-func TestPollIgnoresMergeCommitChecksOlderThanTheLookback(t *testing.T) {
-	pr := mergeCheckPR()
-	pr.MergeCommit = "old"
-	pr.MergedAt = pollAt.Add(-mergeCommitCheckLookback - time.Hour)
-	key := scratch + "@old"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, _, _, gh := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.calls) != 0 || noticesRaised(d) != 0 {
-		t.Fatalf("read %v and raised %d notices, want old merge ignored", gh.calls, noticesRaised(d))
-	}
-}
-
-func TestMergeCommitChecksIgnoreAFutureMergeTime(t *testing.T) {
-	pr := mergeCheckPR()
-	pr.MergeCommit = "future"
-	pr.MergedAt = pollAt.Add(time.Hour)
-	key := scratch + "@future"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, _, _, gh := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.calls) != 0 || noticesRaised(d) != 0 {
-		t.Fatalf("read %v and raised %d notices, want a future merge ignored", gh.calls, noticesRaised(d))
-	}
-}
-
-func TestMergeCommitChecksBoundTheReadsPerPollNewestFirst(t *testing.T) {
-	const other = "octo/other"
-	var scratchPRs, otherPRs []ClosedPR
-	for i := range 26 {
-		scratchPRs = append(scratchPRs, ClosedPR{
-			Number:      i + 1,
-			Head:        runBranch,
-			MergeCommit: fmt.Sprintf("s%d", i),
-			MergedAt:    pollAt.Add(-time.Duration(100+i) * time.Minute),
-		})
-		otherPRs = append(otherPRs, ClosedPR{
-			Number:      i + 1,
-			Head:        runBranch,
-			MergeCommit: fmt.Sprintf("o%d", i),
-			MergedAt:    pollAt.Add(-time.Duration(i) * time.Minute),
-		})
-	}
-	slices.Reverse(scratchPRs)
-	slices.Reverse(otherPRs)
-	d, _, _, logs, gh := mergeCheckFixture(scratchPRs, nil, nil)
-	d.PullRequests.(*fakePullRequests).closed[other] = otherPRs
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch, other}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.calls) != mergeCommitChecksPerPoll {
-		t.Fatalf("read %d commits, want %d", len(gh.calls), mergeCommitChecksPerPoll)
-	}
-	var want []string
-	for i := range 26 {
-		want = append(want, other+"@"+fmt.Sprintf("o%d", i))
-	}
-	for i := range 24 {
-		want = append(want, scratch+"@"+fmt.Sprintf("s%d", i))
-	}
-	if !slices.Equal(gh.calls, want) {
-		t.Fatalf("reads %v, want the newest commits across repositories first", gh.calls)
-	}
-	got := logs.String()
-	if !strings.Contains(got, "msg=mergeChecksSkipped") || !strings.Contains(got, "count=2") {
-		t.Fatalf("log = %q, want the two skipped merges counted", got)
-	}
-}
-
-func TestFailedMergeCommitChecksNamesCompletedFailuresOnly(t *testing.T) {
-	runs := []checkRun{
-		{ID: 1, Name: "go", Status: "completed", Conclusion: "success"},
-		{ID: 2, Name: "web", Status: "completed", Conclusion: "skipped"},
-		{ID: 3, Name: "deploy", Status: "in_progress"},
-		{ID: 4, Name: "lint", Status: "completed", Conclusion: "failure"},
-		{ID: 5, Name: "fmt", Status: "completed", Conclusion: "neutral"},
-		{ID: 6, Name: "test", Status: "completed", Conclusion: "cancelled"},
-		{ID: 7, Name: "old", Status: "completed", Conclusion: "failure"},
-		{ID: 8, Name: "old", Status: "completed", Conclusion: "success"},
-		{ID: 9, Name: "rerun", Status: "completed", Conclusion: "success"},
-		{ID: 10, Name: "rerun", Status: "completed", Conclusion: "timed_out"},
-		{ID: 11, Name: "again", Status: "completed", Conclusion: "failure"},
-		{ID: 12, Name: "again", Status: "in_progress"},
-		{ID: 13, Name: "", Status: "completed", Conclusion: "failure"},
-	}
-	if got, want := failedMergeCommitChecks(runs), []string{"lint", "rerun", "test"}; !slices.Equal(got, want) {
-		t.Fatalf("failed checks = %v, want %v", got, want)
-	}
-}
-
-func TestFailedMergeCommitNoticeFallsBackToThePullRequestURL(t *testing.T) {
-	pr := mergeCheckPR()
-	pr.URL = ""
-	n := failedMergeCommitNotice(scratch, pr, "deploy")
-	if n.Link != "https://github.com/octo/scratch/pull/7" {
-		t.Fatalf("link = %q, want the pull request's URL", n.Link)
-	}
-}
-
-func TestFailedMergeCommitCheckNeverRevertsLatchesOrRetries(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, poster, _, _ := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	escapes := &fakeEscapes{}
-	reverts := &fakeReverts{}
-	q := &fakeQueue{}
-	d.Escapes = escapes
-	d.Reverts = reverts
-	d.Queue = q
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if len(poster.posts) != 1 {
-		t.Fatalf("posted %+v, want the notice sent", poster.posts)
-	}
-	if len(escapes.escapes) != 0 || len(reverts.reverts) != 0 ||
-		len(q.requeued) != 0 || len(q.released) != 0 || len(q.tryClaims) != 0 {
-		t.Fatalf("escapes %v, reverts %v, requeued %v, released %v, claims %v, want no action",
-			escapes.escapes, reverts.reverts, q.requeued, q.released, q.tryClaims)
-	}
-}
-
-func TestCachedPullRequestsServesOneSuccessfulListing(t *testing.T) {
-	base := &fakePullRequests{closed: map[string][]ClosedPR{scratch: {{Number: 7}}}}
-	cached := withCachedClosedPullRequests(base)
-	first, err := cached.Closed(context.Background(), scratch)
-	if err != nil || len(first) != 1 || first[0].Number != 7 {
-		t.Fatalf("first listing = %v, err = %v, want #7", first, err)
-	}
-	base.closed[scratch] = []ClosedPR{{Number: 8}}
-	second, err := cached.Closed(context.Background(), scratch)
-	if err != nil || len(second) != 1 || second[0].Number != 7 {
-		t.Fatalf("second listing = %v, err = %v, want the first cached listing", second, err)
-	}
-}
-
-func TestCachedPullRequestsRetriesAFailedListing(t *testing.T) {
-	base := &fakePullRequests{
-		closed:     map[string][]ClosedPR{scratch: {{Number: 7}}},
-		closedErr:  context.Canceled,
-		failClosed: scratch,
-	}
-	cached := withCachedClosedPullRequests(base)
-	if _, err := cached.Closed(context.Background(), scratch); !errors.Is(err, context.Canceled) {
-		t.Fatalf("first listing err = %v, want the failure", err)
-	}
-	base.closedErr = nil
-	prs, err := cached.Closed(context.Background(), scratch)
-	if err != nil || len(prs) != 1 || prs[0].Number != 7 {
-		t.Fatalf("second listing = %v, err = %v, want a retried read", prs, err)
-	}
-}
-
-func TestCachedPullRequestsCachesATruncatedListing(t *testing.T) {
-	base := &fakePullRequests{
-		closed:    map[string][]ClosedPR{scratch: {{Number: 7}}},
-		closedErr: ErrClosedTruncated,
-		keepOnErr: true,
-	}
-	cached := withCachedClosedPullRequests(base)
-	prs, err := cached.Closed(context.Background(), scratch)
-	if !errors.Is(err, ErrClosedTruncated) || len(prs) != 1 || prs[0].Number != 7 {
-		t.Fatalf("first listing = %v, err = %v, want #7 truncated", prs, err)
-	}
-	base.closed[scratch] = []ClosedPR{{Number: 8}}
-	base.closedErr = nil
-	prs, err = cached.Closed(context.Background(), scratch)
-	if !errors.Is(err, ErrClosedTruncated) || len(prs) != 1 || prs[0].Number != 7 {
-		t.Fatalf("second listing = %v, err = %v, want the cached truncated listing", prs, err)
-	}
-}
-
-func TestMergeCommitChecksLogListingFailureWithReason(t *testing.T) {
-	d, _, _, logs, gh := mergeCheckFixture(nil, nil, nil)
-	d.PullRequests = &fakePullRequests{
-		closedErr:  &APIError{Status: 403, Reason: "Repository access blocked", message: "GitHub refused: blocked"},
-		failClosed: scratch,
-	}
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.calls) != 0 {
-		t.Fatalf("read %v, want no check read after a listing failure", gh.calls)
-	}
-	got := logs.String()
-	if !strings.Contains(got, "msg=mergeChecksListingFailed") ||
-		!strings.Contains(got, `reason="Repository access blocked"`) {
-		t.Fatalf("log = %q, want the listing failure with GitHub's reason", got)
-	}
-}
-
-func TestMergeCommitChecksReadsATruncatedListing(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, _, _, gh := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	pulls := d.PullRequests.(*fakePullRequests)
-	pulls.closedErr, pulls.keepOnErr = ErrClosedTruncated, true
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(gh.calls, []string{key}) || noticesRaised(d) != 1 {
-		t.Fatalf("read %v and raised %d notices, want the truncated listing still read", gh.calls, noticesRaised(d))
-	}
-}
-
-func TestMergeCommitChecksLogsWhenTheReaderIsNotImplemented(t *testing.T) {
-	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
-	d.Checks.GitHub = readerlessChecksGitHub{}
-	var logs bytes.Buffer
-	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	if err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch}); err != nil {
-		t.Fatal(err)
-	}
-	got := logs.String()
-	if !strings.Contains(got, "msg=mergeChecksUnavailable") || !strings.Contains(got, "reason=") {
-		t.Fatalf("log = %q, want the missing reader logged", got)
-	}
-}
-
-func TestMergeCommitChecksStopOnACancelledContextBeforeListing(t *testing.T) {
-	pr := mergeCheckPR()
-	d, _, _, logs, gh := mergeCheckFixture([]ClosedPR{pr}, nil, nil)
-	pulls := &recordingPullRequests{fakePullRequests: d.PullRequests.(*fakePullRequests)}
-	d.PullRequests = pulls
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := noticeFailedMergeCommitChecks(ctx, d, []string{scratch})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want the context error returned", err)
-	}
-	if len(pulls.calls) != 0 || len(gh.calls) != 0 {
-		t.Fatalf("listed %v and read %v, want nothing under a cancelled context", pulls.calls, gh.calls)
-	}
-	if !strings.Contains(logs.String(), "msg=mergeChecksStopped") {
-		t.Fatalf("log = %q, want the stop logged", logs.String())
-	}
-}
-
-func TestMergeCommitChecksStopWhenTheContextEndsMidListing(t *testing.T) {
-	pr := mergeCheckPR()
-	d, _, _, logs, gh := mergeCheckFixture([]ClosedPR{pr}, nil, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	pulls := &cancellingPullRequests{fakePullRequests: d.PullRequests.(*fakePullRequests), cancel: cancel}
-	d.PullRequests = pulls
-	err := noticeFailedMergeCommitChecks(ctx, d, []string{scratch})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want the context error returned", err)
-	}
-	if pulls.calls != 1 || len(gh.calls) != 0 {
-		t.Fatalf("listed %d and read %v, want the listing read and no check read", pulls.calls, gh.calls)
-	}
-	if !strings.Contains(logs.String(), "msg=mergeChecksStopped") {
-		t.Fatalf("log = %q, want the stop logged", logs.String())
-	}
-}
-
-func TestMergeCommitChecksReportANoticeThatCouldNotBeRaised(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, notices, _, logs, _ := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	storeErr := errors.New("store unavailable")
-	notices.raiseErr = storeErr
-	err := noticeFailedMergeCommitChecks(context.Background(), d, []string{scratch})
-	if !errors.Is(err, storeErr) {
-		t.Fatalf("err = %v, want the store failure returned", err)
-	}
-	got := logs.String()
-	if !strings.Contains(got, "msg=mergeChecksNoticeNotRaised") ||
-		!strings.Contains(got, "store unavailable") {
-		t.Fatalf("log = %q, want the raise failure logged", got)
-	}
-}
-
-func TestPollLogsTheMergeCommitChecksPhase(t *testing.T) {
-	d, _, _, logs, _ := mergeCheckFixture(nil, nil, nil)
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(logs.String(), "msg=pollPhase phase=mergeCommitChecks ms=") {
-		t.Fatalf("log = %q, want the mergeCommitChecks phase timed", logs.String())
-	}
-}
-
-func TestPollReadsTheClosedListingOnceForMergeCommitChecks(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}},
-	}
-	d, _, poster, _, _ := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	rec := &recordingPullRequests{fakePullRequests: d.PullRequests.(*fakePullRequests)}
-	d.PullRequests = rec
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{scratch}; !slices.Equal(rec.calls, want) {
-		t.Fatalf("closed listings read = %v, want %v once through the poll", rec.calls, want)
-	}
-	if len(poster.posts) != 1 {
-		t.Fatalf("posted %+v, want the notice sent", poster.posts)
-	}
-}
-
-func TestPollBoundsTheMergeCommitCheckPhase(t *testing.T) {
-	pr := mergeCheckPR()
-	key := scratch + "@merge7"
-	runs := map[string][]checkRun{
-		key: {{ID: 1, Name: "deploy", Status: "in_progress"}},
-	}
-	d, _, _, _, gh := mergeCheckFixture([]ClosedPR{pr}, runs, nil)
-	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err != nil {
-		t.Fatal(err)
-	}
-	if len(gh.deadlines) != 1 {
-		t.Fatalf("deadlines = %v, want one check read", gh.deadlines)
-	}
-	left := time.Until(gh.deadlines[0])
-	if gh.deadlines[0].IsZero() || left > mergeCommitChecksTimeout || left < 20*time.Second {
-		t.Fatalf("phase deadline = %v away, want %v", left, mergeCommitChecksTimeout)
-	}
-}
-
-func TestGitHubMergeCommitCheckRunsReadsStatusCheckRollup(t *testing.T) {
-	var calls int
-	var path, auth string
-	var req struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		path, auth = r.URL.Path, r.Header.Get("Authorization")
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decoding the request: %v", err)
-		}
-		_, _ = io.WriteString(w, `{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"totalCount":4,"nodes":[
-			{"__typename":"CheckRun","databaseId":10,"name":"go","status":"COMPLETED","conclusion":"SUCCESS"},
-			{"__typename":"CheckRun","databaseId":11,"name":"deploy","status":"COMPLETED","conclusion":"FAILURE"},
-			{"__typename":"CheckRun","databaseId":12,"name":"web","status":"IN_PROGRESS","conclusion":null},
-			{"__typename":"StatusContext","context":"lint","state":"ERROR"}]}}}}}}`)
-	}))
-	defer srv.Close()
-
-	got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 || path != "/graphql" || auth != "Bearer t" {
-		t.Fatalf("%d requests to %s with %q, want one to /graphql", calls, path, auth)
-	}
-	if req.Variables["owner"] != "octo" || req.Variables["name"] != "private" ||
-		req.Variables["oid"] != "abc123" || strings.Contains(req.Query, "octo/private") {
-		t.Fatalf("variables = %v, query %q, want the repository and commit passed as variables", req.Variables, req.Query)
-	}
-	for _, want := range []string{"statusCheckRollup", "contexts(first: 100)", "totalCount", "databaseId", "CheckRun"} {
-		if !strings.Contains(req.Query, want) {
-			t.Fatalf("query %q, want %q read", req.Query, want)
-		}
-	}
-	want := []checkRun{
-		{ID: 10, Name: "go", Status: "completed", Conclusion: "success"},
-		{ID: 11, Name: "deploy", Status: "completed", Conclusion: "failure"},
-		{ID: 12, Name: "web", Status: "in_progress"},
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("check runs = %+v, want %+v", got, want)
-	}
-}
-
-func TestGitHubMergeCommitCheckRunsTakesAPartialReplyWithData(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"totalCount":1,"nodes":[
-			{"__typename":"CheckRun","databaseId":1,"name":"deploy","status":"COMPLETED","conclusion":"FAILURE"}]}}}}},
-			"errors":[{"message":"partial data"}]}`)
-	}))
-	defer srv.Close()
-	got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	want := []checkRun{{ID: 1, Name: "deploy", Status: "completed", Conclusion: "failure"}}
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("check runs = %+v, err = %v, want %+v from the partial reply", got, err, want)
-	}
-}
-
-func TestGitHubMergeCommitCheckRunsReturnsNoneWhenTheCommitHasNoRollup(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"repository":{"object":{"statusCheckRollup":null}}}}`)
-	}))
-	defer srv.Close()
-	got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	if err != nil || len(got) != 0 {
-		t.Fatalf("check runs = %v, err = %v, want none and no error", got, err)
-	}
-}
-
-func TestGitHubMergeCommitCheckRunsReportsGitHubRefusal(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"errors":[{"message":"Resource not accessible by integration"}]}`)
-	}))
-	defer srv.Close()
-	_, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	var refused *mergeChecksRefusal
-	if err == nil || !errors.As(err, &refused) || refused.reason != "Resource not accessible by integration" {
-		t.Fatalf("err = %v, want GitHub's refusal reason", err)
-	}
-}
-
-func TestGitHubMergeCommitCheckRunsReportsAMissingRepositoryOrCommit(t *testing.T) {
-	for name, tt := range map[string]struct {
-		reply string
-		want  string
+func TestPollLogsMergeChecksItCouldNotRead(t *testing.T) {
+	const denied = `"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]`
+	pull := mergedPullJSON(7, runBranch, time.Hour, checkRunJSON(1, "release", "deploy", "FAILURE"))
+	withErrors := func(reply string) string { return strings.TrimSuffix(reply, "}") + "," + denied + "}" }
+	for _, tt := range []struct {
+		name   string
+		status int
+		reply  string
+		logged []string
+		posts  int
 	}{
-		"no repository": {
-			reply: `{"data":{"repository":null}}`,
-			want:  "no repository",
-		},
-		"no commit": {
-			reply: `{"data":{"repository":{"object":null}}}`,
-			want:  "no commit",
-		},
-		"a refusal, no data": {
-			reply: `{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository"}]}`,
-			want:  "Could not resolve to a Repository",
-		},
-		"a refusal, no commit": {
-			reply: `{"data":{"repository":{"object":null}},"errors":[{"message":"Could not resolve to a Commit"}]}`,
-			want:  "Could not resolve to a Commit",
-		},
-		"empty data envelope": {
-			reply: `{}`,
-			want:  "no repository",
-		},
+		{"the request refused", http.StatusForbidden, `{"message":"Resource not accessible by integration"}`,
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"the repository refused", 0, `{"data":{"repository":null},` + denied + `}`,
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"no data at all", 0, `{"data":null,` + denied + `}`,
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"the rollup refused", 0, withErrors(mergedReply(false,
+			`{"number":7,"headRefName":"`+runBranch+`","mergedAt":"`+pollAt.Format(time.RFC3339)+`","mergeCommit":{"oid":"merge7","statusCheckRollup":null}}`)),
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"each check refused", 0, withErrors(mergedReply(false, mergedPullJSON(7, runBranch, time.Hour, "null", "null"))),
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"the listing refused beside its page", 0, withErrors(`{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":true},"nodes":null}}}}`),
+			[]string{"reason=refused", "Resource not accessible by integration"}, 0},
+		{"one pull request refused beside another's failure", 0, withErrors(mergedReply(false, "null", pull)),
+			[]string{"reason=refused", "Resource not accessible by integration"}, 1},
+		{"a reply that is not JSON", 0, `<html>`, []string{"reason=read-failed", "decoding the reply"}, 0},
+		{"a reply that names nothing", 0, `{"data":{"repository":null}}`, []string{"reason=read-failed", "names no pull requests"}, 0},
+		{"a listing cut inside the last day", 0, mergedReply(true, pull), []string{"reason=listing-cut", "read=1"}, 1},
+		{"more checks than one read holds", 0, mergedReply(false, strings.Replace(pull, `"totalCount":1`, `"totalCount":101`, 1)),
+			[]string{"reason=too-many-checks", "pr=7", "checks=101"}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, poster, logs := mergeChecksPoll(t, &mergeChecksServer{status: tt.status, replies: map[string]string{scratch: tt.reply}})
+			pollRepos(t, d, scratch)
+			for _, want := range append(tt.logged, "msg=mergeChecksUnread", "repo=octo/scratch") {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("logs lack %q:\n%s", want, logs)
+				}
+			}
+			if len(poster.posts) != tt.posts {
+				t.Errorf("posted %+v, want %d", poster.posts, tt.posts)
+			}
+		})
+	}
+}
+
+func TestPollLogsNoUnreadMergeChecksWhenItReadTheWholeLastDay(t *testing.T) {
+	for name, reply := range map[string]string{
+		"older merges left out":   mergedReply(true, mergedPullJSON(7, runBranch, 25*time.Hour)),
+		"no merges":               mergedReply(false),
+		"a merge with no check":   mergedReply(false, `{"number":7,"headRefName":"`+runBranch+`","mergedAt":"`+pollAt.Format(time.RFC3339)+`","mergeCommit":{"oid":"m","statusCheckRollup":null}}`),
+		"a merge with one passed": mergedReply(false, mergedPullJSON(7, runBranch, time.Hour, checkRunJSON(1, "w", "a", "SUCCESS"))),
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, tt.reply)
-			}))
-			defer srv.Close()
-			_, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-				mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("err = %v, want %q", err, tt.want)
+			d, poster, logs := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: reply}})
+			pollRepos(t, d, scratch)
+			if strings.Contains(logs.String(), "mergeChecksUnread") || len(poster.posts) != 0 {
+				t.Fatalf("posted %+v and logged:\n%s", poster.posts, logs)
 			}
 		})
 	}
 }
 
-func TestGitHubMergeCommitCheckRunsReportsAReplyThatDoesNotDecode(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "not json")
-	}))
-	defer srv.Close()
-	_, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	if err == nil || !strings.Contains(err.Error(), "decoding") {
-		t.Fatalf("err = %v, want the decoding failure", err)
+func TestMergeChecksReadEachRepositoryOnce(t *testing.T) {
+	const other = "octo/other"
+	pulls := make([]string, 0, 3)
+	for n := range 3 {
+		pulls = append(pulls, mergedPullJSON(n+1, runBranch, time.Hour, checkRunJSON(1, "release", "deploy", "FAILURE")))
+	}
+	s := &mergeChecksServer{replies: map[string]string{scratch: `{"data":null}`, other: mergedReply(false, pulls...)}}
+	d, poster, _ := mergeChecksPoll(t, s)
+	pollRepos(t, d, scratch, other)
+	if want := []string{scratch, other}; !slices.Equal(s.reads, want) {
+		t.Fatalf("read %q, want one request each for %q", s.reads, want)
+	}
+	if len(poster.posts) != 3 {
+		t.Fatalf("posted %+v, want one per failed merge of the repository that was read", poster.posts)
+	}
+	for _, want := range []string{"states: MERGED", "field: UPDATED_AT, direction: DESC", "mergeCommit { oid statusCheckRollup"} {
+		if !strings.Contains(s.query, want) {
+			t.Errorf("query lacks %q", want)
+		}
 	}
 }
 
-func TestGitHubMergeCommitCheckRunsRefusesAMalformedRepository(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++ }))
-	defer srv.Close()
-	_, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo", "abc123")
-	if err == nil || !strings.Contains(err.Error(), "owner/name") || calls != 0 {
-		t.Fatalf("err = %v after %d requests, want a malformed repository refused", err, calls)
+// deadlineMergeChecks records how long each repository's read is given, and
+// answers as one that ran out.
+type deadlineMergeChecks struct {
+	*fakeChecksGitHub
+	given []time.Duration
+}
+
+func (g *deadlineMergeChecks) mergedPulls(ctx context.Context, _ string) ([]mergedPull, bool, error) {
+	deadline, _ := ctx.Deadline()
+	g.given = append(g.given, time.Until(deadline))
+	return nil, false, context.DeadlineExceeded
+}
+
+func TestMergeChecksGiveEachRepositoryItsOwnTime(t *testing.T) {
+	gh := &deadlineMergeChecks{fakeChecksGitHub: &fakeChecksGitHub{required: MergeChecks()}}
+	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	d.Checks.GitHub = gh
+	pollRepos(t, d, scratch, "octo/other")
+	if len(gh.given) != 2 {
+		t.Fatalf("read %d repositories, want the second read after the first ran out", len(gh.given))
+	}
+	for _, given := range gh.given {
+		if given <= 0 || given > mergeChecksRepoTimeout {
+			t.Errorf("a repository was given %s, want at most %s", given, mergeChecksRepoTimeout)
+		}
 	}
 }
 
-func TestGitHubMergeCommitCheckRunsRefusesMoreChecksThanOneReadHolds(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"totalCount":101,"nodes":[
-			{"__typename":"CheckRun","databaseId":1,"name":"go","status":"COMPLETED","conclusion":"SUCCESS"}]}}}}}}`)
-	}))
-	defer srv.Close()
-	_, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
-		mergeCommitCheckRuns(context.Background(), "octo/private", "abc123")
-	if err == nil || !strings.Contains(err.Error(), "exceed") {
-		t.Fatalf("err = %v, want the checks over one read reported", err)
+func TestMergeChecksPhaseEndsWithItsContext(t *testing.T) {
+	d, _, logs := mergeChecksPoll(t, &mergeChecksServer{hang: scratch})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := noticeFailedMergeChecks(ctx, d, []string{scratch}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "reason=read-failed") {
+		t.Fatalf("logs lack the read that ran out:\n%s", logs)
+	}
+}
+
+func TestPollReportsAMergeCheckNoticeItCouldNotStore(t *testing.T) {
+	d, _, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: failedMerge()}})
+	d.Notices.(*storedNotices).raiseErr = errors.New("the store is down")
+	if err := noticeFailedMergeChecks(context.Background(), d, []string{scratch}); err == nil {
+		t.Fatal("want the failure returned")
+	}
+	if _, err := Poll(context.Background(), d, Config{Repos: []string{scratch}}); err == nil || !strings.Contains(err.Error(), "the store is down") {
+		t.Fatalf("poll err = %v, want the failure among them", err)
+	}
+}
+
+func TestMergeChecksLogAMissingReader(t *testing.T) {
+	d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+	d.Checks.GitHub = struct{ ChecksGitHub }{&fakeChecksGitHub{}}
+	logs := captureLogs(&d)
+	if err := noticeFailedMergeChecks(context.Background(), d, []string{scratch}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "msg=mergeChecksUnread reason=reader-missing") {
+		t.Fatalf("logs lack the missing reader:\n%s", logs)
+	}
+}
+
+func TestAFailedMergeCheckRevertsAndDispatchesNothing(t *testing.T) {
+	d, poster, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: failedMerge()}})
+	reverts, workflow, escapes := &fakeReverts{}, &fakeWorkflow{}, &fakeEscapes{}
+	d.Reverts, d.Workflow, d.Escapes = reverts, workflow, escapes
+	pollRepos(t, d, scratch)
+	if len(poster.posts) != 1 {
+		t.Fatalf("posted %+v, want one", poster.posts)
+	}
+	if len(reverts.reverts)+len(workflow.claims)+escapes.calls != 0 {
+		t.Fatalf("reverted %+v, dispatched %+v, latched %+v, want none", reverts.reverts, workflow.claims, escapes.escapes)
 	}
 }

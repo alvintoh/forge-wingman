@@ -64,7 +64,6 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	if name := d.missing(); name != "" {
 		return Result{}, fmt.Errorf("dispatcher dependency %s is not set", name)
 	}
-	d.PullRequests = withCachedClosedPullRequests(d.PullRequests)
 	res, err := poll(ctx, d, c)
 	// The deferrals are told after the poll's dispatch, so a slow or failed post
 	// never delays a claim's dispatch.
@@ -91,10 +90,10 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	cancelChecks()
 	LogPhase(d.Logger, "checks", start, d.Now())
 	start = d.Now()
-	mergeChecksCtx, cancelMergeChecks := context.WithTimeout(ctx, mergeCommitChecksTimeout)
-	mergeChecksErr := noticeFailedMergeCommitChecks(mergeChecksCtx, d, c.Repos)
+	mergeChecksCtx, cancelMergeChecks := context.WithTimeout(ctx, mergeChecksTimeout)
+	mergeChecksErr := noticeFailedMergeChecks(mergeChecksCtx, d, c.Repos)
 	cancelMergeChecks()
-	LogPhase(d.Logger, "mergeCommitChecks", start, d.Now())
+	LogPhase(d.Logger, "mergeChecks", start, d.Now())
 	start = d.Now()
 	rulesetCtx, cancelRuleset := context.WithTimeout(ctx, rulesetTimeout)
 	rulesetErr := noticeRulesetDrift(rulesetCtx, d, c.Repos)
