@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -64,6 +65,8 @@ type ChecksConfig struct {
 	Setup *SetupCommand `json:"setup,omitempty"`
 	// Protected are the paths a run may change only with the owner's review.
 	Protected []string `json:"protected,omitempty"`
+	// Format runs before Generate and each round of gates, nil for none.
+	Format *FormatCommand `json:"format,omitempty"`
 	// Generate runs before each round of gates, nil for none.
 	Generate *GenerateCommand `json:"generate,omitempty"`
 	// Generated match the files Generate may change and a plan need not name.
@@ -75,6 +78,9 @@ type ChecksConfig struct {
 	fetchFor []CheckGate
 	// beforeGates runs after the fetches, just before the first gate, if set.
 	beforeGates func(context.Context) error
+	// gateLimit bounds each gate below the runner's own limit, zero for none. A
+	// gate it bounds is an error when docker cannot kill its container.
+	gateLimit time.Duration
 }
 
 // SetupCommand is the command a checks file runs with a network before the
@@ -189,7 +195,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 	}
 	for k := range top {
 		switch k {
-		case "gates", "services", "setup", "protected", "merge_checks", "generate", "generated":
+		case "gates", "services", "setup", "protected", "merge_checks", "format", "generate", "generated":
 		default:
 			return nil, checksConfigErr("unknown field %q", k)
 		}
@@ -271,6 +277,13 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			return nil, err
 		}
 		cfg.Setup = &SetupCommand{Argv: argv}
+	}
+	if raw, ok := top["format"]; ok {
+		argv, err := parseCommand("format", raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Format = &FormatCommand{Argv: argv}
 	}
 	if raw, ok := top["generate"]; ok {
 		argv, err := parseCommand("generate", raw)

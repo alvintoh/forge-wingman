@@ -37,7 +37,7 @@ func pinnedChecksImage(t *testing.T) string {
 // prints; DOCKER_FAKE_FAIL_FETCH fails every package fetch;
 // DOCKER_FAKE_SLOW_RM is how many seconds a removal takes; DOCKER_FAKE_NOISE is
 // how many bytes a hanging run prints first; DOCKER_FAKE_REMOVE is a path the go
-// test gate deletes. Each invocation's
+// test gate deletes; DOCKER_FAKE_KILL_ERROR is what a failing docker kill prints. Each invocation's
 // environment is appended to logFile+".env".
 func fakeDocker(t *testing.T) (logFile string) {
 	t.Helper()
@@ -46,6 +46,7 @@ func fakeDocker(t *testing.T) (logFile string) {
 	script := `#!/bin/sh
 { printf '%s\037' "$@"; printf '\n'; } >> "` + logFile + `"
 env >> "` + logFile + `.env"
+[ "$1" = kill ] && [ -n "$DOCKER_FAKE_KILL_ERROR" ] && { echo "$DOCKER_FAKE_KILL_ERROR" >&2; exit 1; }
 [ "$1" = kill ] && exit 0
 [ -n "$DOCKER_FAKE_REMOVE" ] && case "$*" in *"go test"*) rm -rf "$DOCKER_FAKE_REMOVE";; esac
 [ "$1" = rm ] && [ -n "$DOCKER_FAKE_SLOW_RM" ] && sleep "$DOCKER_FAKE_SLOW_RM"

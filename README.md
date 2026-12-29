@@ -67,12 +67,13 @@ billing recorded, and
 `model-per-token-not-opted-in` for a per-token provider the owner has not
 opted in.
 
-A ticket that changes a file under `.github/workflows/` is planned and built like any
-other, and stops at its push: the run's token never carries the App's `workflows`
-permission, so GitHub refuses it. The pr job and fix-push both name that
-`workflow-push-refused`, with GitHub's own line as the detail, and push nothing, so
-the owner builds such a ticket (`infra/README.md`). A row stored with
-the retired `workflow-change` stop still reads and keeps its label.
+A run's token never carries the App's `workflows` permission, so GitHub refuses a push
+that changes a file under `.github/workflows/`. After the build round and each fix round
+the run therefore puts those files back to its base and keeps the rest; the PR body names
+each one and quotes the dropped lines, so the owner makes that edit by hand
+(`infra/README.md`). A run that changed nothing else stops with `workflow-change`. A push
+GitHub still refuses is named `workflow-push-refused` by the pr job and fix-push, with
+GitHub's own line as the detail, and pushes nothing.
 
 A run that stops on a known transient infrastructure fault — a read the Go module
 proxy could not serve, a network timeout, or a runner lost mid-job — is requeued by
@@ -258,8 +259,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   then has failed.
 - A gate's `dir` must be a real directory. If the branch deletes it or puts a symlink in its
   place, that gate fails.
-- A configured gate gets no formatter pass and no repair round, and a branch that changes the
-  file waits for the owner.
+- A configured gate gets no formatter pass unless the file has a `format` command, and no
+  repair round. A branch that changes the file waits for the owner.
 - `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
   owner's review. A pull request that adds, edits, deletes or renames anything at or under one
   waits for the owner and names it, and a fix round's commit that does is not pushed
@@ -285,6 +286,9 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   network, before the build agent starts, for a tool the gates need and no package manager
   covers. Its `argv` has a gate's limits. A rebase repair runs it only when a generated file
   conflicts, on `main`'s files.
+- `"format": {"argv": ["make", "fmt"]}`, beside `gates`, is a command that formats the code
+  before each round of gates, so a badly formatted file costs no agent round. Its `argv` has a
+  gate's limits, and a gate may be named `format` too.
 - `"generate": {"argv": ["make", "generate"]}` with `"generated": ["*_templ.go", "web/static/app.css"]`,
   beside `gates`, is a command that rewrites the generated files the repository commits, and the
   files it may change. Its `argv` has a gate's limits, and the gate names `generate`,
@@ -315,7 +319,8 @@ container running until the host goes or someone removes it.
 
 The run's `check` job runs the same file once more on the finished branch, services included, with
 40 minutes for all of it. There `generate` fails if it changes any file, a listed one too, since the
-branch must already hold what it writes.
+branch must already hold what it writes, and `format` never runs, so a badly formatted branch
+fails its format gate.
 
 `setup` runs in a hardened container of the checks image on Docker's default network, over a
 read-only copy of the starting commit's files, as committed: a submodule is an empty directory
@@ -343,14 +348,33 @@ then. Its time counts against the build stage's budget. A plan-only run and a
 fix round do not run it. A branch that needs another version of a tool fails its gate, because
 the folder comes from the starting commit.
 
+`format` runs before `generate` and the gates of every round, in a container that gets what a
+gate's gets, with no network, after the same package fetches and with a Postgres of its own when
+the file lists one. All of it counts against the round's 22 minutes, of which the command itself
+may take 5. What it wrote is what the gates check and the run commits. It may change only files
+the run has already changed: if it creates, changes or deletes any other, one `generated` matches
+included, the run stops with `formatter-outside-diff` and names the file. If it fails, on a syntax
+error for example, or runs past its 5 minutes, what it wrote stays, the log says why
+(`formatFailed`), and `generate` and the gates still run and report. Two failures end the round
+there instead: a package fetch that times out before the command starts, which is not tried again,
+and the round's own time running out during it. The build agent then gets the output under the
+name `format command`, or a fetch's under its gate's name; no gate can be called `format command`,
+so it is never mistaken for one named `format`. If docker cannot kill a command that ran out of
+time, the run stops with `checks-run` and commits nothing, since the command may still be writing.
+A formatter killed mid-write can leave a temporary file beside the source, as `gofmt -w` does;
+that is a new file, so it stops the run with `formatter-outside-diff`. A file git ignores never
+counts, even one the formatter's own edit to a changed `.gitignore` hides, because the commit would
+not take it. The guard probes, a fix round after the pull request opens and a rebase repair do not
+run it.
+
 `generate` runs before every round of gates, in a container that gets what a gate's gets and
 nothing more, so it has no network either: a tool it needs comes from `setup` or the package
 fetches. The packages the gates need are fetched before it runs, so it can use a tool one of
 them installs. What it wrote is what the gates check and the run commits. A round with
 `generate` starts Postgres and fetches packages twice, once for the command and once for the
-gates, all within the same 22 minutes. If it fails or times out, no gate runs and the build
-agent gets its output as a failed gate named `generate`; half-written files stay for the next
-round to rewrite. If it creates, changes or deletes a file its list does not match, even one the
+gates, or three times with a `format` command too, all within the same 22 minutes. If it fails or
+times out, no gate runs and the build agent gets its output as a failed gate named `generate`;
+half-written files stay for the next round to rewrite. If it creates, changes or deletes a file its list does not match, even one the
 agent had already edited, the run stops with `formatter-outside-diff` and names the file. A git
 repository it leaves behind always counts, and a file git ignores never does, because the commit
 would not take it. A plan need not name a file `generated` matches: the pull request lists such
