@@ -258,8 +258,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   then has failed.
 - A gate's `dir` must be a real directory. If the branch deletes it or puts a symlink in its
   place, that gate fails.
-- A configured gate gets no formatter pass and no repair round, and a branch that changes the
-  file waits for the owner.
+- A configured gate gets no formatter pass unless the file has a `format` command, and no
+  repair round. A branch that changes the file waits for the owner.
 - `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
   owner's review. A pull request that adds, edits, deletes or renames anything at or under one
   waits for the owner and names it, and a fix round's commit that does is not pushed
@@ -285,6 +285,9 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   network, before the build agent starts, for a tool the gates need and no package manager
   covers. Its `argv` has a gate's limits. A rebase repair runs it only when a generated file
   conflicts, on `main`'s files.
+- `"format": {"argv": ["make", "fmt"]}`, beside `gates`, is a command that formats the code
+  before each round of gates, so a badly formatted file costs no agent round. Its `argv` has a
+  gate's limits, and a gate may be named `format` too.
 - `"generate": {"argv": ["make", "generate"]}` with `"generated": ["*_templ.go", "web/static/app.css"]`,
   beside `gates`, is a command that rewrites the generated files the repository commits, and the
   files it may change. Its `argv` has a gate's limits, and the gate names `generate`,
@@ -315,7 +318,8 @@ container running until the host goes or someone removes it.
 
 The run's `check` job runs the same file once more on the finished branch, services included, with
 40 minutes for all of it. There `generate` fails if it changes any file, a listed one too, since the
-branch must already hold what it writes.
+branch must already hold what it writes, and `format` never runs, so a badly formatted branch
+fails its format gate.
 
 `setup` runs in a hardened container of the checks image on Docker's default network, over a
 read-only copy of the starting commit's files, as committed: a submodule is an empty directory
@@ -342,6 +346,16 @@ agent's first round, so an M or L run that came without a plan has paid for its 
 then. Its time counts against the build stage's budget. A plan-only run and a
 fix round do not run it. A branch that needs another version of a tool fails its gate, because
 the folder comes from the starting commit.
+
+`format` runs before `generate` and the gates of every round, in a container that gets what a
+gate's gets, with no network, after the same package fetches and with a Postgres of its own when
+the file lists one. All of it counts against the round's 22 minutes, of which the command itself
+may take 5. What it wrote is what the gates check and the run commits. It may change only files
+the run has already changed: if it creates, changes or deletes any other, one `generated` matches
+included, the run stops with `formatter-outside-diff` and names the file. If it fails, on a syntax
+error for example, or runs past its 5 minutes, what it wrote stays, the log says why
+(`formatFailed`), and `generate` and the gates still run and report. The guard probes, a fix round
+after the pull request opens and a rebase repair do not run it.
 
 `generate` runs before every round of gates, in a container that gets what a gate's gets and
 nothing more, so it has no network either: a tool it needs comes from `setup` or the package

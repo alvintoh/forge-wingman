@@ -375,7 +375,8 @@ func (s *Summary) noteTestsNest(ctx context.Context, wt Worktree) {
 // checksFormatted is timedChecks with a formatter pass: a failing gofmt or
 // web-fmt-check gate is fixed in place and the checks run again, spending no
 // rebuild round. A gate still failing after its pass is returned for the build
-// agent. Every error it returns is a *StopError.
+// agent. A checks file's repository gets its own format command instead, which
+// timedChecks runs. Every error it returns is a *StopError.
 func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	formatted := map[string]bool{}
 	for {

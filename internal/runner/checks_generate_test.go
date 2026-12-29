@@ -29,9 +29,10 @@ func generateConfig(t *testing.T) *ChecksConfig {
 }
 
 // checkCalls is a CheckRunner that records each gate it is asked to run, and
-// answers the generate command with generate.
+// answers the format command, fmt-cmd, with format and generate with generate.
 type checkCalls struct {
 	gates    []string
+	format   func(ctx context.Context, dir string) (failed bool, output string, err error)
 	generate func(ctx context.Context, dir string) (failed bool, output string, err error)
 	gate     func(dir string) (failed bool)
 }
@@ -45,13 +46,16 @@ func (c *checkCalls) run(ctx context.Context, dir string, _ []string) (string, s
 	}
 	for _, g := range cfg.Gates {
 		c.gates = append(c.gates, g.Name)
-		if g.Name != "generate" {
+		command := c.generate
+		if g.Argv[0] == "fmt-cmd" {
+			command = c.format
+		} else if g.Name != "generate" {
 			if c.gate != nil && c.gate(dir) {
 				return g.Name, "gate output", nil
 			}
 			continue
 		}
-		failed, output, err := c.generate(ctx, dir)
+		failed, output, err := command(ctx, dir)
 		if err != nil {
 			return "", "", err
 		}
@@ -634,7 +638,7 @@ func TestARoundThatRunsOutInGenerate(t *testing.T) {
 	}
 }
 
-func TestGenerateGetsAGatesDockerCommand(t *testing.T) {
+func TestFormatAndGenerateGetAGatesDockerCommand(t *testing.T) {
 	wt := generateWorktree(t)
 	c := testContainerChecks(t)
 	for _, services := range [][]string{nil, {servicePostgres}} {
@@ -642,7 +646,7 @@ func TestGenerateGetsAGatesDockerCommand(t *testing.T) {
 			t.Run(fmt.Sprintf("services %v, setup %v", services, setup != nil), func(t *testing.T) {
 				logFile := fakePostgresDocker(t)
 				cfg := &ChecksConfig{Gates: []CheckGate{{Name: "one", Argv: []string{"gate-cmd", "x"}, Dir: "."}},
-					Services: services, Setup: setup, Generate: &GenerateCommand{Argv: []string{"gen-cmd", "x"}}, Generated: []string{"web"}}
+					Services: services, Setup: setup, Format: &FormatCommand{Argv: []string{"fmt-cmd", "x"}}, Generate: &GenerateCommand{Argv: []string{"gen-cmd", "x"}}, Generated: []string{"web"}}
 				d := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Checks: c.Run, ChecksConfig: cfg}
 				gate, out, err := timedChecks(t.Context(), d, &Summary{DurationsMS: map[string]int64{}}, wt, 1)
 				if gate != "" || err != nil {
@@ -661,10 +665,12 @@ func TestGenerateGetsAGatesDockerCommand(t *testing.T) {
 					}
 					return args
 				}
-				got, want := flags("gen-cmd"), flags("gate-cmd")
-				want[slices.Index(want, "gate-cmd")] = "gen-cmd"
-				if !slices.Equal(got, want) {
-					t.Errorf("generate\n%v\na gate\n%v", got, want)
+				for _, command := range []string{"fmt-cmd", "gen-cmd"} {
+					got, want := flags(command), flags("gate-cmd")
+					want[slices.Index(want, "gate-cmd")] = command
+					if !slices.Equal(got, want) {
+						t.Errorf("%s\n%v\na gate\n%v", command, got, want)
+					}
 				}
 			})
 		}

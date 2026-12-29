@@ -325,7 +325,7 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 		if _, err := safeGateDir(dir, g.Dir); err != nil {
 			return g.Name, err.Error(), nil
 		}
-		output, failed, err := c.runConfigGate(ctx, dir, cache, pg, g)
+		output, failed, err := c.runConfigGate(ctx, dir, cache, pg, g, cfg.gateLimit)
 		if err != nil || failed {
 			if lost := c.lostPostgres(ctx, pg, g.Name); lost != nil {
 				return "", "", lost
@@ -504,7 +504,12 @@ func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv 
 // command the container cannot find or start is that gate failing, since the
 // branch can delete a script or package its argv names, and so is its own exit
 // of dockerFailed; docker itself failing is still an error.
-func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, pg *postgres, g CheckGate) (output string, failed bool, err error) {
+func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, pg *postgres, g CheckGate, limit time.Duration) (output string, failed bool, err error) {
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, limit, fmt.Errorf("its own limit of %s ran out", limit))
+		defer cancel()
+	}
 	stdout, stderr, failed, err := c.runContainer(ctx, g.Name, func(name string) hardenedRun {
 		return pg.join(c.withSetup(ctx, c.configGateRun(name, dir, cache, g)))
 	})
