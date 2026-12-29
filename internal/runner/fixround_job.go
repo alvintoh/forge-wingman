@@ -38,7 +38,8 @@ type FixRoundResult struct {
 	Commit string
 	Round  int
 	// Stop is set when the loop ends at this job: FixStopBudget or FixStopCap with
-	// no round run, or FixStopNoChange for a round that changed no file.
+	// no round run, FixStopNoChange for a round that changed no file, or
+	// FixStopGate for one that failed the repository's checks.
 	Stop   FixStop
 	Detail string
 }
@@ -58,6 +59,11 @@ func ModelJobIdentity(id Identity) error {
 // always, and FixBundleName holding the round's commit when it made one. It
 // pushes nothing. The identity is checked before the worktree is cut or any
 // agent runs.
+//
+// The round's edits pass the format and generate commands and the gates of the
+// checks file c.Repo's HEAD holds, or the default gates, before they are
+// committed. A round that fails one ends the loop with FixStopGate: its record is
+// in the state and there is no bundle.
 //
 // With no state it seeds one at round 0 starting at this job's clock; a round 0
 // state is that same fresh loop already started, so a caller that knows when the
@@ -107,6 +113,11 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		return FixRoundResult{}, errors.New("a fix round needs findings it was not told to leave to the owner")
 	}
 
+	removeSetup, err := prepareFixChecks(ctx, &d, c.Repo)
+	if err != nil {
+		return FixRoundResult{}, err
+	}
+	defer removeSetup()
 	_, rules, _, err := fetchRules(ctx, d, c)
 	if err != nil {
 		return FixRoundResult{}, err
@@ -132,7 +143,8 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 	if errors.Is(err, ErrFixRoundsBudget) {
 		return FixRoundResult{Round: state.Round, Stop: FixStopBudget, Detail: err.Error()}, nil
 	}
-	if err != nil {
+	var failed *fixGateError
+	if err != nil && !errors.As(err, &failed) {
 		keepDropped(d, in.OutDir, state, sum.WorkflowChanges)
 		return FixRoundResult{}, err
 	}
@@ -159,10 +171,49 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		return FixRoundResult{}, err
 	}
 	res := FixRoundResult{Commit: sha, Round: next.Round}
-	if sha == "" {
+	switch {
+	case failed != nil:
+		res.Stop, res.Detail = FixStopGate, failed.Error()
+	case sha == "":
 		res.Stop, res.Detail = FixStopNoChange, fmt.Sprintf("round %d changed no file", next.Round)
 	}
 	return res, nil
+}
+
+// prepareFixChecks readies d for the round's checks as a build does, before any
+// agent runs: the checks file of repo's HEAD, which is main's commit and never the
+// pull request's branch, the Postgres image it needs and its setup command, whose
+// folder the returned function removes.
+func prepareFixChecks(ctx context.Context, d *BuildDeps, repo string) (removeSetup func(), err error) {
+	cfg, err := LoadChecksConfig(ctx, repo)
+	switch {
+	case errors.Is(err, ErrChecksConfigInvalid):
+		return nil, stopWith(OutcomeStopped, StopChecksConfigInvalid, err)
+	case err != nil:
+		return nil, stopWith(OutcomeInfraFailure, StopWorktree, err)
+	}
+	d.ChecksConfig = cfg
+	if needsPostgres(cfg) {
+		if err := pullPostgres(ctx, d.postgres.withDefaults()); err != nil {
+			return nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+		}
+	}
+	if cfg == nil || cfg.Setup == nil {
+		return func() {}, nil
+	}
+	head, err := HeadSHA(ctx, repo)
+	if err != nil {
+		return nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+	}
+	remove, err := runSetup(ctx, *d, head, *cfg.Setup)
+	if err != nil {
+		return nil, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+	}
+	return func() {
+		if err := remove(); err != nil {
+			d.Logger.Warn("setupFolderNotRemoved", "err", truncate(err.Error(), logErrorLimit))
+		}
+	}, nil
 }
 
 // keepDropped writes state with the workflow edits a failed round dropped, when

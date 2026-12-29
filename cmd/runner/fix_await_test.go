@@ -39,7 +39,7 @@ var awaitStart = time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 // request's comments, and returns the client that reads them.
 func reviewClient(t *testing.T, statuses []commitStatusEntry, comments []map[string]any) pullRequests {
 	t.Helper()
-	f := &fakePulls{statusList: statuses, comments: comments}
+	f := &fakePulls{pull: openPull("t", "", headSHA), statusList: statuses, comments: comments}
 	return f.client(f.start(t))
 }
 
@@ -599,7 +599,7 @@ func TestFixAwaitReportsACleanReviewWithNoFindings(t *testing.T) {
 }
 
 func TestFixAwaitEndsAtTheTimeoutWithoutAnError(t *testing.T) {
-	f := &fakePulls{}
+	f := &fakePulls{pull: openPull("t", "", headSHA)}
 	env := f.start(t)
 	args := []string{"-pr", "7", "-sha", headSHA, "-timeout", "5ms", "-interval", "1ms", "-started", time.Now().UTC().Format(time.RFC3339)}
 	if err := fixAwait(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), env, args); err != nil {
@@ -611,7 +611,7 @@ func TestFixAwaitEndsAtTheTimeoutWithoutAnError(t *testing.T) {
 }
 
 func TestFixAwaitKeepsPollingToTheTimeoutOnAnUnrecognisedFailure(t *testing.T) {
-	f := &fakePulls{statusList: []commitStatusEntry{statusOf("failure", "Something else failed", awaitStart)}}
+	f := &fakePulls{pull: openPull("t", "", headSHA), statusList: []commitStatusEntry{statusOf("failure", "Something else failed", awaitStart)}}
 	env := f.start(t)
 	args := []string{"-pr", "7", "-sha", headSHA, "-timeout", "5ms", "-interval", "1ms", "-started", time.Now().UTC().Format(time.RFC3339)}
 	if err := fixAwait(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), env, args); err != nil {
@@ -649,4 +649,25 @@ func outputValue(t *testing.T, path, key string) string {
 	}
 	t.Fatalf("no %s in %q", key, raw)
 	return ""
+}
+
+func TestReviewAtStopsWhenSomeonePushesOverAHeadNobodyReviewed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		statuses []commitStatusEntry
+		want     string
+	}{
+		"no review of it":      {nil, runner.AwaitReasonHeadMoved},
+		"a pending review":     {[]commitStatusEntry{{State: "pending", Context: prReviewStatusContext}}, runner.AwaitReasonHeadMoved},
+		"a clean review of it": {[]commitStatusEntry{statusOf("success", cleanStatusDescription+museModel, awaitStart)}, fixAwaitReasonClean},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, ok, err := reviewAt(context.Background(), reviewClient(t, tt.statuses, nil), 7, movedSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok || got.Decision != fixAwaitStop || got.Reason != tt.want {
+				t.Fatalf("outcome = %+v, ok = %v, want a stop for %s", got, ok, tt.want)
+			}
+		})
+	}
 }

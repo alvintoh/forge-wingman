@@ -1541,3 +1541,19 @@ func TestCapReviewFindingsLeavesAFittingListAlone(t *testing.T) {
 		t.Fatalf("capped = %q, omitted = %d, cut = %d, want both findings untouched", capped, omitted, cut)
 	}
 }
+
+func TestFixRoundsHandsOverARoundThatFailsAGate(t *testing.T) {
+	repo := initRepo(t)
+	agent := fixAgent()
+	deps, _, _ := testDeps(validObjects(), agent)
+	deps.Checks = func(context.Context, string, []string) (string, string, error) { return "test", "FAIL", nil }
+	seams := &fixSeams{t: t}
+	wt := fixWorktree(t, repo)
+	res, err := RunFixRounds(context.Background(), deps, testConfig(t, repo), wt, fixLoop(t, wt, seams, findingRetry, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Ready || res.Stop != FixStopGate || len(res.Rounds) != 1 || len(seams.pushed) != 0 || agent.calls != 1 {
+		t.Fatalf("result = %+v after %d agent calls and pushes %v, want one unpushed round ending on its gate", res, agent.calls, seams.pushed)
+	}
+}

@@ -151,11 +151,11 @@ func writeFixLoop(ctx context.Context, logger *slog.Logger, rec fixRoundsRecorde
 }
 
 // lastRoundAwaited reports whether a review was awaited for the last round's own
-// commit. A round that changed no file, whose push was refused, or whose pull
+// commit. A round that changed no file or failed a gate, whose push was refused, or whose pull
 // request merged before the push has no commit to review, and the workflow's
 // await output then holds an earlier round's.
 func lastRoundAwaited(end runner.FixLoopEnd) bool {
-	return end.Stop != runner.FixStopNoChange && end.PushReason == "" && !strings.HasPrefix(end.PushNote, runner.FixPushMergedNote)
+	return end.Stop != runner.FixStopNoChange && end.Stop != runner.FixStopGate && end.PushReason == "" && !strings.HasPrefix(end.PushNote, runner.FixPushMergedNote)
 }
 
 // awaitedReviewPosted reports whether fix-await reported a review of the head it

@@ -189,13 +189,14 @@ func TestWriteFixLoopFillsTheLastRoundsReviewFromTheLastAwait(t *testing.T) {
 }
 
 // TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed: the workflow's await
-// reason falls back through earlier rounds, so a last round that changed no file,
-// whose push was refused, or whose pull request merged before the push must not
+// reason falls back through earlier rounds, so a last round that changed no file
+// or failed a gate, whose push was refused, or whose pull request merged before the push must not
 // be filled from an await that reviewed another. A merge is recorded as the stop
 // that ended the loop.
 func TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed(t *testing.T) {
 	for name, end := range map[string]runner.FixLoopEnd{
 		"a round that changed no file": {Stop: runner.FixStopNoChange, AwaitReason: fixAwaitReasonFindings},
+		"a round that failed a gate":   {Stop: runner.FixStopGate, AwaitReason: fixAwaitReasonFindings},
 		"a push that was refused":      {PushReason: "lease-lost", AwaitReason: fixAwaitReasonFindings},
 		"a push after the merge":       {PushNote: runner.FixPushMergedNote + "the pull request merged at abc", AwaitReason: fixAwaitReasonFindings},
 	} {

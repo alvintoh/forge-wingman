@@ -71,6 +71,8 @@ func TestFinishFixRoundEndsALoopWithoutFailingTheProcess(t *testing.T) {
 			[]string{"commit=\n", "round=1\n", "stop=budget\n", "reason=\n"}},
 		{"a round with no file changed", runner.FixRoundResult{Round: 2, Stop: runner.FixStopNoChange},
 			[]string{"commit=\n", "round=2\n", "stop=no-change\n"}},
+		{"a round that failed a gate", runner.FixRoundResult{Round: 1, Stop: runner.FixStopGate, Detail: "test failed"},
+			[]string{"commit=\n", "round=1\n", "stop=gate-failed\n", "reason=\n"}},
 		{"a commit", runner.FixRoundResult{Round: 1, Commit: "abc123"},
 			[]string{"commit=abc123\n", "round=1\n", "stop=\n"}},
 	}
@@ -188,22 +190,27 @@ func TestFixLoopStateRefusesAStartAheadOfItsClock(t *testing.T) {
 	}
 }
 
-func TestFixRoundRefusesToRunTheAgentOnTheHost(t *testing.T) {
-	output := filepath.Join(t.TempDir(), "output")
-	out := t.TempDir()
-	err := run(context.Background(), quietLogger(),
-		[]string{"fix-round", "-branch", "wingman/x-1", "-head", strings.Repeat("a", 40), "-findings", "f", "-out", out,
-			"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
-		fixRoundEnv(output, nil))
-	if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
-		t.Fatalf("err = %v, want a failed run", err)
-	}
-	raw, _ := os.ReadFile(output)
-	if got := string(raw); !strings.Contains(got, "reason=error\n") || !strings.Contains(got, "-agent-image") {
-		t.Fatalf("outputs = %q, want reason=error and a detail naming -agent-image", got)
-	}
-	if files, _ := os.ReadDir(out); len(files) != 0 {
-		t.Fatalf("wrote %v, want no bundle or state", files)
+func TestFixRoundRefusesToRunTheAgentOrItsChecksOnTheHost(t *testing.T) {
+	images := pinnedImageArgs()
+	for missing, given := range map[string][]string{"-agent-image": images[2:], "-checks-image": images[:2]} {
+		t.Run(missing, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			out := t.TempDir()
+			err := run(context.Background(), quietLogger(),
+				append([]string{"fix-round", "-branch", "wingman/x-1", "-head", strings.Repeat("a", 40), "-findings", "f", "-out", out,
+					"-started", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, given...),
+				fixRoundEnv(output, nil))
+			if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+				t.Fatalf("err = %v, want a failed run", err)
+			}
+			raw, _ := os.ReadFile(output)
+			if got := string(raw); !strings.Contains(got, "reason=error\n") || !strings.Contains(got, missing) {
+				t.Fatalf("outputs = %q, want reason=error and a detail naming %s", got, missing)
+			}
+			if files, _ := os.ReadDir(out); len(files) != 0 {
+				t.Fatalf("wrote %v, want no bundle or state", files)
+			}
+		})
 	}
 }
 
@@ -224,15 +231,19 @@ func fixRoundJobInput(t *testing.T, extra ...string) (runner.FixRoundInput, stri
 	var got runner.FixRoundInput
 	orig := fixRoundJob
 	t.Cleanup(func() { fixRoundJob = orig })
-	fixRoundJob = func(_ context.Context, _ runner.BuildDeps, _ runner.BuildConfig, in runner.FixRoundInput) (runner.FixRoundResult, error) {
+	pinnedImagesOnPath(t)
+	fixRoundJob = func(_ context.Context, d runner.BuildDeps, _ runner.BuildConfig, in runner.FixRoundInput) (runner.FixRoundResult, error) {
+		if d.Checks == nil || d.Format == nil || d.Setup == nil {
+			t.Errorf("checks set %v, format set %v, setup set %v; want the round's checks wired", d.Checks != nil, d.Format != nil, d.Setup != nil)
+		}
 		got = in
 		return runner.FixRoundResult{Round: 1}, nil
 	}
 	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
 	var logs bytes.Buffer
 	args := append([]string{"fix-round", "-branch", "wingman/x-1", "-head", strings.Repeat("a", 40), "-findings", "f",
-		"-out", filepath.Join(dir, "out"), "-ticket-file", ticketFile, "-model", "p/m",
-		"-agent-image", "agent:1@sha256:" + strings.Repeat("a", 64)}, extra...)
+		"-out", filepath.Join(dir, "out"), "-ticket-file", ticketFile, "-model", "p/m"},
+		append(pinnedImageArgs(), extra...)...)
 	err = run(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), args,
 		fixRoundEnv(filepath.Join(dir, "output"), nil))
 	if err != nil {

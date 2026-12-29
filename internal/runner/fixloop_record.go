@@ -38,6 +38,10 @@ type FixLoopEnd struct {
 // it is the loop working rather than a failure.
 const AwaitReasonMerged = "merged"
 
+// AwaitReasonHeadMoved is fix-await's reason for a branch someone else pushed to
+// before the awaited head was reviewed: the pull request is theirs from there.
+const AwaitReasonHeadMoved = "head-moved"
+
 // The fix-await reasons that end the loop, as fix-await writes them.
 const (
 	awaitStopTimeout   = "timeout"
@@ -65,6 +69,8 @@ func FixRoundsWait(end FixLoopEnd) (reason WaitReason, detail string, ok bool) {
 		what = "fix push stopped: the pull request merged"
 	case end.AwaitReason == AwaitReasonMerged:
 		what = "review wait stopped: the pull request merged"
+	case end.AwaitReason == AwaitReasonHeadMoved:
+		what, note = "review wait stopped: someone pushed to the branch", end.AwaitNote
 	case slices.Contains([]string{awaitStopTimeout, awaitStopNoVerdict, awaitStopError}, end.AwaitReason):
 		what, note = "review not posted: "+end.AwaitReason, end.AwaitNote
 	case end.Stop != "":
@@ -87,7 +93,7 @@ const unknownFixStop = "unknown"
 
 // fixStops is every FixStop.
 var fixStops = []string{string(FixStopNoChange), string(FixStopUnchanged), string(FixStopNew), string(FixStopDeclined),
-	string(FixStopBudget), string(FixStopCap)}
+	string(FixStopBudget), string(FixStopCap), string(FixStopGate)}
 
 // stopReasons is every StopReason record.go declares.
 var stopReasons = []string{

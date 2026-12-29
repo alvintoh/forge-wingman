@@ -56,7 +56,7 @@ type fixAwaitOutcome struct {
 	// fixAwaitStop otherwise.
 	Decision string
 	// Reason is the finding of the review: findings for a loop that continues,
-	// and clean, no-verdict, error or timeout for one that stops.
+	// and clean, no-verdict, error, timeout, merged or head-moved for one that stops.
 	Reason string
 	// Findings are the findings the review reported, one per line, capped by
 	// runner.CapReviewFindings; empty unless Decision is fixAwaitContinue.
@@ -153,7 +153,8 @@ func fixAwaitTimeoutDetail(timeout, budget time.Duration) string {
 // its latest wingman-review status and, for a findings status, the comment at the
 // head the review names. A merged pull request is a stop of its own, before any
 // status is read. ok is false while no review of sha has posted, which is the poll
-// continuing.
+// continuing. A branch at another head with no review of sha is a stop too, since
+// pr-review cancels the review of a head that was pushed over.
 func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fixAwaitOutcome, bool, error) {
 	p, err := gh.pull(ctx, number)
 	if err != nil {
@@ -177,6 +178,9 @@ func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fix
 		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: fixAwaitReasonNoVerdict, Detail: status.Description}, true, nil
 	case status.State == "error":
 		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: fixAwaitReasonError, Detail: status.Description}, true, nil
+	case p.Head.SHA != sha:
+		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonHeadMoved,
+			Detail: "the pull request is at `" + shortSHA(p.Head.SHA) + "`"}, true, nil
 	}
 	return fixAwaitOutcome{}, false, nil
 }

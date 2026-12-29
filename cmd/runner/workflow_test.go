@@ -457,6 +457,12 @@ func TestFixRoundWorkflowGivesEachJobOneCredential(t *testing.T) {
 		`git branch "$BRANCH" "refs/remotes/origin/${BRANCH}"`,
 		`[[ -z "$STATE_ARTIFACT" ]] || state=(-state "$RUNNER_TEMP/previous/fix-state.json")`,
 		"name: fix-${{ inputs.round }}",
+		// The gates run in model.yml's checks image, pulled before the round, with the linter they mount.
+		"CHECKS_IMAGE: " + checksImage(t) + "\n",
+		"uses: $/.github/actions/golangci-lint\n",
+		`docker pull "$CHECKS_IMAGE"`,
+		`-checks-image "$CHECKS_IMAGE"`,
+		"--filter name=^wingman-checks- --filter name=^wingman-postgres-",
 		// hashFiles cannot see RUNNER_TEMP, so the state is tested in the shell.
 		`[[ -f "$state" ]] || exit 0`,
 		"if: ${{ !cancelled() && steps.state.outputs.written == 'true' }}",

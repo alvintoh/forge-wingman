@@ -348,8 +348,8 @@ The gates and the guard probes' tests then get `/setup` read-only as their `HOME
 them can write there. If the command fails, cannot start or runs past 10 minutes, the run stops
 with `checks-run` and names it, and the build agent never starts. Setup runs before the build
 agent's first round, so an M or L run that came without a plan has paid for its plan stage by
-then. Its time counts against the build stage's budget. A plan-only run and a
-fix round do not run it. A branch that needs another version of a tool fails its gate, because
+then. Its time counts against the build stage's budget. A plan-only run does
+not run it. A fix round after the pull request opens runs it again, before its agent. A branch that needs another version of a tool fails its gate, because
 the folder comes from the starting commit.
 
 `format` runs before `generate` and the gates of every round, in a container that gets what a
@@ -368,8 +368,8 @@ time, the run stops with `checks-run` and commits nothing, since the command may
 A formatter killed mid-write can leave a temporary file beside the source, as `gofmt -w` does;
 that is a new file, so it stops the run with `formatter-outside-diff`. A file git ignores never
 counts, even one the formatter's own edit to a changed `.gitignore` hides, because the commit would
-not take it. The guard probes, a fix round after the pull request opens and a rebase repair do not
-run it.
+not take it. The guard probes and a rebase repair do not run it. A fix round after the pull
+request opens does, and one whose `generate` or gates fail is not committed or pushed.
 
 `generate` runs before every round of gates, in a container that gets what a gate's gets and
 nothing more, so it has no network either: a tool it needs comes from `setup` or the package
@@ -383,8 +383,7 @@ agent had already edited, the run stops with `formatter-outside-diff` and names 
 repository it leaves behind always counts, and a file git ignores never does, because the commit
 would not take it. A plan need not name a file `generated` matches: the pull request lists such
 files, matched by name only, and does not wait for them. One that is also protected still waits
-for the owner. The guard probes and a fix round after the pull request opens do
-not run it.
+for the owner. The guard probes do not run it.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries

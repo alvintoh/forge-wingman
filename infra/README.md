@@ -1781,8 +1781,14 @@ jobs:
 - `run.yml` has the same inputs on both of its triggers, and a new one is added there first: the
   dispatcher's call answers 422 for an input the wrapper does not declare.
 
-A called run differs in two ways: it takes no screenshots, and it runs no fix rounds after the PR
-opens (`run.yml` limits both to this repository). Its `check` job runs the gates
+A called run differs in one way: it takes no screenshots (`run.yml` limits them to this
+repository). Its fix rounds need nothing new passed, but do need both wrappers from
+[Calling the pull request workflows](#calling-the-pull-request-workflows). Without `pr-review.yml`
+no review posts, so each eligible run waits 45 minutes and records `review not posted: timeout`.
+Without `automerge-withdraw.yml`, a merge requested before a fix round stays requested after its
+push and can land a commit no review has read. A round runs the repository's `format`, `generate`
+and gates before it commits, and one that fails is not pushed. A private repository pays for the
+job that waits, up to 50 minutes a wait, as well as for each round. Its `check` job runs the gates
 `.wingman/checks.json` names, or four Go steps where `main` has no such file, so a repository with
 neither that file nor a `go.mod` reports `check` as failing on every PR. Leave its automatic merges
 off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real verdict.
