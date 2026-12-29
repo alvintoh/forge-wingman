@@ -632,22 +632,23 @@ off, or cannot be read. It stays ready, not a draft, and any size is held; size 
 part in the decision at all (FRG-386). The choice lives in `settings/auto-merge` beside
 each project's auto-merge choice, is saved from the project's settings window, and is
 on or off per project: on, a front-end change is eligible for auto-merge like any other;
-off, it waits for the owner. With no saved choice it is off for a repository named in
-`WINGMAN_FRONT_END_PATHS` and for a newly listed project, while a project already listed
-and not named there starts on; the first pr-meta with readable paths stores the default
-for every listed project, keeping any saved choice, so the default is never guessed later.
-Until that seed runs, a listed project reads its default and an unreadable path setting
-stores nothing. A change is front-end when the ticket
+off, it waits for the owner. A project with no saved choice reads off, so a newly listed
+one starts off. The projects listed when this shipped got a stored choice from the
+surface, once, at the start of its first new revision: off for the repository
+`WINGMAN_FRONT_END_PATHS` named then, on for the others, and a choice already saved kept.
+The surface does it because each repository's runs read their own copy of that variable,
+so no run knows what the others declare. A change is front-end when the ticket
 carries the `area:fe` Linear label (carried on the ticket and the run record, set only by
 the dispatcher), a changed file falls under a prefix declared for its repository in
 `WINGMAN_FRONT_END_PATHS` (a JSON object of repository to prefixes), or a changed file
 ends in `.css`, `.html`, `.jsx`, `.scss`, `.svelte`, `.templ`, `.tsx` or `.vue`. The
 two failure directions differ on purpose: unset holds nothing on paths, while an
-unparseable value holds every PR. A rename reports both its old and new path. The PR body
-names why it waits and tells the reviewer to run `/fe-sweep` before `/pr-review`.
+unparseable value makes every PR a front-end change. A rename reports both its old and new
+path. The PR body names why it waits and tells the reviewer to run `/fe-sweep` before `/pr-review`.
 `pr-review-post` rechecks the project's choice before requesting a merge and withdraws a
-request already made when the choice is turned off; a hidden marker in the PR body keeps a
-front-end change identifiable while the choice was on when the PR opened.
+request already made when the choice is off; a hidden marker in the PR body keeps a
+front-end change identifiable when the choice was on as the PR opened, and the suffixes of
+the files at the reviewed head catch one a fix round added.
 
 **When the reviewer is unavailable — decided 2026-10-12 by the owner; built
 2026-11-16.** A review whose models all fail returns **no verdict**, which named no

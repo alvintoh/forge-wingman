@@ -15,18 +15,23 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T) {
+// TestPRMetaReadsTheProjectsSavedFrontEndChoice runs the command, so dropping the
+// read, or its verdict before the outputs are written, fails it.
+func TestPRMetaReadsTheProjectsSavedFrontEndChoice(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
 	for name, tt := range map[string]struct {
-		paths          string
-		wantAutoMerge  string
+		save           func(context.Context, *store.AutoMergeSwitches) error
 		wantNeedsOwner string
-		wantWaitReason runner.WaitReason
 	}{
-		"a seeded project starts on": {"{}", "true", "", ""},
-		"unreadable paths hold":      {"web/", "false", "true", runner.WaitFrontEnd},
+		"on merges like any other": {func(ctx context.Context, s *store.AutoMergeSwitches) error {
+			return s.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", true)
+		}, ""},
+		"off waits": {func(ctx context.Context, s *store.AutoMergeSwitches) error {
+			return s.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", false)
+		}, "true"},
+		"never saved waits": {func(context.Context, *store.AutoMergeSwitches) error { return nil }, "true"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -36,18 +41,12 @@ func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T)
 			}
 			runID := "pr-meta-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 			settings := client.Collection("settings").Doc("auto-merge")
-			projects := store.NewProjects(client)
 			_, _ = settings.Delete(ctx)
-			_, _ = projects.Remove(ctx, "octo/scratch")
 			t.Cleanup(func() {
 				_, _ = client.Collection("runs").Doc(runID).Delete(context.Background())
 				_, _ = settings.Delete(context.Background())
-				_, _ = projects.Remove(context.Background(), "octo/scratch")
 				_ = client.Close()
 			})
-			if err := projects.Add(ctx, "Scratch", "octo/scratch", time.Now()); err != nil {
-				t.Fatal(err)
-			}
 			records := store.NewRecords(client)
 			tk := prRecord.Ticket()
 			tk.Size, tk.FrontEnd = "S", true
@@ -55,7 +54,11 @@ func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T)
 				t.Fatal(err)
 			}
 			queueRunForScratch(t, client, runID)
-			if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+			switches := store.NewAutoMergeSwitches(client)
+			if err := switches.SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.save(ctx, switches); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -63,7 +66,7 @@ func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T)
 				"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 			summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) { s.Ready = true })
 			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
-				"-front-end-paths", tt.paths, "-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+				"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
 			if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
 				t.Fatalf("pr-meta failed: %v", err)
 			}
@@ -71,17 +74,11 @@ func TestPRMetaSeedsAProjectsFrontEndDefaultAndHoldsMalformedPaths(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := "\n" + string(raw)
-			if !strings.Contains(out, "\nauto_merge="+tt.wantAutoMerge+"\n") ||
-				!strings.Contains(out, "\nneeds_owner="+tt.wantNeedsOwner+"\n") {
-				t.Fatalf("GITHUB_OUTPUT = %q, want auto_merge=%s and needs_owner=%q", raw, tt.wantAutoMerge, tt.wantNeedsOwner)
+			if !strings.Contains("\n"+string(raw), "\nneeds_owner="+tt.wantNeedsOwner+"\n") {
+				t.Fatalf("GITHUB_OUTPUT = %q, want needs_owner=%q", raw, tt.wantNeedsOwner)
 			}
-			got, err := records.GetRecord(ctx, runID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.WaitReason != tt.wantWaitReason {
-				t.Fatalf("WaitReason = %q, want %q", got.WaitReason, tt.wantWaitReason)
+			if waits := strings.Contains(string(raw), "**Front-end change:**"); waits != (tt.wantNeedsOwner == "true") {
+				t.Fatalf("the body says the front-end change waits = %t: %q", waits, raw)
 			}
 		})
 	}

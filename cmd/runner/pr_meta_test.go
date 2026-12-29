@@ -1026,6 +1026,14 @@ func TestFrontEnd(t *testing.T) {
 	}
 }
 
+func TestEveryFrontEndFileTypeMarksAChange(t *testing.T) {
+	for _, suffix := range []string{".css", ".html", ".jsx", ".scss", ".svelte", ".templ", ".tsx", ".vue"} {
+		if got := frontEnd(quietLogger(), false, "octo/repo", "", []string{"docs/a.md", "app/page" + suffix}); !slices.Equal(got, []string{suffix}) {
+			t.Errorf("marks for a %s file = %v, want it named", suffix, got)
+		}
+	}
+}
+
 func TestPRBodyNamesWhatHeldAFrontEndChange(t *testing.T) {
 	now := time.Now()
 	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -1060,6 +1068,27 @@ func TestPRBodyMarksAFrontEndChangeWhoseChoiceIsOnWithoutSayingItWaits(t *testin
 	}
 }
 
+// The screenshots job rewrites everything from its heading to the next one, or to
+// the end of a body whose last section it is.
+func TestTheFrontEndMarkerOutlivesTheScreenshotsOfATemplateThatEndsWithThem(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(quietLogger(), encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	head, rest, _ := strings.Cut(prTemplate(t), "## Screenshots")
+	_, notes, _ := strings.Cut(rest, "## Notes")
+	_, body, err := renderPR(head+"## Notes"+notes+"\n## Screenshots\n", prRecord, sum, "", "https://example.test/run", "",
+		prCheck{FrontEnd: []string{"web/"}, FrontEndOn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot, err := runner.ReplaceScreenshots(body, "## Screenshots\n\nshots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !frontEndInBody(shot) {
+		t.Fatalf("body = %q, want the front-end marker kept", shot)
+	}
+}
+
 func TestUnreadSettingsStillHoldAFrontEndChange(t *testing.T) {
 	check := prCheck{Planned: true, FrontEnd: []string{"web/", ".tsx"}}
 	tk := prRecord.Ticket()
@@ -1082,64 +1111,6 @@ func TestUnreadSettingsStillHoldAFrontEndChange(t *testing.T) {
 	}
 	if !strings.Contains(body, "**Front-end change:** waits for the owner — matched `web/`, `.tsx`") {
 		t.Fatalf("body = %q, want the front-end wait with its marks", body)
-	}
-}
-
-type fakeFrontEndLister struct {
-	repos []string
-	err   error
-}
-
-func (f fakeFrontEndLister) Repositories(context.Context) ([]string, error) {
-	return f.repos, f.err
-}
-
-type fakeFrontEndSeeder struct {
-	err   error
-	calls []string
-}
-
-func (f *fakeFrontEndSeeder) SeedFrontEndChoices(_ context.Context, repos []string, paths string) error {
-	f.calls = append(f.calls, fmt.Sprintf("%v|%s", repos, paths))
-	return f.err
-}
-
-func TestSeedFrontEndChoicesLogsListingAndSeedingFailuresSeparately(t *testing.T) {
-	for name, tt := range map[string]struct {
-		lister fakeFrontEndLister
-		seeder *fakeFrontEndSeeder
-		key    string
-	}{
-		"the repositories cannot be read": {fakeFrontEndLister{err: errors.New("down")}, &fakeFrontEndSeeder{}, "frontEndRepositoriesUnread"},
-		"the seed fails":                  {fakeFrontEndLister{repos: []string{"octo/scratch"}}, &fakeFrontEndSeeder{err: errors.New("down")}, "frontEndChoicesNotSeeded"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var logs strings.Builder
-			logger := slog.New(slog.NewTextHandler(&logs, nil))
-			seedFrontEndChoices(context.Background(), logger, "run-1", tt.lister, tt.seeder, `{}`)
-			if !strings.Contains(logs.String(), "msg="+tt.key) {
-				t.Fatalf("log = %q, want %q", logs.String(), tt.key)
-			}
-			other := "frontEndChoicesNotSeeded"
-			if tt.key == other {
-				other = "frontEndRepositoriesUnread"
-			}
-			if strings.Contains(logs.String(), "msg="+other) {
-				t.Fatalf("log = %q, want only %q", logs.String(), tt.key)
-			}
-			if len(tt.seeder.calls) != 0 && tt.lister.err != nil {
-				t.Fatalf("seeder called %v after a listing failure", tt.seeder.calls)
-			}
-		})
-	}
-}
-
-func TestSeedFrontEndChoicesPassesTheListedRepositoriesAndPaths(t *testing.T) {
-	seeder := &fakeFrontEndSeeder{}
-	seedFrontEndChoices(context.Background(), quietLogger(), "run-1",
-		fakeFrontEndLister{repos: []string{"octo/scratch"}}, seeder, `{"octo/scratch":["web/"]}`)
-	if !slices.Equal(seeder.calls, []string{`[octo/scratch]|{"octo/scratch":["web/"]}`}) {
-		t.Fatalf("calls = %v, want the listed repository and paths passed", seeder.calls)
 	}
 }
 

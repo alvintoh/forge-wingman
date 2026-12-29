@@ -554,11 +554,14 @@ A front-end change is held for the owner, still as a ready PR, while its project
 is labelled `area:fe` in Linear, a PR changes a file under a path prefix the
 `WINGMAN_FRONT_END_PATHS` variable declares for its repository (a JSON object such as
 `{"alvintoh/forge-wingman":["web/"]}`), or a changed file ends in `.css`, `.html`, `.jsx`,
-`.scss`, `.svelte`, `.templ`, `.tsx` or `.vue`. A path setting that is not valid JSON holds
-every PR. While the project's choice is on, a front-end change merges like any other PR.
-The choice lives in `settings/auto-merge` beside each repository's auto-merge choice: with
-no saved choice it is off for a repository named in `WINGMAN_FRONT_END_PATHS` and for a
-newly listed project, and on for a project already listed. The PR body names what matched.
+`.scss`, `.svelte`, `.templ`, `.tsx` or `.vue`. A path setting that is not valid JSON makes
+every PR a front-end change. While the project's choice is on, a front-end change merges
+like any other PR.
+The choice lives in `settings/auto-merge` beside each repository's auto-merge choice, and
+one never saved is off, as for a newly listed project. The surface's first start with this
+setting stored a choice for every project listed then: off for this repository, on for the
+others. It logs `frontEndChoicesNotSeeded` when it cannot, and tries again at its next start.
+The PR body names what matched.
 
 A run whose branch changes `web/` also screenshots it: run.yml's `shots` job builds `web/dist`
 and runs `tools/shots`, which writes `<width>/<route>.png` (widths s, m, l, xl), and the `pr`

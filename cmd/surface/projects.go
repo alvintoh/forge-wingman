@@ -156,11 +156,6 @@ func (d Deps) readProjects(ctx context.Context) (projectsResponse, error) {
 	if err != nil {
 		return projectsResponse{}, err
 	}
-	repositories := make([]string, len(listed))
-	for i, p := range listed {
-		repositories[i] = p.Repository
-	}
-	d.seedFrontEndChoices(ctx, repositories)
 	snapshots, err := d.Projects.Snapshots.Snapshots(ctx)
 	if err != nil {
 		return projectsResponse{}, err
@@ -183,7 +178,7 @@ func (d Deps) readProjects(ctx context.Context) (projectsResponse, error) {
 		}
 		entry := projectEntry{
 			Repository: p.Repository, LinearProject: p.LinearProject, AddedAt: p.AddedAt, Paused: p.Paused,
-			AutoMerge: autoMergeChoice(setting, settingErr, p.Repository), FrontEnd: d.frontEndChoiceFor(setting, settingErr, p.Repository), ClearBlockers: p.ClearBlockers,
+			AutoMerge: autoMergeChoice(setting, settingErr, p.Repository), FrontEnd: frontEndChoice(setting, settingErr, p.Repository), ClearBlockers: p.ClearBlockers,
 			Reach: reachOf(reaches, key, p.AddedAt), LastActivity: activity,
 			Queue:      projectQueue{InFlight: loads[key].InFlight, Held: loads[key].Held},
 			SortKey:    later(activity, p.AddedAt),

@@ -41,10 +41,11 @@ export function shape<T>(checks: { [K in keyof T]-?: Check }): (value: unknown) 
     entries.every(([key, check]) => key in value && check(Reflect.get(value, key)));
 }
 
-const isMergeStateBase = shape<Omit<MergeState, "front_end_off">>({
+const isMergeState = shape<MergeState>({
   switch_on: isBoolean,
   rate_value: isString,
   guideline: isString,
+  front_end_off: nullable(listOf(isString)),
   window: isNumber,
   effective: isBoolean,
   reason: isString,
@@ -55,14 +56,6 @@ const isMergeStateBase = shape<Omit<MergeState, "front_end_off">>({
   escaped_reason: isString,
   escape_days: isNumber,
 });
-
-function isMergeState(value: unknown): value is MergeState {
-  if (!isMergeStateBase(value)) {
-    return false;
-  }
-  const off: unknown = "front_end_off" in value ? Reflect.get(value, "front_end_off") : undefined;
-  return off === undefined || listOf(isString)(off);
-}
 
 const isProjectMerge = shape<ProjectMerge>({
   repository: isString,

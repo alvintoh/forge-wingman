@@ -15,8 +15,8 @@ export type MergeState = {
   // which rateLine words: an unreadable switch, the switch off, an escaped PR,
   // no project's own choice being on, or "on".
   reason: string;
-  // FrontEndOff names the repositories whose front-end changes wait for the owner.
-  front_end_off?: string[];
+  // The listed projects whose front-end changes wait for the owner, null when unread.
+  front_end_off: string[] | null;
   // RateReason is the rate's own token, which reason replaces while the switch is off or
   // a latch holds: it says whether a rate exists to show and where it sits against the
   // guideline.

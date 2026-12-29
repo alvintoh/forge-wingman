@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -79,54 +82,105 @@ func TestProjectsListCarriesEachProjectsSettings(t *testing.T) {
 	}
 }
 
-func TestProjectsListShowsUnseededFrontEndDefaults(t *testing.T) {
-	f := newSettingsFixture()
-	f.autoMerge.frontEnd = nil
-	f.autoMerge.frontEndSeeded = false
-	f.autoMerge.readErr = nil
-	s := f.projects
-	mux := newMux(Deps{
-		SPA:          fstest.MapFS{},
-		Logger:       discardLogger(),
-		AutoMerge:    f.autoMerge,
-		ModelMarkers: f.markers,
-		Getenv: func(key string) string {
-			if key == "WINGMAN_FRONT_END_PATHS" {
-				return `{"octo/gadget":["web/"]}`
-			}
-			return ""
-		},
-		Projects: ProjectStores{
-			Projects: s, Snapshots: s, Reaches: s, Blockers: s, Loads: s, Activity: s, Starts: s, Pauses: s, Adds: s, Removes: s, Names: s,
-		},
-	})
-	want := map[string]string{`"Octo/Widget"`: "true true false", `"octo/gadget"`: "false false true"}
-	if got := listedSettings(t, mux); !maps.Equal(got, want) {
-		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
-	}
-	if want := []string{`[Octo/Widget octo/gadget]|{"octo/gadget":["web/"]}`}; !slices.Equal(f.autoMerge.seeded, want) {
-		t.Errorf("seeded = %v, want %v", f.autoMerge.seeded, want)
-	}
-}
-
-func TestProjectsListShowsASeededNewProjectOff(t *testing.T) {
+func TestProjectsListShowsAProjectWithNoSavedFrontEndChoiceOff(t *testing.T) {
 	f := newSettingsFixture()
 	f.autoMerge.frontEnd = map[string]bool{"octo/widget": true}
-	f.autoMerge.frontEndSeeded = true
 	want := map[string]string{`"Octo/Widget"`: "true true false", `"octo/gadget"`: "false false true"}
 	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
 		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
 	}
 }
 
-func TestProjectsListFailsClosedWhenFrontEndPathsCannotBeRead(t *testing.T) {
-	withoutEnv(t, "WINGMAN_FRONT_END_PATHS")
-	f := newSettingsFixture()
-	f.autoMerge.frontEnd = nil
-	f.autoMerge.frontEndSeeded = false
-	want := map[string]string{`"Octo/Widget"`: "true false false", `"octo/gadget"`: "false false true"}
-	if got := listedSettings(t, f.mux()); !maps.Equal(got, want) {
-		t.Errorf("auto_merge, front_end and clear_blockers = %v, want %v", got, want)
+type fakeListedProjects struct {
+	repositories []string
+	err          error
+}
+
+func (f fakeListedProjects) Repositories(context.Context) ([]string, error) {
+	return f.repositories, f.err
+}
+
+type fakeFrontEndSeeder struct {
+	listed, off []string
+	calls       int
+	bounded     bool
+	err         error
+}
+
+func (f *fakeFrontEndSeeder) SeedFrontEndChoices(ctx context.Context, listed, off []string) error {
+	f.calls++
+	f.listed, f.off = listed, off
+	_, f.bounded = ctx.Deadline()
+	return f.err
+}
+
+func TestTheSeedNamesTheListedProjectsAndTheOnesThatStartOff(t *testing.T) {
+	var logs strings.Builder
+	seeder := &fakeFrontEndSeeder{}
+	seedFrontEndChoices(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)),
+		fakeListedProjects{repositories: []string{"octo/widget"}}, seeder)
+	if !slices.Equal(seeder.listed, []string{"octo/widget"}) || !slices.Equal(seeder.off, []string{"alvintoh/forge-wingman"}) || !seeder.bounded {
+		t.Errorf("seeded %+v, want the listed project, this repository off and a deadline", seeder)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logs = %q, want none", logs.String())
+	}
+}
+
+// TestTheSurfaceSeedsTheFrontEndChoicesAsItStarts runs the command itself, so
+// dropping the seed from it fails here. The port cannot be listened on, which ends the
+// run once everything before serving is done.
+func TestTheSurfaceSeedsTheFrontEndChoicesAsItStarts(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	const project = "forge-wingman-surface-seed"
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := client.Collection("settings").Doc("auto-merge")
+	projects := store.NewProjects(client)
+	forget := func() {
+		_, _ = settings.Delete(context.Background())
+		_, _ = projects.Remove(context.Background(), "octo/widget")
+	}
+	forget()
+	t.Cleanup(func() { forget(); _ = client.Close() })
+	if err := projects.Add(ctx, "Widget", "octo/widget", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"GOOGLE_CLOUD_PROJECT": project, "STORAGE_EMULATOR_HOST": "localhost:1",
+		"WINGMAN_LOCAL_DEV": "1", "DISPATCHER_RUN_URI": "", "WINGMAN_MERGE_TOKEN": "", "PORT": "not-a-port"} {
+		t.Setenv(name, value)
+	}
+	if err := run(discardLogger()); err == nil {
+		t.Fatal("run served on a port that does not exist")
+	}
+	setting, err := store.NewAutoMergeSwitches(client).Read(ctx)
+	if err != nil || !setting.FrontEndOn("octo/widget") {
+		t.Fatalf("Read = %+v, %v, want the listed project's front-end choice stored on", setting, err)
+	}
+}
+
+func TestASeedThatFailsIsLogged(t *testing.T) {
+	down := errors.New("down")
+	for name, tt := range map[string]struct {
+		projects fakeListedProjects
+		seeder   *fakeFrontEndSeeder
+		calls    int
+	}{
+		"the projects cannot be read":  {fakeListedProjects{err: down}, &fakeFrontEndSeeder{}, 0},
+		"the choices cannot be stored": {fakeListedProjects{}, &fakeFrontEndSeeder{err: down}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs strings.Builder
+			seedFrontEndChoices(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), tt.projects, tt.seeder)
+			if !strings.Contains(logs.String(), "msg=frontEndChoicesNotSeeded") || tt.seeder.calls != tt.calls {
+				t.Errorf("logs = %q after %d seeds, want the failure and %d", logs.String(), tt.seeder.calls, tt.calls)
+			}
+		})
 	}
 }
 

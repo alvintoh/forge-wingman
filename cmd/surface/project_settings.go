@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 	"github.com/alvintoh/forge-wingman/internal/store"
@@ -18,6 +19,40 @@ import (
 // themselves and its merged tickets are marked Done.
 type ClearBlockersSetter interface {
 	SetClearBlockers(ctx context.Context, repository string, clearBlockers bool) error
+}
+
+// frontEndSeedTimeout bounds the seed, so an unreachable store delays the first
+// request and never stops the surface from serving.
+const frontEndSeedTimeout = 10 * time.Second
+
+// frontEndOffAtSeed is every repository the WINGMAN_FRONT_END_PATHS variable named
+// when each project got its own choice. Only the seed reads it: each repository's
+// runs see their own copy of that variable, so no run can seed for them all.
+var frontEndOffAtSeed = []string{"alvintoh/forge-wingman"}
+
+// listedProjects reads the repository of every listed project.
+type listedProjects interface {
+	Repositories(ctx context.Context) ([]string, error)
+}
+
+// frontEndSeeder stores the first front-end choice of every listed project, once.
+type frontEndSeeder interface {
+	SeedFrontEndChoices(ctx context.Context, listed, off []string) error
+}
+
+// seedFrontEndChoices gives every listed project its first front-end choice. A
+// failure is logged and leaves the choices unsaved, which reads as off, until the
+// next start tries again.
+func seedFrontEndChoices(ctx context.Context, logger *slog.Logger, projects listedProjects, seeder frontEndSeeder) {
+	ctx, cancel := context.WithTimeout(ctx, frontEndSeedTimeout)
+	defer cancel()
+	listed, err := projects.Repositories(ctx)
+	if err == nil {
+		err = seeder.SeedFrontEndChoices(ctx, listed, frontEndOffAtSeed)
+	}
+	if err != nil {
+		logger.Error("frontEndChoicesNotSeeded", "err", err.Error())
+	}
 }
 
 // projectSettings is what a settings request names; a nil setting is not named.
@@ -106,7 +141,7 @@ func (d Deps) setProjectSettings(w http.ResponseWriter, r *http.Request) {
 			autoMerge = autoMergeChoice(setting, readErr, project.Repository)
 		}
 		if frontEnd == nil {
-			frontEnd = d.frontEndChoiceFor(setting, readErr, project.Repository)
+			frontEnd = frontEndChoice(setting, readErr, project.Repository)
 		}
 	}
 	writeJSON(w, http.StatusOK, projectSettingsResponse{
@@ -154,55 +189,13 @@ func autoMergeChoice(setting store.AutoMergeSetting, readErr error, repository s
 	return &on
 }
 
-// frontEndChoiceFor is repository's front-end choice, passing the paths setting
-// when the surface can read it and failing closed otherwise.
-func (d Deps) frontEndChoiceFor(setting store.AutoMergeSetting, readErr error, repository string) *bool {
-	if paths, ok := d.frontEndPathsSetting(); ok {
-		return frontEndChoice(setting, readErr, repository, paths)
-	}
-	return frontEndChoice(setting, readErr, repository)
-}
-
-// frontEndPathsSetting reads WINGMAN_FRONT_END_PATHS and whether it is set.
-func (d Deps) frontEndPathsSetting() (string, bool) {
-	if d.Getenv != nil {
-		return d.Getenv("WINGMAN_FRONT_END_PATHS"), true
-	}
-	return os.LookupEnv("WINGMAN_FRONT_END_PATHS")
-}
-
-// frontEndSeeder stores the listed projects' default front-end choices.
-type frontEndSeeder interface {
-	SeedFrontEndChoices(ctx context.Context, repositories []string, frontEndPaths string) error
-}
-
-// seedFrontEndChoices stores the listed projects' default front-end choices
-// when the paths setting is configured, so the surface reads the seeded values.
-func (d Deps) seedFrontEndChoices(ctx context.Context, repositories []string) {
-	paths, ok := d.frontEndPathsSetting()
-	if !ok || len(repositories) == 0 {
-		return
-	}
-	seeder, ok := d.AutoMerge.(frontEndSeeder)
-	if !ok {
-		return
-	}
-	if err := seeder.SeedFrontEndChoices(ctx, repositories, paths); err != nil {
-		d.Logger.Warn("frontEndChoicesNotSeeded", "err", err.Error())
-	}
-}
-
-// frontEndChoice is repository's front-end choice, using the unseeded default
-// for a listed project and nil when the choices could not be read.
-func frontEndChoice(setting store.AutoMergeSetting, readErr error, repository string, frontEndPaths ...string) *bool {
+// frontEndChoice is repository's saved front-end choice, false when none was
+// ever saved and nil when the choices could not be read.
+func frontEndChoice(setting store.AutoMergeSetting, readErr error, repository string) *bool {
 	if readErr != nil {
 		return nil
 	}
-	paths, known := "", false
-	if len(frontEndPaths) > 0 {
-		paths, known = frontEndPaths[0], true
-	}
-	on := setting.FrontEndChoiceOn(repository, paths, known)
+	on := setting.FrontEndOn(repository)
 	return &on
 }
 

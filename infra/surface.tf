@@ -138,11 +138,6 @@ resource "google_cloud_run_v2_service" "surface" {
         value = local.dispatcher_run_uri
       }
 
-      env {
-        name  = "WINGMAN_FRONT_END_PATHS"
-        value = var.wingman_front_end_paths
-      }
-
       # The configuration view shows the settings the dispatcher runs under.
       dynamic "env" {
         for_each = var.dispatcher_settings

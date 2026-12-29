@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
 )
@@ -510,7 +508,7 @@ func TestSetRepositoryFrontEndEnabledReportsAStoreFailure(t *testing.T) {
 func TestSeedingFrontEndChoicesStoresTheDefaultsOnce(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
-	if err := a.SeedFrontEndChoices(ctx, []string{"Octo/Scratch", "octo/other", "bad"}, `{"octo/scratch":["web/"]}`); err != nil {
+	if err := a.SeedFrontEndChoices(ctx, []string{"Octo/Scratch", "octo/other"}, []string{"octo/scratch"}); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
@@ -521,116 +519,92 @@ func TestSeedingFrontEndChoicesStoresTheDefaultsOnce(t *testing.T) {
 	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored = %v, want %v", got, want)
 	}
-	if err := a.SeedFrontEndChoices(ctx, []string{"octo/third"}, ""); err != nil {
+	if err := a.SeedFrontEndChoices(ctx, []string{"octo/other", "octo/listed-later"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, want) {
-		t.Fatalf("stored = %v, want the seed left as it was", got)
+		t.Fatalf("stored = %v, want a second seed to write nothing", got)
 	}
-	setting, err := a.Read(ctx)
-	if err != nil || setting.FrontEndOn("octo/third") || setting.FrontEndOn("octo/scratch") || !setting.FrontEndOn("octo/other") {
-		t.Fatalf("Read = %+v, %v, want the seeded choices and a new repository off", setting, err)
+	if setting, err := a.Read(ctx); err != nil || setting.FrontEndOn("octo/listed-later") {
+		t.Fatalf("Read = %+v, %v, want a project listed after the seed off", setting, err)
 	}
 }
 
-func TestSeedingFrontEndChoicesKeepsASavedChoice(t *testing.T) {
+func TestSeedingWithNoProjectListedStillMarksTheSeedDone(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	if err := a.SeedFrontEndChoices(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedAutoMergeDocument(t, client), map[string]any{enabledField: true, frontEndSeededField: true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored = %v, want %v", got, want)
+	}
+}
+
+// Seeding keeps a choice saved before it and every other field of the document,
+// and a save by a version that does not know the new fields keeps them in turn.
+func TestSeedingFrontEndChoicesKeepsWhatIsStored(t *testing.T) {
 	a, client := autoMergeSwitchesOver(t)
 	ctx := context.Background()
-	if err := a.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", true); err != nil {
+	storeAutoMergeDocument(t, client, map[string]any{
+		enabledField: false, escapedPRField: int64(7), escapedRepoField: "octo/other",
+		repositoriesField:    map[string]any{"octo/scratch": true},
+		frontEndChoicesField: map[string]any{"Octo/Scratch": false},
+	})
+	if err := a.SeedFrontEndChoices(ctx, []string{"octo/scratch", "octo/other"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SeedFrontEndChoices(ctx, []string{"octo/scratch", "octo/other"}, `{"octo/other":["web/"]}`); err != nil {
+	if err := a.SetRepositoryEnabled(ctx, "octo/other", true); err != nil {
 		t.Fatal(err)
 	}
-	setting, err := a.Read(ctx)
-	if err != nil || !setting.FrontEndOn("octo/scratch") || setting.FrontEndOn("octo/other") || !setting.FrontEndSeeded {
-		t.Fatalf("Read = %+v, %v, want the saved choice kept and the other seeded off", setting, err)
+	want := map[string]any{
+		enabledField: false, escapedPRField: int64(7), escapedRepoField: "octo/other",
+		repositoriesField:    map[string]any{"octo/scratch": true, "octo/other": true},
+		frontEndChoicesField: map[string]any{"Octo/Scratch": false, "octo/other": true},
+		frontEndSeededField:  true,
 	}
-	if got, want := storedAutoMergeDocument(t, client)[frontEndChoicesField], map[string]any{"octo/scratch": true, "octo/other": false}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("front_end = %v, want %v", got, want)
+	if got := storedAutoMergeDocument(t, client); !reflect.DeepEqual(got, want) {
+		t.Fatalf("stored = %v, want %v", got, want)
 	}
 }
 
-func TestSeedingFrontEndChoicesLeavesMalformedPathsUntilTheyAreFixed(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
-	ctx := context.Background()
-	if err := a.SeedFrontEndChoices(ctx, []string{"octo/scratch", "octo/other"}, "web/"); err == nil {
-		t.Fatal("SeedFrontEndChoices succeeded with unreadable paths")
-	}
-	setting, err := a.Read(ctx)
-	if err != nil || setting.FrontEndSeeded || setting.FrontEndOn("octo/scratch") || setting.FrontEndOn("octo/other") {
-		t.Fatalf("Read = %+v, %v, want nothing seeded and both off", setting, err)
-	}
-	if _, err := client.Collection(settingsCollection).Doc(autoMergeSwitchDocID).Get(ctx); status.Code(err) != codes.NotFound {
-		t.Fatalf("document after unreadable paths: err = %v, want nothing stored", err)
-	}
-	if err := a.SeedFrontEndChoices(ctx, []string{"octo/scratch", "octo/other"}, `{"octo/scratch":["web/"]}`); err != nil {
-		t.Fatal(err)
-	}
-	setting, err = a.Read(ctx)
-	if err != nil || !setting.FrontEndSeeded || setting.FrontEndOn("octo/scratch") || !setting.FrontEndOn("octo/other") {
-		t.Fatalf("Read = %+v, %v, want the later fixed paths seeded", setting, err)
-	}
-}
-
-func TestSeedingFrontEndChoicesReportsAStoreFailure(t *testing.T) {
+func TestSavesAndASeedAtOnceKeepEachOthersChoices(t *testing.T) {
 	a, _ := autoMergeSwitchesOver(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx := context.Background()
+	saves := []func() error{
+		func() error { return a.SetRepositoryEnabled(ctx, "octo/scratch", true) },
+		func() error { return a.SetRepositoryFrontEndEnabled(ctx, "octo/scratch", false) },
+		func() error { return a.SetRepositoryFrontEndEnabled(ctx, "octo/third", true) },
+		func() error { return a.SeedFrontEndChoices(ctx, []string{"octo/scratch", "octo/other"}, nil) },
+	}
+	errs := make(chan error, len(saves))
+	for _, save := range saves {
+		go func() { errs <- save() }()
+	}
+	for range saves {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setting, err := a.Read(ctx)
+	want := map[string]bool{"octo/scratch": false, "octo/third": true, "octo/other": true}
+	if err != nil || !setting.RepositoryOn("octo/scratch") || !reflect.DeepEqual(setting.FrontEnd, want) {
+		t.Fatalf("Read = %+v, %v, want every choice kept", setting, err)
+	}
+}
+
+func TestSeedingFrontEndChoicesReportsAFailure(t *testing.T) {
+	a, client := autoMergeSwitchesOver(t)
+	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := a.SeedFrontEndChoices(ctx, []string{"octo/scratch"}, ""); err == nil {
+	if err := a.SeedFrontEndChoices(cancelled, []string{"octo/scratch"}, nil); err == nil {
 		t.Fatal("SeedFrontEndChoices succeeded on a cancelled context")
 	}
-}
-
-func TestFrontEndChoiceOnRejectsANameThatIsNotARepository(t *testing.T) {
-	if (AutoMergeSetting{}).FrontEndChoiceOn("bad", "") {
-		t.Fatal("FrontEndChoiceOn accepted a name that is not owner/name")
-	}
-}
-
-func TestFrontEndTransactionHelpersReturnSnapshotErrors(t *testing.T) {
-	boom := errors.New("snapshot failed")
-	read := func(*firestore.Transaction) (map[string]any, bool, error) {
-		return nil, false, boom
-	}
-	a := NewAutoMergeSwitches(nil)
-	if err := a.writeRepositoryChoice(nil, "octo/scratch", true, frontEndChoicesField, read); !errors.Is(err, boom) {
-		t.Fatalf("writeRepositoryChoice err = %v, want the snapshot error", err)
-	}
-	if err := a.seedFrontEndChoices(nil, []string{"octo/scratch"}, map[string]bool{}, read); !errors.Is(err, boom) {
-		t.Fatalf("seedFrontEndChoices err = %v, want the snapshot error", err)
-	}
-}
-
-func TestSeedingFrontEndChoicesReportsAMalformedStoredChoice(t *testing.T) {
-	a, client := autoMergeSwitchesOver(t)
 	storeAutoMergeDocument(t, client, map[string]any{
 		enabledField:         true,
 		frontEndChoicesField: map[string]any{"octo/scratch": "on"},
 	})
-	if err := a.SeedFrontEndChoices(context.Background(), []string{"octo/scratch"}, ""); err == nil {
+	if err := a.SeedFrontEndChoices(context.Background(), []string{"octo/scratch"}, nil); err == nil {
 		t.Fatal("SeedFrontEndChoices succeeded over a malformed stored choice")
-	}
-}
-
-func TestFrontEndChoiceOnUsesTheUnseededDefault(t *testing.T) {
-	unseeded := AutoMergeSetting{}
-	if unseeded.FrontEndChoiceOn("octo/scratch", `{"octo/scratch":["web/"]}`) {
-		t.Fatal("an unseeded named repository should wait")
-	}
-	if !unseeded.FrontEndChoiceOn("octo/other", `{"octo/scratch":["web/"]}`) {
-		t.Fatal("an unseeded listed repository not named should start on")
-	}
-	if unseeded.FrontEndChoiceOn("octo/other", "not json") {
-		t.Fatal("unreadable paths should fall back off")
-	}
-	seeded := AutoMergeSetting{FrontEndSeeded: true}
-	if seeded.FrontEndChoiceOn("octo/other", "") {
-		t.Fatal("a seeded repository with no saved choice should wait")
-	}
-	savedOff := AutoMergeSetting{FrontEnd: map[string]bool{"octo/other": false}}
-	if savedOff.FrontEndChoiceOn("octo/other", "") {
-		t.Fatal("a saved off choice should wait")
 	}
 }
 
@@ -644,10 +618,6 @@ func TestAFrontEndChoiceThatCannotBeReadIsMalformed(t *testing.T) {
 		"choices that are not a map": {
 			enabledField:         true,
 			frontEndChoicesField: "octo/scratch",
-		},
-		"a seeded flag that is not a boolean": {
-			enabledField:        true,
-			frontEndSeededField: "yes",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

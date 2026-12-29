@@ -390,15 +390,20 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string, 
 	case !setting.RepositoryOn(repository):
 		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: dispatcher.RepositoryOffWords}
 	case frontEnd && !setting.FrontEndOn(repository):
-		return mergeNote{Reason: string(runner.WaitFrontEnd), Words: "front-end changes wait for the owner"}
+		return frontEndHold()
 	}
 	return mergeNote{}
 }
 
+// frontEndHold is the hold on a front-end change whose project's choice is off.
+func frontEndHold() mergeNote {
+	return mergeNote{Reason: string(runner.WaitFrontEnd), Words: "front-end changes wait for the owner"}
+}
+
 // frontEndInBody reports whether a pull request body marks it as a front-end
-// change, by the note pr-meta adds while it waits or its hidden marker.
+// change, by the hidden marker pr-meta gives it.
 func frontEndInBody(body string) bool {
-	return strings.Contains(body, frontEndBodyMarker) || strings.Contains(body, runner.FrontEndChangeNote)
+	return strings.Contains(body, frontEndBodyMarker)
 }
 
 // settingsUnreadDetail is what a CI job's log, which is public, says of a failed
@@ -450,6 +455,9 @@ type mergeNote struct {
 	Withdraw bool
 	// Checks are the checks a requested merge waits for.
 	Checks []string
+	// FrontEndOff is set on a requested merge whose project's front-end choice is
+	// off, so main's gate still judges the files the pull request changes.
+	FrontEndOff bool
 }
 
 // mergeDecision decides whether a review requests the merge of p at the
@@ -474,7 +482,7 @@ func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMer
 	if !mergeReady(p, reviewedSHA) {
 		return mergeNote{Reason: notEligibleReason, Words: "the pull request is not eligible for auto-merge"}
 	}
-	return mergeNote{Requested: true}
+	return mergeNote{Requested: true, FrontEndOff: !setting.FrontEndOn(repository)}
 }
 
 // reviewGrades is what a review graded: whether it graded its findings at all,
@@ -590,6 +598,10 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
 		gate = readMainGate(ctx, gh, number, p.ChangedFiles)
+		// A fix round can add a front-end file after the body was written.
+		if note.FrontEndOff && len(gate.FrontEnd) > 0 {
+			gate.Holds = append(gate.Holds, frontEndHold())
+		}
 		if p.Base.Ref != mainBranch {
 			gate.hold(baseNotMainReason, "it does not target `"+mainBranch+"`, whose rules decide a merge", nil)
 		}

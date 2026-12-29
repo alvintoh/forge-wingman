@@ -41,6 +41,8 @@ type mainGate struct {
 	Protected []string
 	// ProtectedUnread is set when the entries it changes are not known.
 	ProtectedUnread bool
+	// FrontEnd are the front-end file suffixes the pull request changes.
+	FrontEnd []string
 	// Holds are what holds the merge, the first of them giving the reason.
 	Holds []mergeNote
 }
@@ -128,6 +130,7 @@ func (m *mainGate) judgeFiles(cfg *runner.ChecksConfig, files []changedFile, err
 		m.hold(filesUnreadReason, fmt.Sprintf("GitHub listed %d of the %d files it changes", len(listed), want), nil)
 		return
 	}
+	m.FrontEnd = frontEndSuffixesOf(changed)
 	m.Protected = cfg.ProtectedChanged(changed)
 	if runner.ChangesChecksConfig(changed) && !slices.Contains(m.Protected, runner.ChecksConfigPath) {
 		m.Protected = append(m.Protected, runner.ChecksConfigPath)

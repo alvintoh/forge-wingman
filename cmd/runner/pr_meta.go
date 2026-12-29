@@ -34,30 +34,6 @@ const workRepo = "."
 // which is why the checkout fetches it whole rather than its tip alone.
 const mainRef = "origin/main"
 
-// frontEndRepositoryLister reads the repositories of every listed project.
-type frontEndRepositoryLister interface {
-	Repositories(ctx context.Context) ([]string, error)
-}
-
-// frontEndSeeder stores the default front-end choices before the setting is read.
-type frontEndSeeder interface {
-	SeedFrontEndChoices(ctx context.Context, repositories []string, frontEndPaths string) error
-}
-
-// seedFrontEndChoices stores the listed projects' default front-end choices,
-// logging a failed listing and a failed seed under their own keys so the cause
-// can be told apart.
-func seedFrontEndChoices(ctx context.Context, logger *slog.Logger, runID string, lister frontEndRepositoryLister, seeder frontEndSeeder, frontEndPaths string) {
-	repos, err := lister.Repositories(ctx)
-	if err != nil {
-		logger.Warn("frontEndRepositoriesUnread", "run", runID, "err", err.Error())
-		return
-	}
-	if err := seeder.SeedFrontEndChoices(ctx, repos, frontEndPaths); err != nil {
-		logger.Warn("frontEndChoicesNotSeeded", "run", runID, "err", err.Error())
-	}
-}
-
 // prMeta writes the PR's title, body, the branch segment the pushed branch must
 // carry, whether it opens as a draft and whether to mark it eligible for
 // auto-merge as outputs, from the run record's ticket, the build's summary and
@@ -99,8 +75,6 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err != nil {
 		return err
 	}
-	switches := store.NewAutoMergeSwitches(fsc)
-	seedFrontEndChoices(ctx, logger, *runID, store.NewProjects(fsc), switches, *frontEndPaths)
 	ticketChange, err := store.NewQueue(fsc).TicketChange(ctx, *runID)
 	ticketChangedUnread := err != nil
 	if ticketChangedUnread {
@@ -165,7 +139,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		TicketChanged:       ticketChanged,
 		TicketChangedUnread: ticketChangedUnread,
 	}
-	verdict := decideAutoMerge(ctx, logger, *runID, *repository, switches, store.NewRewrites(fsc),
+	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, runner.FailedGate(*checkReport), check)
 	check.FrontEndOn = verdict.FrontEndOn
 	check.Hold = verdict.Hold
@@ -348,7 +322,8 @@ func planRecorded(plan runner.PlanRecord) bool { return len(plan.Files) > 0 }
 var frontEndSuffixes = []string{".css", ".html", ".jsx", ".scss", ".svelte", ".templ", ".tsx", ".vue"}
 
 // frontEndBodyMarker marks a front-end change in the pull request body for
-// pr-review to recheck after the project's choice changes.
+// pr-review to recheck after the project's choice changes. It is the first line,
+// because the screenshots job replaces everything from its own heading to the next.
 const frontEndBodyMarker = "<!-- wingman:front-end -->"
 
 // frontEnd names what marks a run as a front-end change: the ticket's label,
@@ -378,13 +353,20 @@ func frontEnd(logger *slog.Logger, labelled bool, repository, setting string, ch
 			}
 		}
 	}
+	return append(marks, frontEndSuffixesOf(changed)...)
+}
+
+// frontEndSuffixesOf is each front-end file suffix changed has, once, in the
+// order first met.
+func frontEndSuffixesOf(changed []string) []string {
+	var found []string
 	for _, file := range changed {
 		suffix := strings.ToLower(path.Ext(file))
-		if slices.Contains(frontEndSuffixes, suffix) && !slices.Contains(marks, suffix) {
-			marks = append(marks, suffix)
+		if slices.Contains(frontEndSuffixes, suffix) && !slices.Contains(found, suffix) {
+			found = append(found, suffix)
 		}
 	}
-	return marks
+	return found
 }
 
 // underPrefix reports whether a file in files is prefix or sits under it. A
@@ -701,7 +683,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		return "", "", err
 	}
 	if len(check.FrontEnd) > 0 {
-		body += "\n" + frontEndBodyMarker + "\n"
+		body = frontEndBodyMarker + "\n" + body
 	}
 	return prTitle(sum, t), body, nil
 }
