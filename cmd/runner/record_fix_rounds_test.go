@@ -195,10 +195,11 @@ func TestWriteFixLoopFillsTheLastRoundsReviewFromTheLastAwait(t *testing.T) {
 // that ended the loop.
 func TestWriteFixLoopLeavesALastRoundWithNoCommitUnreviewed(t *testing.T) {
 	for name, end := range map[string]runner.FixLoopEnd{
-		"a round that changed no file": {Stop: runner.FixStopNoChange, AwaitReason: fixAwaitReasonFindings},
-		"a round that failed a gate":   {Stop: runner.FixStopGate, AwaitReason: fixAwaitReasonFindings},
-		"a push that was refused":      {PushReason: "lease-lost", AwaitReason: fixAwaitReasonFindings},
-		"a push after the merge":       {PushNote: runner.FixPushMergedNote + "the pull request merged at abc", AwaitReason: fixAwaitReasonFindings},
+		"a round that changed no file":  {Stop: runner.FixStopNoChange, AwaitReason: fixAwaitReasonFindings},
+		"a round that failed a gate":    {Stop: runner.FixStopGate, AwaitReason: fixAwaitReasonFindings},
+		"a push that was refused":       {PushReason: "lease-lost", AwaitReason: fixAwaitReasonFindings},
+		"a push after the branch moved": {PushNote: runner.FixPushMovedNote + "at abc", AwaitReason: fixAwaitReasonFindings},
+		"a push after the merge":        {PushNote: runner.FixPushMergedNote + "the pull request merged at abc", AwaitReason: fixAwaitReasonFindings},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := time.Now()

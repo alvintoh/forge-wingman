@@ -135,7 +135,10 @@ jobs:
         run: |
           docker pull "$CHECKS_IMAGE" & checks=$!
           docker pull "$AGENT_IMAGE" & agent=$!
-          wait "$checks" && wait "$agent"
+          failed=0
+          wait "$checks" || failed=1
+          wait "$agent" || failed=1
+          exit "$failed"
 
       # As model.yml installs it: tools/omp's lockfile pins omp and bun's version.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -171,13 +174,14 @@ jobs:
           path: ${{ runner.temp }}/previous
 
       # fix-round commits on a local branch that is not checked out; HEAD stays on main.
-      # The pattern is branchPattern in internal/runner/build_test.go.
+      # The pattern is branchPattern in internal/runner/build_test.go. A branch a merge deleted
+      # makes no ref, and fix-round stops on that as a branch that moved.
       - name: Make the PR's branch a local ref
         env:
           BRANCH: ${{ inputs.branch }}
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
-          git branch "$BRANCH" "refs/remotes/origin/${BRANCH}"
+          ! git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}" || git branch "$BRANCH" "refs/remotes/origin/${BRANCH}"
 
       - id: round
         name: Run the fix round

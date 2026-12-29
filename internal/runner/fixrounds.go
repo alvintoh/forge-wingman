@@ -72,6 +72,9 @@ const (
 	// FixStopGate is a round whose work failed the repository's own checks, so it
 	// was not committed and nothing is pushed.
 	FixStopGate FixStop = "gate-failed"
+	// FixStopHeadMoved is a pull request's branch that was no longer at the head the
+	// round was given when it started, so no agent ran.
+	FixStopHeadMoved FixStop = "head-moved"
 )
 
 // fixGateError is a fix round whose work a check failed: the gate, or generate,
@@ -559,9 +562,9 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 	if started.After(now.Add(FixRoundsClockSkew)) {
 		return ReviewFixRound{}, "", fmt.Errorf("%w: the loop's start %s is ahead of the clock", ErrFixRoundsBudget, started.Format(time.RFC3339))
 	}
-	timeout, inBudget := roundTimeout(c.AgentTimeout, started, now, fixRoundsBudget, reviewStartRoom)
-	if !inBudget {
-		return ReviewFixRound{}, "", fmt.Errorf("%w: %s", ErrFixRoundsBudget, stageBudgetSpent("fix-round", fixRoundsBudget))
+	timeout, err := fixRoundTimeout(c, started, now)
+	if err != nil {
+		return ReviewFixRound{}, "", err
 	}
 	text := findingsText(issued)
 	order := buildOrder(c)
@@ -593,6 +596,16 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 	}
 	round.Commit = sha
 	return round, sha, nil
+}
+
+// fixRoundTimeout is how long a round's agent may run at now in a loop that began
+// at started, or ErrFixRoundsBudget when the loop's budget leaves it no room.
+func fixRoundTimeout(c BuildConfig, started, now time.Time) (time.Duration, error) {
+	timeout, inBudget := roundTimeout(c.AgentTimeout, started, now, fixRoundsBudget, reviewStartRoom)
+	if !inBudget {
+		return 0, fmt.Errorf("%w: %s", ErrFixRoundsBudget, stageBudgetSpent("fix-round", fixRoundsBudget))
+	}
+	return timeout, nil
 }
 
 // fixRoundCap is a caller's cap held to 1 through DefaultReviewFixRounds: zero, a

@@ -37,8 +37,8 @@ type FixRoundInput struct {
 type FixRoundResult struct {
 	Commit string
 	Round  int
-	// Stop is set when the loop ends at this job: FixStopBudget or FixStopCap with
-	// no round run, FixStopNoChange for a round that changed no file, or
+	// Stop is set when the loop ends at this job: FixStopBudget, FixStopCap or
+	// FixStopHeadMoved with no round run, FixStopNoChange for a round that changed no file, or
 	// FixStopGate for one that failed the repository's checks.
 	Stop   FixStop
 	Detail string
@@ -72,7 +72,7 @@ func ModelJobIdentity(id Identity) error {
 // round counts against the one fixRoundsBudget measured from that start, and a
 // round the budget leaves no room for, or one past DefaultReviewFixRounds, ends
 // the loop with a result naming FixStopBudget or FixStopCap and writes no
-// artifact. A round that fails after dropping a workflow edit writes the state it
+// artifact, as does a branch no longer at in.Head, with FixStopHeadMoved. A round that fails after dropping a workflow edit writes the state it
 // was given with that edit added, and no bundle, so the pull request can still
 // name it. A start ahead of this job's clock by more than FixRoundsClockSkew is
 // an error, not a stop: no round may measure its budget from a time that has not
@@ -113,11 +113,9 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		return FixRoundResult{}, errors.New("a fix round needs findings it was not told to leave to the owner")
 	}
 
-	removeSetup, err := prepareFixChecks(ctx, &d, c.Repo)
-	if err != nil {
-		return FixRoundResult{}, err
+	if _, err := fixRoundTimeout(c, state.StartedAt, d.Now()); err != nil {
+		return FixRoundResult{Round: state.Round, Stop: FixStopBudget, Detail: err.Error()}, nil
 	}
-	defer removeSetup()
 	_, rules, _, err := fetchRules(ctx, d, c)
 	if err != nil {
 		return FixRoundResult{}, err
@@ -125,10 +123,16 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 	wt, err := CheckoutWorktree(ctx, c.Repo, filepath.Join(c.TempDir, "wt"), in.Branch, in.Head)
 	switch {
 	case errors.Is(err, ErrBranchHeadMismatch):
-		return FixRoundResult{}, stopWith(OutcomeStopped, StopHeadMoved, err)
+		return FixRoundResult{Round: state.Round, Stop: FixStopHeadMoved, Detail: err.Error()}, nil
 	case err != nil:
 		return FixRoundResult{}, stopWith(OutcomeInfraFailure, StopWorktree, err)
 	}
+	// Last of what comes before the agent: setup alone may take ten minutes.
+	removeSetup, err := prepareFixChecks(ctx, &d, c.Repo)
+	if err != nil {
+		return FixRoundResult{}, err
+	}
+	defer removeSetup()
 	if d.AgentProbe != nil {
 		if err := d.AgentProbe(ctx, wt.Dir); err != nil {
 			return FixRoundResult{}, stopWith(OutcomeInfraFailure, StopAgentContainer, err)

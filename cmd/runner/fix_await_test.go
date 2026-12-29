@@ -43,6 +43,11 @@ func reviewClient(t *testing.T, statuses []commitStatusEntry, comments []map[str
 	return f.client(f.start(t))
 }
 
+// reviewAt is the first poll of the review of sha.
+func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fixAwaitOutcome, bool, error) {
+	return (&reviewReader{gh: gh, number: number, sha: sha, now: time.Now}).read(ctx)
+}
+
 // statusOf is one commit status the review posts, created at created.
 func statusOf(state, description string, created time.Time) commitStatusEntry {
 	return commitStatusEntry{State: state, Description: description, Context: prReviewStatusContext, CreatedAt: created}
@@ -515,7 +520,7 @@ func TestFixAwaitWritesTheFindingsItParsed(t *testing.T) {
 	findings := "the retry never bounds its attempts"
 	body := renderReviewComment(verdict("findings", findings, museModel), headSHA, "", mergeNote{})
 	statuses := []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel+"; see the review comment", awaitStart)}
-	f := &fakePulls{statusList: statuses, comments: []map[string]any{reviewCommentOf(body)}}
+	f := &fakePulls{pull: openPull("t", "", headSHA), statusList: statuses, comments: []map[string]any{reviewCommentOf(body)}}
 	env := f.start(t)
 	args := []string{"-pr", "7", "-sha", headSHA, "-started", time.Now().UTC().Format(time.RFC3339)}
 	if err := fixAwait(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), env, args); err != nil {
@@ -548,7 +553,7 @@ func TestFixAwaitCapsTheFindingsTheLoopIsHanded(t *testing.T) {
 	}
 	body := renderReviewComment(verdict("findings", strings.Join(lines, "\n"), museModel), headSHA, "", mergeNote{})
 	statuses := []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel, awaitStart)}
-	f := &fakePulls{statusList: statuses, comments: []map[string]any{reviewCommentOf(body)}}
+	f := &fakePulls{pull: openPull("t", "", headSHA), statusList: statuses, comments: []map[string]any{reviewCommentOf(body)}}
 	env := f.start(t)
 	args := []string{"-pr", "7", "-sha", headSHA, "-started", time.Now().UTC().Format(time.RFC3339)}
 	if err := fixAwait(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), env, args); err != nil {
@@ -580,7 +585,7 @@ func TestRunRoutesFixAwait(t *testing.T) {
 
 func TestFixAwaitReportsACleanReviewWithNoFindings(t *testing.T) {
 	statuses := []commitStatusEntry{statusOf("success", cleanStatusDescription+museModel, awaitStart)}
-	f := &fakePulls{statusList: statuses}
+	f := &fakePulls{pull: openPull("t", "", headSHA), statusList: statuses}
 	env := f.start(t)
 	args := []string{"-pr", "7", "-sha", headSHA, "-started", time.Now().UTC().Format(time.RFC3339)}
 	if err := fixAwait(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), env, args); err != nil {
@@ -651,23 +656,124 @@ func outputValue(t *testing.T, path, key string) string {
 	return ""
 }
 
-func TestReviewAtStopsWhenSomeonePushesOverAHeadNobodyReviewed(t *testing.T) {
+// headRead is one poll's answer for the pull request: its head, and whether
+// auto-merge is set or it merged.
+type headRead struct {
+	sha       string
+	autoMerge bool
+	merged    bool
+}
+
+// readHeads polls a reader of headSHA's review once per head, each interval
+// apart, and returns the last poll's answer. The last head repeats up to polls.
+func readHeads(t *testing.T, statuses []commitStatusEntry, comment string, polls int, heads ...headRead) (got fixAwaitOutcome, ok bool, asked int) {
+	t.Helper()
+	f := &fakePulls{statusList: statuses}
+	if comment != "" {
+		f.comments = []map[string]any{reviewCommentOf(comment)}
+	}
+	gh := f.client(f.start(t))
+	clock := &awaitClock{now: awaitStart}
+	r := &reviewReader{gh: gh, number: 7, sha: headSHA, now: clock.Now}
+	for i := range polls {
+		h := heads[min(i, len(heads)-1)]
+		p := openPull("t", "", h.sha)
+		if h.autoMerge {
+			p = autoMergeRequested(p)
+		}
+		p["merged"] = h.merged
+		f.mu.Lock()
+		f.pull = p
+		f.mu.Unlock()
+		var err error
+		if got, ok, err = r.read(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if asked = i + 1; ok {
+			break
+		}
+		clock.now = clock.now.Add(defaultFixAwaitInterval)
+	}
+	return got, ok, asked
+}
+
+func findingsPosted(note mergeNote) ([]commitStatusEntry, string) {
+	return []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel, awaitStart)},
+		renderReviewComment(verdict("findings", "x is missing", museModel), headSHA, "", note)
+}
+
+func TestAwaitStopsOnAMovedHeadOnlyAfterThreeReadsInARow(t *testing.T) {
+	posted, comment := findingsPosted(mergeNote{})
+	moved, right := headRead{sha: movedSHA}, headRead{sha: headSHA}
 	for name, tt := range map[string]struct {
 		statuses []commitStatusEntry
+		comment  string
+		heads    []headRead
 		want     string
+		asked    int
 	}{
-		"no review of it":      {nil, runner.AwaitReasonHeadMoved},
-		"a pending review":     {[]commitStatusEntry{{State: "pending", Context: prReviewStatusContext}}, runner.AwaitReasonHeadMoved},
-		"a clean review of it": {[]commitStatusEntry{statusOf("success", cleanStatusDescription+museModel, awaitStart)}, fixAwaitReasonClean},
+		"moved with no review":                   {nil, "", []headRead{moved}, runner.AwaitReasonHeadMoved, 3},
+		"moved over a head with findings":        {posted, comment, []headRead{moved}, runner.AwaitReasonHeadMoved, 3},
+		"a read behind our own push":             {posted, comment, []headRead{moved, right}, fixAwaitReasonFindings, 2},
+		"reads that are not in a row start over": {nil, "", []headRead{moved, moved, right, moved}, runner.AwaitReasonHeadMoved, 6},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, ok, err := reviewAt(context.Background(), reviewClient(t, tt.statuses, nil), 7, movedSHA)
-			if err != nil {
-				t.Fatal(err)
+			got, ok, asked := readHeads(t, tt.statuses, tt.comment, 10, tt.heads...)
+			if !ok || got.Reason != tt.want || asked != tt.asked {
+				t.Fatalf("outcome = %+v, ok = %v after %d polls, want %s after %d", got, ok, asked, tt.want, tt.asked)
 			}
-			if !ok || got.Decision != fixAwaitStop || got.Reason != tt.want {
-				t.Fatalf("outcome = %+v, ok = %v, want a stop for %s", got, ok, tt.want)
+			if got.Reason == runner.AwaitReasonHeadMoved && (got.Decision != fixAwaitStop || got.Findings != "") {
+				t.Fatalf("outcome = %+v, want a stop with nothing to fix", got)
 			}
 		})
+	}
+}
+
+func TestAwaitHoldsFindingsOnAPullRequestSetToMerge(t *testing.T) {
+	setToMerge := mergeNote{Requested: true, Checks: []string{"go"}}
+	still := headRead{sha: headSHA}
+	for name, tt := range map[string]struct {
+		note  mergeNote
+		heads []headRead
+		want  string
+		asked int
+	}{
+		"the request lands":         {setToMerge, []headRead{still, {sha: headSHA, autoMerge: true}}, runner.AwaitReasonMerged, 2},
+		"it merges at once":         {setToMerge, []headRead{still, {sha: headSHA, merged: true}}, runner.AwaitReasonMerged, 2},
+		"the request never lands":   {setToMerge, []headRead{still}, fixAwaitReasonFindings, 4},
+		"no merge is requested":     {mergeNote{Words: "held"}, []headRead{still}, fixAwaitReasonFindings, 1},
+		"a request being withdrawn": {mergeNote{Words: "high", Withdraw: true}, []headRead{{sha: headSHA, autoMerge: true}}, fixAwaitReasonFindings, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			statuses, comment := findingsPosted(tt.note)
+			got, ok, asked := readHeads(t, statuses, comment, 10, tt.heads...)
+			if !ok || got.Reason != tt.want || asked != tt.asked {
+				t.Fatalf("outcome = %+v, ok = %v after %d polls, want %s after %d", got, ok, asked, tt.want, tt.asked)
+			}
+			if wantFindings := tt.want == fixAwaitReasonFindings; (got.Findings != "") != wantFindings || (got.Decision == fixAwaitContinue) != wantFindings {
+				t.Fatalf("outcome = %+v, want findings and a round: %v", got, wantFindings)
+			}
+		})
+	}
+}
+
+// A finding may quote the comment's own words, which decide nothing.
+func TestAwaitReadsTheMergeWordsOutsideTheFindings(t *testing.T) {
+	statuses := []commitStatusEntry{statusOf("failure", findingsStatusDescription+museModel, awaitStart)}
+	comment := renderReviewComment(verdict("findings", "says "+setToMergeWords+"checks pass", museModel), headSHA, "", mergeNote{Words: "held"})
+	if got, ok, asked := readHeads(t, statuses, comment, 5, headRead{sha: headSHA}); !ok || got.Reason != fixAwaitReasonFindings || asked != 1 {
+		t.Fatalf("outcome = %+v, ok = %v after %d polls, want the findings at once", got, ok, asked)
+	}
+}
+
+func TestAwaitReviewEndingUnderAHeldReviewReportsIt(t *testing.T) {
+	clock := &awaitClock{now: awaitStart}
+	held := func(context.Context) (fixAwaitOutcome, bool, error) {
+		return fixAwaitOutcome{Decision: fixAwaitContinue, Reason: fixAwaitReasonFindings, Findings: "x"}, false, nil
+	}
+	w := fixAwaitWait{Timeout: 30 * time.Second, Interval: 20 * time.Second, Started: awaitStart}
+	got, err := awaitReview(context.Background(), held, w, clock.Now, clock.Sleep)
+	if err != nil || got.Reason != fixAwaitReasonFindings {
+		t.Fatalf("outcome = %+v, err = %v, want the posted findings rather than a timeout", got, err)
 	}
 }

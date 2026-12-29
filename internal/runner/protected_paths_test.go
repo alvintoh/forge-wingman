@@ -316,7 +316,7 @@ func TestChangedPathsNameASubmoduleGitIsToldToIgnore(t *testing.T) {
 	mustGit(t, repo, "bundle", "create", bundle, base+".."+branch)
 
 	_, err := FixPush(context.Background(), FixPushInput{Repo: repo, Bundle: bundle, Branch: branch, Expected: base, Remote: "origin",
-		Head: func(context.Context) (FixPushHead, error) { return FixPushHead{}, errors.New("must not be read") }})
+		Head: func(context.Context) (FixPushHead, error) { return FixPushHead{Ref: branch, SHA: base}, nil }})
 	wantRefusal(t, err, FixPushProtectedPath)
 
 	got, err := Bundle{Path: bundle, Repo: repo, Branch: branch, Base: base, RunID: "42"}.ChangedFiles(context.Background())

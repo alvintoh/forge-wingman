@@ -258,10 +258,17 @@ func TestFixRoundJobReportsAnEmptyCommitForARoundThatChangesNoFile(t *testing.T)
 func TestFixRoundJobStopsWhenTheBranchIsNotAtTheHead(t *testing.T) {
 	j := newFixJob(t, fixAgent())
 	j.in.Head = strings.Repeat("a", 40)
-	_, err := j.run()
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopHeadMoved || j.agent.calls != 0 {
-		t.Fatalf("err = %v with %d agent calls, want the head-moved stop and no agent run", err, j.agent.calls)
+	j.deps.Setup = func(context.Context, string, SetupCommand) (func() error, error) {
+		t.Error("setup ran for a branch that moved")
+		return nil, errors.New("setup ran")
+	}
+	commitChecksFile(t, j.repo, `{"setup":{"argv":["setup-cmd"]},"gates":[{"name":"a","argv":["true"]}]}`)
+	res, err := j.run()
+	if err != nil || res.Stop != FixStopHeadMoved || res.Commit != "" || res.Detail == "" || j.agent.calls != 0 {
+		t.Fatalf("res = %+v, err = %v with %d agent calls, want the head-moved stop and no agent run", res, err, j.agent.calls)
+	}
+	if files := artifactFiles(t, j.in.OutDir); len(files) != 0 {
+		t.Fatalf("wrote %v, want no artifact", files)
 	}
 }
 
@@ -552,5 +559,18 @@ func TestFixRoundJobStopsBeforeTheAgentWithoutTheListedPostgres(t *testing.T) {
 	var stop *StopError
 	if !errors.As(err, &stop) || stop.Reason != StopChecksRun || !strings.Contains(err.Error(), "postgres image") || j.agent.calls != 0 {
 		t.Fatalf("err = %v after %d agent calls, want the image named after none", err, j.agent.calls)
+	}
+}
+
+func TestFixRoundJobRunsNoSetupForARoundItsBudgetHasNoRoomFor(t *testing.T) {
+	j, order, _ := checkedFixJob(t, false)
+	state := NewFixRoundsState(1, 1, j.now.Add(-fixRoundsBudget+time.Second), "ses_1", nil, nil)
+	j.in.State = &state
+	res, err := j.run()
+	if err != nil || res.Stop != FixStopBudget || res.Round != 1 {
+		t.Fatalf("res = %+v, err = %v, want the budget stop", res, err)
+	}
+	if len(*order) != 0 {
+		t.Fatalf("ran %v, want nothing", *order)
 	}
 }

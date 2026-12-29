@@ -52,6 +52,11 @@ const githubWorkflowRefusal = "refusing to allow a GitHub App to create or updat
 // stop writes no reason, so the detail is what names it for the record step.
 const FixPushMergedNote = "merged: "
 
+// FixPushMovedNote opens the detail fix-push reports for FixPushHeadMoved and
+// FixPushLeaseLost, which write no reason either: the dispatcher updates a branch
+// behind main and a person may push to it, and either is a stop, not a failure.
+const FixPushMovedNote = "branch moved: "
+
 // FixPushRefusal is a bundle FixPush declined to push, with the reason.
 type FixPushRefusal struct {
 	Reason FixPushReason
@@ -76,7 +81,8 @@ type FixPushHead struct {
 }
 
 // FixPushInput is what one fix push needs. Head reads the pull request's current
-// head from GitHub, and is called once, just before the push.
+// head from GitHub, and is called before the bundle is read and again just before
+// the push.
 type FixPushInput struct {
 	// Repo is the checkout the bundle is fetched into and pushed from; its own
 	// git config carries the push credential, and its HEAD, which must not be the
@@ -142,6 +148,11 @@ func FixPush(ctx context.Context, in FixPushInput) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("finding git: %w", err)
 	}
+	// Read first: a merge can delete the branch, and the bundle then cannot be
+	// fetched for want of the commit it builds on.
+	if err := checkHead(ctx, in); err != nil {
+		return "", err
+	}
 	tip, err := fetchIncoming(ctx, bin, in)
 	if err != nil {
 		return "", err
@@ -150,23 +161,32 @@ func FixPush(ctx context.Context, in FixPushInput) (string, error) {
 	if err := checkIncoming(ctx, bin, in, tip); err != nil {
 		return "", err
 	}
-	head, err := in.Head(ctx)
-	if err != nil {
-		return "", fmt.Errorf("reading the pull request's head: %w", err)
-	}
-	if head.Merged {
-		return "", refuse(FixPushMerged, "the pull request merged at %s", head.SHA)
-	}
-	if head.Ref != in.Branch {
-		return "", refuse(FixPushWrongBranch, "the pull request's branch is %s, not %s", head.Ref, in.Branch)
-	}
-	if head.SHA != in.Expected {
-		return "", refuse(FixPushHeadMoved, "the pull request is at %s, the round was made on %s", head.SHA, in.Expected)
+	if err := checkHead(ctx, in); err != nil {
+		return "", err
 	}
 	if err := push(ctx, bin, in); err != nil {
 		return "", err
 	}
 	return tip, nil
+}
+
+// checkHead refuses a pull request that merged, is on another branch or is no
+// longer at the head the round was made on.
+func checkHead(ctx context.Context, in FixPushInput) error {
+	head, err := in.Head(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the pull request's head: %w", err)
+	}
+	if head.Merged {
+		return refuse(FixPushMerged, "the pull request merged at %s", head.SHA)
+	}
+	if head.Ref != in.Branch {
+		return refuse(FixPushWrongBranch, "the pull request's branch is %s, not %s", head.Ref, in.Branch)
+	}
+	if head.SHA != in.Expected {
+		return refuse(FixPushHeadMoved, "the pull request is at %s, the round was made on %s", head.SHA, in.Expected)
+	}
+	return nil
 }
 
 // fetchIncoming reads the bundle's refs, refuses unless it lists exactly the

@@ -104,8 +104,7 @@ func TestFixPushPushesWithNoCloudProjectAndReportsIt(t *testing.T) {
 
 func TestFixPushRefusalFailsTheStepAfterWritingItsOutputs(t *testing.T) {
 	s := newPushSetup(t, "b.go", "x\n")
-	moved := strings.Repeat("b", 40)
-	getenv := pullAt(t, fixPushBranchName, moved)
+	getenv := pullAt(t, "another", s.expected)
 	err := runFixPush(t, getenv, s.args())
 	if err == nil || exitCode(err) != 1 {
 		t.Fatalf("err = %v, want a failed step", err)
@@ -114,7 +113,7 @@ func TestFixPushRefusalFailsTheStepAfterWritingItsOutputs(t *testing.T) {
 		t.Fatalf("origin moved to %s", got)
 	}
 	out := readOutput(t, getenv)
-	for _, want := range []string{"pushed=false\n", "sha=\n", "reason=head-moved\n", moved} {
+	for _, want := range []string{"pushed=false\n", "sha=\n", "reason=wrong-branch\n", "another"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("outputs %q lack %q", out, want)
 		}
@@ -223,7 +222,7 @@ func TestFinishFixPushFailsWhenItCannotWriteItsOutputs(t *testing.T) {
 		err  error
 	}{
 		{"a pushed step", nil},
-		{"a refused push", refusal(runner.FixPushHeadMoved)},
+		{"a refused push", refusal(runner.FixPushSecret)},
 		{"a merged stop", refusal(runner.FixPushMerged)},
 	}
 	for _, c := range cases {
@@ -236,13 +235,30 @@ func TestFinishFixPushFailsWhenItCannotWriteItsOutputs(t *testing.T) {
 	}
 }
 
+func TestFinishFixPushEndsTheLoopWithoutFailingWhenTheBranchMoved(t *testing.T) {
+	for _, reason := range []runner.FixPushReason{runner.FixPushHeadMoved, runner.FixPushLeaseLost} {
+		t.Run(string(reason), func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			if err := finishFixPush(quietLogger(), output, "", &runner.FixPushRefusal{Reason: reason, Detail: "at abc"}); err != nil {
+				t.Fatalf("err = %v, want a stop and not a failure", err)
+			}
+			raw, _ := os.ReadFile(output)
+			for _, want := range []string{"pushed=false\n", "sha=\n", "reason=\n", runner.FixPushMovedNote + "at abc"} {
+				if !strings.Contains(string(raw), want) {
+					t.Fatalf("outputs %q lack %q", raw, want)
+				}
+			}
+		})
+	}
+}
+
 // A step with no $GITHUB_OUTPUT reports nothing and is not failed by it: outside
 // Actions there is no file to write.
 func TestFinishFixPushAcceptsNoOutputFile(t *testing.T) {
 	if err := finishFixPush(quietLogger(), "", "abc", nil); err != nil {
 		t.Fatalf("err = %v, want a pushed step with no output file to succeed", err)
 	}
-	if err := finishFixPush(quietLogger(), "", "abc", &runner.FixPushRefusal{Reason: runner.FixPushHeadMoved, Detail: "the head moved"}); err == nil {
+	if err := finishFixPush(quietLogger(), "", "abc", &runner.FixPushRefusal{Reason: runner.FixPushSecret, Detail: "a secret"}); err == nil {
 		t.Fatal("a refused push with no output file was reported as a success")
 	}
 }

@@ -18,9 +18,9 @@ type FixLoopEnd struct {
 	// commit stop, "error" for any other failure.
 	RoundReason string
 	// PushReason is fix-push's refusal reason, empty when it pushed, and empty too
-	// when the pull request had already merged: that stop writes no reason, so a
-	// later step reading one does not fail the run, and PushNote names it with
-	// FixPushMergedNote. It is taken as it came, so a reason this runner does not
+	// when the pull request had already merged or its branch had moved: those stops
+	// write no reason, so a later step reading one does not fail the run, and
+	// PushNote names them with FixPushMergedNote or FixPushMovedNote. It is taken as it came, so a reason this runner does not
 	// list still names its stop.
 	PushReason string
 	// AwaitReason is fix-await's reason output.
@@ -33,13 +33,13 @@ type FixLoopEnd struct {
 	RoundNote, PushNote, AwaitNote string
 }
 
-// AwaitReasonMerged is fix-await's reason for a pull request that merged before
-// the review of the awaited head: there is nothing left to fix, and stopping on
-// it is the loop working rather than a failure.
+// AwaitReasonMerged is fix-await's reason for a pull request that merged, or is
+// set to merge with the findings its review left: there is no round to push onto
+// it, and stopping on it is the loop working rather than a failure.
 const AwaitReasonMerged = "merged"
 
-// AwaitReasonHeadMoved is fix-await's reason for a branch someone else pushed to
-// before the awaited head was reviewed: the pull request is theirs from there.
+// AwaitReasonHeadMoved is fix-await's reason for a branch that is no longer at the
+// awaited head, which a person's push or the dispatcher's update from main does.
 const AwaitReasonHeadMoved = "head-moved"
 
 // The fix-await reasons that end the loop, as fix-await writes them.
@@ -67,12 +67,16 @@ func FixRoundsWait(end FixLoopEnd) (reason WaitReason, detail string, ok bool) {
 		what, note = "fix push refused: "+oneLine(end.PushReason), end.PushNote
 	case strings.HasPrefix(end.PushNote, FixPushMergedNote):
 		what = "fix push stopped: the pull request merged"
+	case strings.HasPrefix(end.PushNote, FixPushMovedNote):
+		what, note = "fix push stopped: the branch moved", strings.TrimPrefix(end.PushNote, FixPushMovedNote)
 	case end.AwaitReason == AwaitReasonMerged:
-		what = "review wait stopped: the pull request merged"
+		what = "review wait stopped: the pull request merged or is set to merge"
 	case end.AwaitReason == AwaitReasonHeadMoved:
-		what, note = "review wait stopped: someone pushed to the branch", end.AwaitNote
+		what, note = "review wait stopped: the branch moved", end.AwaitNote
 	case slices.Contains([]string{awaitStopTimeout, awaitStopNoVerdict, awaitStopError}, end.AwaitReason):
 		what, note = "review not posted: "+end.AwaitReason, end.AwaitNote
+	case end.Stop == FixStopHeadMoved:
+		what, note = "fix round stopped: the branch moved", end.RoundNote
 	case end.Stop != "":
 		what, note = "fix loop ended: "+knownOr(string(end.Stop), fixStops, unknownFixStop), end.RoundNote
 	default:
@@ -93,7 +97,7 @@ const unknownFixStop = "unknown"
 
 // fixStops is every FixStop.
 var fixStops = []string{string(FixStopNoChange), string(FixStopUnchanged), string(FixStopNew), string(FixStopDeclined),
-	string(FixStopBudget), string(FixStopCap), string(FixStopGate)}
+	string(FixStopBudget), string(FixStopCap), string(FixStopGate), string(FixStopHeadMoved)}
 
 // stopReasons is every StopReason record.go declares.
 var stopReasons = []string{

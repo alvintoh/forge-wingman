@@ -27,6 +27,13 @@ const (
 	defaultFixAwaitTimeout = 15 * time.Minute
 	// defaultFixAwaitInterval is how long between the polls a wait makes.
 	defaultFixAwaitInterval = 20 * time.Second
+	// fixAwaitMergeHold is how long findings wait on a pull request whose review
+	// says it is set to merge: the request follows the review by seconds, and it
+	// can fail, which leaves the findings to a round.
+	fixAwaitMergeHold = time.Minute
+	// movedHeadReads is how many reads in a row must show another head before the
+	// branch counts as moved: one can still show the head before this run's push.
+	movedHeadReads = 3
 )
 
 // The decisions fix-await reports, and the reasons it stops.
@@ -67,10 +74,14 @@ type fixAwaitOutcome struct {
 	Cut     int
 	// Detail is the status description, or why the wait ended, in words.
 	Detail string
+	// SetToMerge is whether the review's comment says the pull request is set to
+	// merge.
+	SetToMerge bool
 }
 
 // reviewRead asks GitHub what the review of one head says: the outcome and
-// whether a verdict has posted yet, false while the poll continues.
+// whether to act on it, false while the poll continues. An outcome with a
+// decision that comes with false is what the wait reports if it ends there.
 type reviewRead func(ctx context.Context) (fixAwaitOutcome, bool, error)
 
 // fixAwait waits, bounded, for the review of one head and reports what it says.
@@ -99,10 +110,8 @@ func fixAwait(ctx context.Context, logger *slog.Logger, getenv func(string) stri
 	}
 	gh := pullRequests{API: getenv("GITHUB_API_URL"), Token: getenv("GH_TOKEN"), Repo: getenv("GITHUB_REPOSITORY"),
 		Client: &http.Client{Timeout: prReviewRequestTimeout}}
-	read := func(ctx context.Context) (fixAwaitOutcome, bool, error) {
-		return reviewAt(ctx, gh, *number, *sha)
-	}
-	out, err := awaitReview(ctx, read, fixAwaitWait{Timeout: *timeout, Interval: *interval, Started: runStarted}, time.Now, sleepCtx)
+	reader := &reviewReader{gh: gh, number: *number, sha: *sha, now: time.Now}
+	out, err := awaitReview(ctx, reader.read, fixAwaitWait{Timeout: *timeout, Interval: *interval, Started: runStarted}, time.Now, sleepCtx)
 	if err != nil {
 		return err
 	}
@@ -130,6 +139,9 @@ func awaitReview(ctx context.Context, read reviewRead, w fixAwaitWait, now func(
 			return out, nil
 		}
 		remaining := deadline.Sub(now())
+		if remaining <= 0 && out.Decision != "" {
+			return out, nil
+		}
 		if remaining <= 0 {
 			return fixAwaitOutcome{Decision: fixAwaitStop, Reason: fixAwaitReasonTimeout,
 				Detail: fixAwaitTimeoutDetail(w.Timeout, budget)}, nil
@@ -149,14 +161,26 @@ func fixAwaitTimeoutDetail(timeout, budget time.Duration) string {
 	return fmt.Sprintf("no review posted within %s", timeout.Round(time.Second))
 }
 
-// reviewAt reads the review of sha: the pull request's merged state first, then
-// its latest wingman-review status and, for a findings status, the comment at the
-// head the review names. A merged pull request is a stop of its own, before any
-// status is read. ok is false while no review of sha has posted, which is the poll
-// continuing. A branch at another head with no review of sha is a stop too, since
-// pr-review cancels the review of a head that was pushed over.
-func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fixAwaitOutcome, bool, error) {
-	p, err := gh.pull(ctx, number)
+// reviewReader reads the review of one head of a pull request, poll after poll.
+type reviewReader struct {
+	gh     pullRequests
+	number int
+	sha    string
+	now    func() time.Time
+	// moved is how many reads in a row showed another head.
+	moved int
+	// heldSince is when a review first read as set to merge, zero before.
+	heldSince time.Time
+}
+
+// read is one poll: the pull request's own state first, then the review of
+// r.sha. A merged pull request is a stop of its own, and so is a branch that
+// movedHeadReads reads in a row show at another head, whatever the review of
+// r.sha says: a round could not commit on it. Findings on a pull request set to
+// merge are held for fixAwaitMergeHold: a stop once the request has landed, and
+// the round's otherwise.
+func (r *reviewReader) read(ctx context.Context) (fixAwaitOutcome, bool, error) {
+	p, err := r.gh.pull(ctx, r.number)
 	if err != nil {
 		return fixAwaitOutcome{}, false, err
 	}
@@ -164,6 +188,33 @@ func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fix
 		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonMerged,
 			Detail: "the pull request merged at `" + shortSHA(p.Head.SHA) + "`"}, true, nil
 	}
+	if p.Head.SHA != r.sha {
+		r.moved++
+		if r.moved < movedHeadReads {
+			return fixAwaitOutcome{}, false, nil
+		}
+		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonHeadMoved,
+			Detail: "the pull request is at `" + shortSHA(p.Head.SHA) + "`"}, true, nil
+	}
+	r.moved = 0
+	out, ok, err := verdictAt(ctx, r.gh, r.number, r.sha)
+	if err != nil || !ok || out.Decision != fixAwaitContinue || !out.SetToMerge {
+		return out, ok, err
+	}
+	if p.AutoMerge != nil {
+		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonMerged,
+			Detail: "the pull request is set to merge at `" + shortSHA(r.sha) + "`"}, true, nil
+	}
+	if r.heldSince.IsZero() {
+		r.heldSince = r.now()
+	}
+	return out, r.now().Sub(r.heldSince) >= fixAwaitMergeHold, nil
+}
+
+// verdictAt reads the verdict on sha: its latest wingman-review status and, for a
+// findings status, the comment at the head the review names. ok is false while no
+// review of sha has posted.
+func verdictAt(ctx context.Context, gh pullRequests, number int, sha string) (fixAwaitOutcome, bool, error) {
 	statuses, err := gh.statuses(ctx, sha)
 	if err != nil {
 		return fixAwaitOutcome{}, false, err
@@ -178,9 +229,6 @@ func reviewAt(ctx context.Context, gh pullRequests, number int, sha string) (fix
 		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: fixAwaitReasonNoVerdict, Detail: status.Description}, true, nil
 	case status.State == "error":
 		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: fixAwaitReasonError, Detail: status.Description}, true, nil
-	case p.Head.SHA != sha:
-		return fixAwaitOutcome{Decision: fixAwaitStop, Reason: runner.AwaitReasonHeadMoved,
-			Detail: "the pull request is at `" + shortSHA(p.Head.SHA) + "`"}, true, nil
 	}
 	return fixAwaitOutcome{}, false, nil
 }
@@ -211,7 +259,15 @@ func findingsAt(ctx context.Context, gh pullRequests, number int, sha, descripti
 	}
 	capped, omitted, cut := runner.CapReviewFindings(findings)
 	return fixAwaitOutcome{Decision: fixAwaitContinue, Reason: fixAwaitReasonFindings, Findings: capped,
-		Omitted: omitted, Cut: cut, Detail: description}, true, nil
+		Omitted: omitted, Cut: cut, Detail: description, SetToMerge: saysSetToMerge(c.Body)}, true, nil
+}
+
+// saysSetToMerge reports whether a review comment says its pull request is set to
+// merge. The comment says so above its first fenced block, and a finding inside
+// one may quote the same words.
+func saysSetToMerge(body string) bool {
+	above, _, _ := strings.Cut(body, "\n```")
+	return strings.Contains(above, setToMergeWords)
 }
 
 // latestReviewStatus is the newest wingman-review status, or the zero status
