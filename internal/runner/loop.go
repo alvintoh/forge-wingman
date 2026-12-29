@@ -282,7 +282,7 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 		return false, "", "", round, err
 	}
 	msg.adopt(text, c.Ticket.ID)
-	only, _, derr := dropRoundWorkflows(ctx, wt, sum)
+	only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 	if derr != nil {
 		return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
 	}
@@ -320,7 +320,7 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 			return false, "", session, round, err
 		}
 		msg.adopt(text, c.Ticket.ID)
-		only, _, derr := dropRoundWorkflows(ctx, wt, sum)
+		only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 		if derr != nil {
 			return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
 		}
@@ -535,7 +535,7 @@ func repairRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 		return session, round, true, err
 	}
 	msg.adopt(text, c.Ticket.ID)
-	only, _, derr := dropRoundWorkflows(ctx, wt, sum)
+	only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 	if derr != nil {
 		return resumed, round, true, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
 	}
@@ -1126,7 +1126,7 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		round, session = ran, resumed
 		msg.adopt(fixText, c.Ticket.ID)
 		findings = stateReadings(fixText, findings)
-		only, _, derr := dropRoundWorkflows(ctx, wt, sum)
+		only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 		if derr != nil {
 			return failed(stopWith(OutcomeInfraFailure, StopChecksRun, derr))
 		}

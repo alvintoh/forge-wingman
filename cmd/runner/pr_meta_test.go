@@ -1199,7 +1199,7 @@ func TestRenderPRNamesDroppedWorkflowChanges(t *testing.T) {
 			s.Ready = true
 			s.WorkflowChanges = []runner.WorkflowChange{{
 				Path:  ".github/workflows/ci.yml",
-				Lines: []string{"- on: push", "+ on: pull_request"},
+				Lines: []string{"-on: push", "+on: pull_request"},
 			}}
 		}), "42-1", prRecord.Ticket(), now)
 	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", prCheck{Planned: true})
@@ -1208,9 +1208,7 @@ func TestRenderPRNamesDroppedWorkflowChanges(t *testing.T) {
 	}
 	for _, want := range []string{
 		"**Workflow changes dropped:**",
-		"- `.github/workflows/ci.yml`",
-		"- on\\: push",
-		"+ on\\: pull_request",
+		"`.github/workflows/ci.yml`\n\n```diff\n-on: push\n+on: pull_request\n```",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)

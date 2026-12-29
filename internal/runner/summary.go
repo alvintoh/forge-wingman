@@ -416,8 +416,8 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 }
 
 // Encode renders the summary as one line of JSON within maxSummaryBytes: first
-// dropping edited file names from the end, then, once none are
-// left, dropping the oldest steps until it fits.
+// dropping edited file names from the end, then the lines of dropped workflow
+// changes, then the oldest steps, until it fits.
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
@@ -435,13 +435,7 @@ func (s Summary) Encode() (string, error) {
 			s.ReadFiles = s.ReadFiles[:len(s.ReadFiles)/2]
 		case len(s.EditedFiles) > 0:
 			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
-		case len(s.WorkflowChanges) > 0:
-			last := len(s.WorkflowChanges) - 1
-			if n := len(s.WorkflowChanges[last].Lines); n > 1 {
-				s.WorkflowChanges[last].Lines = s.WorkflowChanges[last].Lines[:n/2]
-			} else {
-				s.WorkflowChanges = s.WorkflowChanges[:last]
-			}
+		case omitLastWorkflowLines(s.WorkflowChanges):
 		case len(s.FixRounds) > 0:
 			s.FixRounds = s.FixRounds[1:]
 		case len(s.Steps) > 0:
@@ -449,6 +443,8 @@ func (s Summary) Encode() (string, error) {
 		case len(s.ReviewFindings) > 0:
 			s.ReviewFindingsOmitted += len(s.ReviewFindings) - len(s.ReviewFindings)/2
 			s.ReviewFindings = s.ReviewFindings[:len(s.ReviewFindings)/2]
+		case len(s.WorkflowChanges) > 0:
+			s.WorkflowChanges = s.WorkflowChanges[:len(s.WorkflowChanges)/2]
 		default:
 			return "", fmt.Errorf("summary is %d bytes, over %d", len(b), maxSummaryBytes)
 		}
@@ -628,21 +624,8 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 			return err
 		}
 	}
-	if len(s.WorkflowChanges) > maxWorkflowChanges {
-		return fmt.Errorf("%d dropped workflow changes, over %d", len(s.WorkflowChanges), maxWorkflowChanges)
-	}
-	for _, c := range s.WorkflowChanges {
-		if !repoRelative(c.Path) || !isWorkflowPath(c.Path) || !printable(c.Path) {
-			return fmt.Errorf("dropped workflow path %q is not one under %s", truncate(c.Path, logErrorLimit), workflowsDir)
-		}
-		if len(c.Lines) > maxWorkflowChangeLines {
-			return fmt.Errorf("dropped workflow change %q holds %d lines, over %d", truncate(c.Path, logErrorLimit), len(c.Lines), maxWorkflowChangeLines)
-		}
-		for _, line := range c.Lines {
-			if !printable(line) {
-				return errors.New("a dropped workflow line is not one printable line")
-			}
-		}
+	if err := validateWorkflowChanges(s.WorkflowChanges); err != nil {
+		return err
 	}
 	if s.PeakContextTokens < 0 || s.PeakContextTokens > maxCount {
 		return fmt.Errorf("peak context tokens %d is out of range", s.PeakContextTokens)

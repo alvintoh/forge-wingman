@@ -410,18 +410,12 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	if before != expected {
 		return "", false, stopWith(OutcomeStopped, StopHeadMoved, fmt.Errorf("%w: the branch is at %s, not %s", ErrHeadMoved, before, expected))
 	}
-	dropped, err := dropWorkflowChanges(ctx, wt, sum)
+	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
 	if err != nil {
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	if dropped {
-		other, err := hasNonWorkflowChanges(ctx, wt)
-		if err != nil {
-			return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-		}
-		if !other {
-			return "", false, workflowStop(sum.WorkflowChanges)
-		}
+	if only {
+		return "", false, workflowStop(sum.WorkflowChanges)
 	}
 	var msg CommitMessage
 	msg.adopt(text, c.Ticket.ID)
@@ -436,10 +430,8 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	if _, err := wt.Commit(ctx, msg.Text()+"\n\n"+FixRoundTrailer+strconv.Itoa(round)); err != nil {
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	if changed, err := workflowPathsChanged(ctx, wt, wt.Base, "HEAD"); err != nil {
-		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-	} else if len(changed) > 0 {
-		return "", false, workflowPathsStop(changed)
+	if err := wt.verifyWorkflows(ctx); err != nil {
+		return "", false, err
 	}
 	after, err := wt.HeadCommit(ctx)
 	if err != nil {
