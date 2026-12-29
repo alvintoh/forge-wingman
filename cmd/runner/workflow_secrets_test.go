@@ -265,6 +265,7 @@ func TestEveryJobReadingAKeyNamesTheMainOnlyEnvironment(t *testing.T) {
 		"pr-review.yml/review",
 		"rebase-repair.yml/repair",
 		"review-smoke.yml/smoke",
+		"run.yml/note-fix-rounds",
 		"run.yml/pr",
 	}
 	if !slices.Equal(keyJobs, want) {

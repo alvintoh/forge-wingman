@@ -21,6 +21,10 @@ import (
 // none: above go test's own 10-minute default, so a hung test fails there first.
 const defaultGateTimeout = 15 * time.Minute
 
+// defaultTestGateTimeout is that bound for the default test gate, as far above
+// goTestTimeoutFlag's limit, for the packages to compile in.
+const defaultTestGateTimeout = 25 * time.Minute
+
 // containerKillTimeout bounds the docker kill that stops a timed-out gate.
 const containerKillTimeout = 30 * time.Second
 
@@ -103,6 +107,8 @@ type ContainerChecks struct {
 	GateTimeout time.Duration
 	// postgres is unset outside tests.
 	postgres postgresOptions
+	// goTestFlag is what GOFLAGS adds for the default test gate, empty for any other.
+	goTestFlag string
 	// SetupDir is the host folder a checks file's setup command fills, which the
 	// gates mount read-only as their home.
 	SetupDir string
@@ -231,7 +237,11 @@ func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) 
 		return checkGofmt, stdout + stderr, nil
 	}
 	for _, g := range exitGates {
-		stdout, stderr, failed, err := c.runGate(ctx, dir, cache, g.gate, append([]string{g.bin}, g.args...)...)
+		gc := c
+		if g.gate == checkTest {
+			gc = c.forDefaultTests()
+		}
+		stdout, stderr, failed, err := gc.runGate(ctx, dir, cache, g.gate, append([]string{g.bin}, g.args...)...)
 		if err != nil {
 			return "", "", err
 		}
@@ -483,6 +493,16 @@ func (c ContainerChecks) gateTimeout() time.Duration {
 	return c.GateTimeout
 }
 
+// forDefaultTests is c for the default test gate: go test's longer limit, and a
+// container that outlasts it.
+func (c ContainerChecks) forDefaultTests() ContainerChecks {
+	c.goTestFlag = " " + goTestTimeoutFlag
+	if c.GateTimeout <= 0 {
+		c.GateTimeout = defaultTestGateTimeout
+	}
+	return c
+}
+
 // runGate runs argv in a fresh container against dir, reporting whether it
 // exited non-zero or timed out. An exit of 125 to 127 is docker or the
 // container failing to start argv, which is an error, not a gate failure.
@@ -630,7 +650,7 @@ func (c ContainerChecks) gateRun(name, dir, cache string, argv []string) hardene
 			"TMPDIR=/tmp",
 			"HOME=" + containerCache + "/home",
 			"GOPROXY=off",
-			"GOFLAGS=-mod=readonly -buildvcs=false",
+			"GOFLAGS=-mod=readonly -buildvcs=false" + c.goTestFlag,
 			"GOTOOLCHAIN=local",
 		},
 		Image: c.Image,

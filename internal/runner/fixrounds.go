@@ -431,6 +431,10 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		var committed *committedWorkflowsError
+		if errors.As(err, &committed) {
+			sum.addWorkflowChanges(committed.changes())
+		}
 		return "", false, err
 	}
 	after, err := wt.HeadCommit(ctx)

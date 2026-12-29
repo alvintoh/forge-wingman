@@ -59,6 +59,13 @@ const configuredRoundBudget = nfr1RunCap - nfr1BuildBudget - nfr1CommitReserve
 // errRoundLimit is why a context stopped at configuredRoundBudget ended.
 var errRoundLimit = fmt.Errorf("the round's limit of %s for all its gates ran out", configuredRoundBudget)
 
+// checkRunTime names the gate a default round fails when the run's time for
+// checks ends outside any one gate, such as under a package fetch.
+const checkRunTime = "run-time"
+
+// errChecksTime is why a default round's context ended.
+var errChecksTime = fmt.Errorf("the run's time for checks ran out, which keeps %s for its commit", nfr1CommitReserve)
+
 // reviewStartRoom is the least the review stage must have left for another
 // pass, fix round or re-check to start. A call started with less would run out
 // on the stage's spent budget rather than on its own work, so the run would
@@ -336,7 +343,9 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 // changed paths travel with it, so a check that only applies to part of the
 // repository — the web job's steps — knows whether it applies to this run. A
 // checks file's round is stopped at configuredRoundBudget, which its runner
-// reports as the running gate failing.
+// reports as the running gate failing. A default round is stopped where
+// nfr1CommitReserve begins, and fails too, so the run commits what it has; one
+// ctx already bounds, after a fix or repair round, keeps that bound.
 func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	changed, err := wt.PendingFiles(ctx)
 	var nested *NestedRepositoryError
@@ -352,9 +361,17 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 		var cancel context.CancelFunc
 		cctx, cancel = context.WithTimeoutCause(cctx, configuredRoundBudget, errRoundLimit)
 		defer cancel()
+	} else if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		left := sum.StartedAt.Add(nfr1RunCap - nfr1CommitReserve).Sub(d.Now())
+		cctx, cancel = context.WithTimeoutCause(cctx, left, errChecksTime)
+		defer cancel()
 	}
 	start := d.Now()
 	gate, output, err = generatedChecks(cctx, d, wt, changed)
+	if err != nil && errors.Is(context.Cause(cctx), errChecksTime) && !commitsNothing(err) {
+		gate, output, err = checkRunTime, fmt.Sprintf("%v: %v", errChecksTime, err), nil
+	}
 	elapsed := d.Now().Sub(start).Milliseconds()
 	sum.DurationsMS[checksDuration] += elapsed
 	// The checks run the branch's own tests, which can leave a repository behind.

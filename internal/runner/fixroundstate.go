@@ -55,6 +55,11 @@ type FixRoundsState struct {
 	// Rounds is each round's own record, oldest first, so the loop's evidence
 	// travels with it from one job to the next.
 	Rounds []ReviewFixRound `json:"rounds,omitempty"`
+	// WorkflowChanges is every workflow edit the rounds dropped, the round that
+	// stopped the loop included, and WorkflowFilesOmitted at least how many more
+	// files they dropped than it names.
+	WorkflowChanges      []WorkflowChange `json:"workflow_changes,omitempty"`
+	WorkflowFilesOmitted int              `json:"workflow_files_omitted,omitempty"`
 }
 
 // NewFixRoundsState builds the record a round hands the next job, held to the
@@ -90,6 +95,28 @@ func (s FixRoundsState) WithRound(round ReviewFixRound) FixRoundsState {
 	round.Step.Detail = truncate(round.Step.Detail, stopDetailLimit)
 	s.Rounds = append(slices.Clone(s.Rounds), round)
 	return s
+}
+
+// withDropped returns s with the workflow edits one round dropped added to the
+// earlier rounds', held to the caps a summary's are. Rounds may leave out the
+// same files, so the count kept is the largest one round left out.
+func (s FixRoundsState) withDropped(changes []WorkflowChange) FixRoundsState {
+	all := s.dropped()
+	all.WorkflowChanges, all.WorkflowFilesOmitted = slices.Clone(all.WorkflowChanges), 0
+	all.addWorkflowChanges(changes)
+	all.capWorkflowFiles()
+	s.WorkflowChanges, s.WorkflowFilesOmitted = all.WorkflowChanges, max(s.WorkflowFilesOmitted, all.WorkflowFilesOmitted)
+	return s
+}
+
+func (s FixRoundsState) dropped() Summary {
+	return Summary{WorkflowChanges: s.WorkflowChanges, WorkflowFilesOmitted: s.WorkflowFilesOmitted}
+}
+
+// WorkflowChangesNote is the markdown naming every workflow edit the rounds
+// dropped, as the PR body names a build's, empty when they dropped none.
+func (s FixRoundsState) WorkflowChangesNote() string {
+	return strings.TrimSpace(strings.Join(s.dropped().WorkflowChangesNote(), "\n"))
 }
 
 // WithReview fills the last round's Resolved, New and Reviewed from the findings
@@ -210,6 +237,12 @@ func (s FixRoundsState) validate() error {
 		case hasControl(d.Finding) || hasControl(d.Reason):
 			return fmt.Errorf("%w: a declined finding or its reason holds a control character", ErrFixRoundsState)
 		}
+	}
+	if err := validateWorkflowChanges(s.WorkflowChanges, s.WorkflowFilesOmitted); err != nil {
+		return fmt.Errorf("%w: %v", ErrFixRoundsState, err)
+	}
+	if !workflowLinesCapped(s.WorkflowChanges) {
+		return fmt.Errorf("%w: the dropped workflow changes are over their caps", ErrFixRoundsState)
 	}
 	return s.validateRounds()
 }

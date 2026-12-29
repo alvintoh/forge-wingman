@@ -196,7 +196,8 @@ func TestSafeGateDirRefusesADirTheBranchChanged(t *testing.T) {
 }
 
 // TestOnlyAConfiguredRoundGetsTheRoundBudget reads the deadline the check runner
-// is given: a checks file's round is bounded as a whole, today's gates are not.
+// is given: a checks file's round gets the round's own budget, and today's gates
+// what the run has left before its commit reserve.
 func TestOnlyAConfiguredRoundGetsTheRoundBudget(t *testing.T) {
 	if worst := nfr1BuildBudget + configuredRoundBudget + nfr1CommitReserve; configuredRoundBudget <= 0 || worst > nfr1RunCap {
 		t.Fatalf("a round started at the build budget's end leaves the run at %s, over its %s cap", worst, nfr1RunCap)
@@ -211,8 +212,12 @@ func TestOnlyAConfiguredRoundGetsTheRoundBudget(t *testing.T) {
 		deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
 			ran = true
 			deadline, ok := ctx.Deadline()
-			if left := time.Until(deadline); ok != configured || configured && (left > configuredRoundBudget || left < configuredRoundBudget-time.Minute) {
-				t.Errorf("configured %v: deadline in %s (set %v), want %s only for a configured round", configured, left, ok, configuredRoundBudget)
+			want := nfr1RunCap - nfr1CommitReserve
+			if configured {
+				want = configuredRoundBudget
+			}
+			if left := time.Until(deadline); !ok || left > want || left < want-time.Minute {
+				t.Errorf("configured %v: deadline in %s (set %v), want %s", configured, left, ok, want)
 			}
 			return "", "", nil
 		}

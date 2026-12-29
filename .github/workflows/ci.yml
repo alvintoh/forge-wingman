@@ -47,6 +47,7 @@ jobs:
           echo "the emulator did not start"; exit 1
       - run: go test -race -shuffle=on -cover ./...
         env:
+          GOFLAGS: -timeout=20m
           FIRESTORE_EMULATOR_HOST: localhost:8080
 
   web:

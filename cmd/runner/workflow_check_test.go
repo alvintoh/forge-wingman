@@ -119,6 +119,21 @@ func TestTheFixedGatesRunOnTheBranchAndReportTheirOutcomes(t *testing.T) {
 	}
 }
 
+// The limit travels in GOFLAGS, so the command stays the one every copy of it runs.
+func TestEveryCopyOfTheGoTestGateAllowsTwentyMinutes(t *testing.T) {
+	const command = "go test -race -shuffle=on -cover ./...\n"
+	for name, tt := range map[string]struct{ text, want string }{
+		"ci.yml": {workflowJob(t, "ci.yml", "go"), "      - run: " + command + "        env:\n          GOFLAGS: -timeout=20m\n"},
+		"run.yml": {stepText(t, workflowJob(t, "run.yml", "check"), "      - id: test\n") + "\n",
+			"        env:\n          GOFLAGS: -timeout=20m\n        run: " + command},
+		"Makefile": {readRepoFile(t, "Makefile"), "\tGOFLAGS=\"-timeout=20m $$(go env GOFLAGS)\" " + command},
+	} {
+		if !strings.Contains(tt.text, tt.want) {
+			t.Errorf("%s lacks %q", name, tt.want)
+		}
+	}
+}
+
 func TestTheFixedGatesNameTheFirstThatDidNotPass(t *testing.T) {
 	script := stepScript(t, "run.yml", "check", "      - id: gate\n")
 	for want, outcomes := range map[string][4]string{

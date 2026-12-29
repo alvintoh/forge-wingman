@@ -263,9 +263,13 @@ func TestContainerChecksRunEachGateInAContainerWithNoNetworkAndOnlyItsMounts(t *
 		if _, err := os.Stat(cache); !os.IsNotExist(err) {
 			t.Errorf("build cache %s outlived the round: %v", cache, err)
 		}
+		goFlags := "GOFLAGS=-mod=readonly -buildvcs=false"
+		if slices.Contains(args, "test") {
+			goFlags += " -timeout=20m"
+		}
 		wantEnv := []string{
 			"GOMODCACHE=/gomodcache", "GOCACHE=/cache/go-build", "GOLANGCI_LINT_CACHE=/cache/lint",
-			"TMPDIR=/tmp", "HOME=/cache/home", "GOPROXY=off", "GOFLAGS=-mod=readonly -buildvcs=false",
+			"TMPDIR=/tmp", "HOME=/cache/home", "GOPROXY=off", goFlags,
 			"GOTOOLCHAIN=local",
 		}
 		if got := flagValues(args, "--env"); !slices.Equal(got, wantEnv) {
@@ -275,6 +279,65 @@ func TestContainerChecksRunEachGateInAContainerWithNoNetworkAndOnlyItsMounts(t *
 	want := []string{"gofmt -l .", "go vet ./...", "golangci-lint run", "go test -race -shuffle=on -cover ./..."}
 	if !slices.Equal(commands, want) {
 		t.Fatalf("gates ran %q, want %q", commands, want)
+	}
+}
+
+// A package's own limit names the hung test, so the container's must leave room for it after the
+// packages compile; a limit the caller set still holds.
+func TestTheDefaultTestGateOutlastsGoTestsLimit(t *testing.T) {
+	limit, err := time.ParseDuration(strings.TrimPrefix(goTestTimeoutFlag, "-timeout="))
+	if err != nil || limit != 20*time.Minute {
+		t.Fatalf("go test's limit is %s, %v, want 20 minutes", limit, err)
+	}
+	var c ContainerChecks
+	if got := c.forDefaultTests().gateTimeout(); got < limit+5*time.Minute {
+		t.Errorf("the test gate is stopped at %s, want five minutes past go test's %s", got, limit)
+	}
+	if got := c.gateTimeout(); got != 15*time.Minute {
+		t.Errorf("every other gate is stopped at %s, want 15 minutes", got)
+	}
+	c.GateTimeout = time.Second
+	if got := c.forDefaultTests().gateTimeout(); got != time.Second {
+		t.Errorf("a set limit became %s, want it kept", got)
+	}
+}
+
+// The other containers that run go test keep go's own limit, inside the bounds their callers set.
+func TestOnlyTheDefaultTestGateGetsTheLongerLimit(t *testing.T) {
+	configured := withChecksConfig(t.Context(), &ChecksConfig{Gates: []CheckGate{{Name: "test", Argv: []string{"go", "test", "./..."}, Dir: "."}}})
+	for name, run := range map[string]func(c ContainerChecks, dir string) error{
+		"a configured gate": func(c ContainerChecks, dir string) error {
+			_, _, err := c.Run(configured, dir, nil)
+			return err
+		},
+		"a repair gate": func(c ContainerChecks, dir string) error {
+			_, _, err := c.RunRepairGates(t.Context(), dir)
+			return err
+		},
+		"a guard probe": func(c ContainerChecks, dir string) error {
+			_, _, err := c.RunPackageTest(t.Context(), dir, "./...")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logFile := fakeDocker(t)
+			if err := run(testContainerChecks(t), initModule(t)); err != nil {
+				t.Fatal(err)
+			}
+			tests := 0
+			for _, args := range gateCalls(t, logFile) {
+				if !slices.Contains(args, "test") {
+					continue
+				}
+				tests++
+				if !slices.Contains(args, "GOFLAGS=-mod=readonly -buildvcs=false") {
+					t.Errorf("go test runs with %v, want go's own limit", flagValues(args, "--env"))
+				}
+			}
+			if tests != 1 {
+				t.Fatalf("%d go test containers, want 1", tests)
+			}
+		})
 	}
 }
 

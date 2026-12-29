@@ -182,6 +182,7 @@ func TestShotsAndFixRoundsRunInThisRepositoryAlone(t *testing.T) {
 		"round-2":           "${{ !cancelled() && needs.round-1.outputs.decision == 'continue' }}",
 		"round-3":           "${{ !cancelled() && needs.round-2.outputs.decision == 'continue' }}",
 		"record-fix-rounds": "always() && github.ref == 'refs/heads/main' && needs.await-0.result != 'skipped'",
+		"note-fix-rounds":   "always() && needs.round-1.result != 'skipped'",
 	} {
 		if got := condition.FindStringSubmatch(workflowJob(t, "run.yml", job)); got == nil || got[1] != want {
 			t.Errorf("run.yml's %s job runs if %q, want %q", job, got, want)

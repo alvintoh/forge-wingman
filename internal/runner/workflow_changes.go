@@ -194,9 +194,29 @@ func (w Worktree) verifyWorkflows(ctx context.Context, secrets []string) error {
 		for i, p := range paths {
 			paths[i] = droppedPath(p, secrets)
 		}
-		return stopWith(OutcomeStopped, StopWorkflowChange, fmt.Errorf("the run's commits change %q", paths))
+		return stopWith(OutcomeStopped, StopWorkflowChange, &committedWorkflowsError{paths: paths})
 	}
 	return nil
+}
+
+// committedWorkflowsError names the workflow files a run's commits change, which
+// keeps every one of those commits from being pushed.
+type committedWorkflowsError struct {
+	paths []string
+}
+
+func (e *committedWorkflowsError) Error() string {
+	return fmt.Sprintf("the run's commits change %q", e.paths)
+}
+
+// changes is each file as a dropped change. The lines are not read back out of
+// the commits.
+func (e *committedWorkflowsError) changes() []WorkflowChange {
+	changes := make([]WorkflowChange, len(e.paths))
+	for i, p := range e.paths {
+		changes[i] = WorkflowChange{Path: p, Lines: []string{"(changed as the round was committed, so the whole round was dropped)"}}
+	}
+	return changes
 }
 
 // workflowStop is the stop for a run whose only changes were put back.
@@ -214,7 +234,8 @@ func workflowPaths(changes []WorkflowChange) []string {
 }
 
 // addWorkflowChanges adds what one round dropped, in first-seen path order. A
-// round that made the same edit again adds nothing.
+// round that made the same edit again adds nothing. Either side may have had its
+// lines capped already.
 func (s *Summary) addWorkflowChanges(changes []WorkflowChange) {
 	for _, c := range changes {
 		c.Path = truncate(c.Path, maxPathBytes)
@@ -224,10 +245,12 @@ func (s *Summary) addWorkflowChanges(changes []WorkflowChange) {
 			continue
 		}
 		have := &s.WorkflowChanges[i]
-		if len(c.Lines) == len(have.Lines)+have.Omitted && slices.Equal(c.Lines[:len(have.Lines)], have.Lines) {
+		shared := min(len(c.Lines), len(have.Lines))
+		if len(c.Lines)+c.Omitted == len(have.Lines)+have.Omitted && slices.Equal(c.Lines[:shared], have.Lines[:shared]) {
 			continue
 		}
 		have.Lines = slices.Concat(have.Lines, c.Lines)
+		have.Omitted += c.Omitted
 	}
 	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 }
@@ -298,6 +321,14 @@ func validateWorkflowChanges(changes []WorkflowChange, filesOmitted int) error {
 	return nil
 }
 
+// workflowLinesCapped reports whether changes are within the caps
+// capWorkflowLines holds a summary to.
+func workflowLinesCapped(changes []WorkflowChange) bool {
+	return slices.EqualFunc(changes, capWorkflowLines(changes), func(a, b WorkflowChange) bool {
+		return a.Path == b.Path && a.Omitted == b.Omitted && slices.Equal(a.Lines, b.Lines)
+	})
+}
+
 // WorkflowChangesNote is the PR body's lines naming every workflow file the run
 // put back, none when it put none back. It quotes the dropped lines in a fence,
 // which renders them literally and keeps the indentation YAML depends on.
@@ -317,7 +348,7 @@ func (s Summary) WorkflowChangesNote() []string {
 		}
 	}
 	if s.WorkflowFilesOmitted > 0 {
-		notes = append(notes, "", fmt.Sprintf("%d more files put back and not named here", s.WorkflowFilesOmitted))
+		notes = append(notes, "", fmt.Sprintf("at least %d more files put back and not named here", s.WorkflowFilesOmitted))
 	}
 	if omitted > 0 {
 		notes = append(notes, "", fmt.Sprintf("%d more lines omitted: the PR quotes at most %d dropped workflow lines", omitted, maxWorkflowLines))
