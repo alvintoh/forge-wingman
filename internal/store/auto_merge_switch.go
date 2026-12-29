@@ -299,10 +299,10 @@ func (a *AutoMergeSwitches) SetRepositoryFrontEndEnabled(ctx context.Context, re
 	return nil
 }
 
-// SeedFrontEndChoices stores, once, a front-end choice for every listed
-// repository that has none: off for one in off, on for the others. The document
-// records that it ran, so a later call writes nothing and a repository listed
-// afterwards has no choice, which reads as off.
+// SeedFrontEndChoices stores, once, a front-end choice for every repository in
+// listed that has none: off for one in off, on for the others. The document
+// records that it ran, so a later call writes nothing, and a repository left out
+// has no choice, which reads as off.
 func (a *AutoMergeSwitches) SeedFrontEndChoices(ctx context.Context, listed, off []string) error {
 	err := a.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		row, _, err := a.escapeSnapshot(tx)
@@ -338,19 +338,25 @@ func (a *AutoMergeSwitches) SeedFrontEndChoices(ctx context.Context, listed, off
 	return nil
 }
 
+// forgetChoice deletes repository's choice in field of row, under every spelling
+// it is saved by, and is empty when none is saved.
+func forgetChoice(row map[string]any, field, repository string) map[string]any {
+	choices := map[string]any{}
+	saved, _ := row[field].(map[string]any)
+	for name := range saved {
+		if strings.EqualFold(name, repository) {
+			choices[name] = firestore.Delete
+		}
+	}
+	return choices
+}
+
 // repositoryChoiceWrite is the merge that saves repository's choice over row in
 // field. MergeAll keeps every key a write does not name, so another spelling of
 // the same repository is deleted by name.
 func repositoryChoiceWrite(row map[string]any, field, repository string, enabled bool) map[string]any {
-	key := strings.ToLower(repository)
-	choices := map[string]any{}
-	saved, _ := row[field].(map[string]any)
-	for name := range saved {
-		if strings.EqualFold(name, key) {
-			choices[name] = firestore.Delete
-		}
-	}
-	choices[key] = enabled
+	choices := forgetChoice(row, field, repository)
+	choices[strings.ToLower(repository)] = enabled
 	write := map[string]any{field: choices}
 	if len(row) == 0 {
 		write[enabledField] = true

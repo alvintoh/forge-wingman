@@ -30,24 +30,35 @@ const frontEndSeedTimeout = 10 * time.Second
 // runs see their own copy of that variable, so no run can seed for them all.
 var frontEndOffAtSeed = []string{"alvintoh/forge-wingman"}
 
-// listedProjects reads the repository of every listed project.
+// frontEndShippedAt is when each project got its own front-end choice. A project
+// listed from then on is newly listed, and starts off, even when the seed runs late.
+var frontEndShippedAt = time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
+// listedProjects reads every listed project.
 type listedProjects interface {
-	Repositories(ctx context.Context) ([]string, error)
+	Listed(ctx context.Context) ([]dispatcher.PhaseProject, error)
 }
 
-// frontEndSeeder stores the first front-end choice of every listed project, once.
+// frontEndSeeder stores the first front-end choice of every project it is given, once.
 type frontEndSeeder interface {
 	SeedFrontEndChoices(ctx context.Context, listed, off []string) error
 }
 
-// seedFrontEndChoices gives every listed project its first front-end choice. A
-// failure is logged and leaves the choices unsaved, which reads as off, until the
-// next start tries again.
+// seedFrontEndChoices gives every project listed before frontEndShippedAt its first
+// front-end choice; one with no added time counts as listed before it. A failure is
+// logged and leaves the choices unsaved, which reads as off, until the next start
+// tries again.
 func seedFrontEndChoices(ctx context.Context, logger *slog.Logger, projects listedProjects, seeder frontEndSeeder) {
 	ctx, cancel := context.WithTimeout(ctx, frontEndSeedTimeout)
 	defer cancel()
-	listed, err := projects.Repositories(ctx)
+	projectsListed, err := projects.Listed(ctx)
 	if err == nil {
+		var listed []string
+		for _, p := range projectsListed {
+			if p.AddedAt.Before(frontEndShippedAt) {
+				listed = append(listed, p.Repository)
+			}
+		}
 		err = seeder.SeedFrontEndChoices(ctx, listed, frontEndOffAtSeed)
 	}
 	if err != nil {

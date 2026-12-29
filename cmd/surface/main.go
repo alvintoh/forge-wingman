@@ -98,7 +98,7 @@ func run(logger *slog.Logger) error {
 		autoMerge = switches
 		phases, queue, reaches := store.NewPhases(fsc), store.NewQueue(fsc), store.NewReaches(fsc)
 		projectList := store.NewProjects(fsc)
-		seedFrontEndChoices(context.Background(), logger, projectList, switches)
+		seedFrontEndChoices(context.Background(), logger, phases, switches)
 		retries = queue
 		recommender = queue
 		running = queue

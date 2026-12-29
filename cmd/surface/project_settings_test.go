@@ -92,12 +92,12 @@ func TestProjectsListShowsAProjectWithNoSavedFrontEndChoiceOff(t *testing.T) {
 }
 
 type fakeListedProjects struct {
-	repositories []string
-	err          error
+	listed []dispatcher.PhaseProject
+	err    error
 }
 
-func (f fakeListedProjects) Repositories(context.Context) ([]string, error) {
-	return f.repositories, f.err
+func (f fakeListedProjects) Listed(context.Context) ([]dispatcher.PhaseProject, error) {
+	return f.listed, f.err
 }
 
 type fakeFrontEndSeeder struct {
@@ -118,12 +118,27 @@ func TestTheSeedNamesTheListedProjectsAndTheOnesThatStartOff(t *testing.T) {
 	var logs strings.Builder
 	seeder := &fakeFrontEndSeeder{}
 	seedFrontEndChoices(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)),
-		fakeListedProjects{repositories: []string{"octo/widget"}}, seeder)
+		fakeListedProjects{listed: []dispatcher.PhaseProject{{Repository: "octo/widget"}}}, seeder)
 	if !slices.Equal(seeder.listed, []string{"octo/widget"}) || !slices.Equal(seeder.off, []string{"alvintoh/forge-wingman"}) || !seeder.bounded {
 		t.Errorf("seeded %+v, want the listed project, this repository off and a deadline", seeder)
 	}
 	if logs.Len() != 0 {
 		t.Errorf("logs = %q, want none", logs.String())
+	}
+}
+
+// A first seed that failed runs again at a later start, when projects may have been
+// listed since, and those start off.
+func TestTheSeedLeavesOutAProjectListedSinceItShipped(t *testing.T) {
+	seeder := &fakeFrontEndSeeder{}
+	seedFrontEndChoices(context.Background(), discardLogger(), fakeListedProjects{listed: []dispatcher.PhaseProject{
+		{Repository: "octo/before", AddedAt: time.Date(2026, 12, 28, 23, 59, 59, 0, time.UTC)},
+		{Repository: "octo/at", AddedAt: time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)},
+		{Repository: "octo/after", AddedAt: time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)},
+		{Repository: "octo/no-time"},
+	}}, seeder)
+	if want := []string{"octo/before", "octo/no-time"}; !slices.Equal(seeder.listed, want) {
+		t.Errorf("seeded %v, want %v", seeder.listed, want)
 	}
 }
 
@@ -148,7 +163,7 @@ func TestTheSurfaceSeedsTheFrontEndChoicesAsItStarts(t *testing.T) {
 	}
 	forget()
 	t.Cleanup(func() { forget(); _ = client.Close() })
-	if err := projects.Add(ctx, "Widget", "octo/widget", time.Now()); err != nil {
+	if err := projects.Add(ctx, "Widget", "octo/widget", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	for name, value := range map[string]string{"GOOGLE_CLOUD_PROJECT": project, "STORAGE_EMULATOR_HOST": "localhost:1",

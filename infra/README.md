@@ -555,12 +555,16 @@ is labelled `area:fe` in Linear, a PR changes a file under a path prefix the
 `WINGMAN_FRONT_END_PATHS` variable declares for its repository (a JSON object such as
 `{"alvintoh/forge-wingman":["web/"]}`), or a changed file ends in `.css`, `.html`, `.jsx`,
 `.scss`, `.svelte`, `.templ`, `.tsx` or `.vue`. A path setting that is not valid JSON makes
-every PR a front-end change. While the project's choice is on, a front-end change merges
-like any other PR.
+every PR a front-end change, and an unset one names no paths. `run.yml` reads the variable when
+the PR opens and `pr-review.yml` again for the files at the reviewed head. While the project's
+choice is on, a front-end change merges like any other PR. Switching the choice off, like
+switching auto-merge off, does not by itself withdraw a merge already requested: the PR's next
+review does.
 The choice lives in `settings/auto-merge` beside each repository's auto-merge choice, and
-one never saved is off, as for a newly listed project. The surface's first start with this
-setting stored a choice for every project listed then: off for this repository, on for the
-others. It logs `frontEndChoicesNotSeeded` when it cannot, and tries again at its next start.
+one never saved is off, as for a newly listed project; listing a project again forgets the
+choice saved before. The surface's first start with this setting stores a choice for every
+project listed before 2026-12-29 (UTC): off for this repository, on for the others. It logs
+`frontEndChoicesNotSeeded` when it cannot, and tries again at its next start.
 The PR body names what matched.
 
 A run whose branch changes `web/` also screenshots it: run.yml's `shots` job builds `web/dist`

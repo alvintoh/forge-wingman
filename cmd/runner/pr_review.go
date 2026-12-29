@@ -576,7 +576,7 @@ func applyNeedsOwner(ctx context.Context, gh pullRequests, number int, action la
 // each have their own. A step that cannot finish inside its window fails, which
 // is a refusal, never a merge. A pull request that cannot be read requests
 // nothing and changes no label, so the review still posts.
-func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings, generatedLeftOut int) mergeNote {
+func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings, generatedLeftOut int, frontEndPaths string) mergeNote {
 	readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
 	defer cancel()
 	p, err := gh.pull(readCtx, number)
@@ -599,7 +599,7 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	if eligibleAtHead(p, reviewedSHA) {
 		gate = readMainGate(ctx, gh, number, p.ChangedFiles)
 		// A fix round can add a front-end file after the body was written.
-		if note.FrontEndOff && len(gate.FrontEnd) > 0 {
+		if note.FrontEndOff && len(frontEnd(logger, false, gh.Repo, frontEndPaths, gate.Changed)) > 0 {
 			gate.Holds = append(gate.Holds, frontEndHold())
 		}
 		if p.Base.Ref != mainBranch {
@@ -646,6 +646,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	skipReason := fs.String("skip-reason", "", "why pr-review-context skipped the review, empty when it did not")
 	contextResult := fs.String("context-result", "", "the result of the context job")
 	generatedLeftOut := fs.Int("generated-left-out", 0, "how many generated files the context job left out of the diff")
+	frontEndPaths := fs.String("front-end-paths", "", "the WINGMAN_FRONT_END_PATHS variable, as pr-meta reads it")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -669,7 +670,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	note := mergeNote{}
 	if *skipReason == "" && *contextResult == "success" {
 		g := gradesOf(v, verdictErr)
-		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings, v.GeneratedLeftOut)
+		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings, v.GeneratedLeftOut, *frontEndPaths)
 		if !note.Requested {
 			logger.Warn("prReviewMergeDeclined", "pr", *number, "reason", note.Reason, "detail", note.logDetail(), "ungraded", g.Ungraded)
 		}

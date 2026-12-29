@@ -633,9 +633,12 @@ part in the decision at all (FRG-386). The choice lives in `settings/auto-merge`
 each project's auto-merge choice, is saved from the project's settings window, and is
 on or off per project: on, a front-end change is eligible for auto-merge like any other;
 off, it waits for the owner. A project with no saved choice reads off, so a newly listed
-one starts off. The projects listed when this shipped got a stored choice from the
-surface, once, at the start of its first new revision: off for the repository
-`WINGMAN_FRONT_END_PATHS` named then, on for the others, and a choice already saved kept.
+one starts off, and listing one again forgets the choice saved while it was listed
+before. The projects listed before 2026-12-29 (UTC), when this shipped, get a stored
+choice from the surface, once, at the start of its first new revision: off for the
+repository `WINGMAN_FRONT_END_PATHS` named then, on for the others, and a choice already
+saved kept. If that write fails, the next start tries again, and a project listed since
+that date is left unsaved, so off.
 The surface does it because each repository's runs read their own copy of that variable,
 so no run knows what the others declare. A change is front-end when the ticket
 carries the `area:fe` Linear label (carried on the ticket and the run record, set only by
@@ -647,8 +650,11 @@ unparseable value makes every PR a front-end change. A rename reports both its o
 path. The PR body names why it waits and tells the reviewer to run `/fe-sweep` before `/pr-review`.
 `pr-review-post` rechecks the project's choice before requesting a merge and withdraws a
 request already made when the choice is off; a hidden marker in the PR body keeps a
-front-end change identifiable when the choice was on as the PR opened, and the suffixes of
-the files at the reviewed head catch one a fix round added.
+front-end change identifiable when the choice was on as the PR opened, and the files at the
+reviewed head, judged by the same declared prefixes and suffixes, catch one a fix round
+added. Known limit: switching the choice off does not by itself withdraw a merge already
+requested. The next review of the PR does; until then the PR can still merge once its checks
+pass. The Auto-merge switch has the same limit.
 
 **When the reviewer is unavailable — decided 2026-10-12 by the owner; built
 2026-11-16.** A review whose models all fail returns **no verdict**, which named no

@@ -877,7 +877,7 @@ func TestReviewDecisionDeclinesWhenTheWindowExpires(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read, 0)
+	note := reviewDecision(ctx, quietLogger(), f.client(getenv), 7, headSHA, reviewGrades{graded: true}, read, 0, "")
 	if note.Requested || note.Reason != "pull-unread" {
 		t.Fatalf("note = %+v, want a refusal on the pull request the window closed on", note)
 	}
@@ -1042,15 +1042,24 @@ func TestPRReviewPostHoldsAFrontEndChangeWhenItsChoiceTurnsOff(t *testing.T) {
 // A fix round can change a front-end file after the body was written without the
 // marker, so the files at the reviewed head decide too.
 func TestPRReviewPostHoldsAFrontEndFileTheBodyDoesNotMark(t *testing.T) {
+	const declared = `{"O/R":["web/"]}`
 	for name, tt := range map[string]struct {
-		on   bool
-		file changedFile
-		want string
+		on    bool
+		paths string
+		file  changedFile
+		want  string
 	}{
-		"off, a front-end file":              {false, changedFile{Name: "web/a.tsx"}, "merge=false"},
-		"off, renamed from a front-end file": {false, changedFile{Name: "a.go", Previous: "a.vue"}, "merge=false"},
-		"off, another file":                  {false, changedFile{Name: "a.go"}, "merge=true"},
-		"on, a front-end file":               {true, changedFile{Name: "web/a.tsx"}, "merge=true"},
+		"off, a front-end file":                   {false, "", changedFile{Name: "web/a.tsx"}, "merge=false"},
+		"off, renamed from a front-end file":      {false, "", changedFile{Name: "a.go", Previous: "a.vue"}, "merge=false"},
+		"off, another file":                       {false, declared, changedFile{Name: "a.go"}, "merge=true"},
+		"on, a front-end file":                    {true, declared, changedFile{Name: "web/a.tsx"}, "merge=true"},
+		"off, under a declared path":              {false, declared, changedFile{Name: "web/x.ts"}, "merge=false"},
+		"off, renamed out of a declared path":     {false, declared, changedFile{Name: "x.ts", Previous: "web/x.ts"}, "merge=false"},
+		"on, under a declared path":               {true, declared, changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, under another repository's path":    {false, `{"o/other":["web/"]}`, changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, no declared paths":                  {false, "", changedFile{Name: "web/x.ts"}, "merge=true"},
+		"off, declared paths that cannot be read": {false, `{"o/r":`, changedFile{Name: "a.go"}, "merge=false"},
+		"on, declared paths that cannot be read":  {true, `{"o/r":`, changedFile{Name: "a.go"}, "merge=true"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			read := func(context.Context) (store.AutoMergeSetting, error) {
@@ -1058,7 +1067,7 @@ func TestPRReviewPostHoldsAFrontEndFileTheBodyDoesNotMark(t *testing.T) {
 			}
 			f := &fakePulls{pull: eligible(), main: map[string]mainReply{filesURI: changing(tt.file)}}
 			getenv := f.start(t)
-			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success"}
+			args := []string{"-pr", "7", "-reviewed-sha", headSHA, "-verdict", writeVerdict(t, verdict("clean", "", museModel)), "-context-result", "success", "-front-end-paths", tt.paths}
 			if err := prReviewPostWith(context.Background(), quietLogger(), getenv, read, recordNothing, args); err != nil {
 				t.Fatal(err)
 			}
