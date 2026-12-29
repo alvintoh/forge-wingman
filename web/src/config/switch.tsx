@@ -65,7 +65,7 @@ export function SwitchRow({ name, level, on, disabled, onToggle, children }: Swi
   return (
     <>
       <div className="flex min-h-11 items-center justify-between gap-3">
-        <Heading id={`${id}-name`} className="min-w-0 text-body font-semibold text-ink">
+        <Heading id={`${id}-name`} className="min-w-0 py-2.5 text-body font-semibold text-ink">
           {name}
         </Heading>
         <Switch

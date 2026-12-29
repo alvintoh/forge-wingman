@@ -20,7 +20,7 @@ import { SwitchRow } from "./switch";
 const SAYS: Record<ProjectField, readonly string[]> = {
   auto_merge: ["This project's own PRs merge themselves, while Auto-merge on Configuration is on."],
   clear_blockers: [
-    "Also starts what a started ticket depends on, in any phase or none, and marks it Done once its PR is merged and nothing is left to check by hand. Off, both are yours to do.",
+    "Also starts what a started ticket depends on, in any phase or none, and marks merged tickets Done once nothing is left to check by hand. Off, both are yours to do.",
     "An open blocker is never skipped, and the run and budget limits still apply.",
   ],
 };

@@ -20,7 +20,7 @@ export const PROJECT_FIELDS: readonly ProjectField[] = ["auto_merge", "clear_blo
 /** FIELD_NAMES is each setting's name on the page. */
 export const FIELD_NAMES: Record<ProjectField, string> = {
   auto_merge: "Auto-merge",
-  clear_blockers: "Auto-clear blockers",
+  clear_blockers: "Auto-clear blockers and mark merged tickets Done",
 };
 
 /** isSavedSwitches narrows the settings endpoint's answer. */

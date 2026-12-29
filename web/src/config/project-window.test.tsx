@@ -138,13 +138,13 @@ describe("a project's settings window", () => {
     expect(sentences).toEqual([
       "acme/widgets",
       "This project&#x27;s own PRs merge themselves, while Auto-merge on Configuration is on.",
-      "Also starts what a started ticket depends on, in any phase or none, and marks it Done once its PR is merged and nothing is left to check by hand. Off, both are yours to do.",
+      "Also starts what a started ticket depends on, in any phase or none, and marks merged tickets Done once nothing is left to check by hand. Off, both are yours to do.",
       "An open blocker is never skipped, and the run and budget limits still apply.",
       "No changes to save.",
     ]);
     expect(html.match(/<h3[^>]*>[^<]*/g)?.map((h) => h.replace(/<[^>]*>/, ""))).toEqual([
       "Auto-merge",
-      "Auto-clear blockers",
+      "Auto-clear blockers and mark merged tickets Done",
     ]);
   });
 
@@ -181,10 +181,10 @@ describe("a project's settings window", () => {
     expect(window.button("SAVE").props["aria-disabled"]).toBe(true);
     window.save();
     expect(bodies).toEqual([]);
-    window.flip("Auto-clear blockers");
+    window.flip("Auto-clear blockers and mark merged tickets Done");
     expect(window.button("SAVE").props["aria-disabled"]).toBe(false);
     expect(window.html()).toContain(">Change not saved yet.<");
-    window.flip("Auto-clear blockers");
+    window.flip("Auto-clear blockers and mark merged tickets Done");
     expect(window.button("SAVE").props["aria-disabled"]).toBe(true);
   });
 
@@ -199,7 +199,8 @@ describe("a project's settings window", () => {
     expect(bodies).toEqual([{ repository: "acme/widgets", auto_merge: false }]);
     expect(window.html()).toContain(">Saving…<");
     expect(window.row("Auto-merge").props.disabled).toBe(true);
-    expect(window.row("Auto-clear blockers").props.disabled).toBe(true);
+    const clearRow = window.row("Auto-clear blockers and mark merged tickets Done");
+    expect(clearRow.props.disabled).toBe(true);
     expect(window.button("BACK").props.disabled).toBe(true);
     expect(window.button("SAVE").props["aria-disabled"]).toBe(true);
     await replied(Response.json(ANSWER));
@@ -213,13 +214,14 @@ describe("a project's settings window", () => {
   it("keeps what was chosen after a failed save, and saves again only what the list says is left", async () => {
     const window = openWindow();
     window.flip("Auto-merge");
-    window.flip("Auto-clear blockers");
+    window.flip("Auto-clear blockers and mark merged tickets Done");
     window.save();
     await replied(new Response("no", { status: 500 }));
     expect(window.dialog.open).toBe(true);
     expect(window.html()).toMatch(/<p[^>]* role="alert"[^>]*>Not saved. Try again.<\/p>/);
     expect(window.row("Auto-merge").props).toMatchObject({ on: false, disabled: false });
-    // The server saves Auto-clear blockers first, so the refused Auto-merge can leave it saved.
+    // The server saves the clear-blockers setting first, so the refused
+    // Auto-merge can leave it saved.
     window.reread({ ...WIDGETS, clear_blockers: false });
     window.save();
     expect(bodies).toEqual([
@@ -305,7 +307,7 @@ describe("a project's settings window", () => {
     window.flip("Auto-merge");
     window.save();
     await replied(new Response("no", { status: 500 }));
-    window.flip("Auto-clear blockers");
+    window.flip("Auto-clear blockers and mark merged tickets Done");
     expect(window.html()).toContain(">Change not saved yet.<");
   });
 

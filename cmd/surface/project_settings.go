@@ -13,7 +13,8 @@ import (
 	"github.com/alvintoh/forge-wingman/internal/store"
 )
 
-// ClearBlockersSetter sets whether a listed project's blockers are cleared.
+// ClearBlockersSetter sets whether a listed project's blockers start by
+// themselves and its merged tickets are marked Done.
 type ClearBlockersSetter interface {
 	SetClearBlockers(ctx context.Context, repository string, clearBlockers bool) error
 }
