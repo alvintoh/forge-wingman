@@ -180,8 +180,8 @@ func CheckGates(ctx context.Context, logger *slog.Logger, now func() time.Time, 
 	return res
 }
 
-// checkGatesStopCause adds the limit's cause to a failure error that does not
-// already carry it, so a log of a stopped run says the limit ran out.
+// checkGatesStopCause adds ctx's cause to a failure error that does not already
+// carry it, so a stopped gate or check-gates run says why it was cut off.
 func checkGatesStopCause(ctx context.Context, err error) error {
 	if err == nil || ctx.Err() == nil {
 		return err
