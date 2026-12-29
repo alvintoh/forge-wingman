@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -19,7 +20,7 @@ import (
 
 func init() {
 	registerCommand("rebase-repair",
-		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle",
+		"[-bundle <p>] -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text> | -gate-output-file <p>]  resolve a rebase that conflicts with main, or fix a failing gate, in bounded agent rounds and write the resolved bundle",
 		envStage, runWithEnv(rebaseRepair))
 }
 
@@ -31,14 +32,17 @@ var rebaseRepairJob = runner.RebaseRepairJob
 // test can fail it without credentials.
 var newStorageClient = func(ctx context.Context) (*storage.Client, error) { return storage.NewClient(ctx) }
 
-// rebaseRepair resolves a run's rebase onto current main: it fetches the run's
+// rebaseRepair runs either repair mode. In rebase mode it fetches the run's
 // bundle and the remote's base, rebases the branch, and when the rebase conflicts
 // resolves the conflicted files — an agent round for the others, main's version
-// and the checks file's generate command for generated ones — writing the
-// resolved commits as a bundle under -out. It never pushes — the job that reads
-// the bundle does — and it holds no GitHub token. A repair that cannot finish
-// fails the step with stop_reason rebase-conflict, so the run keeps the reason it
-// already has.
+// and the checks file's generate command for generated ones. In gate mode,
+// selected by -gate-output or -gate-output-file, it gives the agent up to two
+// rounds to fix the failing gate, reading the branch from the checkout when
+// -bundle is absent. Either mode writes the resolved commits as a bundle under
+// -out. It never pushes — the job that reads the bundle does — and it holds no
+// GitHub token. A repair that cannot finish fails the step with stop_reason
+// rebase-conflict in rebase mode or gate-repair in gate mode, so the run keeps
+// the reason it already has.
 func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("rebase-repair", flag.ContinueOnError)
 	bundle := fs.String("bundle", "", "the run's bundle, which holds the branch's commits")
@@ -52,17 +56,35 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	agentImage := fs.String("agent-image", "", agentImageRequiredUsage)
 	agentEgress := fs.String("agent-egress", "", agentEgressUsage)
 	checksImage := fs.String("checks-image", "", "Go toolchain image, pinned by digest, that the repair gates run in with no network")
+	gate := fs.String("gate", "", "the name of the failing gate to repair")
+	gateOutput := fs.String("gate-output", "", "the failing gate's output; setting it repairs the gate instead of a rebase")
+	gateOutputFile := fs.String("gate-output-file", "", "path to a file holding the failing gate's output")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	fail := func(err error) error { return finishRebaseRepair(logger, e.output, runner.RebaseRepairResult{}, err) }
+	gateMode := *gateOutput != "" || *gateOutputFile != "" || *gate != ""
+	finish := finishRebaseRepair
+	if gateMode {
+		finish = finishGateRepair
+	}
+	fail := func(err error) error { return finish(logger, e.output, runner.RebaseRepairResult{}, err) }
 	if err := runner.ModelJobIdentity(e.identity); err != nil {
 		return fail(err)
 	}
 	if *out == "" {
 		return fail(errors.New("rebase-repair needs an -out directory"))
 	}
-	if *bundle == "" {
+	if *gateOutputFile != "" {
+		raw, err := os.ReadFile(*gateOutputFile)
+		if err != nil {
+			return fail(fmt.Errorf("reading the gate output: %w", err))
+		}
+		*gateOutput = string(raw)
+	}
+	if gateMode && *gateOutput == "" {
+		return fail(errors.New("rebase-repair needs the failing gate's output"))
+	}
+	if *bundle == "" && !gateMode {
 		return fail(errors.New("rebase-repair needs the run's -bundle"))
 	}
 	if err := requireImages(map[string]string{"agent-image": *agentImage, "checks-image": *checksImage}); err != nil {
@@ -81,7 +103,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 			log := logger.With("attempt", e.attemptID, "ticket", t.ID)
 			gcs, err := newStorageClient(ctx)
 			if err != nil {
-				return finishRebaseRepair(log, e.output, runner.RebaseRepairResult{}, fmt.Errorf("storage client: %w", err))
+				return finish(log, e.output, runner.RebaseRepairResult{}, fmt.Errorf("storage client: %w", err))
 			}
 			defer func() { _ = gcs.Close() }()
 			res, err := rebaseRepairJob(ctx, runner.BuildDeps{
@@ -104,8 +126,8 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 				Identity:  e.identity,
 				Ticket:    t,
 			}, runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID,
-				Remote: *remote, Base: *base, OutDir: *out})
-			return finishRebaseRepair(log, e.output, res, err)
+				Remote: *remote, Base: *base, OutDir: *out, Gate: *gate, GateOutput: *gateOutput})
+			return finish(log, e.output, res, err)
 		})
 	if !started {
 		return fail(err)
@@ -155,27 +177,40 @@ func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.
 	return c, nil
 }
 
-// finishRebaseRepair reports a repair to the step that reads it: the bundle and
-// head it wrote, and on failure the stop reason the run keeps — rebase-conflict
-// for every repair failure, so the run stays repairable by hand or requeue, and
-// its own reason for a refusal before the repair starts (identity, ticket,
-// model). A failed repair is a failed step, logged once here.
+// finishRebaseRepair reports a rebase repair to the step that reads it: the
+// bundle and head it wrote, and on failure the stop reason the run keeps —
+// rebase-conflict for every repair failure, so the run stays repairable by hand
+// or requeue, and its own reason for a refusal before the repair starts
+// (identity, ticket, model). A failed repair is a failed step, logged once here.
 func finishRebaseRepair(logger *slog.Logger, output string, res runner.RebaseRepairResult, err error) error {
+	return finishRepair(logger, output, res, err, runner.StopRebaseConflict)
+}
+
+// finishGateRepair reports a gate-mode repair with its own default stop reason,
+// keeping any earlier refusal's reason (identity, ticket, model).
+func finishGateRepair(logger *slog.Logger, output string, res runner.RebaseRepairResult, err error) error {
+	return finishRepair(logger, output, res, err, runner.StopGateRepair)
+}
+
+// finishRepair is the shared writer for finishRebaseRepair and
+// finishGateRepair.
+func finishRepair(logger *slog.Logger, output string, res runner.RebaseRepairResult, err error, defaultReason runner.StopReason) error {
 	reason, detail := "", ""
 	if err != nil {
-		reason, detail = string(runner.StopRebaseConflict), err.Error()
+		reason, detail = string(defaultReason), err.Error()
 		var stopped *runner.StopError
-		if errors.As(err, &stopped) && stopped.Reason != runner.StopRebaseConflict {
+		if errors.As(err, &stopped) && stopped.Reason != defaultReason {
 			reason = string(stopped.Reason)
 		}
 		logger.Error("rebaseRepairFailed", "reason", reason, "err", err)
 	} else {
-		logger.Info("rebaseRepairResolved", "bundle", res.Bundle, "head", res.Head, "resolved", res.Resolved)
+		logger.Info("rebaseRepairResolved", "bundle", res.Bundle, "head", res.Head, "resolved", res.Resolved, "rounds", res.Rounds)
 	}
 	if werr := writeOutputs(output, map[string]string{
 		"stop_reason": reason,
 		"bundle":      res.Bundle,
 		"head":        res.Head,
+		"rounds":      strconv.Itoa(res.Rounds),
 	}); werr != nil {
 		return errors.Join(err, werr)
 	}

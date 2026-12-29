@@ -257,6 +257,13 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   trusted base commit it rebases onto, never the branch, and runs its gates and services;
   without one it runs the fixed Go repair gates. A failing gate names itself and writes no
   bundle, and the repair's time limit names itself when it runs out.
+- The repair command has a second mode that fixes a failing gate: given the branch and the
+  failing gate's output, inline or in a file, it gives the agent up to two rounds, running the
+  checks file's format, generate and gates from the branch's merge base after each, and writes
+  a bundle only when every gate passes. It refuses an empty output, stops at two rounds or its
+  time limit and names which, refuses a result whose repair changes a file the build did not, a
+  protected path or the checks file, and refuses to start while a GitHub token is present. Its
+  agent calls run under the rebase phase, as a rebase repair's do.
 - The gates run in the file's order and stop at the first failure. Each command is a list,
   run without a shell. One round of them may take 22 minutes in all; a gate still running
   then has failed.
@@ -287,8 +294,9 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   password. The runner chooses the image and how it starts.
 - `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
   network, before the build agent starts, for a tool the gates need and no package manager
-  covers. Its `argv` has a gate's limits. A rebase repair runs it over `main`'s files before
-  its configured gates and any generate command, and keeps its folder through those gates.
+  covers. Its `argv` has a gate's limits. A repair runs it before its configured gates and any
+  generate command, and keeps its folder through those gates: over `main`'s files in rebase
+  mode, and over the branch's merge-base files in gate mode.
 - `"format": {"argv": ["make", "fmt"]}`, beside `gates`, is a command that formats the code
   before each round of gates, so a badly formatted file costs no agent round. Its `argv` has a
   gate's limits, and a gate may be named `format` too.

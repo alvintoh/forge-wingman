@@ -285,6 +285,13 @@ func TestFinishRebaseRepairFailsOnOutputsItCannotWrite(t *testing.T) {
 // returns what the job was handed.
 func rebaseRepairInput(t *testing.T, extra ...string) runner.RebaseRepairInput {
 	t.Helper()
+	return rebaseRepairInputArgs(t, rebaseRepairArgs(t, extra...))
+}
+
+// rebaseRepairInputArgs is rebaseRepairInput with the command's arguments given
+// whole.
+func rebaseRepairInputArgs(t *testing.T, args []string) runner.RebaseRepairInput {
+	t.Helper()
 	linterOnPath(t)
 	var got runner.RebaseRepairInput
 	orig := rebaseRepairJob
@@ -295,7 +302,7 @@ func rebaseRepairInput(t *testing.T, extra ...string) runner.RebaseRepairInput {
 	}
 	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
 	var logs bytes.Buffer
-	if err := run(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), rebaseRepairArgs(t, extra...),
+	if err := run(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), args,
 		rebaseRepairEnv(filepath.Join(t.TempDir(), "output"), nil)); err != nil {
 		t.Fatalf("rebase-repair = %v, want the job reached", err)
 	}
@@ -316,6 +323,106 @@ func TestRebaseRepairDrawsTheBaseDefaults(t *testing.T) {
 	in := rebaseRepairInput(t)
 	if in.Base != runner.DefaultRepairBase || in.Remote != runner.DefaultRepairRemote {
 		t.Fatalf("base/remote = %s/%s, want the repair's defaults", in.Base, in.Remote)
+	}
+}
+
+// TestRebaseRepairHandsTheGateModeItsOutput covers the second mode: -gate and
+// -gate-output reach the job, and the gate output file is read.
+func TestRebaseRepairHandsTheGateModeItsOutput(t *testing.T) {
+	in := rebaseRepairInput(t, "-gate", "test", "-gate-output", "the gate output")
+	if in.Gate != "test" || in.GateOutput != "the gate output" {
+		t.Fatalf("input = %+v, want the gate mode flags", in)
+	}
+	out := filepath.Join(t.TempDir(), "gate-output")
+	if err := os.WriteFile(out, []byte("failure from file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in = rebaseRepairInput(t, "-gate", "test", "-gate-output-file", out)
+	if in.GateOutput != "failure from file" {
+		t.Fatalf("gate output = %q, want the file's contents", in.GateOutput)
+	}
+}
+
+// TestRebaseRepairGateModeRunsWithoutABundle covers the CLI's bundle-optional
+// gate mode.
+func TestRebaseRepairGateModeRunsWithoutABundle(t *testing.T) {
+	args := rebaseRepairArgs(t, "-gate", "test", "-gate-output", "failing")
+	filtered := make([]string, 0, len(args))
+	skip := false
+	for _, arg := range args {
+		if skip {
+			skip = false
+			continue
+		}
+		if arg == "-bundle" {
+			skip = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	in := rebaseRepairInputArgs(t, filtered)
+	if in.Bundle != "" || in.Gate != "test" || in.GateOutput != "failing" {
+		t.Fatalf("input = %+v, want a gate repair with no bundle", in)
+	}
+}
+
+// TestRebaseRepairRefusesEmptyOrUnreadableGateOutput covers the gate-mode
+// preconditions: a missing output file, an empty file and -gate alone all fail
+// before the job runs, with the gate-repair stop reason.
+func TestRebaseRepairRefusesEmptyOrUnreadableGateOutput(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"a missing output file", []string{"-gate", "test", "-gate-output-file", filepath.Join(t.TempDir(), "missing")}, "reading the gate output"},
+		{"an empty output file", []string{"-gate", "test", "-gate-output-file", empty}, "failing gate's output"},
+		{"-gate alone", []string{"-gate", "test"}, "failing gate's output"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := rebaseRepairJob
+			t.Cleanup(func() { rebaseRepairJob = orig })
+			rebaseRepairJob = func(context.Context, runner.BuildDeps, runner.BuildConfig, runner.RebaseRepairInput) (runner.RebaseRepairResult, error) {
+				t.Fatal("the job ran without a failing gate output")
+				return runner.RebaseRepairResult{}, nil
+			}
+			output := filepath.Join(t.TempDir(), "output")
+			err := run(context.Background(), quietLogger(), rebaseRepairArgs(t, tt.args...),
+				rebaseRepairEnv(output, nil))
+			if !errors.Is(err, errRunFailed) || exitCode(err) != 1 {
+				t.Fatalf("err = %v, want a failed run", err)
+			}
+			raw, _ := os.ReadFile(output)
+			if got := string(raw); !strings.Contains(got, "stop_reason=gate-repair\n") || !strings.Contains(got, tt.want) {
+				t.Fatalf("outputs = %q, want stop_reason=gate-repair and %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestFinishGateRepairReportsGateStopAndRounds pins the gate-mode stop reason
+// and the rounds output.
+func TestFinishGateRepairReportsGateStopAndRounds(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "output")
+	if err := finishGateRepair(quietLogger(), output, runner.RebaseRepairResult{}, errors.New("failed")); !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want a failed step", err)
+	}
+	raw, _ := os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "stop_reason=gate-repair\n") || !strings.Contains(got, "rounds=0\n") {
+		t.Fatalf("outputs = %q, want gate-repair and rounds=0", got)
+	}
+	output = filepath.Join(t.TempDir(), "output")
+	if err := finishGateRepair(quietLogger(), output, runner.RebaseRepairResult{Rounds: 2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(output)
+	if got := string(raw); !strings.Contains(got, "rounds=2\n") || !strings.Contains(got, "stop_reason=\n") {
+		t.Fatalf("outputs = %q, want rounds=2 and no stop reason", got)
 	}
 }
 
