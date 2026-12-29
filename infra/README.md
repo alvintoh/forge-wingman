@@ -152,7 +152,7 @@ job before its first step when the run's ref is not `main`. A `pull_request` run
 
 | Key | Read by | Where its value is |
 |---|---|---|
-| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
+| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr and note-fix-rounds, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
 | `OPENCODE_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `pr-review.yml` review, `plan-smoke.yml`, `review-smoke.yml` | Secret Manager, `opencode-api-key` |
 | `GEMINI_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `plans-refresh.yml` | Google AI Studio; GitHub never shows a stored value |
 
