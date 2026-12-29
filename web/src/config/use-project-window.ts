@@ -105,7 +105,7 @@ export function useProjectWindow(
       refresh();
       // Every settings save clears the page's markers.
       reloadConfig();
-      if (changes.auto_merge !== undefined) {
+      if (changes.auto_merge !== undefined || changes.front_end !== undefined) {
         reloadAutonomy();
       }
     },

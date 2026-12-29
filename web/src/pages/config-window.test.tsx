@@ -24,6 +24,7 @@ const WIDGETS: Project = {
   snapshot: null,
   queue: { in_flight: 0, held: 0 },
   auto_merge: true,
+  front_end: true,
   clear_blockers: true,
 };
 const STATE = { status: "ready", total: 1, projects: [WIDGETS], readAt: 0, stale: true };
@@ -104,6 +105,7 @@ describe("a project's settings window on the page", () => {
     answered("acme/widgets", {
       repository: "acme/widgets",
       auto_merge: false,
+      front_end: true,
       clear_blockers: true,
     });
     expect(openWindow().props.project).toMatchObject({ auto_merge: false });

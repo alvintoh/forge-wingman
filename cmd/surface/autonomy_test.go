@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -498,7 +499,7 @@ func TestAutonomyReportsTheAutoMergeSettingsAndTheRatesVerdict(t *testing.T) {
 	state := readAutoMerge(t, ratedMerges(measuredAt(), 98), autoMergeOn())
 
 	want := []string{"effective", "escape_days", "escaped_by", "escaped_pr", "escaped_reason", "escaped_repo",
-		"guideline", "rate_reason", "rate_value", "reason", "switch_on", "window"}
+		"front_end_off", "guideline", "rate_reason", "rate_value", "reason", "switch_on", "window"}
 	if got := slices.Sorted(maps.Keys(state)); !slices.Equal(got, want) {
 		t.Fatalf("auto_merge keys = %v, want %v", got, want)
 	}
@@ -600,6 +601,41 @@ func TestAutonomyServesEachProjectsOwnAutoMerge(t *testing.T) {
 	}
 }
 
+// TestAutonomyNamesTheListedProjectsWhoseFrontEndChangesWait asserts the card's
+// list is the listed projects with the choice off or never saved, in name order
+// and as listed, empty when every one is on and null when it cannot be read.
+func TestAutonomyNamesTheListedProjectsWhoseFrontEndChangesWait(t *testing.T) {
+	listed := []dispatcher.PhaseProject{{Repository: "octo/off"}, {Repository: "Octo/New"}, {Repository: "octo/on"}}
+	frontEnd := map[string]bool{"octo/off": false, "octo/on": true, "octo/unlisted": false}
+	for name, tt := range map[string]struct {
+		projects ProjectLister
+		switches *stubAutoMerge
+		want     any
+	}{
+		"off or never saved":        {&stubProjects{listed: listed}, &stubAutoMerge{frontEnd: frontEnd}, []any{"Octo/New", "octo/off"}},
+		"every project on":          {&stubProjects{listed: listed[2:]}, &stubAutoMerge{frontEnd: frontEnd}, []any{}},
+		"the choices are unread":    {&stubProjects{listed: listed}, &stubAutoMerge{readErr: errors.New("down")}, nil},
+		"the projects are unread":   {&stubProjects{listedErr: errors.New("down")}, &stubAutoMerge{frontEnd: frontEnd}, nil},
+		"a surface with no project": {nil, &stubAutoMerge{frontEnd: frontEnd}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), Measured: &stubMeasured{},
+				AutoMerge: tt.switches, Projects: ProjectStores{Projects: tt.projects}})
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/autonomy", nil))
+			var body struct {
+				AutoMerge map[string]any `json:"auto_merge"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("status %d: %v", rec.Code, err)
+			}
+			if got, sent := body.AutoMerge["front_end_off"]; !sent || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("front_end_off = %v (sent %t), want %v", got, sent, tt.want)
+			}
+		})
+	}
+}
+
 // TestRenderProjectAutoMergeReportsUnreadSettingsOff asserts a repository is off
 // when the settings could not be read, even where the value they were read as is on.
 func TestRenderProjectAutoMergeReportsUnreadSettingsOff(t *testing.T) {
@@ -672,7 +708,7 @@ func TestRenderAutoMergeReportsUnreadSettingsOffWhateverTheyHold(t *testing.T) {
 	got := renderAutoMerge(ratedMerges(measuredAt(), 0),
 		store.AutoMergeSetting{Enabled: true, Repositories: map[string]bool{"octo/scratch": true}}, errors.New("firestore unreachable"))
 	want := autoMergeState{RateValue: "0.0%", Guideline: "20.0%", Window: 30, Reason: "switch-unread", RateReason: "on", EscapeDays: 7}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("auto_merge = %+v, want %+v", got, want)
 	}
 }

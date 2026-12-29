@@ -6,7 +6,7 @@
 # pr-review-post also adds wingman:needs-owner. Of what the review reports, only that
 # grade holds the merge: a finding below high, a high risk and a specialist that did not
 # review do not, and a finding disputing the ticket holds it only when graded high.
-# pr-meta never marks a front-end PR eligible. Main's rules hold a requested merge until
+# A front-end PR waits for the owner unless its project lets them merge. Main's rules hold a requested merge until
 # the checks main's checks file names pass, or go and web when it names none.
 # pull_request_target runs this file as it is on main. No job checks anything out: each
 # builds the runner from the source GitHub downloads with this file's own actions, and the
@@ -228,13 +228,14 @@ jobs:
           SKIP_REASON: ${{ needs.context.outputs.skip_reason }}
           CONTEXT_RESULT: ${{ needs.context.result }}
           GENERATED_LEFT_OUT: ${{ needs.context.outputs.generated_left_out || '0' }}
+          FRONT_END_PATHS: ${{ vars.WINGMAN_FRONT_END_PATHS }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           verdict="$RUNNER_TEMP/review/verdict.json"
           [[ -f "$verdict" ]] || verdict=""
           "$RUNNER_TEMP/runner" pr-review-post -pr "$PR" -reviewed-sha "$REVIEWED_SHA" -verdict "$verdict" \
             -skip-reason "$SKIP_REASON" -context-result "$CONTEXT_RESULT" \
-            -generated-left-out "$GENERATED_LEFT_OUT" -run-url "$RUN_URL"
+            -generated-left-out "$GENERATED_LEFT_OUT" -front-end-paths "$FRONT_END_PATHS" -run-url "$RUN_URL"
 
       # The App token makes the merge's push start downstream workflows. Branch protection's
       # required checks hold the merge, so the request is made only while main requires every

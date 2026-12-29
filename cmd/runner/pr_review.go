@@ -376,10 +376,10 @@ func storedAutoMergeSettings(getenv func(string) string) autoMergeSettings {
 
 // settingsGate is what the owner's auto-merge settings hold a merge on, in the
 // shape the review comment and the decline log both read: the zero note when the
-// switch and repository's choice are on and no escaped PR holds it. Settings
-// that cannot be read hold: eligibility was decided at pr-meta, and this is the
-// last look before the request.
-func settingsGate(setting store.AutoMergeSetting, err error, repository string) mergeNote {
+// switch and repository's choice are on, no escaped PR holds it and a front-end
+// change's project choice is on. Settings that cannot be read hold: eligibility
+// was decided at pr-meta, and this is the last look before the request.
+func settingsGate(setting store.AutoMergeSetting, err error, repository string, frontEnd bool) mergeNote {
 	switch {
 	case err != nil:
 		return mergeNote{Reason: settingsUnreadReason, Words: "the owner's auto-merge settings could not be read", Detail: settingsUnreadDetail(err)}
@@ -389,8 +389,21 @@ func settingsGate(setting store.AutoMergeSetting, err error, repository string) 
 		return mergeNote{Reason: dispatcher.AutoMergeReasonEscaped, Words: setting.Escaped.Words(repository)}
 	case !setting.RepositoryOn(repository):
 		return mergeNote{Reason: dispatcher.AutoMergeReasonRepositoryOff, Words: dispatcher.RepositoryOffWords}
+	case frontEnd && !setting.FrontEndOn(repository):
+		return frontEndHold()
 	}
 	return mergeNote{}
+}
+
+// frontEndHold is the hold on a front-end change whose project's choice is off.
+func frontEndHold() mergeNote {
+	return mergeNote{Reason: string(runner.WaitFrontEnd), Words: "front-end changes wait for the owner"}
+}
+
+// frontEndInBody reports whether a pull request body marks it as a front-end
+// change, by the hidden marker pr-meta gives it.
+func frontEndInBody(body string) bool {
+	return strings.Contains(body, frontEndBodyMarker)
 }
 
 // settingsUnreadDetail is what a CI job's log, which is public, says of a failed
@@ -442,15 +455,19 @@ type mergeNote struct {
 	Withdraw bool
 	// Checks are the checks a requested merge waits for.
 	Checks []string
+	// FrontEndOff is set on a requested merge whose project's front-end choice is
+	// off, so main's gate still judges the files the pull request changes.
+	FrontEndOff bool
 }
 
 // mergeDecision decides whether a review requests the merge of p at the
 // reviewed head: the owner's switch and the repository's choice are on with no
-// escaped PR, and p is a run's, open, labelled eligible and still at the
-// reviewed head. Neither a check's result nor a finding below high takes part in
-// it: the review often posts before the checks finish, and main's rules hold the
-// requested merge until they pass. Every refusal names the gate that held it, in
-// the words the review comment carries.
+// escaped PR, a front-end change's project choice is on, and p is a run's, open,
+// labelled eligible and still at the reviewed head. Neither a check's result nor
+// a finding below high takes part in it: the review often posts before the
+// checks finish, and main's rules hold the requested merge until they pass.
+// Every refusal names the gate that held it, in the words the review comment
+// carries.
 //
 // The settings are read before the label, so a switch turned off or an escape
 // latched before the PR opened still names its own cause. Settings that hold also
@@ -458,14 +475,14 @@ type mergeNote struct {
 // it; one on a PR without the label is left alone.
 func mergeDecision(ctx context.Context, p pull, reviewedSHA string, read autoMergeSettings, repository string) mergeNote {
 	setting, err := read(ctx)
-	if hold := settingsGate(setting, err, repository); hold.Reason != "" {
+	if hold := settingsGate(setting, err, repository, frontEndInBody(p.Body)); hold.Reason != "" {
 		hold.Withdraw = p.AutoMerge != nil && p.hasLabel(autoMergeEligibleLabel)
 		return hold
 	}
 	if !mergeReady(p, reviewedSHA) {
 		return mergeNote{Reason: notEligibleReason, Words: "the pull request is not eligible for auto-merge"}
 	}
-	return mergeNote{Requested: true}
+	return mergeNote{Requested: true, FrontEndOff: !setting.FrontEndOn(repository)}
 }
 
 // reviewGrades is what a review graded: whether it graded its findings at all,
@@ -517,7 +534,7 @@ func highHeld(p pull, reviewedSHA string, g reviewGrades) bool {
 // one pr-meta marked eligible, except while what p changes of the protected paths
 // is unknown or generated files were left out of the diff, since the finding that
 // added it may be in one of them. A pull request without the eligible label keeps
-// it, so a front-end PR still waits for the owner.
+// it, so a front-end PR waiting for the owner keeps it.
 func needsOwnerAction(p pull, reviewedSHA string, g reviewGrades, gate mainGate, generatedLeftOut int) labelAction {
 	switch {
 	case highHeld(p, reviewedSHA, g):
@@ -559,7 +576,7 @@ func applyNeedsOwner(ctx context.Context, gh pullRequests, number int, action la
 // each have their own. A step that cannot finish inside its window fails, which
 // is a refusal, never a merge. A pull request that cannot be read requests
 // nothing and changes no label, so the review still posts.
-func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings, generatedLeftOut int) mergeNote {
+func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, number int, reviewedSHA string, g reviewGrades, read autoMergeSettings, generatedLeftOut int, frontEndPaths string) mergeNote {
 	readCtx, cancel := context.WithTimeout(ctx, prReviewRequestTimeout)
 	defer cancel()
 	p, err := gh.pull(readCtx, number)
@@ -581,6 +598,10 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
 		gate = readMainGate(ctx, gh, number, p.ChangedFiles)
+		// A fix round can add a front-end file after the body was written.
+		if note.FrontEndOff && len(frontEnd(logger, false, gh.Repo, frontEndPaths, gate.Changed)) > 0 {
+			gate.Holds = append(gate.Holds, frontEndHold())
+		}
 		if p.Base.Ref != mainBranch {
 			gate.hold(baseNotMainReason, "it does not target `"+mainBranch+"`, whose rules decide a merge", nil)
 		}
@@ -625,6 +646,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	skipReason := fs.String("skip-reason", "", "why pr-review-context skipped the review, empty when it did not")
 	contextResult := fs.String("context-result", "", "the result of the context job")
 	generatedLeftOut := fs.Int("generated-left-out", 0, "how many generated files the context job left out of the diff")
+	frontEndPaths := fs.String("front-end-paths", "", "the WINGMAN_FRONT_END_PATHS variable, as pr-meta reads it")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -648,7 +670,7 @@ func prReviewPostWith(ctx context.Context, logger *slog.Logger, getenv func(stri
 	note := mergeNote{}
 	if *skipReason == "" && *contextResult == "success" {
 		g := gradesOf(v, verdictErr)
-		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings, v.GeneratedLeftOut)
+		note = reviewDecision(ctx, logger, gh, *number, *sha, g, settings, v.GeneratedLeftOut, *frontEndPaths)
 		if !note.Requested {
 			logger.Warn("prReviewMergeDeclined", "pr", *number, "reason", note.Reason, "detail", note.logDetail(), "ungraded", g.Ungraded)
 		}

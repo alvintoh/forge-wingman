@@ -29,10 +29,16 @@ const WIDGETS: ProjectSwitches = {
   repository: "acme/widgets",
   name: "widgets",
   auto_merge: true,
+  front_end: true,
   clear_blockers: true,
 };
 const NO_EFFECT = "No effect now: Auto-merge on Configuration is off.";
-const ANSWER = { repository: "acme/widgets", auto_merge: false, clear_blockers: true };
+const ANSWER = {
+  repository: "acme/widgets",
+  auto_merge: false,
+  front_end: true,
+  clear_blockers: true,
+};
 
 type Reply = (response: Response) => void;
 
@@ -138,12 +144,14 @@ describe("a project's settings window", () => {
     expect(sentences).toEqual([
       "acme/widgets",
       "This project&#x27;s own PRs merge themselves, while Auto-merge on Configuration is on.",
+      "On, they merge themselves like any other PR. Off, they wait for you to merge them.",
       "Also starts what a started ticket depends on, in any phase or none, and marks merged tickets Done once nothing is left to check by hand. Off, both are yours to do.",
       "An open blocker is never skipped, and the run and budget limits still apply.",
       "No changes to save.",
     ]);
     expect(html.match(/<h3[^>]*>[^<]*/g)?.map((h) => h.replace(/<[^>]*>/, ""))).toEqual([
       "Auto-merge",
+      "Front-end changes",
       "Auto-clear blockers and mark merged tickets Done",
     ]);
   });
@@ -199,6 +207,7 @@ describe("a project's settings window", () => {
     expect(bodies).toEqual([{ repository: "acme/widgets", auto_merge: false }]);
     expect(window.html()).toContain(">Saving…<");
     expect(window.row("Auto-merge").props.disabled).toBe(true);
+    expect(window.row("Front-end changes").props.disabled).toBe(true);
     const clearRow = window.row("Auto-clear blockers and mark merged tickets Done");
     expect(clearRow.props.disabled).toBe(true);
     expect(window.button("BACK").props.disabled).toBe(true);

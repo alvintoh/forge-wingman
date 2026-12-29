@@ -7,6 +7,7 @@
       "added_at": "2026-01-20T10:00:00Z",
       "paused": false,
       "auto_merge": true,
+      "front_end": true,
       "clear_blockers": true,
       "reach": { "status": "reachable" },
       "snapshot": {
@@ -64,6 +65,7 @@
       "added_at": "2026-02-02T08:00:00Z",
       "paused": false,
       "auto_merge": false,
+      "front_end": false,
       "clear_blockers": true,
       "reach": { "status": "checking" },
       "snapshot": null,

@@ -62,9 +62,10 @@ export function withAnswer(
   answer: SavedSwitches,
 ): ProjectAnswers {
   const kept = answers.list === list ? answers.switches : {};
-  // A null auto_merge says the choices could not be read, so the last one answered still stands.
+  // A null setting says the choices could not be read, so the last one answered still stands.
   const auto_merge = answer.auto_merge ?? kept[repository]?.auto_merge ?? null;
-  return { list, switches: { ...kept, [repository]: { ...answer, auto_merge } } };
+  const front_end = answer.front_end ?? kept[repository]?.front_end ?? null;
+  return { list, switches: { ...kept, [repository]: { ...answer, auto_merge, front_end } } };
 }
 
 /**
@@ -82,6 +83,7 @@ export function answeredSwitches(
       : {
           ...project,
           auto_merge: answer.auto_merge ?? project.auto_merge,
+          front_end: answer.front_end ?? project.front_end,
           clear_blockers: answer.clear_blockers,
         };
   });

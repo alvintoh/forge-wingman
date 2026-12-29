@@ -22,13 +22,20 @@ const WIDGETS: Project = {
   snapshot: null,
   queue: { in_flight: 0, held: 0 },
   auto_merge: true,
+  front_end: true,
   clear_blockers: true,
 };
-const GADGETS: Project = { ...WIDGETS, repository: "acme/gadgets", auto_merge: false };
+const GADGETS: Project = {
+  ...WIDGETS,
+  repository: "acme/gadgets",
+  auto_merge: false,
+  front_end: false,
+};
 const SAVED = {
   repository: "acme/widgets",
   name: "widgets",
   auto_merge: true,
+  front_end: true,
   clear_blockers: true,
 };
 
@@ -65,7 +72,12 @@ describe("the chosen settings of one project", () => {
 
 describe("the switches the page holds", () => {
   const list = [WIDGETS, GADGETS];
-  const answer = { repository: "acme/widgets", auto_merge: false, clear_blockers: true };
+  const answer = {
+    repository: "acme/widgets",
+    auto_merge: false,
+    front_end: false,
+    clear_blockers: true,
+  };
 
   it("lists each project as read until a save answers for one of them", () => {
     expect(answeredSwitches(list, NO_ANSWERS).map((project) => project.auto_merge)).toEqual([
@@ -74,8 +86,8 @@ describe("the switches the page holds", () => {
     ]);
     const held = withAnswer(NO_ANSWERS, list, "acme/widgets", answer);
     expect(answeredSwitches(list, held)).toMatchObject([
-      { name: "widgets", auto_merge: false, clear_blockers: true },
-      { name: "gadgets", auto_merge: false, clear_blockers: true },
+      { name: "widgets", auto_merge: false, front_end: false, clear_blockers: true },
+      { name: "gadgets", auto_merge: false, front_end: false, clear_blockers: true },
     ]);
   });
 
@@ -99,16 +111,20 @@ describe("the switches the page holds", () => {
     ]);
   });
 
-  it("keeps the auto-merge it has when an answer could not read it", () => {
-    const unread = { ...answer, auto_merge: null, clear_blockers: false };
+  it("keeps the auto-merge and front-end choices it has when an answer could not read them", () => {
+    const unread = { ...answer, auto_merge: null, front_end: null, clear_blockers: false };
     const first = withAnswer(NO_ANSWERS, list, "acme/widgets", unread);
     expect(answeredSwitches(list, first)[0]).toMatchObject({
       auto_merge: true,
+      front_end: true,
       clear_blockers: false,
     });
     const off = withAnswer(NO_ANSWERS, list, "acme/widgets", answer);
     const second = withAnswer(off, list, "acme/widgets", unread);
-    expect(answeredSwitches(list, second)[0]?.auto_merge).toBe(false);
+    expect(answeredSwitches(list, second)[0]).toMatchObject({
+      auto_merge: false,
+      front_end: false,
+    });
   });
 
   it("holds an open project the list has dropped, and takes the list's own while it has it", () => {
@@ -155,7 +171,12 @@ describe("saveProjectSettings", () => {
     return steps;
   }
 
-  const ANSWER = { repository: "acme/widgets", auto_merge: false, clear_blockers: true };
+  const ANSWER = {
+    repository: "acme/widgets",
+    auto_merge: false,
+    front_end: true,
+    clear_blockers: true,
+  };
 
   it("sends only what changed, in one request, then closes with the answer kept", async () => {
     const sent = answering(200, ANSWER);

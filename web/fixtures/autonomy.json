@@ -6,6 +6,7 @@
     "window": 30,
     "effective": true,
     "reason": "on",
+    "front_end_off": ["acme/gadgets"],
     "rate_reason": "on",
     "escaped_pr": 0,
     "escaped_repo": "",

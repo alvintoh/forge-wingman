@@ -45,6 +45,7 @@ const isMergeState = shape<MergeState>({
   switch_on: isBoolean,
   rate_value: isString,
   guideline: isString,
+  front_end_off: nullable(listOf(isString)),
   window: isNumber,
   effective: isBoolean,
   reason: isString,

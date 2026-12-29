@@ -56,13 +56,29 @@ func (p *Projects) doc(repository string) *firestore.DocumentRef {
 	return p.client.Collection(projectsCollection).Doc(projectDocID(repository))
 }
 
-// Add lists a project under its repository. It creates the document, so a
-// repository already listed is ErrRepositoryListed and nothing is overwritten.
+// Add lists a project under its repository and forgets the front-end choice saved
+// while it was listed before, so a newly listed project starts off. It creates the
+// document, so a repository already listed is ErrRepositoryListed and nothing is
+// overwritten.
 func (p *Projects) Add(ctx context.Context, linearProject, repository string, at time.Time) error {
-	_, err := p.doc(repository).Create(ctx, projectDoc{
-		LinearProject: linearProject,
-		Repository:    repository,
-		AddedAt:       at,
+	settings := NewAutoMergeSwitches(p.client)
+	err := p.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		row, _, err := settings.escapeSnapshot(tx)
+		if err != nil {
+			return fmt.Errorf("reading the auto-merge settings: %w", err)
+		}
+		if err := tx.Create(p.doc(repository), projectDoc{
+			LinearProject: linearProject,
+			Repository:    repository,
+			AddedAt:       at,
+		}); err != nil {
+			return err
+		}
+		forgotten := forgetChoice(row, frontEndChoicesField, repository)
+		if len(forgotten) == 0 {
+			return nil
+		}
+		return tx.Set(settings.doc(), map[string]any{frontEndChoicesField: forgotten}, firestore.MergeAll)
 	})
 	switch {
 	case status.Code(err) == codes.AlreadyExists:
