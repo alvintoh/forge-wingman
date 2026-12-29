@@ -1,10 +1,12 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,10 +27,10 @@ func writeWorkflowFile(t *testing.T, dir, name, content string) {
 	}
 }
 
-func bodyWithDroppedWorkflows(t *testing.T, changes ...WorkflowChange) string {
+func bodyWithDroppedWorkflows(t *testing.T, sum Summary) string {
 	t.Helper()
 	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false,
-		nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, ProtectedChange{}, nil, changes...)
+		nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, ProtectedChange{}, nil, sum.WorkflowChangesNote()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,18 +38,18 @@ func bodyWithDroppedWorkflows(t *testing.T, changes ...WorkflowChange) string {
 }
 
 func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
-	body := bodyWithDroppedWorkflows(t,
-		WorkflowChange{Path: ".github/workflows/ci.yml", Lines: []string{"-on: push", "+  - run: echo ```", "+## Notes @someone"}},
-		WorkflowChange{Path: ".github/workflows/other.yml", Omitted: 7})
+	body := bodyWithDroppedWorkflows(t, Summary{WorkflowFilesOmitted: 4, WorkflowChanges: []WorkflowChange{
+		{Path: ".github/workflows/ci.yml", Lines: []string{"-on: push", "+  - run: echo ```", "+## Notes @someone"}},
+		{Path: ".github/workflows/other.yml", Omitted: 7}}})
 	for _, want := range []string{
 		"\n\n`.github/workflows/ci.yml`\n\n````diff\n-on: push\n+  - run: echo ```\n+## Notes @someone\n````\n",
-		"\n\n`.github/workflows/other.yml`\n\n7 more lines omitted",
+		"\n\n`.github/workflows/other.yml`\n\n4 more files put back and not named here\n\n7 more lines omitted",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(bodyWithDroppedWorkflows(t), "Workflow changes dropped") {
+	if strings.Contains(bodyWithDroppedWorkflows(t, Summary{}), "Workflow changes dropped") {
 		t.Fatal("body names dropped workflow changes for a run with none")
 	}
 }
@@ -285,7 +287,7 @@ func TestDropWorkflowChangesPutsBackEveryShapeOfChange(t *testing.T) {
 			{Path: ".github/workflows/sub/new.yml", Lines: []string{"+on: push"}}}, true},
 		{"a mode", func(t *testing.T, dir string) {
 			must(t, os.Chmod(filepath.Join(dir, ci), 0o700)) //nolint:gosec // the executable bit is the change
-		}, []WorkflowChange{{Path: ci, Lines: []string{"(no text lines: an empty or binary file, or its mode)"}}}, true},
+		}, []WorkflowChange{{Path: ci, Lines: []string{"(no lines: an empty file, or its mode)"}}}, true},
 		{"a file replaced by a link", func(t *testing.T, dir string) {
 			must(t, os.Remove(filepath.Join(dir, deploy)))
 			must(t, os.Symlink("../../README.md", filepath.Join(dir, deploy)))
@@ -298,6 +300,10 @@ func TestDropWorkflowChangesPutsBackEveryShapeOfChange(t *testing.T) {
 			must(t, os.RemoveAll(filepath.Join(dir, ".github")))
 			must(t, os.Symlink("other", filepath.Join(dir, ".github")))
 		}, []WorkflowChange{{Path: ci}, {Path: deploy}}, false},
+		{"an edit an added attribute calls binary", func(t *testing.T, dir string) {
+			writeWorkflowFile(t, dir, deploy, "on: pull_request\n")
+			writeWorkflowFile(t, dir, ".gitattributes", "*.yml binary\n")
+		}, []WorkflowChange{{Path: deploy, Lines: []string{"-on: push", "+on: pull_request"}}}, false},
 		{"a nested repository", func(t *testing.T, dir string) {
 			nested(t, filepath.Join(dir, ".github/workflows/lib"))
 		}, []WorkflowChange{{Path: ".github/workflows/lib", Lines: []string{"(a nested git repository)"}}}, true},
@@ -429,9 +435,10 @@ func TestBuildStopsWhenALaterRoundLeavesOnlyAWorkflowChange(t *testing.T) {
 	}
 }
 
-// TestBuildPushesNoCommitThatTouchesAWorkflow: the agent committed a workflow
-// edit beside its code, and undid another in a later commit of its own.
-func TestBuildPushesNoCommitThatTouchesAWorkflow(t *testing.T) {
+// TestBuildStopsWhenACommitTouchesAWorkflow: a run whose own commits carry a
+// workflow edit beside code is stopped, even where a later one undid the edit,
+// and a file those commits delete is no obstacle.
+func TestBuildStopsWhenACommitTouchesAWorkflow(t *testing.T) {
 	tests := []struct {
 		name  string
 		undo  bool
@@ -445,7 +452,7 @@ func TestBuildPushesNoCommitThatTouchesAWorkflow(t *testing.T) {
 					mustGit(t, dir, "checkout", "-qb", "side")
 				}
 				writeWorkflowFile(t, dir, ".github/workflows/ci.yml", "on: push\n")
-				writeWorkflowFile(t, dir, "version.go", "package x\n")
+				mustGit(t, dir, "mv", "README.md", "moved.md")
 				commitAll(t, dir, "agent")
 				if tt.undo {
 					mustGit(t, dir, "rm", "-q", ".github/workflows/ci.yml")
@@ -457,20 +464,35 @@ func TestBuildPushesNoCommitThatTouchesAWorkflow(t *testing.T) {
 				}
 				return nil
 			}}
-			deps, _, reported := testDeps(validObjects(), agent)
-			repo := initRepo(t)
-			res, err := Build(t.Context(), deps, testConfig(t, repo))
-			if err != nil || !res.Changed {
-				t.Fatalf("changed %v, err %v, want the code bundled", res.Changed, err)
+			deps, _, _ := testDeps(validObjects(), agent)
+			res, err := Build(t.Context(), deps, testConfig(t, initRepo(t)))
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange || !strings.Contains(err.Error(), "ci.yml") {
+				t.Fatalf("err = %v, want a workflow-change stop naming the file", err)
 			}
-			mustGit(t, repo, "fetch", "-q", res.BundlePath, "refs/heads/"+res.Branch+":refs/heads/pushed")
-			if touching := mustGit(t, repo, "log", "--full-history", "--format=%s", "main..pushed", "--", workflowsDir); touching != "" {
-				t.Fatalf("pushed commits touch a workflow: %q", touching)
-			}
-			if files := reported.last(t).EditedFiles; !slices.Equal(files, []string{"version.go"}) {
-				t.Fatalf("edited %q, want the agent's code kept", files)
+			if res.Changed || res.BundlePath != "" {
+				t.Fatalf("result = %+v, want nothing bundled", res)
 			}
 		})
+	}
+}
+
+// TestTheCommitCheckSeesAWorkflowEditAMergeCarried: the merge matches its second
+// parent, so history simplification would leave it out.
+func TestTheCommitCheckSeesAWorkflowEditAMergeCarried(t *testing.T) {
+	const ci = ".github/workflows/ci.yml"
+	repo := initRepo(t)
+	writeWorkflowFile(t, repo, ci, "on: push\n")
+	commitAll(t, repo, "old")
+	writeWorkflowFile(t, repo, ci, "on: pull_request\n")
+	commitAll(t, repo, "new")
+	wt := fixWorktree(t, repo)
+	merge := strings.TrimSpace(mustGit(t, wt.Dir, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "HEAD~1^{tree}", "-p", "HEAD", "-p", "HEAD~1", "-m", "merge"))
+	mustGit(t, wt.Dir, "reset", "-q", "--hard", merge)
+	var stop *StopError
+	if err := wt.verifyWorkflows(t.Context(), nil); !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
+		t.Fatalf("err = %v, want a workflow-change stop", err)
 	}
 }
 
@@ -484,7 +506,7 @@ func TestTheCommitIsCheckedForWorkflowChanges(t *testing.T) {
 	stopped := func(t *testing.T, err error) {
 		t.Helper()
 		var stop *StopError
-		if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange || !strings.Contains(err.Error(), "still changes") {
+		if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange || !strings.Contains(err.Error(), "commits change") {
 			t.Fatalf("err = %v, want the commit refused for its workflow change", err)
 		}
 	}
@@ -527,6 +549,83 @@ func TestDroppedWorkflowLinesCarryNoSecretOrControlCharacter(t *testing.T) {
 	}
 }
 
+func TestDroppedWorkflowPathsCarryNoSecret(t *testing.T) {
+	const secret = "sk-0123456789"
+	wt := fixWorktree(t, initRepo(t))
+	writeWorkflowFile(t, wt.Dir, ".github/workflows/a-"+secret+".yml", "on: push\n")
+	lib := filepath.Join(wt.Dir, ".github/workflows/lib-"+secret)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, lib, "init", "-q")
+	mustGit(t, lib, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+	var logged bytes.Buffer
+	deps.Logger = slog.New(slog.NewJSONHandler(&logged, nil))
+	sum := validSummary()
+	if _, err := dropWorkflowChanges(t.Context(), deps, BuildConfig{Secrets: []string{secret}}, wt, &sum); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".github/workflows/lib-" + redactedMarker, ".github/workflows/a-" + redactedMarker + ".yml"}
+	if got := workflowPaths(sum.WorkflowChanges); !slices.Equal(got, want) {
+		t.Fatalf("paths = %q, want %q", got, want)
+	}
+	if !strings.Contains(logged.String(), redactedMarker) || strings.Contains(logged.String(), secret) {
+		t.Fatalf("log = %s, want the paths without the secret", logged.String())
+	}
+	raw, err := sum.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err != nil {
+		t.Fatalf("the redacted paths are refused: %v", err)
+	}
+
+	writeWorkflowFile(t, wt.Dir, ".github/workflows/"+secret+".yml", "on: push\n")
+	commitAll(t, wt.Dir, "agent")
+	if err := wt.verifyWorkflows(t.Context(), []string{secret}); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("err = %v, want a stop without the secret", err)
+	}
+}
+
+// TestSummaryCountsTheDroppedWorkflowFilesItDoesNotName: files past the cap are
+// counted once however many rounds drop them again.
+func TestSummaryCountsTheDroppedWorkflowFilesItDoesNotName(t *testing.T) {
+	const over = 3
+	wt := fixWorktree(t, initRepo(t))
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
+	sum := validSummary()
+	for range 2 {
+		for i := range maxWorkflowChanges + over {
+			writeWorkflowFile(t, wt.Dir, fmt.Sprintf(".github/workflows/%03d.yml", i), "on: push\n")
+		}
+		if _, err := dropWorkflowChanges(t.Context(), deps, BuildConfig{}, wt, &sum); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := sum.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.WorkflowChanges) != maxWorkflowChanges || got.WorkflowFilesOmitted != over {
+		t.Fatalf("%d files named and %d counted, want %d and %d", len(got.WorkflowChanges), got.WorkflowFilesOmitted, maxWorkflowChanges, over)
+	}
+	if note := strings.Join(got.WorkflowChangesNote(), "\n"); !strings.Contains(note, "3 more files put back") {
+		t.Fatalf("note lacks the count:\n%s", note)
+	}
+	got.WorkflowFilesOmitted = -1
+	if raw, err = got.Encode(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); err == nil {
+		t.Fatal("ParseSummary accepted a negative count")
+	}
+}
+
 func TestSummaryBoundsTheDroppedWorkflowLinesAndCountsTheRest(t *testing.T) {
 	var sum Summary
 	short := slices.Repeat([]string{"+a"}, maxWorkflowLines-1)
@@ -544,7 +643,7 @@ func TestSummaryBoundsTheDroppedWorkflowLinesAndCountsTheRest(t *testing.T) {
 		t.Fatalf("change = %+v, want each different edit counted too", got)
 	}
 
-	long := capWorkflowChanges([]WorkflowChange{{Path: ".github/workflows/a.yml",
+	long := capWorkflowLines([]WorkflowChange{{Path: ".github/workflows/a.yml",
 		Lines: slices.Repeat([]string{"+" + strings.Repeat("z", maxDriftLineBytes*2)}, maxWorkflowLines)}})
 	if size := len(strings.Join(long[0].Lines, "\n")); size > maxWorkflowLinesBytes || long[0].Omitted == 0 {
 		t.Fatalf("lines take %d bytes with %d omitted, want at most %d", size, long[0].Omitted, maxWorkflowLinesBytes)
@@ -606,13 +705,5 @@ func TestSummaryKeepsDroppedWorkflowPathsWhenItMustShrink(t *testing.T) {
 	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Omitted: maxWorkflowLines}}
 	if !reflect.DeepEqual(got.WorkflowChanges, want) || len(got.ReviewFindings) != maxReviewFindings/2 {
 		t.Fatalf("changes = %+v with %d findings, want the lines given up first and counted", got.WorkflowChanges, len(got.ReviewFindings))
-	}
-
-	s.ReviewFindings, s.WorkflowChanges = nil, nil
-	for i := range maxWorkflowChanges {
-		s.WorkflowChanges = append(s.WorkflowChanges, WorkflowChange{Path: fmt.Sprintf(".github/workflows/%03d%s", i, strings.Repeat("a", 450))})
-	}
-	if _, err := s.Encode(); err != nil {
-		t.Fatalf("err = %v, want names given up last rather than the summary lost", err)
 	}
 }

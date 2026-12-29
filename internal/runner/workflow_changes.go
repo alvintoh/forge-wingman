@@ -16,7 +16,7 @@ const (
 	// maxWorkflowChanges bounds how many dropped files a summary names.
 	// maxWorkflowLines and maxWorkflowLinesBytes bound the lines it carries over
 	// all of them, which is what the PR body then quotes.
-	maxWorkflowChanges    = maxEditedFiles
+	maxWorkflowChanges    = 20
 	maxWorkflowLines      = maxDriftQuoteLines
 	maxWorkflowLinesBytes = maxDriftQuoteBytes
 )
@@ -92,7 +92,7 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 	for _, p := range splitNUL(untracked) {
 		if isRepositoryEntry(p) {
 			// Never staged, so git never runs inside it.
-			changes = append(changes, WorkflowChange{Path: printableText(strings.TrimSuffix(p, "/")), Lines: []string{"(a nested git repository)"}})
+			changes = append(changes, WorkflowChange{Path: droppedPath(strings.TrimSuffix(p, "/"), secrets), Lines: []string{"(a nested git repository)"}})
 			continue
 		}
 		files = append(files, p)
@@ -108,20 +108,35 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 		return nil, err
 	}
 	paths := splitNUL(changed)
-	for _, p := range paths[:min(len(paths), maxWorkflowChanges)] {
-		out, err := w.git(ctx, "--literal-pathspecs", "diff", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff",
+	for i, p := range paths {
+		change := WorkflowChange{Path: droppedPath(p, secrets)}
+		if i >= maxWorkflowChanges {
+			// Past what a summary names, so it is only counted there.
+			changes = append(changes, change)
+			continue
+		}
+		// --text: an attribute the run added would otherwise make the file binary and hide its lines.
+		out, err := w.git(ctx, "--literal-pathspecs", "diff", "--text", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff",
 			"--no-textconv", ignoreDirtySubmodules, w.Base, "--", p)
 		if err != nil {
 			return nil, err
 		}
 		// Redacted before the lines are cut, so no cut can leave part of a secret.
-		changes = append(changes, WorkflowChange{Path: printableText(p), Lines: droppedLines(redactedTail(out, len(out), secrets))})
+		change.Lines = droppedLines(redactedTail(out, len(out), secrets))
+		changes = append(changes, change)
 	}
 	return changes, nil
 }
 
+// droppedPath is p, a path isWorkflowPath accepts, as a summary may carry it: a
+// file's name can hold a secret or a control character as its lines can.
+func droppedPath(p string, secrets []string) string {
+	name := []byte(strings.TrimPrefix(p, workflowsDir))
+	return workflowsDir + printableText(redactedTail(name, len(name), secrets))
+}
+
 // droppedLines is the added and removed lines of one path's zero-context diff.
-// A change with none, such as a mode or a binary file, is named instead.
+// A change with none, such as a mode, is named instead.
 func droppedLines(diff string) []string {
 	var lines []string
 	inHunk := false
@@ -137,7 +152,7 @@ func droppedLines(diff string) []string {
 		}
 	}
 	if len(lines) == 0 {
-		return []string{"(no text lines: an empty or binary file, or its mode)"}
+		return []string{"(no lines: an empty file, or its mode)"}
 	}
 	return lines
 }
@@ -166,27 +181,20 @@ func (w Worktree) restoreWorkflows(ctx context.Context) error {
 	return err
 }
 
-// foldWorkflowCommits turns the agent's own commits back into uncommitted
-// changes when any of them touches .github/workflows/: every commit is pushed, so
-// one the next commit undoes would still carry the change to GitHub.
-func (w Worktree) foldWorkflowCommits(ctx context.Context) error {
-	touching, err := w.git(ctx, "rev-list", "--full-history", "--max-count=1", w.Base+"..HEAD", "--", workflowsDir)
-	if err != nil || len(touching) == 0 {
-		return err
-	}
-	_, err = w.git(ctx, "reset", "--soft", w.Base)
-	return err
-}
-
-// verifyWorkflows stops a run whose commit still differs from the base under
-// .github/workflows/, whatever put the difference there.
-func (w Worktree) verifyWorkflows(ctx context.Context) error {
-	out, err := w.git(ctx, "diff", "--name-only", "--no-renames", "-z", w.Base, "HEAD", "--", workflowsDir)
+// verifyWorkflows stops a run when any commit past the base touches
+// .github/workflows/, even one a later commit undoes: every commit is pushed.
+func (w Worktree) verifyWorkflows(ctx context.Context, secrets []string) error {
+	// Every commit against each of its parents, a merge that matches one included.
+	out, err := w.git(ctx, "log", "-m", "--full-history", "--format=", "--name-only", "-z", "--no-renames", ignoreDirtySubmodules,
+		w.Base+"..HEAD", "--", workflowsDir)
 	if err != nil {
 		return stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	if paths := splitNUL(out); len(paths) > 0 {
-		return stopWith(OutcomeStopped, StopWorkflowChange, fmt.Errorf("the commit still changes %q", paths))
+		for i, p := range paths {
+			paths[i] = droppedPath(p, secrets)
+		}
+		return stopWith(OutcomeStopped, StopWorkflowChange, fmt.Errorf("the run's commits change %q", paths))
 	}
 	return nil
 }
@@ -221,14 +229,23 @@ func (s *Summary) addWorkflowChanges(changes []WorkflowChange) {
 		}
 		have.Lines = slices.Concat(have.Lines, c.Lines)
 	}
-	s.WorkflowChanges = capWorkflowChanges(s.WorkflowChanges)
+	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 }
 
-// capWorkflowChanges bounds what a summary carries of the dropped changes,
-// counting on each file the lines it leaves out. The run that reports them and
-// the job that reads them both apply it.
-func capWorkflowChanges(changes []WorkflowChange) []WorkflowChange {
-	out := slices.Clone(changes[:min(len(changes), maxWorkflowChanges)])
+// capWorkflowFiles leaves out the dropped changes past maxWorkflowChanges,
+// counting the files.
+func (s *Summary) capWorkflowFiles() {
+	if over := len(s.WorkflowChanges) - maxWorkflowChanges; over > 0 {
+		s.WorkflowChanges = s.WorkflowChanges[:maxWorkflowChanges]
+		s.WorkflowFilesOmitted += over
+	}
+}
+
+// capWorkflowLines bounds the dropped lines a summary carries, counting on each
+// file the ones it leaves out. The run that reports them and the job that reads
+// them both apply it.
+func capWorkflowLines(changes []WorkflowChange) []WorkflowChange {
+	out := slices.Clone(changes)
 	lines, size := 0, 0
 	for i, c := range out {
 		var kept []string
@@ -260,7 +277,10 @@ func omitLastWorkflowLines(changes []WorkflowChange) bool {
 
 // validateWorkflowChanges checks the dropped changes a summary carries against
 // what a run could have reported.
-func validateWorkflowChanges(changes []WorkflowChange) error {
+func validateWorkflowChanges(changes []WorkflowChange, filesOmitted int) error {
+	if filesOmitted < 0 || int64(filesOmitted) > maxCount {
+		return fmt.Errorf("%d omitted workflow files is out of range", filesOmitted)
+	}
 	if len(changes) > maxWorkflowChanges {
 		return fmt.Errorf("%d dropped workflow changes, over %d", len(changes), maxWorkflowChanges)
 	}
@@ -278,20 +298,26 @@ func validateWorkflowChanges(changes []WorkflowChange) error {
 	return nil
 }
 
-// workflowChangesNote names every workflow file put back and quotes its dropped
-// lines in a fence, which renders them literally and keeps the indentation YAML
-// depends on.
-func workflowChangesNote(changes []WorkflowChange) []string {
+// WorkflowChangesNote is the PR body's lines naming every workflow file the run
+// put back, none when it put none back. It quotes the dropped lines in a fence,
+// which renders them literally and keeps the indentation YAML depends on.
+func (s Summary) WorkflowChangesNote() []string {
+	if len(s.WorkflowChanges) == 0 && s.WorkflowFilesOmitted == 0 {
+		return nil
+	}
 	notes := []string{"", "**Workflow changes dropped:** this run may not push a change under `" + workflowsDir +
 		"/`, so these files are unchanged on this branch; make the edits by hand"}
 	omitted := 0
-	for _, c := range changes {
+	for _, c := range s.WorkflowChanges {
 		notes = append(notes, "", codeSpan(c.Path))
 		omitted += c.Omitted
 		if len(c.Lines) > 0 {
 			diff := strings.Join(c.Lines, "\n")
 			notes = append(notes, "", fence(diff)+"diff", diff, fence(diff))
 		}
+	}
+	if s.WorkflowFilesOmitted > 0 {
+		notes = append(notes, "", fmt.Sprintf("%d more files put back and not named here", s.WorkflowFilesOmitted))
 	}
 	if omitted > 0 {
 		notes = append(notes, "", fmt.Sprintf("%d more lines omitted: the PR quotes at most %d dropped workflow lines", omitted, maxWorkflowLines))

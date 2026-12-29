@@ -430,7 +430,7 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	if _, err := wt.Commit(ctx, msg.Text()+"\n\n"+FixRoundTrailer+strconv.Itoa(round)); err != nil {
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	if err := wt.verifyWorkflows(ctx); err != nil {
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
 		return "", false, err
 	}
 	after, err := wt.HeadCommit(ctx)

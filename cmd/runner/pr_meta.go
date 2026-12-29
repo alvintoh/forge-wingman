@@ -636,7 +636,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.FrontEnd,
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
-		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated, sum.WorkflowChanges...)
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated, sum.WorkflowChangesNote()...)
 	if err != nil {
 		return "", "", err
 	}

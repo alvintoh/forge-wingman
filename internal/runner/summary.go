@@ -130,6 +130,9 @@ type Summary struct {
 	// WorkflowChanges are the paths under .github/workflows/ the run put back
 	// to its base, where the PR body names them and their dropped lines.
 	WorkflowChanges []WorkflowChange `json:"workflow_changes,omitempty"`
+	// WorkflowFilesOmitted is how many more files the run put back than
+	// WorkflowChanges names.
+	WorkflowFilesOmitted int `json:"workflow_files_omitted,omitempty"`
 	// testsNest is set once the run's own tests left a nested repository in the
 	// worktree, so the commit leaves it out rather than losing the build, and
 	// leftOut is how many the commit left out.
@@ -421,7 +424,8 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
-	s.WorkflowChanges = capWorkflowChanges(s.WorkflowChanges)
+	s.capWorkflowFiles()
+	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 	for {
 		b, err := json.Marshal(s)
 		if err != nil {
@@ -443,8 +447,6 @@ func (s Summary) Encode() (string, error) {
 		case len(s.ReviewFindings) > 0:
 			s.ReviewFindingsOmitted += len(s.ReviewFindings) - len(s.ReviewFindings)/2
 			s.ReviewFindings = s.ReviewFindings[:len(s.ReviewFindings)/2]
-		case len(s.WorkflowChanges) > 0:
-			s.WorkflowChanges = s.WorkflowChanges[:len(s.WorkflowChanges)/2]
 		default:
 			return "", fmt.Errorf("summary is %d bytes, over %d", len(b), maxSummaryBytes)
 		}
@@ -540,7 +542,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
 	s.ReviewFindings = capFindings(s.ReviewFindings)
-	s.WorkflowChanges = capWorkflowChanges(s.WorkflowChanges)
+	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
 	return s, nil
 }
 
@@ -624,7 +626,7 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 			return err
 		}
 	}
-	if err := validateWorkflowChanges(s.WorkflowChanges); err != nil {
+	if err := validateWorkflowChanges(s.WorkflowChanges, s.WorkflowFilesOmitted); err != nil {
 		return err
 	}
 	if s.PeakContextTokens < 0 || s.PeakContextTokens > maxCount {
