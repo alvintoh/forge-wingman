@@ -271,9 +271,10 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     the next poll.
 
     **Something is left to check** when any merged, unreverted pull request whose title names
-    the ticket has an unticked checkbox, or a ⏳ or ❌ (or its shortcode) in its Verification
-    section. HTML comments and code fences are not read. The checks row (`check` job, or
-    `make check`) does not count when it is ⏳ only for open review findings; it does when it is ❌.
+    the ticket has an unticked checkbox, or, in its Verification section, a ⏳ or ❌ (or its
+    shortcode), a table cell opening with `[ ]`, or a last cell opening with "pending". HTML
+    comments and code fences are not read. The checks row (`check` job, or `make check`) does not
+    count when it is ⏳ only for open review findings; it does when it is ❌.
 
     **A runner's pull request lists only its check row**, so a merged one counts as nothing left
     to check unless the owner adds a ⏳ row to it, before or after the merge.

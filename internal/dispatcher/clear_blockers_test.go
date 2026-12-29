@@ -20,8 +20,8 @@ import (
 const (
 	provenBody = "## Verification\n\n| Check | What it proves | Result |\n|---|---|---|\n" +
 		"| `check` job | the check job reports every gate passing, over the branch's own code: not proof | ✅ |\n"
-	blockerTitle = "feat(widget): FRG-1 add the widget"
-	blockerPull  = "https://github.com/octo/widget/pull/7"
+	mergedTitle = "feat(widget): FRG-1 add the widget"
+	mergedPull  = "https://github.com/octo/widget/pull/7"
 )
 
 // boardServer is Linear as the move uses it: one ticket's state and order, the
@@ -227,9 +227,9 @@ func newClearing(t *testing.T) *clearing {
 		projects: []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap", ClearBlockers: true}},
 		issues:   []Issue{phaseIssue("FRG-1", "started", "P1", 1, "agent-1"), blocked},
 		pulls: &countingPullRequests{fakePullRequests: &fakePullRequests{closed: map[string][]ClosedPR{
-			"octo/widget": {{Number: 7, Title: blockerTitle, Body: provenBody, URL: blockerPull, MergedAt: phaseNow}},
+			"octo/widget": {{Number: 7, Title: mergedTitle, Body: provenBody, URL: mergedPull, MergedAt: phaseNow}},
 		}}},
-		runs:   &markedRuns{runs: map[string]TicketRun{"FRG-1": {Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-29 * 24 * time.Hour)}}, marks: marks},
+		runs:   &markedRuns{runs: map[string]TicketRun{"FRG-1": {Ended: true, PullURL: mergedPull, UpdatedAt: phaseNow.Add(-29 * 24 * time.Hour)}}, marks: marks},
 		marks:  marks,
 		snaps:  &fakeSnapshots{},
 		config: Config{Repos: []string{"octo/widget"}},
@@ -413,6 +413,14 @@ func TestPollLeavesAMergedTicketOpen(t *testing.T) {
 		"a second merged pull request has something left": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "fix: FRG-1 follow up", Body: provenBody + "\n- [ ] read it back live\n"})
 		}, kept + leftUntickedBox},
+		"an unticked row with nothing waiting on it": {func(c *clearing) {
+			c.merged().Body = tableHead + "| AC1 | the page lists it | [ ] |\n"
+			c.issues[1].BlockedByOpen = nil
+		}, kept + leftUnprovenRow},
+		"a pending row with nothing waiting on it": {func(c *clearing) {
+			c.merged().Body = provenBody + "| AC2 | the page lists it | ⏳ after merge |\n"
+			c.issues[1].BlockedByOpen = nil
+		}, kept + leftUnprovenRow},
 		"reverted by GitHub's button": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "Undo the widget", Body: "Reverts octo/widget#7"})
 		}, kept + keptReverted},
@@ -421,19 +429,19 @@ func TestPollLeavesAMergedTicketOpen(t *testing.T) {
 			c.issues[1].BlockedByOpen = nil
 		}, kept + keptReverted},
 		"a merged revert names the ticket": {func(c *clearing) {
-			c.merge(ClosedPR{Title: `Revert "` + blockerTitle + `"`, Body: provenBody})
+			c.merge(ClosedPR{Title: `Revert "` + mergedTitle + `"`, Body: provenBody})
 		}, kept + keptReverted},
 		"the closed listing holds a pull request twice": {func(c *clearing) { c.merge(ClosedPR{Number: 7, Title: "docs: a page"}) }, kept + keptPullsUnread},
 		"no run row":        {func(c *clearing) { delete(c.runs.runs, "FRG-1") }, kept + keptNoRun},
-		"the run is queued": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, Queued: true, PullURL: blockerPull} }, kept + keptRunUnfinished},
+		"the run is queued": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, Queued: true, PullURL: mergedPull} }, kept + keptRunUnfinished},
 		"the run is in flight": {func(c *clearing) {
-			c.runs.runs["FRG-1"] = TicketRun{Ended: true, Stage: PhaseStageBuilding, PullURL: blockerPull}
+			c.runs.runs["FRG-1"] = TicketRun{Ended: true, Stage: PhaseStageBuilding, PullURL: mergedPull}
 		}, kept + keptRunUnfinished},
 		"the run last changed 30 days ago": {func(c *clearing) {
-			c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-30 * 24 * time.Hour)}
+			c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: mergedPull, UpdatedAt: phaseNow.Add(-30 * 24 * time.Hour)}
 		}, kept + keptRunOld},
-		"the run's last change is unknown": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: blockerPull} }, kept + keptRunOld},
-		"the run waits for a decision":     {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{PullURL: blockerPull} }, kept + keptRunUnfinished},
+		"the run's last change is unknown": {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{Ended: true, PullURL: mergedPull} }, kept + keptRunOld},
+		"the run waits for a decision":     {func(c *clearing) { c.runs.runs["FRG-1"] = TicketRun{PullURL: mergedPull} }, kept + keptRunUnfinished},
 		"the run opened no pull request": {func(c *clearing) {
 			c.runs.runs["FRG-1"] = TicketRun{Ended: true, UpdatedAt: phaseNow}
 			c.merged().URL = ""
@@ -486,8 +494,8 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 		"CRLF line endings":                {undo("Reverts #7\r\nbecause"), false},
 		"by its commit":                    {undo("This reverts commit " + sha + "."), false},
 		"by a short commit in capitals":    {undo("this reverts commit " + strings.ToUpper(sha[:7])), false},
-		"by title":                         {[]ClosedPR{{Title: `chore: Revert "` + blockerTitle + `"`, Body: provenBody}}, false},
-		"by title, behind another ticket":  {[]ClosedPR{{Title: `FRG-9: revert "` + blockerTitle + `" for now`, Body: provenBody}}, false},
+		"by title":                         {[]ClosedPR{{Title: `chore: Revert "` + mergedTitle + `"`, Body: provenBody}}, false},
+		"by title, behind another ticket":  {[]ClosedPR{{Title: `FRG-9: revert "` + mergedTitle + `" for now`, Body: provenBody}}, false},
 		"by a title carrying the number":   {[]ClosedPR{{Title: `Revert "feat: the widget (#7)"`}}, false},
 		"by a title in curly quotes":       {[]ClosedPR{{Title: "revert: \u201cfeat: the widget (#7)\u201d"}}, false},
 		"the ticket before the verb":       {[]ClosedPR{{Title: "fix(widget): FRG-1 revert the widget", Body: provenBody}}, false},
@@ -537,7 +545,7 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 
 func TestPollSkipsARevertThatNeverMerged(t *testing.T) {
 	c := newClearing(t)
-	c.pulls.closed["octo/widget"] = append(c.pulls.closed["octo/widget"], ClosedPR{Number: 20, Title: `Revert "` + blockerTitle + `"`, Body: "Reverts octo/widget#7"})
+	c.pulls.closed["octo/widget"] = append(c.pulls.closed["octo/widget"], ClosedPR{Number: 20, Title: `Revert "` + mergedTitle + `"`, Body: "Reverts octo/widget#7"})
 	c.poll(t, context.Background())
 	if c.board.state != "state-done" {
 		t.Errorf("the ticket is in %s, want it done; logs %s", c.board.state, c.logs)
@@ -862,18 +870,16 @@ func TestPollCutShortSettlesTheMoveInHandAndStartsNoOther(t *testing.T) {
 }
 
 func TestClearBlockersMarksEveryMergedTicketDoneInOnePoll(t *testing.T) {
-	const total = 12
+	const total = 3
 	var issues []Issue
-	var titles []string
 	runs := map[string]TicketRun{}
+	read := repoClosed{repo: "octo/widget", whole: true}
 	for i := 1; i <= total; i++ {
-		id := fmt.Sprintf("FRG-%d", i)
-		issues = append(issues, phaseIssue(id, "started", "P1", float64(i), "agent-1"))
-		runs[id] = TicketRun{Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-time.Hour)}
-		titles = append(titles, id)
+		id, url := fmt.Sprintf("FRG-%d", i), fmt.Sprintf("https://github.com/octo/widget/pull/%d", i)
+		issues = append(issues, phaseIssue(id, "started", "P1", 1, "agent-1"))
+		runs[id] = TicketRun{Ended: true, PullURL: url, UpdatedAt: phaseNow.Add(-time.Hour)}
+		read.prs = append(read.prs, ClosedPR{Number: i, Title: "feat: " + id + " a page", Body: provenBody, URL: url, MergedAt: phaseNow})
 	}
-	pr := ClosedPR{Number: 7, Title: "feat: " + strings.Join(titles, " "), Body: provenBody, URL: blockerPull, MergedAt: phaseNow}
-	closed := []repoClosed{{repo: "octo/widget", whole: true, prs: []ClosedPR{pr}}}
 	marks := &fakeDoneMarks{begun: map[string]time.Time{}, done: map[string]bool{}}
 	completer := &recordingCompleter{}
 	var d Deps
@@ -883,7 +889,7 @@ func TestClearBlockersMarksEveryMergedTicketDoneInOnePoll(t *testing.T) {
 	projects := []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap", ClearBlockers: true}}
 	open := map[string][]ClosedPR{"octo/widget": nil}
 
-	clearBlockers(context.Background(), d, projects, issues, closed, open)
+	clearBlockers(context.Background(), d, projects, issues, []repoClosed{read}, open)
 	if len(completer.moved) != total || len(marks.done) != total {
 		t.Errorf("moved %d tickets and marked %d done, want %d", len(completer.moved), len(marks.done), total)
 	}
