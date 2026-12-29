@@ -73,8 +73,9 @@ const (
 // free-minutes allowance shared by every provider, all read from provider
 // configuration rather than hardcoded. The cash ceiling is a calendar
 // month (GitHub's own billing cycle); the runner-minutes ceiling is GitHub
-// Actions' free 3,000 minutes/month on a private target repository,
-// hard-stopped there by default (RatePerMinute zero) since no payment method is
+// Actions' free 3,000 minutes/month on a private target repository, which is
+// GitHub Pro's $18 of included use at $0.006 a standard Linux minute
+// (docs.github.com, "GitHub Actions billing"), hard-stopped there by default (RatePerMinute zero) since no payment method is
 // assumed configured. The windows meter SettledProviderCostMicros, which the
 // harness's runs do not yet fill; TODO(FRG-47) tracks that. A per-model cap
 // binds a run only on the model it names.
