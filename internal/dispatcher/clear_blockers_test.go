@@ -202,7 +202,7 @@ func (m *markedRuns) TicketRuns(_ context.Context, tickets []string) (map[string
 	return out, m.err
 }
 
-// clearing is one poll over a merged blocker with nothing left to check and the
+// clearing is one poll over a merged ticket with nothing left to check and the
 // ticket waiting on it; a test spoils one part of it.
 type clearing struct {
 	board    *boardServer
@@ -279,7 +279,7 @@ func wantBody(t *testing.T, query, variables string) string {
 	return fmt.Sprintf(`{"query":%s,"variables":%s}`, q, variables)
 }
 
-func TestPollMarksAMergedBlockerDoneAndUnblocksWhatWaitsOnIt(t *testing.T) {
+func TestPollMarksAMergedTicketDoneAndUnblocksWhatWaitsOnIt(t *testing.T) {
 	for name, paused := range map[string]bool{"running project": false, "stopped project": true} {
 		t.Run(name, func(t *testing.T) {
 			c := newClearing(t)
@@ -300,7 +300,7 @@ func TestPollMarksAMergedBlockerDoneAndUnblocksWhatWaitsOnIt(t *testing.T) {
 			if got.EligibleBlocked != 0 || !slices.Equal(got.Eligible, []string{"FRG-2"}) || !slices.Equal(got.Phases, []PhaseProgress{{"P1", 1, 2}}) {
 				t.Errorf("snapshot = %+v, want FRG-2 unblocked and FRG-1 counted done", got)
 			}
-			if !strings.Contains(c.logs.String(), "msg=blockerMarkedDone ticket=FRG-1") {
+			if !strings.Contains(c.logs.String(), "msg=mergedTicketMarkedDone ticket=FRG-1") {
 				t.Errorf("logs = %s, want the move told", c.logs)
 			}
 		})
@@ -331,16 +331,45 @@ func TestPollReadsTheClosedListingOnceForThePhases(t *testing.T) {
 	}
 }
 
-// TestPollLeavesABlockerOpen spoils one fact at a time: Linear is asked nothing,
+// TestPollMarksAMergedTicketThatBlocksNothingDone moves a merged ticket to Done
+// even when no open ticket waits on it.
+func TestPollMarksAMergedTicketThatBlocksNothingDone(t *testing.T) {
+	for name, spoil := range map[string]func(*clearing){
+		"blocks nothing":                func(c *clearing) { c.issues[1].BlockedByOpen = nil },
+		"blocks only a finished ticket": func(c *clearing) { c.issues[1].StateType = "completed" },
+		"blocks only an unlisted ticket": func(c *clearing) {
+			c.issues = c.issues[:1]
+			c.issues[0].Blocks = []string{"FRG-2"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClearing(t)
+			spoil(c)
+			c.poll(t, context.Background())
+			if c.board.state != "state-done" || !c.marks.done["FRG-1"] {
+				t.Errorf("the ticket is in %s, marked %v, want it done; logs %s", c.board.state, c.marks.done, c.logs)
+			}
+			if !strings.Contains(c.logs.String(), "msg=mergedTicketMarkedDone ticket=FRG-1") {
+				t.Errorf("logs = %s, want the move told", c.logs)
+			}
+		})
+	}
+}
+
+// TestPollLeavesAMergedTicketOpen spoils one fact at a time: Linear is asked nothing,
 // no mark is written, and the log names the reason where the ticket got that far.
-func TestPollLeavesABlockerOpen(t *testing.T) {
-	const kept = "msg=mergedBlockerKeptOpen ticket=FRG-1 reason="
+func TestPollLeavesAMergedTicketOpen(t *testing.T) {
+	const kept = "msg=mergedTicketKeptOpen ticket=FRG-1 reason="
 	other := PhaseProject{Repository: "octo/other", LinearProject: "Elsewhere", ClearBlockers: true}
 	for name, tt := range map[string]struct {
 		spoil func(*clearing)
 		log   string
 	}{
 		"the setting is off": {func(c *clearing) { c.projects[0].ClearBlockers = false }, ""},
+		"the setting is off with nothing waiting on it": {func(c *clearing) {
+			c.projects[0].ClearBlockers = false
+			c.issues[1].BlockedByOpen = nil
+		}, ""},
 		"the setting is off for one of the project's repositories": {func(c *clearing) {
 			c.projects = append(c.projects, PhaseProject{Repository: "octo/other", LinearProject: "roadmap"})
 			c.config.Repos = append(c.config.Repos, "octo/other")
@@ -351,18 +380,23 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 			c.config.Repos = append(c.config.Repos, "octo/other")
 			c.issues[1].Project = "Elsewhere"
 		}, ""},
-		"already completed":              {func(c *clearing) { c.issues[0].StateType = "completed" }, ""},
-		"canceled":                       {func(c *clearing) { c.issues[0].StateType = "canceled" }, ""},
-		"a duplicate":                    {func(c *clearing) { c.issues[0].StateType = "duplicate" }, ""},
-		"state unknown":                  {func(c *clearing) { c.issues[0].StateType = "" }, ""},
-		"blocks nothing":                 {func(c *clearing) { c.issues[1].BlockedByOpen = nil }, ""},
-		"blocks only a finished ticket":  {func(c *clearing) { c.issues[1].StateType = "completed" }, ""},
-		"blocks only an unlisted ticket": {func(c *clearing) { c.issues = c.issues[:1]; c.issues[0].Blocks = []string{"FRG-2"} }, ""},
-		"no pull request merged":         {func(c *clearing) { c.merged().MergedAt = time.Time{} }, ""},
-		"only a longer id is named":      {func(c *clearing) { c.merged().Title = "feat: FRG-10 other work" }, ""},
-		"held":                           {func(c *clearing) { c.issues[0].Labels = append(c.issues[0].Labels, "Wingman:Hold") }, kept + keptHeld},
+		"already completed":         {func(c *clearing) { c.issues[0].StateType = "completed" }, ""},
+		"canceled":                  {func(c *clearing) { c.issues[0].StateType = "canceled" }, ""},
+		"a duplicate":               {func(c *clearing) { c.issues[0].StateType = "duplicate" }, ""},
+		"state unknown":             {func(c *clearing) { c.issues[0].StateType = "" }, ""},
+		"no pull request merged":    {func(c *clearing) { c.merged().MergedAt = time.Time{} }, ""},
+		"only a longer id is named": {func(c *clearing) { c.merged().Title = "feat: FRG-10 other work" }, ""},
+		"held":                      {func(c *clearing) { c.issues[0].Labels = append(c.issues[0].Labels, "Wingman:Hold") }, kept + keptHeld},
+		"held with nothing waiting on it": {func(c *clearing) {
+			c.issues[0].Labels = append(c.issues[0].Labels, "Wingman:Hold")
+			c.issues[1].BlockedByOpen = nil
+		}, kept + keptHeld},
 		"another open pull request": {func(c *clearing) {
 			c.open.pulls = map[string][]ClosedPR{"octo/widget": {{Number: 9, Title: "fix: FRG-1 more"}}}
+		}, kept + keptOpenPull},
+		"another open pull request with nothing waiting on it": {func(c *clearing) {
+			c.open.pulls = map[string][]ClosedPR{"octo/widget": {{Number: 9, Title: "fix: FRG-1 more"}}}
+			c.issues[1].BlockedByOpen = nil
 		}, kept + keptOpenPull},
 		"the open listing failed":                           {func(c *clearing) { c.open.err = errors.New("github down") }, kept + keptPullsUnread},
 		"the closed listing is truncated, its times unread": {func(c *clearing) { c.pulls.closedErr, c.pulls.keepOnErr = ErrClosedTruncated, true }, kept + keptPullsUnread},
@@ -372,11 +406,19 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 			c.open.pulls = map[string][]ClosedPR{"octo/other": {{Number: 3, Title: "feat: FRG-1 the other half"}}}
 		}, kept + keptOpenPull},
 		"no Verification table": {func(c *clearing) { c.merged().Body = "All good." }, kept + leftNoTable},
+		"no Verification table with nothing waiting on it": {func(c *clearing) {
+			c.merged().Body = "All good."
+			c.issues[1].BlockedByOpen = nil
+		}, kept + leftNoTable},
 		"a second merged pull request has something left": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "fix: FRG-1 follow up", Body: provenBody + "\n- [ ] read it back live\n"})
 		}, kept + leftUntickedBox},
 		"reverted by GitHub's button": {func(c *clearing) {
 			c.merge(ClosedPR{Title: "Undo the widget", Body: "Reverts octo/widget#7"})
+		}, kept + keptReverted},
+		"reverted with nothing waiting on it": {func(c *clearing) {
+			c.merge(ClosedPR{Title: "Undo the widget", Body: "Reverts octo/widget#7"})
+			c.issues[1].BlockedByOpen = nil
 		}, kept + keptReverted},
 		"a merged revert names the ticket": {func(c *clearing) {
 			c.merge(ClosedPR{Title: `Revert "` + blockerTitle + `"`, Body: provenBody})
@@ -397,8 +439,12 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 			c.merged().URL = ""
 		}, kept + keptRunNotMerged},
 		"only another pull request merged": {func(c *clearing) { c.merged().URL = "https://github.com/octo/widget/pull/70" }, kept + keptRunNotMerged},
-		"the run rows cannot be read":      {func(c *clearing) { c.runs.err = errFirestore }, "msg=blockerRunsUnread"},
+		"the run rows cannot be read":      {func(c *clearing) { c.runs.err = errFirestore }, "msg=mergedTicketRunsUnread"},
 		"moved once before, then reopened": {func(c *clearing) { c.marks.done["FRG-1"] = true }, ""},
+		"moved once before, then reopened with nothing waiting on it": {func(c *clearing) {
+			c.marks.done["FRG-1"] = true
+			c.issues[1].BlockedByOpen = nil
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newClearing(t)
@@ -411,7 +457,7 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 			if tt.log != "" && !strings.Contains(logs, tt.log) {
 				t.Errorf("logs = %s, want %q", logs, tt.log)
 			}
-			if tt.log == "" && strings.Contains(logs, "mergedBlockerKeptOpen") {
+			if tt.log == "" && strings.Contains(logs, "mergedTicketKeptOpen") {
 				t.Errorf("logs = %s, want no reason told", logs)
 			}
 			if len(c.snaps.got) != len(c.projects) {
@@ -422,7 +468,7 @@ func TestPollLeavesABlockerOpen(t *testing.T) {
 }
 
 // TestPollReadsHandMadeReverts merges one more pull request, or two, beside the
-// blocker's own and reads whether that takes the blocker's back.
+// ticket's own and reads whether that takes the ticket's back.
 func TestPollReadsHandMadeReverts(t *testing.T) {
 	const sha = "abcdef0123456789abcdef0123456789abcdef01"
 	undo := func(body string) []ClosedPR { return []ClosedPR{{Title: "chore: undo the widget", Body: body}} }
@@ -458,7 +504,7 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 		"another repository's address":     {undo("Reverts https://github.com/octo/other/pull/7"), true},
 		"a number without a word for it":   {undo("Follows #7 for FRG-1."), true},
 		"a number far from the word":       {undo("Reverts the colour." + strings.Repeat(" Why.", 50) + " Follows #7."), true},
-		"the blocker's own words":          {nil, true},
+		"the ticket's own words":           {nil, true},
 		"another ticket's pull request":    {append(undo("Reverts #5"), ClosedPR{Number: 5, Title: "docs: FRG-9 a page"}), true},
 		"another number":                   {undo("Reverts #77"), true},
 		"another commit":                   {undo("This reverts commit 1123456."), true},
@@ -482,7 +528,7 @@ func TestPollReadsHandMadeReverts(t *testing.T) {
 			if got := c.board.state == "state-done"; got != tt.done || !tt.done && len(c.board.bodies) != 0 {
 				t.Errorf("moved = %v after %d requests, want %v; logs %s", got, len(c.board.bodies), tt.done, c.logs)
 			}
-			if told := strings.Contains(c.logs.String(), "msg=mergedBlockerKeptOpen ticket=FRG-1 reason="+keptReverted); told == tt.done {
+			if told := strings.Contains(c.logs.String(), "msg=mergedTicketKeptOpen ticket=FRG-1 reason="+keptReverted); told == tt.done {
 				t.Errorf("logs = %s, want the revert told only when it holds the ticket", c.logs)
 			}
 		})
@@ -494,7 +540,7 @@ func TestPollSkipsARevertThatNeverMerged(t *testing.T) {
 	c.pulls.closed["octo/widget"] = append(c.pulls.closed["octo/widget"], ClosedPR{Number: 20, Title: `Revert "` + blockerTitle + `"`, Body: "Reverts octo/widget#7"})
 	c.poll(t, context.Background())
 	if c.board.state != "state-done" {
-		t.Errorf("the blocker is in %s, want it done; logs %s", c.board.state, c.logs)
+		t.Errorf("the ticket is in %s, want it done; logs %s", c.board.state, c.logs)
 	}
 }
 
@@ -511,13 +557,13 @@ func TestPollReadsARevertedNumberInItsOwnRepository(t *testing.T) {
 		c.pulls.closed["octo/other"] = []ClosedPR{{Number: 8, Title: "chore: undo", Body: body, MergedAt: phaseNow}}
 		c.poll(t, context.Background())
 		if c.board.state != want {
-			t.Errorf("%q in another repository left the blocker in %s, want %s; logs %s", body, c.board.state, want, c.logs)
+			t.Errorf("%q in another repository left the ticket in %s, want %s; logs %s", body, c.board.state, want, c.logs)
 		}
 	}
 }
 
 // TestAnUnreadRepositoryHoldsOnlyItsOwnProjectsTickets fails one listing of a
-// second repository, listed under the blocker's Linear project or another one.
+// second repository, listed under the ticket's Linear project or another one.
 func TestAnUnreadRepositoryHoldsOnlyItsOwnProjectsTickets(t *testing.T) {
 	for name, tt := range map[string]struct {
 		project string
@@ -539,7 +585,7 @@ func TestAnUnreadRepositoryHoldsOnlyItsOwnProjectsTickets(t *testing.T) {
 			tt.spoil(c)
 			c.poll(t, context.Background())
 			if c.board.state != tt.want {
-				t.Errorf("the blocker is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
+				t.Errorf("the ticket is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
 			}
 		})
 	}
@@ -550,18 +596,18 @@ func TestPollMatchesTheRunsPullRequestInAnyLetterCase(t *testing.T) {
 	c.merged().URL = "https://github.com/Octo/Widget/pull/7"
 	c.poll(t, context.Background())
 	if c.board.state != "state-done" {
-		t.Errorf("the blocker is in %s, want it done; logs %s", c.board.state, c.logs)
+		t.Errorf("the ticket is in %s, want it done; logs %s", c.board.state, c.logs)
 	}
 }
 
-func TestPollClearsABlockerOfATicketInAnotherListedProject(t *testing.T) {
+func TestPollMarksATicketOfAnotherListedProjectDone(t *testing.T) {
 	c := newClearing(t)
 	c.projects = append(c.projects, PhaseProject{Repository: "octo/other", LinearProject: "Elsewhere"})
 	c.config.Repos = []string{"Octo/Widget", "octo/other"}
 	c.issues[1].Project = "Elsewhere"
 	c.poll(t, context.Background())
 	if c.board.state != "state-done" {
-		t.Errorf("the blocker is in %s, want it done: its own project's setting is on", c.board.state)
+		t.Errorf("the ticket is in %s, want it done: its own project's setting is on", c.board.state)
 	}
 }
 
@@ -580,9 +626,9 @@ func TestPollChoosesTheTeamsCompletedState(t *testing.T) {
 			c.board.team = tt.team
 			c.poll(t, context.Background())
 			if c.board.state != tt.want {
-				t.Errorf("the blocker is in %s, want %s", c.board.state, tt.want)
+				t.Errorf("the ticket is in %s, want %s", c.board.state, tt.want)
 			}
-			if tt.want == "state-review" && (len(c.marks.calls) != 0 || !strings.Contains(c.logs.String(), "blockerNotMarkedDone")) {
+			if tt.want == "state-review" && (len(c.marks.calls) != 0 || !strings.Contains(c.logs.String(), "mergedTicketNotMarkedDone")) {
 				t.Errorf("marks %v logs %s, want no mark and the failure told", c.marks.calls, c.logs)
 			}
 		})
@@ -608,7 +654,7 @@ func TestPollRetriesAMoveLinearRefused(t *testing.T) {
 		t.Fatalf("done marks = %v, want %v", c.marks.calls, want)
 	}
 	logs := c.logs.String()
-	if !strings.Contains(logs, "msg=blockerMoveFailed ticket=FRG-1 moved=false") || strings.Contains(logs, "add the widget") {
+	if !strings.Contains(logs, "msg=mergedTicketMoveFailed ticket=FRG-1 moved=false") || strings.Contains(logs, "add the widget") {
 		t.Errorf("logs = %s, want the failure without the ticket's text", logs)
 	}
 	if got := c.snaps.got[0]; got.EligibleBlocked != 1 || !slices.Equal(got.Phases, []PhaseProgress{{"P1", 0, 2}}) {
@@ -618,7 +664,7 @@ func TestPollRetriesAMoveLinearRefused(t *testing.T) {
 	c.board.refuse = false
 	c.poll(t, context.Background())
 	if c.board.state != "state-done" || !c.marks.done["FRG-1"] {
-		t.Errorf("the next poll left the blocker in %s, marked %v, want it done", c.board.state, c.marks.done)
+		t.Errorf("the next poll left the ticket in %s, marked %v, want it done", c.board.state, c.marks.done)
 	}
 }
 
@@ -629,7 +675,7 @@ func TestPollCountsAMoveWhoseReplyWasLost(t *testing.T) {
 	if !c.marks.done["FRG-1"] || c.snaps.got[0].EligibleBlocked != 0 {
 		t.Errorf("marks %v snapshot %+v, want the move confirmed from the read back", c.marks.calls, c.snaps.got[0])
 	}
-	if strings.Contains(c.logs.String(), "blockerMoveFailed") {
+	if strings.Contains(c.logs.String(), "mergedTicketMoveFailed") {
 		t.Errorf("logs = %s, want no failure told", c.logs)
 	}
 }
@@ -639,7 +685,7 @@ func TestPollTellsAMoveThatLostTheTicketsPlace(t *testing.T) {
 	elsewhere := 99.0
 	c.board.movedOrder = &elsewhere
 	c.poll(t, context.Background())
-	if !c.marks.done["FRG-1"] || !strings.Contains(c.logs.String(), "msg=blockerMoveFailed ticket=FRG-1 moved=true") {
+	if !c.marks.done["FRG-1"] || !strings.Contains(c.logs.String(), "msg=mergedTicketMoveFailed ticket=FRG-1 moved=true") {
 		t.Errorf("marks %v logs %s, want the move recorded and its order told", c.marks.calls, c.logs)
 	}
 }
@@ -657,7 +703,7 @@ func TestPollNeverMovesAReopenedTicketAgain(t *testing.T) {
 			spoil(c)
 			c.poll(t, context.Background())
 			if c.board.state != "state-done" {
-				t.Fatalf("the blocker is in %s, want it done by the first poll", c.board.state)
+				t.Fatalf("the ticket is in %s, want it done by the first poll", c.board.state)
 			}
 			if name == "the record failed" && !strings.Contains(c.logs.String(), "msg=doneMarkNotSettled ticket=FRG-1 moved=true") {
 				t.Errorf("logs = %s, want the failed record told", c.logs)
@@ -666,9 +712,9 @@ func TestPollNeverMovesAReopenedTicketAgain(t *testing.T) {
 			c.board.touch()
 			c.poll(t, context.Background())
 			if c.board.state != "state-review" || c.board.moves() != 1 {
-				t.Errorf("the reopened blocker is in %s after %d moves, want it left open", c.board.state, c.board.moves())
+				t.Errorf("the reopened ticket is in %s after %d moves, want it left open", c.board.state, c.board.moves())
 			}
-			if unsettled := strings.Contains(c.logs.String(), "level=WARN msg=blockerMoveUnsettled ticket=FRG-1"); unsettled != (name != "recorded") {
+			if unsettled := strings.Contains(c.logs.String(), "level=WARN msg=mergedTicketMoveUnsettled ticket=FRG-1"); unsettled != (name != "recorded") {
 				t.Errorf("logs = %s, want a move never confirmed told, and only that", c.logs)
 			}
 		})
@@ -704,8 +750,8 @@ func TestPollTriesAgainAMoveThatNeverLanded(t *testing.T) {
 			}
 			c.board.drop, c.board.sever, c.board.onMove = false, false, nil
 			c.poll(t, context.Background())
-			if c.board.state != "state-done" || !c.marks.done["FRG-1"] || strings.Contains(c.logs.String(), "blockerMoveUnsettled") {
-				t.Errorf("the next poll left the blocker in %s, marked %v, want it done; logs %s", c.board.state, c.marks.done, c.logs)
+			if c.board.state != "state-done" || !c.marks.done["FRG-1"] || strings.Contains(c.logs.String(), "mergedTicketMoveUnsettled") {
+				t.Errorf("the next poll left the ticket in %s, marked %v, want it done; logs %s", c.board.state, c.marks.done, c.logs)
 			}
 		})
 	}
@@ -726,7 +772,7 @@ func TestPollLeavesAnUnsettledMoveOfAChangedTicket(t *testing.T) {
 				if len(c.board.bodies) != 0 || len(c.marks.calls) != 0 {
 					t.Errorf("Linear received %v and marks %v, want nothing", c.board.bodies, c.marks.calls)
 				}
-				if !strings.Contains(c.logs.String(), "level=WARN msg=blockerMoveUnsettled ticket=FRG-1") {
+				if !strings.Contains(c.logs.String(), "level=WARN msg=mergedTicketMoveUnsettled ticket=FRG-1") {
 					t.Errorf("logs = %s, want the unsettled move told on each poll", c.logs)
 				}
 			}
@@ -767,7 +813,7 @@ func TestATruncatedListingIsWholeForATicketCreatedAfterIt(t *testing.T) {
 			}
 			c.poll(t, context.Background())
 			if c.board.state != tt.want {
-				t.Errorf("the blocker is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
+				t.Errorf("the ticket is in %s, want %s; logs %s", c.board.state, tt.want, c.logs)
 			}
 		})
 	}
@@ -778,7 +824,7 @@ func TestPollMovesNothingItCannotRecordFirst(t *testing.T) {
 		spoil func(*clearing)
 		log   string
 	}{
-		"the store fails":                     {func(c *clearing) { c.marks.beginErr = errFirestore }, "blockerNotMarkedDone"},
+		"the store fails":                     {func(c *clearing) { c.marks.beginErr = errFirestore }, "mergedTicketNotMarkedDone"},
 		"the run started or was marked since": {func(c *clearing) { c.marks.notEnded = true }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -786,7 +832,7 @@ func TestPollMovesNothingItCannotRecordFirst(t *testing.T) {
 			tt.spoil(c)
 			c.poll(t, context.Background())
 			if c.board.moves() != 0 {
-				t.Errorf("the blocker was moved %d times, want none", c.board.moves())
+				t.Errorf("the ticket was moved %d times, want none", c.board.moves())
 			}
 			if !strings.Contains(c.logs.String(), tt.log) {
 				t.Errorf("logs = %s, want %q", c.logs, tt.log)
@@ -800,7 +846,9 @@ func TestPollCutShortSettlesTheMoveInHandAndStartsNoOther(t *testing.T) {
 	c.issues = append(c.issues, phaseIssue("FRG-3", "started", "P1", 1, "agent-1"))
 	c.issues[1].BlockedByOpen = append(c.issues[1].BlockedByOpen, "FRG-3")
 	c.runs.runs["FRG-3"] = TicketRun{Ended: true, PullURL: "https://github.com/octo/widget/pull/8", UpdatedAt: phaseNow}
-	c.merge(ClosedPR{Number: 8, Title: "feat: FRG-3 the other blocker", Body: provenBody, URL: "https://github.com/octo/widget/pull/8"})
+	c.merge(ClosedPR{Number: 8, Title: "feat: FRG-3 the other ticket", Body: provenBody, URL: "https://github.com/octo/widget/pull/8"})
+	c.issues = append(c.issues, phaseIssue("FRG-4", "started", "P1", 1, "agent-1"))
+	c.merge(ClosedPR{Number: 9, Title: "feat: FRG-4 the page", Body: provenBody, URL: "https://github.com/octo/widget/pull/9"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c.board.onMove = cancel
@@ -808,9 +856,53 @@ func TestPollCutShortSettlesTheMoveInHandAndStartsNoOther(t *testing.T) {
 	if want := []string{"begin FRG-1", "confirm FRG-1"}; !slices.Equal(c.marks.calls, want) || c.marks.settleCtxErr != nil {
 		t.Errorf("done marks = %v settled under %v, want %v on a live context", c.marks.calls, c.marks.settleCtxErr, want)
 	}
-	if c.board.moves() != 1 || !strings.Contains(c.logs.String(), "blockersNotAllCleared") {
-		t.Errorf("%d moves, logs %s, want the second blocker left for the next poll", c.board.moves(), c.logs)
+	if c.board.moves() != 1 || !strings.Contains(c.logs.String(), "msg=mergedTicketsNotAllMarked tickets=1") {
+		t.Errorf("%d moves, logs %s, want the second ticket left for the next poll", c.board.moves(), c.logs)
 	}
+}
+
+func TestClearBlockersMarksEveryMergedTicketDoneInOnePoll(t *testing.T) {
+	const total = 12
+	var issues []Issue
+	var titles []string
+	runs := map[string]TicketRun{}
+	for i := 1; i <= total; i++ {
+		id := fmt.Sprintf("FRG-%d", i)
+		issues = append(issues, phaseIssue(id, "started", "P1", float64(i), "agent-1"))
+		runs[id] = TicketRun{Ended: true, PullURL: blockerPull, UpdatedAt: phaseNow.Add(-time.Hour)}
+		titles = append(titles, id)
+	}
+	pr := ClosedPR{Number: 7, Title: "feat: " + strings.Join(titles, " "), Body: provenBody, URL: blockerPull, MergedAt: phaseNow}
+	closed := []repoClosed{{repo: "octo/widget", whole: true, prs: []ClosedPR{pr}}}
+	marks := &fakeDoneMarks{begun: map[string]time.Time{}, done: map[string]bool{}}
+	completer := &recordingCompleter{}
+	var d Deps
+	logs := captureLogs(&d)
+	d.Now = func() time.Time { return phaseNow }
+	d.ProjectPhases = ProjectPhaseDeps{Runs: &markedRuns{runs: runs, marks: marks}, Completer: completer, DoneMarks: marks}
+	projects := []PhaseProject{{Repository: "octo/widget", LinearProject: "Roadmap", ClearBlockers: true}}
+	open := map[string][]ClosedPR{"octo/widget": nil}
+
+	clearBlockers(context.Background(), d, projects, issues, closed, open)
+	if len(completer.moved) != total || len(marks.done) != total {
+		t.Errorf("moved %d tickets and marked %d done, want %d", len(completer.moved), len(marks.done), total)
+	}
+	if strings.Contains(logs.String(), "mergedTicketsNotAllMarked") {
+		t.Errorf("logs = %s, want the whole poll marked", logs)
+	}
+}
+
+type recordingCompleter struct {
+	moved []string
+}
+
+func (r *recordingCompleter) CompletionMove(_ context.Context, ticketID string) (TicketMove, bool, error) {
+	return TicketMove{IssueID: ticketID, StateID: "state-done", From: phaseNow}, true, nil
+}
+
+func (r *recordingCompleter) MoveTicket(_ context.Context, ticketID string, _ TicketMove) (bool, error) {
+	r.moved = append(r.moved, ticketID)
+	return true, nil
 }
 
 func TestPollBoundsTheWholeStep(t *testing.T) {

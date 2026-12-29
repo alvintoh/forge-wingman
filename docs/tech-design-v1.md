@@ -261,12 +261,14 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
     the next poll, with no `runner requeue`.
 
-12. **Mark a merged blocker Done** (*Added (2026-12-26), FRG-545*). While a project's
+12. **Mark a merged ticket Done** (*Added (2026-12-26), FRG-545; updated
+    (2026-12-28), FRG-577*). While a project's
     `clear_blockers` setting is on, stopped or not, the poll moves a ticket of that project to
     its team's completed state (the one named Done, else the first), keeping its place in the
-    Linear list and reading both back. The ticket must be open, block another open ticket of a
-    listed project, and have been built by a run whose own pull request merged and was not
-    reverted, with nothing left to check. Whatever waited on it can be claimed by the next poll.
+    Linear list and reading both back. The ticket must be open and have been built by a run whose
+    own pull request merged and was not reverted, with nothing left to check. It is marked Done
+    whether or not another open ticket blocks on it, and whatever waited on it can be claimed by
+    the next poll.
 
     **Something is left to check** when any merged, unreverted pull request whose title names
     the ticket has an unticked checkbox, or a ⏳ or ❌ (or its shortcode) in its Verification
@@ -295,7 +297,7 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     **A ticket seen closed once is never moved again**, whoever closed it, so one the owner reopens
     stays open. Each poll writes `ticket_done_at` on the ended run rows of the tickets Linear holds
     completed or canceled, among the rows updated in the last 30 days that it already reads for the inbox. So
-    a blocker whose run last changed before that is left open too: it may have been closed once
+    a merged ticket whose run last changed before that is left open too: it may have been closed once
     unseen. A ticket closed and reopened between two polls is not seen.
 
     **A move is recorded before it is made.** The run row takes `ticket_done_begun_at` and the
@@ -304,7 +306,7 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     poll tries again. One whose outcome is lost (a timeout, a broken connection, a poll cut short)
     keeps them: a later poll tries again while the ticket's `updatedAt` is the one recorded, since
     the move then never landed, and otherwise leaves the ticket alone and logs
-    `blockerMoveUnsettled` on every poll.
+    `mergedTicketMoveUnsettled` on every poll.
 
 13. **Start the blockers of a ticket the owner handed over** (*Added (2026-12-26), FRG-546*).
     Handing over a ticket, in Linear or by START, covers its blockers, and nothing else starts by

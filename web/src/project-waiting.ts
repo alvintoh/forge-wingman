@@ -72,7 +72,7 @@ export function reasonOf(
       return clearBlockers
         ? others(`has not started yet.${starts === null ? "" : ` It starts ${starts}.`}`)
         : mine(
-            "delegate it to Forge Wingman in Linear, or turn on Auto-clear blockers in Configuration.",
+            "delegate it to Forge Wingman in Linear, or turn on Auto-clear blockers and mark merged tickets Done in Configuration.",
           );
     case "merge":
       return mine("merge its pull request.");
