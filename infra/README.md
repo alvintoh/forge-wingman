@@ -830,7 +830,11 @@ requests), and needs both. Without them GitHub refuses it, the dispatcher logs
 
 The dispatcher's checks phase reads check runs, commit statuses and the branch rules of
 each listed repository with no permission beyond those above, which works only on a public
-repository; a private one is unsupported, since fine-grained tokens have no Checks permission.
+repository; a private one is unsupported there, since fine-grained tokens have no Checks
+permission. The failed merge-check notice reads a merge commit's check runs through GraphQL's
+`statusCheckRollup`, as `PullSummaries` does, so it works on a private repository too; a read
+GitHub refuses is logged with GitHub's reason, as `mergeChecksUnread` for a check read and
+`mergeChecksListingFailed` for the closed listing.
 
 `secrets.tf` creates four more, empty and readable by no identity until the code
 that reads each lands and grants its own (`notice.tf` grants the dispatcher

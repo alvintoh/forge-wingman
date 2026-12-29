@@ -48,8 +48,10 @@ type Result struct {
 // priority order claiming every run Admit lets start, tells each deferred
 // build why it waits in its ticket's agent session once the claims are
 // dispatched, abandons the claims that outlived their window, measures the
-// merges that landed since the last poll and every open runner PR's lines so far, raises a notice for each run stuck past its limit and for each listed
-// repository whose branch rules stopped requiring the merge checks, records
+// merges that landed since the last poll and every open runner PR's lines so
+// far, raises a notice for each run stuck past its limit, for each listed
+// repository whose branch rules stopped requiring the merge checks, and for
+// each failed check on a merged runner pull request's merge commit, records
 // whether each listed repository could be read and the names of the Linear
 // projects an added one may be picked from, posts the notices waiting,
 // whatever the rest of the poll did, and last brings every auto-merge pull
@@ -62,6 +64,7 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	if name := d.missing(); name != "" {
 		return Result{}, fmt.Errorf("dispatcher dependency %s is not set", name)
 	}
+	d.PullRequests = withCachedClosedPullRequests(d.PullRequests)
 	res, err := poll(ctx, d, c)
 	// The deferrals are told after the poll's dispatch, so a slow or failed post
 	// never delays a claim's dispatch.
@@ -88,6 +91,11 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	cancelChecks()
 	LogPhase(d.Logger, "checks", start, d.Now())
 	start = d.Now()
+	mergeChecksCtx, cancelMergeChecks := context.WithTimeout(ctx, mergeCommitChecksTimeout)
+	mergeChecksErr := noticeFailedMergeCommitChecks(mergeChecksCtx, d, c.Repos)
+	cancelMergeChecks()
+	LogPhase(d.Logger, "mergeCommitChecks", start, d.Now())
+	start = d.Now()
 	rulesetCtx, cancelRuleset := context.WithTimeout(ctx, rulesetTimeout)
 	rulesetErr := noticeRulesetDrift(rulesetCtx, d, c.Repos)
 	cancelRuleset()
@@ -106,7 +114,7 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	bringBehindUpToDate(updateCtx, d, c.Repos, res.openPulls)
 	cancelUpdate()
 	LogPhase(d.Logger, "pullUpdates", start, d.Now())
-	return res, errors.Join(err, sweepErr, rewriteErr, checksErr, rulesetErr, decideErr, stuckErr, noticeErr)
+	return res, errors.Join(err, sweepErr, rewriteErr, checksErr, mergeChecksErr, rulesetErr, decideErr, stuckErr, noticeErr)
 }
 
 // LogPhase logs how long one phase of a poll took, so a slow poll can be traced
