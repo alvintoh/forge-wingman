@@ -17,7 +17,7 @@ import (
 
 // mergedPulls gives the shared checks fake a repository with no merges, so polls
 // built on it read nothing here.
-func (*fakeChecksGitHub) mergedPulls(context.Context, string) ([]mergedPull, bool, error) {
+func (*fakeChecksGitHub) mergedPulls(context.Context, string) ([]checkedMerge, bool, error) {
 	return nil, false, nil
 }
 
@@ -28,7 +28,7 @@ type mergeChecksGitHub struct {
 	client GitHub
 }
 
-func (g mergeChecksGitHub) mergedPulls(ctx context.Context, repo string) ([]mergedPull, bool, error) {
+func (g mergeChecksGitHub) mergedPulls(ctx context.Context, repo string) ([]checkedMerge, bool, error) {
 	return g.client.mergedPulls(ctx, repo)
 }
 
@@ -218,7 +218,7 @@ func TestFailedMergeChecks(t *testing.T) {
 }
 
 func TestMergeCheckNoticeShowsAHostileCheckNameAsPlainText(t *testing.T) {
-	n := mergeCheckNotice(scratch, mergedPull{Number: 7}, "`<!channel>` &\n<https://evil.example|ok>\r")
+	n := mergeCheckNotice(scratch, checkedMerge{Number: 7}, "`<!channel>` &\n<https://evil.example|ok>\r")
 	want := "check `'&lt;!channel&gt;' &amp; &lt;https://evil.example|ok&gt; ` failed on the merge commit"
 	if n.Detail != want {
 		t.Fatalf("detail = %q, want %q", n.Detail, want)
@@ -321,7 +321,7 @@ type deadlineMergeChecks struct {
 	given []time.Duration
 }
 
-func (g *deadlineMergeChecks) mergedPulls(ctx context.Context, _ string) ([]mergedPull, bool, error) {
+func (g *deadlineMergeChecks) mergedPulls(ctx context.Context, _ string) ([]checkedMerge, bool, error) {
 	deadline, _ := ctx.Deadline()
 	g.given = append(g.given, time.Until(deadline))
 	return nil, false, context.DeadlineExceeded

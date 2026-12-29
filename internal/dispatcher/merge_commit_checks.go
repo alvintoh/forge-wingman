@@ -37,10 +37,10 @@ const (
 // newer merge often cancels an older one's deploy.
 var failedConclusions = []string{"FAILURE", "TIMED_OUT", "STARTUP_FAILURE"}
 
-// mergedPull is one merged pull request and the checks on the commit its merge
+// checkedMerge is one merged pull request and the checks on the commit its merge
 // made on the base branch, which GitHub names for a squash, a rebase and a merge
 // commit alike.
-type mergedPull struct {
+type checkedMerge struct {
 	Number      int       `json:"number"`
 	URL         string    `json:"url"`
 	Head        string    `json:"headRefName"`
@@ -86,7 +86,7 @@ func (c mergeCheck) title() string {
 // were left out. Pull requests may come with an error, when GitHub answered only
 // part of the read.
 type mergeChecksReader interface {
-	mergedPulls(ctx context.Context, repo string) (pulls []mergedPull, more bool, err error)
+	mergedPulls(ctx context.Context, repo string) (pulls []checkedMerge, more bool, err error)
 }
 
 var _ mergeChecksReader = GitHub{}
@@ -164,7 +164,7 @@ var slackText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`",
 
 // mergeCheckNotice names repo's pull request and the check that failed on its
 // merge commit.
-func mergeCheckNotice(repo string, pull mergedPull, check string) Notice {
+func mergeCheckNotice(repo string, pull checkedMerge, check string) Notice {
 	return Notice{
 		ID:     mergeCheckNoticeKey + url.PathEscape(repo) + "-" + pull.MergeCommit.SHA + "-" + url.PathEscape(check),
 		Class:  mergeCheckClass + repo + "#" + strconv.Itoa(pull.Number),
@@ -193,7 +193,7 @@ var mergedPullsQuery = fmt.Sprintf(`query($owner: String!, $name: String!) {
 // mergedPulls reads repo's merged pull requests and their merge commits' checks
 // with one GraphQL request. Errors GitHub answers beside data come back with that
 // data, as an *APIError carrying the first one's message.
-func (g GitHub) mergedPulls(ctx context.Context, repo string) ([]mergedPull, bool, error) {
+func (g GitHub) mergedPulls(ctx context.Context, repo string) ([]checkedMerge, bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	action := "read the merge checks of " + repo
 	// Strings always encode.
@@ -212,7 +212,7 @@ func (g GitHub) mergedPulls(ctx context.Context, repo string) ([]mergedPull, boo
 					PageInfo struct {
 						More bool `json:"hasNextPage"`
 					} `json:"pageInfo"`
-					Nodes []mergedPull `json:"nodes"`
+					Nodes []checkedMerge `json:"nodes"`
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		} `json:"data"`
