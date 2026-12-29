@@ -69,7 +69,21 @@ const (
 	FixStopBudget FixStop = "budget"
 	// FixStopCap is a loop that ran its rounds with findings still open.
 	FixStopCap FixStop = "round-cap"
+	// FixStopGate is a round whose work failed the repository's own checks, so it
+	// was not committed and nothing is pushed.
+	FixStopGate FixStop = "gate-failed"
+	// FixStopHeadMoved is a pull request's branch that was no longer at the head the
+	// round was given when it started, so no agent ran.
+	FixStopHeadMoved FixStop = "head-moved"
 )
+
+// fixGateError is a fix round whose work a check failed: the gate, or generate,
+// or checkRunTime when the loop's budget ran out under them.
+type fixGateError struct{ gate, output string }
+
+func (e *fixGateError) Error() string {
+	return fmt.Sprintf("the round was not pushed: %s failed\n\n%s", e.gate, truncate(e.output, checkFeedbackLimit))
+}
 
 // noDeclineReason is recorded for a decline whose line named no reason, rather
 // than dropping the decline from the record.
@@ -383,6 +397,62 @@ func namesFinding(entry, text string) bool {
 	return utf8.RuneCountInString(short) >= minQuotedFindingChars && strings.Contains(long, short)
 }
 
+// settleFixRound readies a round's edits to be checked or committed: the git
+// configuration and HEAD are the ones the round started with, expected is still
+// the branch's commit, and every workflow edit is put back. A round that held
+// nothing else stops.
+func settleFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, expected string) error {
+	if err := wt.Verify(ctx); err != nil {
+		switch {
+		case errors.Is(err, ErrGitTampered):
+			return stopWith(OutcomeStopped, StopGitTampered, err)
+		case errors.Is(err, ErrHeadMoved):
+			return stopWith(OutcomeStopped, StopHeadMoved, err)
+		}
+		return stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	before, err := wt.HeadCommit(ctx)
+	if err != nil {
+		return stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if before != expected {
+		return stopWith(OutcomeStopped, StopHeadMoved, fmt.Errorf("%w: the branch is at %s, not %s", ErrHeadMoved, before, expected))
+	}
+	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if err != nil {
+		return stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if only {
+		return workflowStop(sum.WorkflowChanges)
+	}
+	return nil
+}
+
+// checkFixRound runs the starting commit's format and generate commands and its
+// gates, or the default ones, on a round's settled edits, as a build round does,
+// until deadline. A failure is a *fixGateError, and a check that could not run or
+// changed a file it may not is a *StopError. A round that changed nothing is not
+// checked.
+func checkFixRound(ctx context.Context, d BuildDeps, wt Worktree, sum *Summary, round int, deadline time.Time) error {
+	dirty, err := wt.Dirty(ctx)
+	if err != nil {
+		return stopWith(OutcomeInfraFailure, StopChecksRun, err)
+	}
+	if !dirty {
+		return nil
+	}
+	gate, output, err := checksWithin(ctx, d, wt, sum, deadline, round,
+		&fixGateError{checkRunTime, stageBudgetSpent("fix-round", fixRoundsBudget)})
+	if err != nil {
+		return err
+	}
+	if gate != "" {
+		checkGatesLogGate(d.Logger, gate, output)
+		return &fixGateError{gate, output}
+	}
+	return nil
+}
+
 // fixRoundCommit commits a round's edits to the pull request's branch as the
 // runner, returning the commit it made and whether it made one. The commit
 // carries FixRoundTrailer and the round's agent-call number, which is how the
@@ -394,28 +464,8 @@ func namesFinding(entry, text string) bool {
 // committed: a branch the agent moved elsewhere would carry them onto the wrong
 // base.
 func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, round int, expected, text string) (string, bool, error) {
-	if err := wt.Verify(ctx); err != nil {
-		switch {
-		case errors.Is(err, ErrGitTampered):
-			return "", false, stopWith(OutcomeStopped, StopGitTampered, err)
-		case errors.Is(err, ErrHeadMoved):
-			return "", false, stopWith(OutcomeStopped, StopHeadMoved, err)
-		}
-		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-	}
-	before, err := wt.HeadCommit(ctx)
-	if err != nil {
-		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-	}
-	if before != expected {
-		return "", false, stopWith(OutcomeStopped, StopHeadMoved, fmt.Errorf("%w: the branch is at %s, not %s", ErrHeadMoved, before, expected))
-	}
-	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
-	if err != nil {
-		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
-	}
-	if only {
-		return "", false, workflowStop(sum.WorkflowChanges)
+	if err := settleFixRound(ctx, d, c, wt, sum, expected); err != nil {
+		return "", false, err
 	}
 	var msg CommitMessage
 	msg.adopt(text, c.Ticket.ID)
@@ -441,7 +491,7 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	if err != nil {
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	if after == before {
+	if after == expected {
 		return "", false, nil
 	}
 	for _, secret := range c.Secrets {
@@ -461,8 +511,8 @@ func branchMismatch(on, want string) error {
 	return stopWith(OutcomeStopped, StopBranchMismatch, fmt.Errorf("%w: it is on %q, not %q", ErrBranchMismatch, on, want))
 }
 
-// RunFixRound makes one fix round on wt: the agent's edits, then the local
-// commit. It publishes nothing and reads no review — the caller publishes the
+// RunFixRound makes one fix round on wt: the agent's edits, the repository's
+// checks on them, then the local commit. It publishes nothing and reads no review — the caller publishes the
 // commit and decides the next step from the findings it reads itself — and
 // returns the round's record and the commit it made, empty when the round
 // changed no file. sum collects the round's agent calls, so a loop's rounds
@@ -470,7 +520,8 @@ func branchMismatch(on, want string) error {
 //
 // An agent or commit failure, a worktree off the pull request's branch or head,
 // and a tampered git configuration are returned as a *StopError, as in a build,
-// with no round record: the caller is left nothing it may publish. A branch or
+// with no round record: the caller is left nothing it may publish. Checks that
+// failed are a *fixGateError with the round's record, which names no commit. A branch or
 // head mismatch also satisfies errors.Is for ErrBranchMismatch or ErrHeadMoved.
 // A round with no findings or an unreadable head is a plain error, and one the
 // loop's budget no longer leaves room for is ErrFixRoundsBudget.
@@ -511,9 +562,9 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 	if started.After(now.Add(FixRoundsClockSkew)) {
 		return ReviewFixRound{}, "", fmt.Errorf("%w: the loop's start %s is ahead of the clock", ErrFixRoundsBudget, started.Format(time.RFC3339))
 	}
-	timeout, inBudget := roundTimeout(c.AgentTimeout, started, now, fixRoundsBudget, reviewStartRoom)
-	if !inBudget {
-		return ReviewFixRound{}, "", fmt.Errorf("%w: %s", ErrFixRoundsBudget, stageBudgetSpent("fix-round", fixRoundsBudget))
+	timeout, err := fixRoundTimeout(c, started, now)
+	if err != nil {
+		return ReviewFixRound{}, "", err
 	}
 	text := findingsText(issued)
 	order := buildOrder(c)
@@ -526,6 +577,17 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 	}
 	round := ReviewFixRound{Step: sum.Steps[len(sum.Steps)-1], Session: resumed, Findings: fixFindingLines(issued),
 		Declined: parseFixDeclines(fixText)}
+	if err := settleFixRound(ctx, d, c, wt, sum, r.Head); err != nil {
+		return ReviewFixRound{}, "", err
+	}
+	if err := checkFixRound(ctx, d, wt, sum, num, started.Add(fixRoundsBudget)); err != nil {
+		var failed *fixGateError
+		if errors.As(err, &failed) {
+			return round, "", err
+		}
+		return ReviewFixRound{}, "", err
+	}
+	// The checks ran the branch's own code, so fixRoundCommit settles the worktree again.
 	// fixRoundCommit reports an empty commit for a round that changed no file,
 	// so the sha alone says whether the round made one.
 	sha, _, err := fixRoundCommit(ctx, d, c, wt, sum, num, r.Head, fixText)
@@ -534,6 +596,16 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 	}
 	round.Commit = sha
 	return round, sha, nil
+}
+
+// fixRoundTimeout is how long a round's agent may run at now in a loop that began
+// at started, or ErrFixRoundsBudget when the loop's budget leaves it no room.
+func fixRoundTimeout(c BuildConfig, started, now time.Time) (time.Duration, error) {
+	timeout, inBudget := roundTimeout(c.AgentTimeout, started, now, fixRoundsBudget, reviewStartRoom)
+	if !inBudget {
+		return 0, fmt.Errorf("%w: %s", ErrFixRoundsBudget, stageBudgetSpent("fix-round", fixRoundsBudget))
+	}
+	return timeout, nil
 }
 
 // fixRoundCap is a caller's cap held to 1 through DefaultReviewFixRounds: zero, a
@@ -641,12 +713,17 @@ func RunFixRounds(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 			stop, detail = FixStopBudget, stageBudgetSpent("fix-round", fixRoundsBudget)
 			break
 		}
-		if err != nil {
+		var failed *fixGateError
+		if err != nil && !errors.As(err, &failed) {
 			return fail(err)
 		}
 		calls, session = round.Step.Round, round.Session
 		res.Rounds = append(res.Rounds, round)
 		cur := &res.Rounds[len(res.Rounds)-1]
+		if failed != nil {
+			stop, detail = FixStopGate, failed.Error()
+			break
+		}
 		if sha == "" {
 			stop, detail = FixStopNoChange, fmt.Sprintf("round %d changed no file", n)
 			break

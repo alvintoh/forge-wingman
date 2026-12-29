@@ -258,10 +258,17 @@ func TestFixRoundJobReportsAnEmptyCommitForARoundThatChangesNoFile(t *testing.T)
 func TestFixRoundJobStopsWhenTheBranchIsNotAtTheHead(t *testing.T) {
 	j := newFixJob(t, fixAgent())
 	j.in.Head = strings.Repeat("a", 40)
-	_, err := j.run()
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopHeadMoved || j.agent.calls != 0 {
-		t.Fatalf("err = %v with %d agent calls, want the head-moved stop and no agent run", err, j.agent.calls)
+	j.deps.Setup = func(context.Context, string, SetupCommand) (func() error, error) {
+		t.Error("setup ran for a branch that moved")
+		return nil, errors.New("setup ran")
+	}
+	commitChecksFile(t, j.repo, `{"setup":{"argv":["setup-cmd"]},"gates":[{"name":"a","argv":["true"]}]}`)
+	res, err := j.run()
+	if err != nil || res.Stop != FixStopHeadMoved || res.Commit != "" || res.Detail == "" || j.agent.calls != 0 {
+		t.Fatalf("res = %+v, err = %v with %d agent calls, want the head-moved stop and no agent run", res, err, j.agent.calls)
+	}
+	if files := artifactFiles(t, j.in.OutDir); len(files) != 0 {
+		t.Fatalf("wrote %v, want no artifact", files)
 	}
 }
 
@@ -371,5 +378,199 @@ func TestWriteFixStateLeavesNothingWhenTheNextJobWouldRejectIt(t *testing.T) {
 	}
 	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("stat = %v, want no file written", statErr)
+	}
+}
+
+// checkedFixJob is a job whose starting commit holds a checks file with a setup, a
+// format, a generate and a gate command, whose agent edits fix.go. Every command
+// adds itself to order.
+func checkedFixJob(t *testing.T, gateFails bool) (j fixJob, order *[]string, setupAt *string) {
+	t.Helper()
+	order, setupAt = &[]string{}, new(string)
+	agent := &fakeAgent{events: fixEvents(""), edit: func(dir string) error {
+		*order = append(*order, "agent")
+		return os.WriteFile(filepath.Join(dir, "fix.go"), []byte("package x\n"), 0o600)
+	}}
+	j = newFixJob(t, agent)
+	commitChecksFile(t, j.repo, `{"setup":{"argv":["setup-cmd"]},"format":{"argv":["fmt-cmd"]},
+		"generate":{"argv":["gen-cmd"]},"generated":["gen"],"gates":[{"name":"custom-gate","argv":["true"]}]}`)
+	j.deps.Setup = func(_ context.Context, commit string, _ SetupCommand) (func() error, error) {
+		*order, *setupAt = append(*order, "setup"), commit
+		return func() error { *order = append(*order, "setup removed"); return nil }, nil
+	}
+	calls := &checkCalls{
+		format: func(_ context.Context, dir string) (bool, string, error) {
+			*order = append(*order, "format")
+			return false, "", os.WriteFile(filepath.Join(dir, "fix.go"), []byte("package x // formatted\n"), 0o600)
+		},
+		generate: func(_ context.Context, dir string) (bool, string, error) {
+			*order = append(*order, "generate")
+			writeRepoFile(t, dir, "gen/out.go", "package gen\n")
+			return false, "", nil
+		},
+		gate: func(string) bool { *order = append(*order, "gate"); return gateFails },
+	}
+	j.deps.Checks = calls.run
+	return j, order, setupAt
+}
+
+func TestFixRoundJobCommitsWhatTheRepositorysChecksPassed(t *testing.T) {
+	j, order, setupAt := checkedFixJob(t, false)
+	res, err := j.run()
+	if err != nil || res.Commit == "" || res.Stop != "" {
+		t.Fatalf("res = %+v, err = %v, want a commit", res, err)
+	}
+	if got := strings.Join(*order, ","); got != "setup,agent,format,generate,gate,setup removed" {
+		t.Fatalf("order = %s", got)
+	}
+	if main := headOf(t, j.repo); *setupAt != main || main == j.head {
+		t.Fatalf("setup ran at %s, want the starting commit %s and not the pull request's %s", *setupAt, main, j.head)
+	}
+	if got := mustGit(t, j.repo, "show", res.Commit+":fix.go"); !strings.Contains(got, "formatted") {
+		t.Fatalf("committed fix.go = %q, want what the formatter wrote", got)
+	}
+	if got := mustGit(t, j.repo, "show", res.Commit+":gen/out.go"); got != "package gen\n" {
+		t.Fatalf("committed gen/out.go = %q, want what generate wrote", got)
+	}
+}
+
+func TestFixRoundJobLeavesARoundThatFailsAGateUncommitted(t *testing.T) {
+	j, _, _ := checkedFixJob(t, true)
+	res, err := j.run()
+	if err != nil || res.Commit != "" || res.Round != 1 || res.Stop != FixStopGate {
+		t.Fatalf("res = %+v, err = %v, want no commit and the gate stop", res, err)
+	}
+	if !strings.Contains(res.Detail, "custom-gate") || !strings.Contains(res.Detail, "gate output") {
+		t.Fatalf("detail = %q, want the gate and its output", res.Detail)
+	}
+	if got := strings.Join(artifactFiles(t, j.in.OutDir), ","); got != "fix-state.json" {
+		t.Fatalf("artifact files = %s, want the state alone", got)
+	}
+	if got := readFixState(t, j.in.OutDir); got.Round != 1 || len(got.Rounds) != 1 || got.Rounds[0].Commit != "" {
+		t.Fatalf("state = %+v, want the round recorded with no commit", got)
+	}
+	if got := strings.TrimSpace(mustGit(t, j.repo, "rev-parse", fixBranch)); got != j.head {
+		t.Fatalf("branch at %s, want it left at %s", got, j.head)
+	}
+}
+
+func TestFixRoundJobChecksNothingForARoundThatChangedNoFile(t *testing.T) {
+	j, order, _ := checkedFixJob(t, true)
+	j.agent.edit = nil
+	if res, err := j.run(); err != nil || res.Stop != FixStopNoChange {
+		t.Fatalf("res = %+v, err = %v, want the no-change stop", res, err)
+	}
+	if got := strings.Join(*order, ","); got != "setup,setup removed" {
+		t.Fatalf("order = %s, want no format or gates", got)
+	}
+}
+
+func TestFixRoundJobStopsOnItsChecksBeforeTheAgent(t *testing.T) {
+	for name, tt := range map[string]struct {
+		breaks func(t *testing.T, j *fixJob)
+		want   StopReason
+	}{
+		"an invalid checks file": {func(t *testing.T, j *fixJob) { commitChecksFile(t, j.repo, `{"gates":[]}`) }, StopChecksConfigInvalid},
+		"a setup that failed": {func(_ *testing.T, j *fixJob) {
+			j.deps.Setup = func(context.Context, string, SetupCommand) (func() error, error) {
+				return nil, errors.New("setup broke")
+			}
+		}, StopChecksRun},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j, _, _ := checkedFixJob(t, false)
+			tt.breaks(t, &j)
+			_, err := j.run()
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != tt.want || j.agent.calls != 0 {
+				t.Fatalf("err = %v after %d agent calls, want %s after none", err, j.agent.calls, tt.want)
+			}
+		})
+	}
+}
+
+// The gates run the branch's own code, which could move the branch under the round.
+func TestFixRoundJobRefusesABranchItsGatesMoved(t *testing.T) {
+	j, _, _ := checkedFixJob(t, false)
+	checks := j.deps.Checks
+	j.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
+		if checksConfigFrom(ctx).Gates[0].Name != "custom-gate" {
+			return checks(ctx, dir, changed)
+		}
+		mustGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved")
+		return "", "", nil
+	}
+	_, err := j.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopHeadMoved {
+		t.Fatalf("err = %v, want the head-moved stop", err)
+	}
+	if files := artifactFiles(t, j.in.OutDir); len(files) != 0 {
+		t.Fatalf("wrote %v, want nothing to push", files)
+	}
+}
+
+func TestFixRoundJobEndsTheLoopWhenTheBudgetRunsOutUnderTheChecks(t *testing.T) {
+	j, _, _ := checkedFixJob(t, false)
+	start := j.now
+	late := false
+	j.deps.Now = func() time.Time {
+		if late {
+			return start.Add(fixRoundsBudget - time.Millisecond)
+		}
+		return start
+	}
+	edit := j.agent.edit
+	j.agent.edit = func(dir string) error { late = true; return edit(dir) }
+	j.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	res, err := j.run()
+	if err != nil || res.Commit != "" || res.Stop != FixStopGate || !strings.Contains(res.Detail, "budget") {
+		t.Fatalf("res = %+v, err = %v, want the gate stop naming the budget", res, err)
+	}
+}
+
+func TestFixRoundJobPutsWorkflowEditsBackBeforeItsChecks(t *testing.T) {
+	j, order, _ := checkedFixJob(t, false)
+	j.agent.edit = func(dir string) error {
+		writeRepoFile(t, dir, ".github/workflows/ci.yml", "name: agent\n")
+		return nil
+	}
+	_, err := j.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopWorkflowChange {
+		t.Fatalf("err = %v, want the workflow-change stop", err)
+	}
+	if got := strings.Join(*order, ","); got != "setup,setup removed" {
+		t.Fatalf("order = %s, want no check of an edit the round may not keep", got)
+	}
+}
+
+func TestFixRoundJobStopsBeforeTheAgentWithoutTheListedPostgres(t *testing.T) {
+	fakePostgresDocker(t)
+	t.Setenv("DOCKER_PG_ABSENT", "1")
+	t.Setenv("DOCKER_PG_PULL", "fail")
+	j, _, _ := checkedFixJob(t, false)
+	commitChecksFile(t, j.repo, `{"gates":[{"name":"custom-gate","argv":["true"]}],"services":["postgres"]}`)
+	j.deps.postgres.pullPause = time.Millisecond
+	_, err := j.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopChecksRun || !strings.Contains(err.Error(), "postgres image") || j.agent.calls != 0 {
+		t.Fatalf("err = %v after %d agent calls, want the image named after none", err, j.agent.calls)
+	}
+}
+
+func TestFixRoundJobRunsNoSetupForARoundItsBudgetHasNoRoomFor(t *testing.T) {
+	j, order, _ := checkedFixJob(t, false)
+	state := NewFixRoundsState(1, 1, j.now.Add(-fixRoundsBudget+time.Second), "ses_1", nil, nil)
+	j.in.State = &state
+	res, err := j.run()
+	if err != nil || res.Stop != FixStopBudget || res.Round != 1 {
+		t.Fatalf("res = %+v, err = %v, want the budget stop", res, err)
+	}
+	if len(*order) != 0 {
+		t.Fatalf("ran %v, want nothing", *order)
 	}
 }

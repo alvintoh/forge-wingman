@@ -937,6 +937,10 @@ func escapeControl(s string) string {
 	return b.String()
 }
 
+// setToMergeWords opens what a review comment says of a pull request whose merge
+// it requests. fix-await reads them back, to leave that merge time to land.
+const setToMergeWords = "This pull request is set to merge once "
+
 // mergeWords is what a review comment says about the merge decision: the gate
 // that held it, or that it is set to merge once the checks it names pass. A
 // review that returned no verdict says it merges without one, since none
@@ -944,7 +948,7 @@ func escapeControl(s string) string {
 func mergeWords(note mergeNote, reviewed bool) string {
 	switch {
 	case note.Requested && reviewed:
-		return "This pull request is set to merge once " + checksPass(note.Checks) + " at this head."
+		return setToMergeWords + checksPass(note.Checks) + " at this head."
 	case note.Requested:
 		return "This pull request is to be merged without review once " + checksPass(note.Checks) + " at this head."
 	case note.Withdraw:

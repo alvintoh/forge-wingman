@@ -1699,9 +1699,11 @@ may reach.
 6. Leave its automatic merges off, which is how a repository starts.
 7. [List it](#list-a-project), last: from the next poll the dispatcher can start runs on it.
 8. Run one small ticket. After `pr-review.yml` has posted a real verdict, automatic merges can go
-   on: `runner auto-merge -mode on -repo <owner>/<repository>`. Keep them off for a private
-   repository: the dispatcher cannot read its checks after a merge ([Dispatcher](#dispatcher)), so
-   it would not notice one that broke `main`.
+   on: `runner auto-merge -mode on -repo <owner>/<repository>`. On a private repository the
+   dispatcher prepares no revert for a merge that broke `main`, since its token cannot read the
+   check runs there. It can only send a notice of the failed check, once the App has
+   **Checks: Read-only** ([Dispatcher](#dispatcher)), which has not been tried on one yet. Turn
+   merges on there only if that is enough.
 
 ### What it must hold
 
@@ -1781,8 +1783,18 @@ jobs:
 - `run.yml` has the same inputs on both of its triggers, and a new one is added there first: the
   dispatcher's call answers 422 for an input the wrapper does not declare.
 
-A called run differs in two ways: it takes no screenshots, and it runs no fix rounds after the PR
-opens (`run.yml` limits both to this repository). Its `check` job runs the gates
+A called run differs in one way: it takes no screenshots (`run.yml` limits them to this
+repository). Its fix rounds need nothing new passed, but do need both wrappers from
+[Calling the pull request workflows](#calling-the-pull-request-workflows). Without `pr-review.yml`
+no review posts, so each eligible run waits 45 minutes and records `review not posted: timeout`.
+Without `automerge-withdraw.yml`, a merge requested before a fix round stays requested after its
+push and can land a commit no review has read. A round runs the repository's `format`, `generate`
+and gates before it commits, and one that fails is not pushed. With automatic merges on, a PR
+whose review found only medium or low findings is set to merge, so it normally merges with them
+and gets no round; a round follows only when that request has not landed within a minute. A person's
+push, a branch the dispatcher updates from `main` or a merge ends the rounds without turning the
+run red, and the record says the branch moved or the pull request merged. A private repository pays for the
+job that waits, up to 50 minutes a wait, as well as for each round. Its `check` job runs the gates
 `.wingman/checks.json` names, or four Go steps where `main` has no such file, so a repository with
 neither that file nor a `go.mod` reports `check` as failing on every PR. Leave its automatic merges
 off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real verdict.

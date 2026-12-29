@@ -11,7 +11,7 @@ usage: runner agent-probe|auto-merge|backfill-queued-at|build|check-gates|egress
   firestore-reshape-cleanup [-dry-run]  delete the old dispatch collection once every document has its counterpart at its new path, refusing otherwise
   fix-await            -pr <n> -sha <sha> -started <RFC3339>  wait, bounded, for the review of a head and print whether the loop continues
   fix-push             -pr <n> -branch <b> -expected <sha> -bundle <path> [-repo <dir>] [-remote <name>]  check a fix round's bundle and push its one commit to the PR's branch under a lease
-  fix-round            -branch <b> -head <sha> [-state <path>] [-started <RFC3339>] -findings <text> -out <dir> -ticket-file <path> -agent-image <ref> -model <m>  run one fix round at a head and write its commit as fix.bundle and its state as fix-state.json
+  fix-round            -branch <b> -head <sha> [-state <path>] [-started <RFC3339>] -findings <text> -out <dir> -ticket-file <path> -agent-image <ref> -checks-image <ref> -model <m>  run one fix round at a head, check it and write its commit as fix.bundle and its state as fix-state.json
   note-fix-rounds      -pr <n> -author <login> [-state <path>]  name the workflow edits the fix rounds dropped in one PR comment
   peak-mode            [-mode off-peak-only|always]  print the peak mode, or set whether a run waits out its model's peak-price hours
   plan-define          -provider <name> ...  record a provider plan's price, billing, limit behaviour, pages and harnesses

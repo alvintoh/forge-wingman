@@ -78,15 +78,19 @@ func fixPushSecrets(logger *slog.Logger, getenv func(string) string) []string {
 }
 
 // finishFixPush reports a push to the step that reads it: pushed, the sha when
-// pushed, and the reason and detail when it was not. A pull request that merged
-// before the push stops the loop: nothing was pushed, the reason stays empty so
-// the record step does not read a refusal, and the merge is named in the detail
-// and the log. Any other failure is a failed step, logged once here.
+// pushed, and the reason and detail when it was not. A pull request that merged,
+// or a branch that moved, before the push stops the loop: nothing was pushed, the
+// reason stays empty so the record step does not read a refusal, and the detail
+// and the log name the stop. Any other failure is a failed step, logged once here.
 func finishFixPush(logger *slog.Logger, output, sha string, err error) error {
 	var refusal *runner.FixPushRefusal
 	if errors.As(err, &refusal) && refusal.Reason == runner.FixPushMerged {
 		logger.Info("fixPushMerged", "reason", string(refusal.Reason), "detail", refusal.Detail)
 		return writeFixPushOutputs(output, false, "", "", runner.FixPushMergedNote+refusal.Detail)
+	}
+	if refusal != nil && (refusal.Reason == runner.FixPushHeadMoved || refusal.Reason == runner.FixPushLeaseLost) {
+		logger.Info("fixPushBranchMoved", "reason", string(refusal.Reason), "detail", refusal.Detail)
+		return writeFixPushOutputs(output, false, "", "", runner.FixPushMovedNote+refusal.Detail)
 	}
 	if err == nil {
 		logger.Info("fixPushPushed", "sha", sha)
