@@ -90,12 +90,11 @@ type repairSetup struct {
 // onto the line the run's branch changed, the run's bundle, and the input to run
 // with.
 type repairFixture struct {
-	repo        string
-	deps        BuildDeps
-	cfg         BuildConfig
-	in          RebaseRepairInput
-	now         time.Time
-	completions fakeObjects
+	repo string
+	deps BuildDeps
+	cfg  BuildConfig
+	in   RebaseRepairInput
+	now  time.Time
 }
 
 func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFixture {
@@ -182,12 +181,12 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	git(other, "push", "-q", "origin", "HEAD:main")
 
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	deps, completions, _ := testDeps(validObjects(), &fakeAgent{})
+	deps, _, _ := testDeps(validObjects(), &fakeAgent{})
 	deps.Agent = agent
 	deps.RepairGates = RunRepairGates
 	deps.Now = func() time.Time { return now }
 	out := t.TempDir()
-	f := repairFixture{repo: repo, deps: deps, cfg: testConfig(t, repo), now: now, completions: completions}
+	f := repairFixture{repo: repo, deps: deps, cfg: testConfig(t, repo), now: now}
 	f.in = RebaseRepairInput{Bundle: bundle, Branch: repairBranch, RunID: repairRunID, Remote: "origin", Base: "main",
 		OutDir: out}
 	return f
@@ -507,593 +506,301 @@ func TestRebaseRepairRefusesBadPreconditions(t *testing.T) {
 	}
 }
 
-// TestGateRepairRunsTwoRoundsAndWritesABundleOnlyWhenGatesPass covers the
-// second repair mode: each round gets the failing gate's output, a failing gate
-// after the first starts the second, and the bundle is written once every gate
-// passes.
-func TestGateRepairRunsTwoRoundsAndWritesABundleOnlyWhenGatesPass(t *testing.T) {
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "first failure"
-	gateCalls := 0
-	fix.deps.RepairGates = func(_ context.Context, _ string) (string, string, error) {
-		gateCalls++
-		if gateCalls == 1 {
+// gateRepaired is the branch's source with one edit a gate repair may make.
+var gateRepaired = strings.Replace(repairBranchSource, "return a + b", "return b + a", 1)
+
+// newGateRepairFixture is the repair fixture asked to fix a failing lint gate,
+// whose fixed repair gates must never stand in for the checks it failed.
+func newGateRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFixture {
+	t.Helper()
+	fix := newRepairFixture(t, agent, setups...)
+	fix.in.Gate, fix.in.GateOutput = "lint", "first failure"
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		t.Error("a gate repair ran the fixed gates, which leave out lint and web")
+		return "", "", nil
+	}
+	return fix
+}
+
+// wantGateStop is a gate repair that failed: its own stop naming want, no bundle
+// and no worktree left.
+func (f repairFixture) wantGateStop(t *testing.T, err error, want string) {
+	t.Helper()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopGateRepair || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want the gate-repair stop naming %q", err, want)
+	}
+	if _, err := os.Stat(f.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	f.wantNoWorktree(t)
+}
+
+func TestGateRepairFixesTheGateInASecondRound(t *testing.T) {
+	agent := &fakeAgent{events: repairStepEvent, edit: edit("app.go", gateRepaired)}
+	fix := newGateRepairFixture(t, agent)
+	completions := fakeObjects{}
+	fix.deps.Completions = completions
+	runs := 0
+	fix.deps.Checks = func(ctx context.Context, _ string, changed []string) (string, string, error) {
+		if checksConfigFrom(ctx) != nil || !slices.Equal(changed, []string{"app.go"}) {
+			t.Errorf("checks got config %v and files %q, want the default gates over app.go", checksConfigFrom(ctx), changed)
+		}
+		if at, ok := ctx.Deadline(); !ok || time.Until(at) > rebaseRepairGatesLimit {
+			t.Errorf("checks deadline = %v, want one within the gates' limit", at)
+		}
+		if runs++; runs == 1 {
 			return "test", "second failure", nil
 		}
 		return "", "", nil
 	}
 	res, err := fix.run()
 	if err != nil {
-		t.Fatalf("gate repair = %v", err)
+		t.Fatal(err)
 	}
-	if res.Rounds != 2 || agent.calls != 2 {
-		t.Fatalf("rounds/calls = %d/%d, want 2/2", res.Rounds, agent.calls)
+	if agent.calls != 2 || runs != 2 {
+		t.Fatalf("agent calls/check runs = %d/%d, want 2/2", agent.calls, runs)
 	}
-	if !strings.Contains(agent.prompts[0], "first failure") || !strings.Contains(agent.prompts[1], "second failure") {
-		t.Fatalf("prompts = %q, want each round given its failing gate's output", agent.prompts)
+	for i, want := range [][]string{{"`lint`", "first failure", "\napp.go"}, {"`test`", "second failure", "\napp.go"}} {
+		for _, w := range want {
+			if !strings.Contains(agent.prompts[i], w) {
+				t.Fatalf("round %d's prompt = %q, want %q", i+1, agent.prompts[i], w)
+			}
+		}
 	}
-	if _, err := os.Stat(res.Bundle); err != nil {
-		t.Fatalf("bundle = %v, want it written", err)
+	if agent.sessions[1] != "ses_1" || agent.rules[0] == "" || agent.rules[1] != agent.rules[0] {
+		t.Fatalf("round 2 got session %q and rules %q, want round 1's session and rules", agent.sessions[1], agent.rules[1])
 	}
-	if _, ok := fix.completions["completions/42-1-rebase-1.jsonl"]; !ok {
-		t.Fatal("the first round did not upload completions under the rebase phase")
+	for _, key := range []string{"completions/42-1-rebase-1.jsonl", "completions/42-1-rebase-2.jsonl"} {
+		if _, ok := completions[key]; !ok {
+			t.Fatalf("no %s, want each round's transcript uploaded as a rebase repair's is", key)
+		}
 	}
-	if _, ok := fix.completions["completions/42-1-rebase-2.jsonl"]; !ok {
-		t.Fatal("the second round did not upload completions under the rebase phase")
+	git := fix.repairedBranch(t, res)
+	if got := git("show", "repaired:app.go"); strings.TrimSpace(got) != strings.TrimSpace(gateRepaired) {
+		t.Fatalf("bundled app.go = %q, want the repair", got)
+	}
+	if got := strings.TrimSpace(git("rev-parse", "repaired")); got != res.Head {
+		t.Fatalf("head = %s, bundle holds %s", res.Head, got)
+	}
+	if got := strings.TrimSpace(git("log", "--format=%s", "repaired")); got != "fix: repair a failing gate\nthe run's work\nbase" {
+		t.Fatalf("bundled commits = %q, want the repair on the run's own commit, not rebased", got)
 	}
 	fix.wantNoWorktree(t)
 }
 
-// TestGateRepairSingleRoundWritesBundleAndRecordsPhaseRebase covers the
-// single-round success path and the rebase-phase completion upload.
-func TestGateRepairSingleRoundWritesBundleAndRecordsPhaseRebase(t *testing.T) {
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.RepairGates = func(context.Context, string) (string, string, error) { return "", "", nil }
+// TestGateRepairBundlesABranchWhoseGatePassesUnchanged is a gate that failed once
+// for no reason in the code.
+func TestGateRepairBundlesABranchWhoseGatePassesUnchanged(t *testing.T) {
+	fix := newGateRepairFixture(t, &fakeAgent{})
 	res, err := fix.run()
 	if err != nil {
-		t.Fatalf("gate repair = %v", err)
+		t.Fatal(err)
 	}
-	if res.Rounds != 1 || agent.calls != 1 {
-		t.Fatalf("rounds/calls = %d/%d, want 1/1", res.Rounds, agent.calls)
+	if got := strings.TrimSpace(fix.repairedBranch(t, res)("log", "-1", "--format=%s", "repaired")); got != "the run's work" {
+		t.Fatalf("the bundle's last commit is %q, want the run's own", got)
 	}
-	if _, err := os.Stat(res.Bundle); err != nil {
-		t.Fatalf("bundle = %v, want it written", err)
-	}
-	if _, ok := fix.completions["completions/42-1-rebase-1.jsonl"]; !ok {
-		t.Fatal("the round did not upload completions under the rebase phase")
-	}
-	fix.wantNoWorktree(t)
 }
 
-// TestGateRepairStopsAtItsRoundLimitOrTimeLimit says which limit stopped it and
-// writes no bundle.
-func TestGateRepairStopsAtItsRoundLimitOrTimeLimit(t *testing.T) {
-	t.Run("round limit", func(t *testing.T) {
-		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-		fix := newRepairFixture(t, agent)
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "still failing"
-		fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
-			return "test", "still failing", nil
-		}
+func TestGateRepairNamesTheLimitThatStoppedIt(t *testing.T) {
+	stillFailing := func(context.Context, string, []string) (string, string, error) { return "lint", "still failing", nil }
+	t.Run("the rounds", func(t *testing.T) {
+		agent := &fakeAgent{edit: edit("app.go", gateRepaired)}
+		fix := newGateRepairFixture(t, agent)
+		fix.deps.Checks = stillFailing
 		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "round limit") || !strings.Contains(err.Error(), "2 rounds") {
-			t.Fatalf("err = %v, want the two-round limit named", err)
-		}
+		fix.wantGateStop(t, err, "used its 2 rounds with the lint gate still failing:\nstill failing")
 		if agent.calls != 2 {
 			t.Fatalf("agent calls = %d, want 2", agent.calls)
 		}
-		if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("bundle stat = %v, want no bundle written", err)
-		}
-		fix.wantNoWorktree(t)
 	})
-	t.Run("total time limit between rounds", func(t *testing.T) {
-		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-		fix := newRepairFixture(t, agent)
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "still failing"
-		advanced := false
-		fix.deps.Now = func() time.Time {
-			if advanced {
-				return fix.now.Add(rebaseRepairTotalLimit - time.Minute)
-			}
-			return fix.now
-		}
-		fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
-			advanced = true
-			return "test", "still failing", nil
-		}
-		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "time limit") ||
-			!strings.Contains(err.Error(), "after 1 round(s)") || !strings.Contains(err.Error(), rebaseRepairTotalLimit.String()) {
-			t.Fatalf("err = %v, want the total time limit after one completed round", err)
-		}
-		if agent.calls != 1 {
-			t.Fatalf("agent calls = %d, want 1", agent.calls)
-		}
-		if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("bundle stat = %v, want no bundle written", err)
-		}
-		fix.wantNoWorktree(t)
-	})
-	t.Run("pre-round floor", func(t *testing.T) {
-		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-		fix := newRepairFixture(t, agent)
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "still failing"
-		_, err := rebaseRepairWithin(context.Background(), fix.deps, fix.cfg, fix.in, time.Second)
-		if err == nil || !strings.Contains(err.Error(), "time limit") || !strings.Contains(err.Error(), "after 0 round(s)") {
-			t.Fatalf("err = %v, want the time limit and no completed rounds", err)
-		}
-		if agent.calls != 0 {
-			t.Fatalf("agent calls = %d, want none", agent.calls)
-		}
-		if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("bundle stat = %v, want no bundle written", err)
-		}
-		fix.wantNoWorktree(t)
-	})
-	t.Run("agent round cap", func(t *testing.T) {
-		agent := &repairWaitAgent{}
-		fix := newRepairFixture(t, agent)
+	t.Run("one round's own limit", func(t *testing.T) {
+		fix := newGateRepairFixture(t, &repairWaitAgent{})
 		fix.cfg.AgentTimeout = time.Millisecond
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "still failing"
 		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "round time limit of 1ms") ||
-			!strings.Contains(err.Error(), "after 0 round(s)") || strings.Contains(err.Error(), rebaseRepairTotalLimit.String()) {
-			t.Fatalf("err = %v, want the round cap, not the total limit", err)
+		fix.wantGateStop(t, err, "round 1: agent-failed (agent-timeout): agent exceeded 1ms")
+		if strings.Contains(err.Error(), rebaseRepairTotalLimit.String()) {
+			t.Fatalf("err = %v, want the total limit left out", err)
 		}
+	})
+	t.Run("the total, before another round", func(t *testing.T) {
+		agent := &fakeAgent{edit: edit("app.go", gateRepaired)}
+		fix := newGateRepairFixture(t, agent)
+		now := fix.now
+		fix.deps.Now = func() time.Time { return now }
+		fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
+			now = fix.now.Add(rebaseRepairTotalLimit - rebaseRepairFloor + time.Second)
+			return "lint", "still failing", nil
+		}
+		_, err := fix.run()
+		fix.wantGateStop(t, err, "the repair's 22m0s limit leaves too little time for round 2")
 		if agent.calls != 1 {
 			t.Fatalf("agent calls = %d, want 1", agent.calls)
 		}
-		fix.wantNoWorktree(t)
+	})
+	t.Run("the total, during setup", func(t *testing.T) {
+		fix := newGateRepairFixture(t, &fakeAgent{}, repairSetup{
+			checks: `{"gates":[{"name":"g","argv":["true"]}],"setup":{"argv":["setup-cmd"]}}`})
+		fix.deps.Setup = func(ctx context.Context, _ string, _ SetupCommand) (func() error, error) {
+			<-ctx.Done()
+			return nil, errors.New("killed")
+		}
+		_, err := rebaseRepairWithin(context.Background(), fix.deps, fix.cfg, fix.in, 3*time.Second)
+		fix.wantGateStop(t, err, "the repair ran past its 3s limit")
 	})
 }
 
-// TestGateRepairNamesItsTotalLimitWhenSetupOutlastsIt covers the outer gate
-// timeout wrapper and the gate-repair stop reason.
-func TestGateRepairNamesItsTotalLimitWhenSetupOutlastsIt(t *testing.T) {
-	const checks = `{"gates":[{"name":"g","argv":["true"]}],"setup":{"argv":["setup-cmd"]}}`
-	agent := &fakeAgent{}
-	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.Setup = func(ctx context.Context, _ string, _ SetupCommand) (func() error, error) {
-		<-ctx.Done()
-		return nil, errors.New("killed")
+// TestGateRepairRoundsShareTheTotalLimit gives each round its own cap and the
+// second only what setup and the first left.
+func TestGateRepairRoundsShareTheTotalLimit(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", gateRepaired)}
+	fix := newGateRepairFixture(t, agent, repairSetup{
+		checks: `{"gates":[{"name":"g","argv":["true"]}],"setup":{"argv":["setup-cmd"]}}`})
+	now := fix.now
+	fix.deps.Now = func() time.Time { return now }
+	fix.deps.Setup = func(context.Context, string, SetupCommand) (func() error, error) {
+		now = now.Add(5 * time.Minute)
+		return func() error { return nil }, nil
 	}
-	_, err := rebaseRepairWithin(context.Background(), fix.deps, fix.cfg, fix.in, 50*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "the repair ran past its 50ms limit") {
-		t.Fatalf("err = %v, want the total limit named", err)
+	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		now = now.Add(12 * time.Minute)
+		return "g", "still failing", nil
 	}
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopGateRepair {
-		t.Fatalf("err = %v, want the gate-repair stop", err)
-	}
-	if agent.calls != 0 {
-		t.Fatalf("agent calls = %d, want none", agent.calls)
-	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	start := time.Now()
+	_, err := fix.run()
+	fix.wantGateStop(t, err, "used its 2 rounds")
+	for i, want := range []time.Duration{rebaseRepairLimit, 5 * time.Minute} {
+		if got := agent.deadlines[i].Sub(start); got < want || got > want+time.Minute {
+			t.Fatalf("round %d's deadline = %s after the start, want about %s", i+1, got, want)
+		}
 	}
 }
 
-// TestGateRepairRefusesAForbiddenResult refuses a repair result that touches a
-// file the build did not, a protected path or the checks file.
-func TestGateRepairRefusesAForbiddenResult(t *testing.T) {
-	const protectedChecks = `{"gates":[{"name":"g","argv":["true"]}],"protected":["infra"]}`
-	tests := []struct {
-		name  string
-		edit  func(dir string) error
-		check string
-		want  string
-	}{
-		{"a file the build did not change", edit("helper.go", "package x\n"), "",
-			"files the build did not"},
-		{"a protected path", func(dir string) error {
-			if err := os.MkdirAll(filepath.Join(dir, "infra"), 0o700); err != nil {
+func TestGateRepairRefusesWhatItMayNotChange(t *testing.T) {
+	const checks = `{"gates":[{"name":"g","argv":["true"]}],"protected":["notes.txt"]}`
+	write := func(name, content string) func(string) error {
+		return func(dir string) error {
+			if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700); err != nil {
 				return err
 			}
-			return os.WriteFile(filepath.Join(dir, "infra", "x.go"), []byte("package x\n"), 0o600)
-		}, protectedChecks, "protected"},
-		{"the checks file", edit(ChecksConfigPath, `{"gates":[{"name":"g","argv":["true"]}]}`), protectedChecks, ChecksConfigPath},
+			return edit(name, content)(dir)
+		}
 	}
-	for _, tt := range tests {
+	commit := func(dir string) error {
+		cmd := exec.Command("git", "-c", "user.name=x", "-c", "user.email=x@y", "commit", "-qam", "moved")
+		cmd.Dir = dir
+		return errors.Join(edit("app.go", gateRepaired)(dir), cmd.Run())
+	}
+	for _, tt := range []struct {
+		name  string
+		agent func(dir string) error
+		gate  func(dir string) error
+		want  string
+	}{
+		{"a new file", write("extra.go", "package x\n"), nil, `files the build did not: "extra.go"`},
+		{"a deleted file", func(dir string) error { return os.Remove(filepath.Join(dir, "app_test.go")) }, nil,
+			`files the build did not: "app_test.go"`},
+		{"a file the gates wrote", nil, write("extra.go", "package x\n"), `files the build did not: "extra.go"`},
+		{"a protected path the build changed too", write("notes.txt", "again\n"), nil, `protected paths: "notes.txt"`},
+		{"the checks file the build changed too", write(ChecksConfigPath, `{}`), nil, "the repair changed " + ChecksConfigPath},
+		{"a workflow", write(".github/workflows/ci.yml", "on: push\n"), nil, "a file under .github/workflows"},
+		{"a commit of its own", commit, nil, "moved the branch's head"},
+		{"a commit by the gates", nil, commit, "moved the branch's head"},
+		{"a secret", write("app.go", repairSecret), nil, ErrSecretInBranch.Error()},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			agent := &fakeAgent{edit: tt.edit}
-			var setups []repairSetup
-			if tt.check != "" {
-				setups = append(setups, repairSetup{checks: tt.check})
-			}
-			fix := newRepairFixture(t, agent, setups...)
-			fix.in.Gate = "test"
-			fix.in.GateOutput = "failing"
-			if tt.check != "" {
-				fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
-					return "", "", nil
+			fix := newGateRepairFixture(t, &fakeAgent{edit: tt.agent}, repairSetup{checks: checks,
+				branchChecks: `{"gates":[{"name":"branch","argv":["true"]}]}`, secondFiles: map[string]string{"notes.txt": "built\n"}})
+			fix.cfg.Secrets = []string{"sk-live-1234"}
+			ran := false
+			fix.deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+				ran = true
+				if tt.gate != nil {
+					return "", "", tt.gate(dir)
 				}
+				return "", "", nil
 			}
 			_, err := fix.run()
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("err = %v, want the forbidden result refused with %q", err, tt.want)
+			fix.wantGateStop(t, err, tt.want)
+			if wantRan := tt.gate != nil || tt.name == "a secret"; ran != wantRan {
+				t.Fatalf("gates ran = %t, want %t", ran, wantRan)
 			}
-			if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("bundle stat = %v, want no bundle written", err)
-			}
-			fix.wantNoWorktree(t)
 		})
 	}
+	t.Run("the whole build undone", func(t *testing.T) {
+		fix := newGateRepairFixture(t, &fakeAgent{edit: edit("app.go", repairGoSource)})
+		_, err := fix.run()
+		fix.wantGateStop(t, err, "the branch changes nothing")
+	})
 }
 
-// TestGateRepairRefusesAForbiddenChangeMadeByTheGates covers the post-gates
-// verification: the agent's change is allowed and the gate command itself
-// creates a file the build did not change.
-func TestGateRepairRefusesAForbiddenChangeMadeByTheGates(t *testing.T) {
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.RepairGates = func(_ context.Context, dir string) (string, string, error) {
-		if err := os.WriteFile(filepath.Join(dir, "gate-stray.go"), []byte("package x\n"), 0o600); err != nil {
-			return "", "", err
-		}
-		return "", "", nil
+// TestGateRepairTrustsTheCommitTheBranchStartedFrom reads the checks file and
+// runs setup there, not on the branch or the moved main, and leaves the build's
+// own changes to that file and a protected path to the pull request.
+func TestGateRepairTrustsTheCommitTheBranchStartedFrom(t *testing.T) {
+	checks := func(name string) string {
+		return `{"gates":[{"name":"` + name + `","argv":["true"]}],"format":{"argv":["fmt"]},"generate":{"argv":["gen"]},` +
+			`"generated":["app.go"],"protected":["notes.txt"],"setup":{"argv":["setup-cmd"]}}`
 	}
-	_, err := fix.run()
-	if err == nil || !strings.Contains(err.Error(), "gate-stray.go") {
-		t.Fatalf("err = %v, want the gate's stray file refused", err)
+	fix := newGateRepairFixture(t, &fakeAgent{edit: edit("app.go", gateRepaired)}, repairSetup{checks: checks("start"),
+		branchChecks: checks("branch"), mainChecks: checks("main"), secondFiles: map[string]string{"notes.txt": "built\n"}})
+	setupRev := ""
+	fix.deps.Setup = func(_ context.Context, rev string, _ SetupCommand) (func() error, error) {
+		setupRev = rev
+		return func() error { return nil }, nil
 	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairAllowsARepairWhenTheBuildAlreadyChangedAProtectedPath keeps the
-// refusal scoped to the repair's own changes: the build's protected change is
-// the pull request's concern, not a reason the gate repair cannot touch another
-// file.
-func TestGateRepairAllowsARepairWhenTheBuildAlreadyChangedAProtectedPath(t *testing.T) {
-	const checks = `{"gates":[{"name":"g","argv":["true"]}],"protected":["notes.txt"]}`
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent, repairSetup{checks: checks,
-		secondFiles: map[string]string{"notes.txt": "protected\n"}})
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) { return "", "", nil }
-	if _, err := fix.run(); err != nil {
-		t.Fatalf("gate repair = %v, want the build's own protected change not refused", err)
-	}
-	if _, err := os.Stat(fix.bundlePath()); err != nil {
-		t.Fatalf("bundle = %v, want it written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairRefusesEmptyGateOutput refuses gate mode before any agent when
-// the failing gate's output is missing.
-func TestGateRepairRefusesEmptyGateOutput(t *testing.T) {
-	agent := &fakeAgent{}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	_, err := fix.run()
-	if err == nil || !strings.Contains(err.Error(), "failing gate's output") {
-		t.Fatalf("err = %v, want the missing gate output named", err)
-	}
-	if agent.calls != 0 {
-		t.Fatalf("agent calls = %d, want none", agent.calls)
-	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
-	}
-}
-
-// TestGateRepairReadsLocalBranchWithoutBundle covers the no-bundle gate path.
-func TestGateRepairReadsLocalBranchWithoutBundle(t *testing.T) {
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent)
-	git := repairGit(t)
-	git(fix.repo, "fetch", "-q", fix.in.Bundle, "refs/heads/"+repairBranch+":refs/heads/"+repairBranch)
-	fix.in.Bundle = ""
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.RepairGates = func(context.Context, string) (string, string, error) { return "", "", nil }
-	res, err := fix.run()
-	if err != nil {
-		t.Fatalf("gate repair without a bundle = %v", err)
-	}
-	if res.Rounds != 1 || agent.calls != 1 {
-		t.Fatalf("rounds/calls = %d/%d, want 1/1", res.Rounds, agent.calls)
-	}
-	if _, err := os.Stat(res.Bundle); err != nil {
-		t.Fatalf("bundle = %v, want it written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairRunsChecksFileFormatGenerateAndGates covers the configured
-// checks-files path of the gate repair.
-func TestGateRepairRunsChecksFileFormatGenerateAndGates(t *testing.T) {
-	const checks = `{"gates":[{"name":"custom","argv":["true"]}],` +
-		`"format":{"argv":["fmt-cmd"]},"generate":{"argv":["gen-cmd"]},"generated":["gen.txt"]}`
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent, repairSetup{checks: checks, mixedGenerated: true})
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	formats, generates, gates := 0, 0, 0
-	fix.deps.Checks = func(ctx context.Context, dir string, _ []string) (string, string, error) {
+	var ran []string
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
 		cfg := checksConfigFrom(ctx)
-		if cfg != nil && cfg.beforeGates != nil {
+		if cfg.beforeGates != nil {
 			if err := cfg.beforeGates(ctx); err != nil {
 				return "", "", err
 			}
 		}
-		if cfg == nil || len(cfg.Gates) != 1 {
-			return "", "", errors.New("the checks runner got no narrowed checks file")
-		}
-		switch cfg.Gates[0].Name {
-		case rewriteFormat:
-			formats++
-			return "", "", nil
-		case gateGenerate:
-			generates++
-			return "", "", os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("generated\n"), 0o600)
-		default:
-			gates++
-			return "", "", nil
-		}
-	}
-	res, err := fix.run()
-	if err != nil {
-		t.Fatalf("gate repair = %v", err)
-	}
-	if formats != 1 || generates != 1 || gates != 1 {
-		t.Fatalf("format/generate/gates calls = %d/%d/%d, want 1/1/1", formats, generates, gates)
-	}
-	if res.Rounds != 1 {
-		t.Fatalf("rounds = %d, want 1", res.Rounds)
-	}
-	if _, err := os.Stat(res.Bundle); err != nil {
-		t.Fatalf("bundle = %v, want it written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairReadsChecksFromMergeBaseNotBase keeps gate mode on the branch's
-// starting commit's checks file, not a newer main's.
-func TestGateRepairReadsChecksFromMergeBaseNotBase(t *testing.T) {
-	const oldChecks = `{"gates":[{"name":"old","argv":["true"]}]}`
-	const newChecks = `{"gates":[{"name":"new","argv":["true"]}]}`
-	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent, repairSetup{checks: oldChecks, mainChecks: newChecks})
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	gotGate := ""
-	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
-		if cfg := checksConfigFrom(ctx); cfg != nil && len(cfg.Gates) > 0 {
-			gotGate = cfg.Gates[0].Name
-		}
+		ran = append(ran, cfg.Gates[0].Name)
 		return "", "", nil
 	}
 	if _, err := fix.run(); err != nil {
-		t.Fatalf("gate repair = %v", err)
+		t.Fatal(err)
 	}
-	if gotGate != "old" {
-		t.Fatalf("gate ran = %q, want the merge base's old checks file", gotGate)
+	if want := []string{rewriteFormat, gateGenerate, "start"}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
 	}
-	fix.wantNoWorktree(t)
+	if start := strings.TrimSpace(repairGit(t)(fix.repo, "rev-parse", repairBranch+"~3")); setupRev != start {
+		t.Fatalf("setup ran over %q, want the starting commit %s", setupRev, start)
+	}
 }
 
-// TestGateRepairRefusesAnAgentThatMovesTheHead stops a round that commits its
-// own change instead of leaving the commit to the repair.
-func TestGateRepairRefusesAnAgentThatMovesTheHead(t *testing.T) {
-	agent := &fakeAgent{edit: func(dir string) error {
-		if err := edit("app.go", repairBroken)(dir); err != nil {
-			return err
-		}
-		cmd := exec.Command("git", "-c", "user.name=x", "-c", "user.email=x@y", "commit", "-qam", "moved")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("git commit: %v: %s", err, out)
-		}
-		return nil
-	}}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.RepairGates = func(context.Context, string) (string, string, error) { return "", "", nil }
-	_, err := fix.run()
-	if err == nil || !strings.Contains(err.Error(), "moved the branch head") {
-		t.Fatalf("err = %v, want the moved head refused", err)
-	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairRefusesASecretInTheRepair covers the gate-mode secret scan.
-func TestGateRepairRefusesASecretInTheRepair(t *testing.T) {
-	agent := &fakeAgent{edit: edit("app.go", repairSecret)}
-	fix := newRepairFixture(t, agent)
-	fix.cfg.Secrets = []string{"sk-live-1234"}
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.deps.RepairGates = func(context.Context, string) (string, string, error) { return "", "", nil }
-	_, err := fix.run()
-	if err == nil || !strings.Contains(err.Error(), "secret") {
-		t.Fatalf("err = %v, want the secret refused", err)
-	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
-// TestGateRepairGatesErrorTimeoutAndAgentFailure covers the remaining
-// fail-closed gate-mode paths.
-func TestGateRepairGatesErrorTimeoutAndAgentFailure(t *testing.T) {
-	t.Run("gates error", func(t *testing.T) {
-		fix := newRepairFixture(t, &fakeAgent{})
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "failing"
-		fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
-			return "", "", errors.New("docker down")
-		}
-		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "running the repair gates") || !strings.Contains(err.Error(), "docker down") {
-			t.Fatalf("err = %v, want the gates error named", err)
-		}
-		var stop *StopError
-		if !errors.As(err, &stop) || stop.Reason != StopGateRepair {
-			t.Fatalf("err = %v, want the gate-repair stop", err)
-		}
-		fix.wantNoWorktree(t)
-	})
-	t.Run("gates timeout", func(t *testing.T) {
-		orig := gateRepairCheckLimit
-		t.Cleanup(func() { gateRepairCheckLimit = orig })
-		gateRepairCheckLimit = 20 * time.Millisecond
-		fix := newRepairFixture(t, &fakeAgent{})
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "failing"
-		fix.deps.RepairGates = func(ctx context.Context, _ string) (string, string, error) {
-			<-ctx.Done()
-			return "", "", nil
-		}
-		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "running the repair gates") || !strings.Contains(err.Error(), "20ms limit") {
-			t.Fatalf("err = %v, want the gate timeout named", err)
-		}
-		fix.wantNoWorktree(t)
-	})
-	t.Run("plain agent failure", func(t *testing.T) {
-		agent := &fakeAgent{err: errors.New("boom")}
-		fix := newRepairFixture(t, agent)
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "failing"
-		_, err := fix.run()
-		if err == nil {
-			t.Fatal("gate repair succeeded on an agent failure")
-		}
-		var stop *StopError
-		if !errors.As(err, &stop) || stop.Reason != StopGateRepair {
-			t.Fatalf("err = %v, want the gate-repair stop", err)
-		}
-		if agent.calls != 1 {
-			t.Fatalf("agent calls = %d, want 1", agent.calls)
-		}
-		fix.wantNoWorktree(t)
-	})
-}
-
-// TestGateRepairGitCommandFailures covers each git failure path of gate mode.
-func TestGateRepairGitCommandFailures(t *testing.T) {
-	tests := []struct {
-		command string
-		want    string
+func TestGateRepairRefusesToStart(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(*repairFixture)
+		want   string
 	}{
-		{"merge-base", "finding the branch's starting commit"},
-		{"diff", "reading the build's changed files"},
-		{"status", "reading the worktree's status"},
-		{"commit", "committing the repair"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.command, func(t *testing.T) {
-			agent := &fakeAgent{edit: edit("app.go", repairBroken)}
-			fix := newRepairFixture(t, agent)
-			fix.in.Gate = "test"
-			fix.in.GateOutput = "failing"
-			fix.deps.RepairGates = func(context.Context, string) (string, string, error) { return "", "", nil }
-			realGit, err := exec.LookPath("git")
-			if err != nil {
-				t.Fatal(err)
-			}
-			bin := t.TempDir()
-			script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"" + tt.command + "\" ] && { echo broken >&2; exit 1; }; done\nexec " +
-				realGit + " \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			_, err = fix.run()
+		{"beside a GitHub token", func(f *repairFixture) { f.cfg.Identity.GitHubToken = true }, "GitHub token"},
+		{"with no output", func(f *repairFixture) { f.in.GateOutput = "" }, "the failing gate's name and its output"},
+		{"with a blank output", func(f *repairFixture) { f.in.GateOutput = " \n" }, "the failing gate's name and its output"},
+		{"with no gate name", func(f *repairFixture) { f.in.Gate = "" }, "the failing gate's name and its output"},
+		{"with no checks runner", func(f *repairFixture) { f.deps.Checks = nil }, "no checks runner"},
+		{"when the agent's container does not start", func(f *repairFixture) {
+			f.deps.AgentProbe = func(context.Context, string) error { return errors.New("no container") }
+		}, "no container"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &fakeAgent{}
+			fix := newGateRepairFixture(t, agent)
+			tt.mutate(&fix)
+			_, err := fix.run()
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("err = %v, want %q", err, tt.want)
+				t.Fatalf("err = %v, want it to name %q", err, tt.want)
+			}
+			if agent.calls != 0 {
+				t.Fatalf("agent calls = %d, want none", agent.calls)
 			}
 			if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("bundle stat = %v, want no bundle written", err)
 			}
 		})
-	}
-}
-
-// TestGateRepairFailsWhenRulesOrAgentProbeFail covers the checks made before
-// any gate-mode round begins.
-func TestGateRepairFailsWhenRulesOrAgentProbeFail(t *testing.T) {
-	t.Run("rules", func(t *testing.T) {
-		agent := &fakeAgent{}
-		fix := newRepairFixture(t, agent)
-		fix.deps.Projections = fakeObjects{}
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "failing"
-		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "projection") {
-			t.Fatalf("err = %v, want the rules projection failure named", err)
-		}
-		if agent.calls != 0 {
-			t.Fatalf("agent calls = %d, want none", agent.calls)
-		}
-		fix.wantNoWorktree(t)
-	})
-	t.Run("agent probe", func(t *testing.T) {
-		agent := &fakeAgent{}
-		fix := newRepairFixture(t, agent)
-		fix.in.Gate = "test"
-		fix.in.GateOutput = "failing"
-		fix.deps.AgentProbe = func(context.Context, string) error { return errors.New("container did not start") }
-		_, err := fix.run()
-		if err == nil || !strings.Contains(err.Error(), "container did not start") {
-			t.Fatalf("err = %v, want the agent probe failure named", err)
-		}
-		if agent.calls != 0 {
-			t.Fatalf("agent calls = %d, want none", agent.calls)
-		}
-		fix.wantNoWorktree(t)
-	})
-}
-
-func TestIsAgentTimeout(t *testing.T) {
-	if !isAgentTimeout(&StopError{Outcome: OutcomeAgentFailed, Reason: StopAgentTimeout, Err: errors.New("timed out")}) {
-		t.Fatal("a StopAgentTimeout stop was not recognised as an agent timeout")
-	}
-	if isAgentTimeout(errors.New("plain failure")) {
-		t.Fatal("a plain error was read as an agent timeout")
-	}
-}
-
-// TestGateRepairRefusesAGitHubToken refuses gate mode while the job holds a
-// GitHub token.
-func TestGateRepairRefusesAGitHubToken(t *testing.T) {
-	agent := &fakeAgent{}
-	fix := newRepairFixture(t, agent)
-	fix.in.Gate = "test"
-	fix.in.GateOutput = "failing"
-	fix.cfg.Identity.GitHubToken = true
-	_, err := fix.run()
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopIdentityMismatch || !strings.Contains(err.Error(), "GitHub token") {
-		t.Fatalf("err = %v, want the identity-mismatch stop naming the GitHub token", err)
-	}
-	if agent.calls != 0 {
-		t.Fatalf("agent calls = %d, want none", agent.calls)
 	}
 }
 

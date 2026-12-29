@@ -33,9 +33,9 @@ const (
 	// findings after the pull request opened: the build's own session, given the
 	// findings, committed to the pull request's branch.
 	PhaseFix Phase = "fix"
-	// PhaseRebase is a rebase-repair round: the agent calls the rebase-repair
-	// subcommand makes, one to resolve a branch's conflicting rebase or up to
-	// two to fix a failing gate, before the branch is pushed.
+	// PhaseRebase is a rebase-repair round: an agent call the rebase-repair
+	// subcommand makes to resolve a branch's rebase that conflicts with the
+	// base, or to fix a gate the branch fails, before the branch is pushed.
 	PhaseRebase Phase = "rebase"
 	PhaseCommit Phase = "commit"
 	PhasePR     Phase = "pr"
@@ -684,7 +684,7 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 				rec.Outcome = OutcomePROpened
 			} else {
 				rec.Outcome, rec.StopReason = OutcomeInfraFailure, StopPRJob
-				if r := StopReason(in.PRStopReason); r == StopRebaseConflict || r == StopWorkflowPushRefused || r == StopGateRepair {
+				if r := StopReason(in.PRStopReason); r == StopRebaseConflict || r == StopWorkflowPushRefused {
 					rec.StopReason, rec.StopDetail = r, truncate(in.PRStopDetail, stopDetailLimit)
 				}
 			}
