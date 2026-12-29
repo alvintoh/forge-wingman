@@ -104,7 +104,7 @@ var stopReasons = []string{
 	string(StopAgentContainer), string(StopAgentExit), string(StopAgentNoProgress), string(StopAgentTimeout),
 	string(StopAllowanceExhausted), string(StopBranchMismatch), string(StopChecksConfigInvalid),
 	string(StopChecksRun), string(StopCommit), string(StopCompletions), string(StopCredentialAbsent),
-	string(StopFormatterOutsideDiff), string(StopGitTampered), string(StopHeadMoved), string(StopIdentityMismatch),
+	string(StopFormatterOutsideDiff), string(StopGateRepair), string(StopGitTampered), string(StopHeadMoved), string(StopIdentityMismatch),
 	string(StopModelInvalid), string(StopModelRefused), string(StopModelUnavailable), string(StopNoBuildRecord),
 	string(StopPRJob), string(StopPanic), string(StopPlanInvalid), string(StopPlanStageFailed),
 	string(StopProjectionInvalid), string(StopProjectionMissing), string(StopProjectionRead), string(StopProviderSetting),
