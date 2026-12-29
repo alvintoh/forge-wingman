@@ -522,7 +522,7 @@ func TestRebaseRepairWorkflowRunsTheRoundUnderTheModelIdentityAlone(t *testing.T
 		`-checks-image "$CHECKS_IMAGE"`,
 		"name: Run the repair round\n        continue-on-error: true\n        timeout-minutes: ",
 		"if: ${{ !cancelled() && steps.repair.outcome == 'success' && steps.repair.outputs.bundle != '' }}",
-		"name: rebase-repair\n",
+		"name: ${{ inputs.gate != '' && 'gate-repair' || 'rebase-repair' }}\n",
 		// The report runs after a failed round, so it still says failed.
 		"name: Report the round\n        if: ${{ !cancelled() }}\n",
 		`[[ "$UPLOADED" == success ]] && outcome=resolved`,

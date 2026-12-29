@@ -196,10 +196,16 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 	tests := []struct {
 		name string
 		edit func(*runner.Summary)
+		args []string
 		want string
+		body string
 	}{
-		{"a gate failing after the round limit", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note }, "needs_owner=true\n"},
-		{"a green run", func(s *runner.Summary) { s.Ready = true }, "needs_owner=\n"},
+		{"a gate failing after the round limit", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note }, nil, "needs_owner=true\n", ""},
+		{"that gate repaired", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note },
+			[]string{"-failed-gate", "test", "-gate-repair", "resolved"}, "needs_owner=\n", "every gate then passed"},
+		{"that gate not repaired", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note },
+			[]string{"-failed-gate", "test", "-gate-repair", "rejected"}, "needs_owner=true\n", "tried to fix it and could not"},
+		{"a green run", func(s *runner.Summary) { s.Ready = true }, nil, "needs_owner=\n", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,6 +229,7 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 			sum := encodedSummary(t, "42-1", time.Now(), tt.edit)
 			args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", sum,
 				"-template", filepath.Join("..", "..", runner.DefaultPRTemplate)}
+			args = append(args, tt.args...)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			if err := run(ctx, logger, args, func(k string) string { return env[k] }); err != nil {
 				t.Fatal(err)
@@ -231,8 +238,8 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out := "\n" + string(raw); !strings.Contains(out, "\n"+tt.want) {
-				t.Fatalf("GITHUB_OUTPUT = %q, want a %q line", raw, tt.want)
+			if out := "\n" + string(raw); !strings.Contains(out, "\n"+tt.want) || !strings.Contains(out, tt.body) {
+				t.Fatalf("GITHUB_OUTPUT = %q, want a %q line and %q", raw, tt.want, tt.body)
 			}
 		})
 	}

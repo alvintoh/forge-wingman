@@ -280,6 +280,18 @@ func TestRecordWritesTheRebaseRepairRoundOntoTheRunRow(t *testing.T) {
 	}
 }
 
+func TestRecordWritesTheGateRepairOntoTheRunRow(t *testing.T) {
+	row, err := recordPRFailure(t, map[string]any{"attempt": int64(1)}, "-pr-stop-reason", string(runner.StopRebaseConflict),
+		"-failed-gate", "test", "-gate-repair", string(runner.RebaseRepairResolved), "-gate-repair-s", "95")
+	if !errors.Is(err, errRunFailed) {
+		t.Fatalf("err = %v, want errRunFailed", err)
+	}
+	durations, _ := row["durations_ms"].(map[string]any)
+	if row["gate_repair"] != "resolved" || durations["gate-repair"] != int64(95_000) || row["failed_gate"] != "" {
+		t.Fatalf("gate_repair/durations_ms.gate-repair/failed_gate = %v/%v/%v, want resolved/95000/empty", row["gate_repair"], durations["gate-repair"], row["failed_gate"])
+	}
+}
+
 // TestRecordWritesARoundThePRJobNeverReached is a pr job that failed before its
 // rebase step, so it reported no outcome: the round still ran, so it is recorded
 // failed with its time.

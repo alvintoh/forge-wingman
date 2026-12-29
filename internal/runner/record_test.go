@@ -28,21 +28,21 @@ const (
 	overflowDurationMS = math.MaxInt64/int64(time.Millisecond) + 1
 )
 
-func TestRunWorkflowRunsTheRunnersGates(t *testing.T) {
-	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
+func TestCheckWorkflowRunsTheRunnersGates(t *testing.T) {
+	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "check.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	loop := regexp.MustCompile(`for g in ((?:"[a-z-]+:\$[A-Z]+" ?)+);`).FindSubmatch(yml)
 	if loop == nil {
-		t.Fatal("run.yml has no gate loop")
+		t.Fatal("check.yml has no gate loop")
 	}
 	var got []string
 	for _, m := range regexp.MustCompile(`"([a-z-]+):`).FindAllSubmatch(loop[1], -1) {
 		got = append(got, string(m[1]))
 	}
 	if !slices.Equal(got, gates) {
-		t.Fatalf("run.yml runs gates %v, want %v", got, gates)
+		t.Fatalf("check.yml runs gates %v, want %v", got, gates)
 	}
 }
 
@@ -1292,6 +1292,38 @@ func TestFinalizeRecordsTheRebaseRepairRound(t *testing.T) {
 			ms, ok := got.DurationsMS[string(PhaseRebase)]
 			if ok != tt.wantTime || ms != tt.wantMS {
 				t.Fatalf("durations_ms.rebase = %d (set %v), want %d (set %v)", ms, ok, tt.wantMS, tt.wantTime)
+			}
+		})
+	}
+}
+
+func TestFinalizeRecordsTheGateRepair(t *testing.T) {
+	for name, tt := range map[string]struct {
+		outcome  RebaseRepairOutcome
+		took     time.Duration
+		wantGate string
+		want     RebaseRepairOutcome
+		wantMS   int64
+	}{
+		"resolved leaves no failed gate": {RebaseRepairResolved, 95 * time.Second, "", RebaseRepairResolved, 95_000},
+		"rejected keeps it":              {RebaseRepairRejected, 95 * time.Second, "test", RebaseRepairRejected, 95_000},
+		"failed keeps it":                {RebaseRepairFailed, 35 * time.Minute, "test", RebaseRepairFailed, 2_100_000},
+		"none ran":                       {"", 0, "test", "", 0},
+		"an outcome outside the set":     {"green", time.Minute, "test", "", 0},
+		"a time past the job's timeout":  {RebaseRepairFailed, 36 * time.Minute, "test", RebaseRepairFailed, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := seeded(t)
+			in := FinalizeInput{RunID: testRunID, AttemptID: "1-1", Identity: testIdentity,
+				Summary: encoded(t, Summary{Outcome: OutcomeBuilt}), RunResult: "success", PRResult: "success", PRURL: "https://github.com/octo/scratch/pull/1",
+				CheckReport: "test", GateRepair: tt.outcome, GateRepairDuration: tt.took}
+			if _, err := Finalize(context.Background(), store, &fakeLedger{}, nil, in, finalizeNow); err != nil {
+				t.Fatal(err)
+			}
+			got := store[testRunID]
+			if got.GateRepair != tt.want || got.FailedGate != tt.wantGate || got.DurationsMS["gate-repair"] != tt.wantMS || got.RebaseRepair != "" {
+				t.Fatalf("gate_repair %q, failed_gate %q, durations %v, rebase_repair %q; want %q, %q and %d ms",
+					got.GateRepair, got.FailedGate, got.DurationsMS, got.RebaseRepair, tt.want, tt.wantGate, tt.wantMS)
 			}
 		})
 	}

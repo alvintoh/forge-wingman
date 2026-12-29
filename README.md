@@ -339,6 +339,15 @@ The run's `check` job runs the same file once more on the finished branch, servi
 branch must already hold what it writes, and `format` never runs, so a badly formatted branch
 fails its format gate.
 
+When that job names a failing gate and nothing else is wrong with the build, the run asks for one
+gate repair before it opens the pull request. A build does not qualify when the gate ran out of
+time or printed nothing, a high review finding is open, or the build or its branch touched a
+workflow, the checks file or a protected path. A second check then runs every gate on the repaired
+branch. If all pass, the pull request opens with that branch as any green build's does; otherwise
+it opens with the build's own branch, its failing gate named. Either way the pull request says a
+repair ran, and the run record keeps `gate_repair` (`resolved`, `rejected` when the second check
+failed, `failed` when the repair wrote no branch) and its time in `durations_ms`.
+
 `setup` runs in a hardened container of the checks image on Docker's default network, over a
 read-only copy of the starting commit's files, as committed: a submodule is an empty directory
 and a Git LFS file is its pointer. It sees nothing else of the job and gets no credentials. It

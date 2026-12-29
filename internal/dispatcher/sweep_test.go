@@ -11,9 +11,9 @@ import (
 )
 
 // The sums of timeout-minutes across each stage's workflow chain, with the
-// check job allowed 45 minutes.
+// check job allowed 45 minutes, twice, and each repair 35.
 const (
-	buildChainTimeout = 205 * time.Minute
+	buildChainTimeout = 320 * time.Minute
 	planChainTimeout  = 140 * time.Minute
 )
 

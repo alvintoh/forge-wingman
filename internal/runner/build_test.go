@@ -4999,12 +4999,15 @@ func TestBuildReportsAPanicThenRepanics(t *testing.T) {
 // pattern the runner's own check (ValidBranch) applies before git is handed a
 // branch name from the model job.
 func TestRunWorkflowChecksTheBranchPattern(t *testing.T) {
-	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != 5 {
-		t.Fatalf("run.yml checks the branch pattern %d times, want 5 (check, pr-meta twice, shots and pr)", n)
+	// run.yml's are pr-meta's two, shots' and pr's.
+	for file, want := range map[string]int{"run.yml": 4, "check.yml": 1} {
+		yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != want {
+			t.Errorf("%s checks the branch pattern %d times, want %d", file, n, want)
+		}
 	}
 }
 

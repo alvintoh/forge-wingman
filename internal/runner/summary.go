@@ -515,10 +515,9 @@ func mergePaths(paths, add []string) []string {
 	return paths
 }
 
-// ParseSummary decodes and validates a summary written by attempt attemptID's build
-// of ticket t. The build shares a machine with the model, so every field is checked
-// against what this run could have produced.
-func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, error) {
+// decodeSummary decodes raw without checking it against the run it came from.
+// Open findings it does not grade count as high.
+func decodeSummary(raw string) (Summary, error) {
 	if raw == "" {
 		return Summary{}, ErrSummaryMissing
 	}
@@ -536,6 +535,17 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	}
 	if s.ReviewFindingsOpenByGrade == (GradeCounts{}) {
 		s.ReviewFindingsOpenByGrade.High = s.ReviewFindingsOpen
+	}
+	return s, nil
+}
+
+// ParseSummary decodes and validates a summary written by attempt attemptID's build
+// of ticket t. The build shares a machine with the model, so every field is checked
+// against what this run could have produced.
+func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, error) {
+	s, err := decodeSummary(raw)
+	if err != nil {
+		return Summary{}, err
 	}
 	if err := s.validate(attemptID, t, now); err != nil {
 		return Summary{}, err

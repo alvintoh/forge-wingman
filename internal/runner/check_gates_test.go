@@ -316,7 +316,7 @@ func TestCheckGatesGenerateStrictDiff(t *testing.T) {
 		res, logs := runCheckGates(t, CheckGatesInput{
 			Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks,
 		}, 0)
-		if res.FailedGate != gateGenerate || gatesRan != 0 || !strings.Contains(logs, "gen broke") {
+		if res.FailedGate != gateGenerate || gatesRan != 0 || !strings.Contains(logs, "gen broke") || res.Output != "gen broke" {
 			t.Fatalf("CheckGates = %+v, gates ran %d, logs %q; want generate, no gate, output logged", res, gatesRan, logs)
 		}
 	})
@@ -515,11 +515,14 @@ func TestCheckGatesLogsWhatFailed(t *testing.T) {
 		checks := func(context.Context, string, []string) (string, string, error) {
 			return "a", "FIRST" + strings.Repeat("ok pkg\n", 4000) + "--- FAIL: TestReal", nil
 		}
-		_, logs := runCheckGates(t, CheckGatesInput{
+		res, logs := runCheckGates(t, CheckGatesInput{
 			Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks,
 		}, 0)
 		if !strings.Contains(logs, "--- FAIL: TestReal") || strings.Contains(logs, "FIRST") || len(logs) > 2*checkFeedbackLimit {
 			t.Fatalf("logged %d bytes, want a bounded end of the output naming TestReal", len(logs))
+		}
+		if !strings.HasPrefix(res.Output, "FIRST") || !strings.HasSuffix(res.Output, "--- FAIL: TestReal") {
+			t.Fatalf("the result carries %d bytes of output, want all of it", len(res.Output))
 		}
 	})
 	t.Run("the limit after a long setup command", func(t *testing.T) {
