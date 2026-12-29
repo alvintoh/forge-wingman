@@ -25,6 +25,10 @@ on:
       bundle:
         type: string
         required: true
+      # Its checksum, from the job that wrote it: a job the branch's code runs in can replace an artifact.
+      bundle_sha256:
+        type: string
+        required: true
       # Needed for a rebase: with none, main's bundle fails its check.
       main_sha256:
         type: string
@@ -42,6 +46,9 @@ on:
       # on resolved and reports the round's final outcome, which may still reject it.
       outcome:
         value: ${{ jobs.repair.outputs.outcome }}
+      # The checksum of the bundle a resolved round uploaded, which the jobs that read it verify.
+      bundle_sha256:
+        value: ${{ jobs.repair.outputs.bundle_sha256 }}
       duration_s:
         value: ${{ jobs.repair.outputs.duration_s }}
 
@@ -62,6 +69,7 @@ jobs:
     continue-on-error: true
     outputs:
       outcome: ${{ steps.outcome.outputs.outcome }}
+      bundle_sha256: ${{ steps.outcome.outputs.bundle_sha256 }}
       duration_s: ${{ steps.outcome.outputs.duration_s }}
     env:
       # model.yml's CHECKS_IMAGE: the repair gates run in the image the build's checks do.
@@ -77,6 +85,11 @@ jobs:
         with:
           name: ${{ inputs.bundle }}
           path: ${{ runner.temp }}
+
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
 
       # The main pr-meta's trial conflicted with, since this checkout keeps no credential to fetch it.
       - if: inputs.gate == ''
@@ -199,10 +212,12 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           UPLOADED: ${{ steps.upload.outcome }}
+          BUNDLE: ${{ steps.repair.outputs.bundle }}
         run: |
           outcome=failed
           [[ "$UPLOADED" == success ]] && outcome=resolved
           echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          [[ "$outcome" == failed ]] || echo "bundle_sha256=$(sha256sum "$BUNDLE" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           [[ -z "${REPAIR_STARTED:-}" ]] || echo "duration_s=$(( $(date +%s) - REPAIR_STARTED ))" >> "$GITHUB_OUTPUT"
 
       # Removes any container or egress network a killed round left behind, containers first: a network in use cannot be removed.

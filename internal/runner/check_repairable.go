@@ -28,9 +28,10 @@ type CheckRepairableInput struct {
 // CheckRepairable returns the gate a repair may be asked to fix and the end of
 // what it printed, or an error saying why none may. Only a branch whose one
 // problem is that gate qualifies: the gate ran, printed something and hit no time
-// limit, which its next run would hit too; the build would open its pull request
-// ready with no high finding open; and neither the build nor the branch touched a
-// workflow, the checks file or a protected path.
+// limit, which its next run would hit too; the build ended with that gate failing or
+// would open its pull request ready, with no high finding open; its commit left
+// nothing out; and neither the build nor the branch touched a workflow, the checks
+// file or a protected path.
 //
 // It decides only whether an agent's time is spent. The gates run again on what a
 // repair writes, and pr-meta judges that branch as it does any other.
@@ -49,7 +50,7 @@ func CheckRepairable(ctx context.Context, in CheckRepairableInput) (gate, output
 	switch {
 	case err != nil:
 		return "", "", err
-	case sum.StopReason != "" || (!sum.Ready && !sum.FindingsOnly && !sum.NeedsOwner):
+	case sum.StopReason != "" || (!sum.Ready && !sum.FindingsOnly && !sum.NeedsOwner && !sum.ChecksFailed):
 		return "", "", errors.New("the build did not end ready")
 	case sum.ReviewFindingsOpenByGrade.High > 0:
 		return "", "", errors.New("the review left a high finding open")
@@ -74,15 +75,21 @@ func CheckRepairable(ctx context.Context, in CheckRepairableInput) (gate, output
 	return gate, output, nil
 }
 
-// GateRepairNote is the PR body's line saying a repair of gate ran and how it
-// ended, none when none ran.
-func GateRepairNote(o RebaseRepairOutcome, gate string) []string {
+// GateRepairNote is the PR body's lines saying a repair of gate ran and how it
+// ended, none when none ran. A resolved one says no review has read the fix, and,
+// where the build ended with its checks failing, that no review ran before opening.
+func GateRepairNote(o RebaseRepairOutcome, gate string, checksFailed bool) []string {
 	if !o.Valid() {
 		return nil
 	}
-	how := "an agent tried to fix it and could not, so this branch is as the build left it"
-	if o == RebaseRepairResolved {
-		how = "an agent fixed it and every gate then passed"
+	note := []string{"", "**Gate repair:** the " + codeSpan(FailedGate(gate)) + " gate failed on the finished branch; "}
+	if o != RebaseRepairResolved {
+		note[1] += "an agent tried to fix it and could not, so this branch is as the build left it"
+		return note
 	}
-	return []string{"", "**Gate repair:** the " + codeSpan(FailedGate(gate)) + " gate failed on the finished branch; " + how}
+	note[1] += "an agent fixed it and every gate then passed. No review has read that fix, so this pull request cannot merge itself until one gives a verdict"
+	if checksFailed {
+		note = append(note, "", "**Not reviewed before opening:** the build stopped with a gate failing, so the review that comes before opening did not run")
+	}
+	return note
 }

@@ -20,6 +20,7 @@ func TestCheckRepairable(t *testing.T) {
 	}{
 		"red for the owner":                   {func(*fixture) {}, ""},
 		"red only in the check job":           {func(f *fixture) { f.sum.NeedsOwner, f.sum.Ready = false, true }, ""},
+		"red before any review":               {func(f *fixture) { f.sum.NeedsOwner, f.sum.ChecksFailed = false, true }, ""},
 		"a finding below high left open":      {func(f *fixture) { f.sum.ReviewFindingsOpen, f.sum.ReviewFindingsOpenByGrade.Med = 1, 1 }, ""},
 		"a checks file and no protected path": {func(f *fixture) { f.start = checks }, ""},
 
@@ -104,12 +105,19 @@ func TestGateRepairNote(t *testing.T) {
 		RebaseRepairRejected: "could not",
 		RebaseRepairFailed:   "could not",
 	} {
-		if got := strings.Join(GateRepairNote(outcome, "test"), "\n"); !strings.Contains(got, "**Gate repair:** the `test` gate") || !strings.Contains(got, want) {
-			t.Errorf("GateRepairNote(%s) = %q, want it naming the gate and %q", outcome, got, want)
+		for _, checksFailed := range []bool{false, true} {
+			got := strings.Join(GateRepairNote(outcome, "test", checksFailed), "\n")
+			if !strings.Contains(got, "**Gate repair:** the `test` gate") || !strings.Contains(got, want) {
+				t.Errorf("GateRepairNote(%s) = %q, want it naming the gate and %q", outcome, got, want)
+			}
+			if resolved := outcome == RebaseRepairResolved; strings.Contains(got, "No review has read") != resolved ||
+				strings.Contains(got, "**Not reviewed before opening:**") != (resolved && checksFailed) {
+				t.Errorf("GateRepairNote(%s, checks failed %v) = %q, want it to say what no review read", outcome, checksFailed, got)
+			}
 		}
 	}
 	for _, none := range []RebaseRepairOutcome{"", "green"} {
-		if got := GateRepairNote(none, "test"); got != nil {
+		if got := GateRepairNote(none, "test", true); got != nil {
 			t.Errorf("GateRepairNote(%q) = %q, want none", none, got)
 		}
 	}

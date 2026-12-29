@@ -202,7 +202,9 @@ func TestPRMetaMarksARedLoopForTheOwner(t *testing.T) {
 	}{
 		{"a gate failing after the round limit", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note }, nil, "needs_owner=true\n", ""},
 		{"that gate repaired", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note },
-			[]string{"-failed-gate", "test", "-gate-repair", "resolved"}, "needs_owner=\n", "every gate then passed"},
+			[]string{"-failed-gate", "test", "-gate-repair", "resolved", "-loop-detail", note}, "needs_owner=true\n", `before the gate repair\: checks\: test failing`},
+		{"a gate failing before any review, repaired", func(s *runner.Summary) { s.ChecksFailed, s.LoopDetail = true, note },
+			[]string{"-failed-gate", "test", "-gate-repair", "resolved"}, "needs_owner=true\n", "**Not reviewed before opening:**"},
 		{"that gate not repaired", func(s *runner.Summary) { s.NeedsOwner, s.LoopDetail = true, note },
 			[]string{"-failed-gate", "test", "-gate-repair", "rejected"}, "needs_owner=true\n", "tried to fix it and could not"},
 		{"a green run", func(s *runner.Summary) { s.Ready = true }, nil, "needs_owner=\n", ""},

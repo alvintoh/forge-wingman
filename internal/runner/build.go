@@ -232,11 +232,11 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		case err != nil:
 			sum.Outcome = OutcomeInfraFailure
 		}
-		// A stop is never a findings-only or needs-owner end: the summary carries
+		// A stop is never a findings-only, needs-owner or checks-failed end: the summary carries
 		// the stop, and a summary claiming both is refused, which would lose its
 		// findings too.
 		if sum.StopReason != "" {
-			sum.FindingsOnly, sum.NeedsOwner = false, false
+			sum.FindingsOnly, sum.NeedsOwner, sum.ChecksFailed = false, false, false
 		}
 		if rerr := d.Report(sum); rerr != nil {
 			d.Logger.Error("summaryReportFailed", "err", truncate(rerr.Error(), logErrorLimit))
@@ -508,6 +508,8 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	}
 
 	sum.Ready = ready
+	// A build that changed nothing fails its checks with no detail.
+	sum.ChecksFailed = !checksOK && loopDetail != ""
 	sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
 	wt.leaveNested = sum.testsNest
@@ -579,7 +581,7 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 		}
 		if sum.leftOut = len(left); len(left) > 0 {
-			sum.Ready, sum.FindingsOnly, sum.NeedsOwner = false, false, false
+			sum.Ready, sum.FindingsOnly, sum.NeedsOwner, sum.ChecksFailed = false, false, false, false
 			d.Logger.Warn("nestedRepositoriesLeftOut", "count", len(left), "paths", truncate(fmt.Sprintf("%q", left), logErrorLimit))
 		}
 	}

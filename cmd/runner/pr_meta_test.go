@@ -1350,33 +1350,44 @@ func TestRenderPRNamesDroppedWorkflowChanges(t *testing.T) {
 	}
 }
 
-// A resolved gate repair leaves the PR as a green build's: ready, off the owner's
-// list, eligible for auto-merge and for fix rounds. Any other end leaves it red.
+// Only a resolved repair opens a red build ready and eligible to merge. It carries the owner's label
+// too, which pr-review-post takes off once a review grades nothing high and which holds the merge
+// when one gives no verdict.
 func TestAGateRepairReleasesThePROnlyWhenItResolved(t *testing.T) {
-	tk, check := prRecord.Ticket(), prCheck{Planned: true}
-	for outcome, released := range map[runner.RebaseRepairOutcome]bool{
-		runner.RebaseRepairResolved: true, runner.RebaseRepairRejected: false, runner.RebaseRepairFailed: false, "": false,
-	} {
-		sum := afterGateRepair(runner.Summary{NeedsOwner: true}, outcome)
-		gate := outcome.GateAfter("test")
-		merge := autoMerge(true, tk, sum, gate, check, autoMergeHold{})
-		got := prOutputs("feat: x", tk, sum, gate, merge, draftPR(sum, check), check)
-		if want := strconv.FormatBool(released); got["auto_merge"] != want || got["fix_rounds"] != want || got["draft"] != "false" || (got["needs_owner"] == "") != released {
-			t.Errorf("a repair that ended %q gives %v, want released %v", outcome, got, released)
+	tk := prRecord.Ticket()
+	for build, start := range map[string]runner.Summary{"red after its review": {NeedsOwner: true}, "red before any review": {ChecksFailed: true}} {
+		for _, outcome := range []runner.RebaseRepairOutcome{runner.RebaseRepairResolved, runner.RebaseRepairRejected, runner.RebaseRepairFailed, ""} {
+			resolved := outcome == runner.RebaseRepairResolved
+			sum, detail := afterGateRepair(start, "findings open: a; checks: test failing", outcome)
+			check, gate := prCheck{Planned: true, Repaired: resolved}, outcome.GateAfter("test")
+			got := prOutputs("feat: x", tk, sum, gate, autoMerge(true, tk, sum, gate, check, autoMergeHold{}), draftPR(sum, check), check)
+			want := map[string]string{"auto_merge": strconv.FormatBool(resolved), "fix_rounds": strconv.FormatBool(resolved),
+				"draft": strconv.FormatBool(!resolved && start.ChecksFailed), "needs_owner": needsOwnerOutput(resolved || start.NeedsOwner)}
+			for name, value := range want {
+				if got[name] != value {
+					t.Errorf("a build %s whose repair ended %q gives %s=%q, want %q", build, outcome, name, got[name], value)
+				}
+			}
+			if want := "findings open: a; checks: test failing"; (detail == "before the gate repair: "+want) != resolved || !strings.HasSuffix(detail, want) {
+				t.Errorf("a repair that ended %q words the loop's report as %q", outcome, detail)
+			}
 		}
 	}
-	if sum := afterGateRepair(runner.Summary{}, runner.RebaseRepairResolved); runReady(sum) {
+	if sum, detail := afterGateRepair(runner.Summary{FindingsOnly: true}, "findings open: a", runner.RebaseRepairResolved); detail != "findings open: a" || !sum.FindingsOnly {
+		t.Errorf("a build held by its findings alone became %+v, %q", sum, detail)
+	}
+	if sum, _ := afterGateRepair(runner.Summary{}, "", runner.RebaseRepairResolved); runReady(sum) {
 		t.Error("a repair opened a build whose review errored as ready")
 	}
 }
 
 func TestRenderPRSaysAGateRepairRan(t *testing.T) {
-	check := prCheck{Planned: true, GateRepair: runner.GateRepairNote(runner.RebaseRepairResolved, "test")}
+	check := prCheck{Planned: true, GateRepair: runner.GateRepairNote(runner.RebaseRepairResolved, "test", false)}
 	_, body, err := renderPR(prTemplate(t), prRecord, runner.Summary{Ready: true}, "", "https://example.test/run", "", check)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "\n\n**Gate repair:** the `test` gate failed on the finished branch; an agent fixed it and every gate then passed\n"; !strings.Contains(body, want) {
+	if want := "\n\n**Gate repair:** the `test` gate failed on the finished branch; an agent fixed it and every gate then passed. No review has read that fix"; !strings.Contains(body, want) {
 		t.Fatalf("body lacks %q:\n%s", want, body)
 	}
 }

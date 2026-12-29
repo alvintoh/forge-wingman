@@ -834,6 +834,35 @@ func TestParseSummaryKeepsTheNeedsOwnerVerdict(t *testing.T) {
 	}
 }
 
+// TestParseSummaryTakesChecksFailedOnItsOwn: no review ran on such a build, so a
+// summary that also claims a verdict or a stop is refused.
+func TestParseSummaryTakesChecksFailedOnItsOwn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		edit func(*Summary)
+		ok   bool
+	}{
+		"alone":              {func(*Summary) {}, true},
+		"with ready":         {func(s *Summary) { s.Ready = true }, false},
+		"with needs owner":   {func(s *Summary) { s.NeedsOwner = true }, false},
+		"with a stop reason": {func(s *Summary) { s.Outcome, s.StopReason = OutcomeStopped, StopSecretInBranch }, false},
+		"with findings only": {func(s *Summary) {
+			s.FindingsOnly, s.ReviewFindingsOpen = true, 1
+			s.ReviewFindings = []ReviewFinding{{Finding: "a finding", Resolution: "still open"}}
+		}, false},
+	} {
+		s := validSummary()
+		s.ChecksFailed = true
+		tt.edit(&s)
+		raw, err := s.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ParseSummary(raw, "1-1", testTicket, finalizeNow); (err == nil) != tt.ok || got.ChecksFailed != tt.ok {
+			t.Errorf("%s: checks failed = %v, err = %v, want accepted %v", name, got.ChecksFailed, err, tt.ok)
+		}
+	}
+}
+
 // TestParseSummaryRejectsTooManyReviewFindings is the same boundary for the
 // pre-open review's findings: a run reports what a review found, never an
 // unbounded pile of findings.

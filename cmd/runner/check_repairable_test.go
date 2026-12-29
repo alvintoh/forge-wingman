@@ -34,6 +34,12 @@ func TestCheckRepairableNamesTheGateAndItsOutput(t *testing.T) {
 	}
 }
 
+func TestCheckRepairableTakesABuildWhoseOwnChecksNeverPassed(t *testing.T) {
+	if outputs, _ := checkRepairableRun(t, "test", `{"checks_failed":true}`, "--- FAIL: TestX\n"); outputs != "gate=test\n" {
+		t.Fatalf("outputs %q, want the test gate", outputs)
+	}
+}
+
 func TestCheckRepairableWritesNothingForAGateNoRepairMayFix(t *testing.T) {
 	for name, tt := range map[string]struct{ gate, summary, printed string }{
 		"a build that did not end ready": {"test", "{}", "--- FAIL: TestX\n"},

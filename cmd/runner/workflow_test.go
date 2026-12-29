@@ -33,7 +33,7 @@ func TestRunWorkflowWordsTheSupersededPRsCloseByWhyItWasReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, step, _ := strings.Cut(string(yml), "      - name: Close the superseded PR\n")
-	step, _, _ = strings.Cut(step, "\n      # The label only marks")
+	step, _, _ = strings.Cut(step, "\n      # Labels the PR")
 	for _, want := range []string{
 		"if: needs.pr-meta.outputs.superseded_pr != ''",
 		"RETRY: ${{ needs.pr-meta.outputs.superseded_by_retry }}",
@@ -65,7 +65,8 @@ func TestRunWorkflowMarksAutoMergeEligibilityOnlyOnPRMetasDecision(t *testing.T)
 	for _, want := range []string{
 		"FRONT_END_PATHS: ${{ vars.WINGMAN_FRONT_END_PATHS }}",
 		`-front-end-paths "$FRONT_END_PATHS"`,
-		"if: needs.pr-meta.outputs.auto_merge == 'true'\n",
+		// A PR that needs a review's verdict first must not be eligible without the owner's label.
+		"if: needs.pr-meta.outputs.auto_merge == 'true' && steps.owner.outcome != 'failure'\n",
 		`gh pr edit "$URL" --add-label ` + autoMergeEligibleLabel,
 		"auto_merge: ${{ steps.eligible.outputs.labelled }}",
 		"AUTO_MERGE: ${{ needs.pr.outputs.auto_merge == 'true' }}",
@@ -102,11 +103,14 @@ func TestRunWorkflowLabelsAPRThatNeedsTheOwnerWithoutDecidingAutoMerge(t *testin
 			t.Errorf("run.yml still carries %q; the open step labels from needs_owner alone", gone)
 		}
 	}
-	_, step, ok := strings.Cut(s, "      - name: Label the PR that needs the owner\n")
+	_, step, ok := strings.Cut(s, "      - id: owner\n        name: Label the PR that needs the owner\n")
 	if !ok {
 		t.Fatal("run.yml has no step labelling a PR that needs the owner")
 	}
-	step, _, _ = strings.Cut(step, "\n      # ")
+	step, after, _ := strings.Cut(step, "\n      # ")
+	if !strings.Contains(after, "        name: Mark the PR eligible for auto-merge\n") {
+		t.Error("run.yml marks a PR eligible before it carries the owner's label")
+	}
 	for _, want := range []string{
 		"if: needs.pr-meta.outputs.needs_owner == 'true'\n",
 		"continue-on-error: true\n",

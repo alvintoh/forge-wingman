@@ -21,6 +21,10 @@ on:
       bundle:
         type: string
         required: true
+      # Its checksum, from the job that wrote it: a job the branch's code runs in can replace an artifact.
+      bundle_sha256:
+        type: string
+        required: true
       # The build's summary. Given one, a failing gate that is the build's only problem is named in
       # repair_gate and what it printed is uploaded as `gate-output`.
       summary:
@@ -79,6 +83,11 @@ jobs:
         with:
           name: ${{ inputs.bundle }}
           path: ${{ runner.temp }}
+
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
 
       # Only the ref: check-gates reads the checks file from the starting commit, still checked out.
       # The pattern is branchPattern in internal/runner/build_test.go.

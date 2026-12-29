@@ -323,6 +323,7 @@ jobs:
       base_sha256: ${{ needs.ticket.outputs.base_sha256 }}
       branch: ${{ needs.model.outputs.branch }}
       bundle: bundle
+      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}
       summary: ${{ needs.model.outputs.summary }}
 
   # An agent fixes the gate the check named, only where that gate is the build's one problem. Its
@@ -340,6 +341,7 @@ jobs:
       model: ${{ needs.ticket.outputs.override_model || needs.ticket.outputs.model }}
       runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
       bundle: bundle
+      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}
       gate: ${{ needs.check.outputs.repair_gate }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -357,6 +359,7 @@ jobs:
       base_sha256: ${{ needs.ticket.outputs.base_sha256 }}
       branch: ${{ needs.model.outputs.branch }}
       bundle: gate-repair
+      bundle_sha256: ${{ needs.gate-repair.outputs.bundle_sha256 }}
 
   pr-meta:
     name: pr-meta ${{ inputs.run_id }}
@@ -369,11 +372,13 @@ jobs:
       id-token: write
     env:
       # How the gate repair ended, empty when none ran: resolved only where the second check passed
-      # every gate, rejected where it did not, failed where the repair wrote no bundle.
-      GATE_REPAIR: ${{ needs.gate-repair.result != 'skipped' && (needs.check-repaired.outputs.failed_gate == 'none' && 'resolved' || needs.gate-repair.outputs.outcome == 'resolved' && 'rejected' || 'failed') || '' }}
+      # every gate, rejected where it did not, failed where the repair wrote no bundle. A cancelled
+      # repair counts as none, as a cancelled rebase repair does.
+      GATE_REPAIR: ${{ (needs.gate-repair.result == 'success' || needs.gate-repair.result == 'failure') && (needs.check-repaired.outputs.failed_gate == 'none' && 'resolved' || needs.gate-repair.outputs.outcome == 'resolved' && 'rejected' || 'failed') || '' }}
     outputs:
       # The artifact every later job takes the branch from: the repaired one only once it passed.
       bundle: ${{ env.GATE_REPAIR == 'resolved' && 'gate-repair' || 'bundle' }}
+      bundle_sha256: ${{ env.GATE_REPAIR == 'resolved' && needs.gate-repair.outputs.bundle_sha256 || needs.model.outputs.bundle_sha256 }}
       title: ${{ steps.meta.outputs.title }}
       branch_segment: ${{ steps.meta.outputs.branch_segment }}
       body: ${{ steps.meta.outputs.body }}
@@ -381,7 +386,8 @@ jobs:
       superseded_pr: ${{ steps.meta.outputs.superseded_pr }}
       superseded_by_retry: ${{ steps.meta.outputs.superseded_by_retry }}
       # needs_owner is set for a front-end PR, a change to a protected path or the checks
-      # file, or a pre-open loop that ended with a gate still failing.
+      # file, a pre-open loop that ended with a gate still failing, or a repaired gate, whose
+      # fix no review has read.
       needs_owner: ${{ steps.meta.outputs.needs_owner }}
       # draft is the PR's own draft decision (FR-5), which the pr job opens it
       # with: the pre-PR loop's, an edit outside the run's plan, or a
@@ -422,6 +428,11 @@ jobs:
         with:
           name: ${{ env.GATE_REPAIR == 'resolved' && 'gate-repair' || 'bundle' }}
           path: ${{ runner.temp }}
+
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ env.GATE_REPAIR == 'resolved' && needs.gate-repair.outputs.bundle_sha256 || needs.model.outputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
 
       # A check job that never named a gate reports "unfinished", which the PR names as check.
       - id: meta
@@ -557,6 +568,11 @@ jobs:
           name: ${{ needs.pr-meta.outputs.bundle }}
           path: ${{ runner.temp }}
 
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ needs.pr-meta.outputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
+
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ticket
@@ -632,6 +648,7 @@ jobs:
       model: ${{ needs.ticket.outputs.override_model || needs.ticket.outputs.model }}
       runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
       bundle: ${{ needs.pr-meta.outputs.bundle }}
+      bundle_sha256: ${{ needs.pr-meta.outputs.bundle_sha256 }}
       main_sha256: ${{ needs.pr-meta.outputs.main_sha256 }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -698,6 +715,11 @@ jobs:
           name: ${{ needs.pr-meta.outputs.bundle }}
           path: ${{ runner.temp }}
 
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ needs.pr-meta.outputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
+
       # A failed download leaves the built bundle, whose rebase then stops on its conflict.
       - if: needs.rebase-repair.outputs.outcome == 'resolved'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -705,6 +727,15 @@ jobs:
         with:
           name: rebase-repair
           path: ${{ runner.temp }}/rebase-repair
+
+      # The screenshots job runs the branch's code while the round runs, so it could replace the bundle.
+      - name: Verify the resolved bundle
+        if: needs.rebase-repair.outputs.outcome == 'resolved'
+        env:
+          RESOLVED_SHA256: ${{ needs.rebase-repair.outputs.bundle_sha256 }}
+        run: |
+          file="$RUNNER_TEMP/rebase-repair/rebase-repair.bundle"
+          echo "$RESOLVED_SHA256  $file" | sha256sum --check --strict - || rm -f "$file"
 
       # The run built on the main current when it was dispatched; main may have
       # moved since. Rebasing onto current main first leaves the pushed branch
@@ -857,12 +888,25 @@ jobs:
             gh pr close "$OLD" --comment "Superseded by $NEW: $why."
           fi
 
+      # Labels the PR pr-meta marked needs_owner. A label only: it does not decide auto-merge,
+      # whose eligibility is the step below's. A finding graded high is pr-review-post's to
+      # label, so this step never races it.
+      - id: owner
+        name: Label the PR that needs the owner
+        if: needs.pr-meta.outputs.needs_owner == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          URL: ${{ steps.open.outputs.url }}
+        run: gh pr edit "$URL" --add-label wingman:needs-owner
+
       # The label only marks the PR eligible: pr-review.yml requests auto-merge at the
       # commit it reviewed unless its review grades a finding high or the owner's settings
-      # hold it. A failed label leaves the PR for the owner.
+      # hold it. A failed label leaves the PR for the owner. A repaired branch carries both
+      # labels, and this one only with the owner's, so a review with no verdict requests no merge.
       - id: eligible
         name: Mark the PR eligible for auto-merge
-        if: needs.pr-meta.outputs.auto_merge == 'true'
+        if: needs.pr-meta.outputs.auto_merge == 'true' && steps.owner.outcome != 'failure'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -870,17 +914,6 @@ jobs:
         run: |
           gh pr edit "$URL" --add-label wingman:auto-merge-eligible
           echo "labelled=true" >> "$GITHUB_OUTPUT"
-
-      # Labels the PR pr-meta marked needs_owner. A label only: it does not decide auto-merge,
-      # whose eligibility is the step above's. A finding graded high is pr-review-post's to
-      # label, so this step never races it.
-      - name: Label the PR that needs the owner
-        if: needs.pr-meta.outputs.needs_owner == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          URL: ${{ steps.open.outputs.url }}
-        run: gh pr edit "$URL" --add-label wingman:needs-owner
 
       # workflow_dispatch is the one GITHUB_TOKEN event that starts a run without approval.
       # The PR is the deliverable, so a failed dispatch leaves CI to be started by hand.
@@ -1138,7 +1171,7 @@ jobs:
       PR_DURATION: ${{ needs.pr.outputs.duration_s || '0' }}
       FAILED_GATE: ${{ needs.check.result != 'skipped' && (needs.check.outputs.failed_gate || 'unfinished') || '' }}
       # pr-meta's GATE_REPAIR, read here too so a run whose pr-meta failed still records the repair.
-      GATE_REPAIR: ${{ needs.gate-repair.result != 'skipped' && (needs.check-repaired.outputs.failed_gate == 'none' && 'resolved' || needs.gate-repair.outputs.outcome == 'resolved' && 'rejected' || 'failed') || '' }}
+      GATE_REPAIR: ${{ (needs.gate-repair.result == 'success' || needs.gate-repair.result == 'failure') && (needs.check-repaired.outputs.failed_gate == 'none' && 'resolved' || needs.gate-repair.outputs.outcome == 'resolved' && 'rejected' || 'failed') || '' }}
       GATE_REPAIR_S: ${{ needs.gate-repair.outputs.duration_s || '0' }}
       PR_STOP_REASON: ${{ needs.pr.outputs.stop_reason }}
       PR_STOP_DETAIL: ${{ needs.pr.outputs.stop_detail }}
@@ -1194,4 +1227,5 @@ jobs:
           -run-id "$RUN_ID" -attempt-id "$ATTEMPT_ID" -pr-url "$PR_URL"
           -run-result "$RUN_RESULT" -pr-result "$PR_RESULT" -pr-duration-s "$PR_DURATION"
           -failed-gate "$FAILED_GATE" -run-url "$RUN_URL" -attempt "$ATTEMPT"
+          -gate-repair "$GATE_REPAIR" -gate-repair-s "$GATE_REPAIR_S"
           -dispatcher-uri "$DISPATCHER_RUN_URI"

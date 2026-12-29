@@ -13,6 +13,7 @@ import (
 // they take its branch only where the second check passed every gate.
 func TestAGateRepairIsJudgedByASecondCheck(t *testing.T) {
 	first, repair, second := workflowJob(t, "run.yml", "check"), workflowJob(t, "run.yml", "gate-repair"), workflowJob(t, "run.yml", "check-repaired")
+	checkYML, gates := stepOutput(t, filepath.Join("..", "..", ".github", "workflows", "check.yml")), workflowJob(t, "check.yml", "gates")
 	const branch = "      branch: ${{ needs.model.outputs.branch }}\n"
 	for _, check := range []string{first, second} {
 		for _, want := range []string{"    uses: ./.github/workflows/check.yml\n", "    permissions: {}\n", branch,
@@ -26,15 +27,22 @@ func TestAGateRepairIsJudgedByASecondCheck(t *testing.T) {
 		}
 	}
 	for want, job := range map[string]string{
-		"      bundle: bundle\n      summary: ${{ needs.model.outputs.summary }}":          first,
-		"    if: ${{ !cancelled() && needs.check.outputs.repair_gate != '' }}\n":           repair,
-		"    uses: ./.github/workflows/rebase-repair.yml\n":                                repair,
-		"      bundle: bundle\n      gate: ${{ needs.check.outputs.repair_gate }}\n":       repair,
-		"    if: ${{ !cancelled() && needs.gate-repair.outputs.outcome == 'resolved' }}\n": second,
-		"      bundle: gate-repair": second,
+		"      bundle: bundle\n      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}\n      summary: ${{ needs.model.outputs.summary }}":    first,
+		"    if: ${{ !cancelled() && needs.check.outputs.repair_gate != '' }}\n":                                                                    repair,
+		"    uses: ./.github/workflows/rebase-repair.yml\n":                                                                                         repair,
+		"      bundle: bundle\n      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}\n      gate: ${{ needs.check.outputs.repair_gate }}\n": repair,
+		"    if: ${{ !cancelled() && needs.gate-repair.outputs.outcome == 'resolved' }}\n":                                                          second,
+		"      bundle: gate-repair\n":               second,
+		"    needs: [ticket, model, gate-repair]\n": second,
+		"      failed_gate:\n        value: ${{ jobs.gates.outputs.failed_gate }}\n      repair_gate:\n        value: ${{ jobs.gates.outputs.repair_gate }}\n": checkYML,
+		"      failed_gate: ${{ steps.configured.outputs.failed_gate || steps.gate.outputs.failed_gate }}\n":                                                   gates,
+		"\n    continue-on-error: true\n":        gates,
+		"          name: ${{ inputs.bundle }}\n": gates,
+		"      - if: ${{ !cancelled() && inputs.gate != '' && steps.repair.outcome == 'success' }}\n" +
+			`        run: cp "$RUNNER_TEMP/rebase-repair/rebase-repair.bundle" "$RUNNER_TEMP/wingman.bundle"` + "\n": workflowJob(t, "rebase-repair.yml", "repair"),
 	} {
 		if !strings.Contains(job, want) {
-			t.Errorf("run.yml lacks %q where it is needed", want)
+			t.Errorf("a workflow lacks %q where it is needed", want)
 		}
 	}
 	if strings.Contains(second, "summary:") {
@@ -93,6 +101,110 @@ func githubValue(t *testing.T, expr string, values map[string]string) string {
 	return ""
 }
 
+// Jobs that ran the branch's code can replace an artifact, so every job that reads a branch first
+// checks it against the checksum the job that wrote it reported.
+func TestEveryJobReadsTheBranchItsWriterReported(t *testing.T) {
+	const forwarded = "${{ needs.pr-meta.outputs.bundle_sha256 }}"
+	for _, tt := range []struct{ file, job, sum string }{
+		{"check.yml", "gates", "${{ inputs.bundle_sha256 }}"},
+		{"rebase-repair.yml", "repair", "${{ inputs.bundle_sha256 }}"},
+		{"run.yml", "pr-meta", "${{ env.GATE_REPAIR == 'resolved' && needs.gate-repair.outputs.bundle_sha256 || needs.model.outputs.bundle_sha256 }}"},
+		{"run.yml", "shots", forwarded},
+		{"run.yml", "pr", forwarded},
+	} {
+		job := workflowJob(t, tt.file, tt.job)
+		step := stepText(t, job, "      - name: Verify the branch's bundle\n")
+		if strings.Contains(step, "continue-on-error") || strings.Contains(step, "        if:") || !strings.Contains(step, "          BUNDLE_SHA256: "+tt.sum+"\n") {
+			t.Errorf("%s's %s job may read another bundle:\n%s", tt.file, tt.job, step)
+		}
+		_, script, _ := strings.Cut(step, "        run: ")
+		before, after, _ := strings.Cut(job, step)
+		if !strings.Contains(before, "bundle' }}\n") && !strings.Contains(before, ".bundle }}\n") || strings.Contains(before, "$RUNNER_TEMP/wingman.bundle") || strings.Contains(after, "name: bundle\n") {
+			t.Errorf("%s's %s job does not verify its bundle between the download and the first use", tt.file, tt.job)
+		}
+		temp := t.TempDir()
+		sum := mustRun(t, temp, "echo built > wingman.bundle && sha256sum wingman.bundle | cut -d' ' -f1")
+		mustRun(t, temp, script, "RUNNER_TEMP="+temp, "BUNDLE_SHA256="+sum)
+		if out, err := runIn(t, temp, script, "", handoffEnv("RUNNER_TEMP="+temp, "BUNDLE_SHA256=")...); err == nil {
+			t.Errorf("%s: a bundle with no checksum passed: %s", tt.job, out)
+		}
+		mustRun(t, temp, "echo forged > wingman.bundle")
+		if out, err := runIn(t, temp, script, "", handoffEnv("RUNNER_TEMP="+temp, "BUNDLE_SHA256="+sum)...); err == nil {
+			t.Errorf("%s: another bundle passed: %s", tt.job, out)
+		}
+	}
+	read := func(file string) string {
+		return stepOutput(t, filepath.Join("..", "..", ".github", "workflows", file))
+	}
+	const input = "      bundle_sha256:\n        type: string\n        required: true\n"
+	for _, tt := range []struct{ name, text, want string }{
+		{"model.yml", read("model.yml"), "      bundle_sha256:\n        value: ${{ jobs.build.outputs.bundle_sha256 }}\n"},
+		{"model.yml's build", workflowJob(t, "model.yml", "build"), "      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}\n"},
+		{"rebase-repair.yml", read("rebase-repair.yml"), "      bundle_sha256:\n        value: ${{ jobs.repair.outputs.bundle_sha256 }}\n"},
+		{"rebase-repair.yml's repair", workflowJob(t, "rebase-repair.yml", "repair"), "      bundle_sha256: ${{ steps.outcome.outputs.bundle_sha256 }}\n"},
+		{"rebase-repair.yml", read("rebase-repair.yml"), input},
+		{"check.yml", read("check.yml"), input},
+		{"check", workflowJob(t, "run.yml", "check"), "      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}\n"},
+		{"gate-repair", workflowJob(t, "run.yml", "gate-repair"), "      bundle_sha256: ${{ needs.model.outputs.bundle_sha256 }}\n"},
+		{"check-repaired", workflowJob(t, "run.yml", "check-repaired"), "      bundle_sha256: ${{ needs.gate-repair.outputs.bundle_sha256 }}\n"},
+		{"pr-meta", workflowJob(t, "run.yml", "pr-meta"), "      bundle_sha256: ${{ env.GATE_REPAIR == 'resolved' && needs.gate-repair.outputs.bundle_sha256 || needs.model.outputs.bundle_sha256 }}\n"},
+		{"rebase-repair", workflowJob(t, "run.yml", "rebase-repair"), "      bundle_sha256: ${{ needs.pr-meta.outputs.bundle_sha256 }}\n"},
+	} {
+		if !strings.Contains(tt.text, tt.want) {
+			t.Errorf("%s lacks %q", tt.name, tt.want)
+		}
+	}
+}
+
+// The writers report the checksum of the very file they upload.
+func TestTheBundleWritersReportItsChecksum(t *testing.T) {
+	dir := t.TempDir()
+	mustRun(t, dir, "git init -q -b main . && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m a && git bundle create -q wingman.bundle main")
+	sum, output := mustRun(t, dir, "sha256sum wingman.bundle | cut -d' ' -f1"), filepath.Join(dir, "output")
+	mustRun(t, dir, stepScript(t, "model.yml", "build", "      - id: bundle\n"), "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output)
+	if got := stepOutput(t, output); got != "sha256="+sum+"\n" {
+		t.Errorf("the build reports %q, want its bundle's %s", got, sum)
+	}
+	for uploaded, want := range map[string]string{
+		"success": "outcome=resolved\nbundle_sha256=" + sum + "\n", "failure": "outcome=failed\n", "": "outcome=failed\n",
+	} {
+		mustRun(t, dir, "rm -f output")
+		mustRun(t, dir, stepScript(t, "rebase-repair.yml", "repair", "      - id: outcome\n"),
+			"UPLOADED="+uploaded, "BUNDLE="+filepath.Join(dir, "wingman.bundle"), "GITHUB_OUTPUT="+output)
+		if got := stepOutput(t, output); got != want {
+			t.Errorf("a repair whose upload ended %q reports %q, want %q", uploaded, got, want)
+		}
+	}
+	if step := stepText(t, workflowJob(t, "rebase-repair.yml", "repair"), "      - id: outcome\n"); !strings.Contains(step, "          BUNDLE: ${{ steps.repair.outputs.bundle }}\n") {
+		t.Error("the repair hashes a file other than the one it uploads")
+	}
+}
+
+// The pr job drops a resolved bundle other than the clash repair's own, and then stops on the clash.
+func TestThePRJobDropsAResolvedBundleItsRepairDidNotReport(t *testing.T) {
+	const marker = "      - name: Verify the resolved bundle\n"
+	script, temp := stepScript(t, "run.yml", "pr", marker), t.TempDir()
+	file := filepath.Join(temp, "rebase-repair", "rebase-repair.bundle")
+	sum := mustRun(t, temp, "mkdir rebase-repair && echo resolved > rebase-repair/rebase-repair.bundle && sha256sum rebase-repair/rebase-repair.bundle | cut -d' ' -f1")
+	mustRun(t, temp, script, "RUNNER_TEMP="+temp, "RESOLVED_SHA256="+sum)
+	if got := stepOutput(t, file); got != "resolved\n" {
+		t.Errorf("the repair's own bundle was dropped, leaving %q", got)
+	}
+	mustRun(t, temp, "echo forged > rebase-repair/rebase-repair.bundle")
+	mustRun(t, temp, script, "RUNNER_TEMP="+temp, "RESOLVED_SHA256="+sum)
+	if got := stepOutput(t, file); got != "" {
+		t.Errorf("another bundle was kept: %q", got)
+	}
+	job := workflowJob(t, "run.yml", "pr")
+	if step := stepText(t, job, marker); !strings.Contains(step, "        if: needs.rebase-repair.outputs.outcome == 'resolved'\n") ||
+		!strings.Contains(step, "          RESOLVED_SHA256: ${{ needs.rebase-repair.outputs.bundle_sha256 }}\n") {
+		t.Errorf("the step does not check the repair's checksum:\n%s", step)
+	}
+	if strings.Index(job, marker) < strings.Index(job, "          name: rebase-repair\n") || strings.Index(job, marker) > strings.Index(job, "      - id: rebase\n") {
+		t.Error("the resolved bundle is not verified between its download and the rebase")
+	}
+}
+
 func TestAGateRepairEndsAsTheSecondCheckSays(t *testing.T) {
 	line := regexp.MustCompile(`(?m)^      GATE_REPAIR: \$\{\{ (.*) \}\}$`)
 	meta, record := line.FindStringSubmatch(workflowJob(t, "run.yml", "pr-meta")), line.FindStringSubmatch(workflowJob(t, "run.yml", "record"))
@@ -108,12 +220,16 @@ func TestAGateRepairEndsAsTheSecondCheckSays(t *testing.T) {
 		"the repair wrote no bundle":       {"success", "failed", "", "failed"},
 		"the repair job reported nothing":  {"success", "", "", "failed"},
 		"the repair job broke or was shut": {"failure", "", "", "failed"},
+		"the repair was cancelled":         {"cancelled", "", "", ""},
 	} {
 		got := githubValue(t, meta[1], map[string]string{"needs.gate-repair.result": tt.result,
 			"needs.gate-repair.outputs.outcome": tt.outcome, "needs.check-repaired.outputs.failed_gate": tt.second})
 		if got != tt.want {
 			t.Errorf("%s: the repair ended %q, want %q", name, got, tt.want)
 		}
+	}
+	if n := strings.Count(workflowJob(t, "run.yml", "record"), `-gate-repair "$GATE_REPAIR" -gate-repair-s "$GATE_REPAIR_S"`); n != 2 {
+		t.Errorf("record passes the gate repair in %d of its 2 calls", n)
 	}
 	for job, wants := range map[string][]string{
 		"pr-meta": {"    needs: [ticket, model, check, gate-repair, check-repaired]\n    if: ${{ !cancelled() && ", `          -gate-repair "$GATE_REPAIR"` + "\n"},
