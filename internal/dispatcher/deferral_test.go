@@ -135,7 +135,6 @@ func TestDeferralBody(t *testing.T) {
 		"the platform job limit":                  {binding: ConditionPlatformCap, want: "Build held: waiting for the platform's concurrent-job limit to free up."},
 		"a private opt-in":                        {binding: ConditionPrivateOptIn, want: "Build held: waiting for the plan's private-repository opt-in to be granted."},
 		"a repository run slot":                   {binding: ConditionRepoCap, want: "Build held: waiting for a run slot in its repository."},
-		"overlapping files":                       {binding: ConditionRepoOverlap, want: "Build held: waiting for a run in flight to stop writing the same files."},
 		"the review queue":                        {binding: ConditionReviewWIP, want: "Build held: waiting for the review queue to empty."},
 		"the go usage window":                     {binding: CeilingGoUsage, want: "Build held: waiting for the plan's usage window to reset."},
 		"a halted provider":                       {binding: CeilingProviderHalted, want: "Build held: waiting for the provider to be enabled."},

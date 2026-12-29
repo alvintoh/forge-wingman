@@ -35,7 +35,6 @@ func TestHoldReasonCountsEachConditionUnderItsReason(t *testing.T) {
 	for _, tt := range []struct{ binding, want string }{
 		{ConditionConcurrency, HoldConcurrency},
 		{ConditionRepoCap, HoldRepoBusy},
-		{ConditionRepoOverlap, HoldRepoBusy},
 		{ConditionReviewWIP, HoldReviewWIP},
 		{ConditionLargeCap, HoldLargeCap},
 		{ConditionBlocked, HoldBlocked},
@@ -82,7 +81,7 @@ func pollHolding(t *testing.T, holds *fakeHolds, bindings map[string]string, can
 
 func TestPollRecordsAHeldRunUnderItsReasonAndDay(t *testing.T) {
 	holds := &fakeHolds{}
-	pollHolding(t, holds, map[string]string{"FRG-18": ConditionRepoOverlap, "FRG-19": CeilingCash},
+	pollHolding(t, holds, map[string]string{"FRG-18": ConditionRepoCap, "FRG-19": CeilingCash},
 		Candidate{RunID: "FRG-18", Repo: "octo/scratch", Size: "M", Priority: 1},
 		Candidate{RunID: "FRG-19", Repo: "octo/scratch", Size: "M", Priority: 2})
 	want := []heldCall{

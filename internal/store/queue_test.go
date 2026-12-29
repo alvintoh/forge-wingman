@@ -1593,9 +1593,8 @@ func buildInFlight(t *testing.T, q *Queue, client *firestore.Client, running, wa
 
 // TestTryClaimAdmitsAPlanStageBesideABuildInItsRepository asserts a claim's own
 // stage reaches admission: a plan stage writes nothing, so a build in flight on
-// the files its row still carries from an earlier plan does not hold it. Without
-// the stage on the candidate those files read as its write set and the build
-// withholds it on repo-overlap.
+// the files its row still carries from an earlier plan does not hold it, and
+// neither would overlapping files now.
 func TestTryClaimAdmitsAPlanStageBesideABuildInItsRepository(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
@@ -1635,10 +1634,11 @@ func TestTryClaimAdmitsASingleStageClaimBesideABuildInItsRepository(t *testing.T
 	}
 }
 
-// TestTryClaimHoldsABuildStageClaimWhoseFilesOverlapOneInFlight asserts the
-// overlap rule: a build stage whose plan recorded a file an in-flight build also
-// writes is held, whatever room the repository has below its cap.
-func TestTryClaimHoldsABuildStageClaimWhoseFilesOverlapOneInFlight(t *testing.T) {
+// TestTryClaimAdmitsABuildStageClaimWhoseFilesOverlapOneInFlight asserts the
+// overlap rule is gone: a build stage whose plan recorded a file an in-flight
+// build also writes is admitted below the repository's cap, and a run already
+// held starts at the next poll.
+func TestTryClaimAdmitsABuildStageClaimWhoseFilesOverlapOneInFlight(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
 	running := queuedRun(fresh("queue-build-stage-running"), 1)
@@ -1648,6 +1648,7 @@ func TestTryClaimHoldsABuildStageClaimWhoseFilesOverlapOneInFlight(t *testing.T)
 		{Path: stateField, Value: statePlanned},
 		{Path: planSettledAtField, Value: queueAt},
 		{Path: planFilesField, Value: []string{"a.go", "b.go"}},
+		{Path: waitingOnField, Value: dispatcher.ConditionRepoCap},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1656,8 +1657,11 @@ func TestTryClaimHoldsABuildStageClaimWhoseFilesOverlapOneInFlight(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok || binding != dispatcher.ConditionRepoOverlap {
-		t.Fatalf("ok = %v, binding = %q, want the shared file to hold the build", ok, binding)
+	if !ok || binding != "" {
+		t.Fatalf("ok = %v, binding = %q, want the overlapping build admitted", ok, binding)
+	}
+	if held := readRow(t, client, planned.RunID)[waitingOnField]; held != nil {
+		t.Fatalf("waiting on %v after the claim, want it cleared", held)
 	}
 }
 
@@ -2435,7 +2439,7 @@ func TestTryClaimBooksTheStageAndWriteSetOnTheReservation(t *testing.T) {
 	}
 	entry, ok := readLedgerDoc(t, client).Reservations[reservationKey(run.RunID, 0, dispatcher.StageBuild)]
 	if !ok || entry.Stage != dispatcher.StageBuild || !slices.Equal(entry.Files, res.Files) {
-		t.Fatalf("reservation = %+v, want the stage and write set booked for the overlap check", entry)
+		t.Fatalf("reservation = %+v, want the stage and write set booked on the ledger", entry)
 	}
 }
 
@@ -2582,10 +2586,11 @@ func TestReleaseReturnsABuildStageClaimToPlanned(t *testing.T) {
 	}
 }
 
-// TestPlannedListsTheRunsAWriteSetIsKnownFor is what the S-overlap draft reads:
-// the runs whose plans are still in flight. The one waiting between its stages
-// is the case a ledger read would miss, since settling its plan dropped the only
-// reservation it ever held.
+// TestPlannedListsTheRunsAWriteSetIsKnownFor is what pr-meta reads to name a
+// concurrent run whose plan shares files with a finished build: the runs whose
+// plans are still in flight. The one waiting between its stages is the case a
+// ledger read would miss, since settling its plan dropped the only reservation
+// it ever held.
 func TestPlannedListsTheRunsAWriteSetIsKnownFor(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
@@ -2706,17 +2711,16 @@ func TestTryClaimAdmitsTwoRunsInOneRepositoryWithDisjointWriteSets(t *testing.T)
 	}
 }
 
-// TestTryClaimHoldsTwoRunsWhoseWriteSetsOverlap asserts a build whose plan
-// shares a path with one in flight is withheld on repo-overlap, recording that
-// condition, rather than admitted and logged as it was under the old rule.
-func TestTryClaimHoldsTwoRunsWhoseWriteSetsOverlap(t *testing.T) {
+// TestTryClaimAdmitsTwoRunsWhoseWriteSetsOverlap asserts a build whose plan
+// shares a path with one in flight is admitted below the repository's cap.
+func TestTryClaimAdmitsTwoRunsWhoseWriteSetsOverlap(t *testing.T) {
 	q, client := queue(t)
 	second, ok, binding := claimBoth(t, q, client, "queue-overlap", []string{"a.go"}, []string{"a.go", "b.go"})
-	if ok || binding != dispatcher.ConditionRepoOverlap {
-		t.Fatalf("ok = %v, binding = %q, want the shared file to withhold the second run", ok, binding)
+	if !ok || binding != "" {
+		t.Fatalf("ok = %v, binding = %q, want the overlapping runs admitted together", ok, binding)
 	}
-	if held := readRow(t, client, second.RunID)[waitingOnField]; held != dispatcher.ConditionRepoOverlap {
-		t.Fatalf("waiting on %v, want the binding condition on the row", held)
+	if held := readRow(t, client, second.RunID)[waitingOnField]; held != nil {
+		t.Fatalf("waiting on %v, want none on the claimed run", held)
 	}
 }
 
@@ -3252,7 +3256,7 @@ func TestRequeueReturnsAStoppedRunToTheQueue(t *testing.T) {
 		t.Fatalf("stopped run %s came back as a candidate", run.RunID)
 	}
 	if _, err := client.Collection(runsCollection).Doc(run.RunID).Update(ctx, []firestore.Update{
-		{Path: waitingOnField, Value: dispatcher.ConditionRepoOverlap},
+		{Path: waitingOnField, Value: dispatcher.ConditionRepoCap},
 	}); err != nil {
 		t.Fatal(err)
 	}

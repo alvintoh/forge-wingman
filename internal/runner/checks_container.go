@@ -296,6 +296,9 @@ func (c ContainerChecks) runConfigured(ctx context.Context, dir string, cfg *Che
 		if _, fetched := bunNotes[g.Dir]; fetched || !gateRunsBun(g) {
 			continue
 		}
+		if c.Bun == "" || c.BunCache == "" {
+			continue
+		}
 		if _, err := safeGateDir(dir, g.Dir); err != nil {
 			continue // reported when g's turn comes
 		}

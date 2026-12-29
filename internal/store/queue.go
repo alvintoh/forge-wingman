@@ -787,7 +787,7 @@ type reservationEntry struct {
 }
 
 // inFlight lists the runs the ledger holds a reservation for, with the stage
-// and write set each reservation carries for admission's repository conditions.
+// and write set each reservation carries.
 func inFlight(doc ledgerDoc) []dispatcher.InFlight {
 	out := make([]dispatcher.InFlight, 0, len(doc.Reservations))
 	for _, r := range doc.Reservations {
@@ -1163,9 +1163,9 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 
 		running := inFlight(ledger)
 		cand := subject(data)
-		// The claim's own stage, which the row does not record: admission skips the
-		// write-set overlap check for a plan-stage claim, since it writes nothing,
-		// though its row may still carry an earlier plan's files.
+		// The claim's own stage, which the row does not record: admission no
+		// longer looks at a candidate's write set, though its row may still
+		// carry an earlier plan's files.
 		cand.Stage = res.Stage
 		if facts.Relations.Known {
 			cand.BlockedBy, cand.Blocks = facts.Relations.BlockedBy, facts.Relations.Blocks

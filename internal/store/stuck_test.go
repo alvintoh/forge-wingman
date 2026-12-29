@@ -8,6 +8,7 @@ import (
 	"cloud.google.com/go/firestore"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
+	"github.com/alvintoh/forge-wingman/internal/money"
 )
 
 var (
@@ -82,6 +83,38 @@ func TestStuckRunsReturnsEachStuckRowShapeAndSkipsTheRest(t *testing.T) {
 		}
 		if found && (s.State != w.State || s.Reason != w.Reason || s.Ticket != id) {
 			t.Errorf("%s: got %+v, want %+v", name, s, w)
+		}
+	}
+}
+
+// TestARowHeldOnARetiredConditionReadsAndClears is a waiting row whose stored
+// condition no code names any more.
+func TestARowHeldOnARetiredConditionReadsAndClears(t *testing.T) {
+	const retired = "repo-overlap"
+	q, client := queue(t)
+	run := queuedRun(fresh("stuck-retired"), 1)
+	forget(t, client, run.RunID)
+	resetLedger(t, client, 5)
+	if err := q.Enqueue(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Collection(runsCollection).Doc(run.RunID).Update(context.Background(), []firestore.Update{
+		{Path: queuedAtField, Value: stuckInside}, {Path: waitingOnField, Value: retired}, {Path: deferralToldField, Value: retired},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := stuckByID(t, q)[run.RunID]; !ok || got.Reason != retired {
+		t.Fatalf("stuck run = %+v, %v, want it listed with the stored condition", got, ok)
+	}
+	ok, binding, err := q.TryClaim(context.Background(), run.RunID, queueAt, generousBudget, openFacts,
+		dispatcher.Reservation{ProviderCost: money.Dollar})
+	if err != nil || !ok {
+		t.Fatalf("claim: ok %v, held by %q, err %v", ok, binding, err)
+	}
+	row := readRow(t, client, run.RunID)
+	for _, field := range []string{waitingOnField, deferralToldField} {
+		if held, present := row[field]; present {
+			t.Errorf("%s = %v survived the claim", field, held)
 		}
 	}
 }

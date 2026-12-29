@@ -47,8 +47,7 @@ const ROWS: readonly Row[] = [
   {
     label: "Runs per repo",
     value: ({ runsPerRepo }) => `${runsPerRepo}`,
-    about:
-      "Up to this many runs in one repository at once; runs whose planned files overlap never run together.",
+    about: "Up to this many runs in one repository at once, even when their planned files overlap.",
   },
   {
     label: "GitHub job limit",

@@ -15,8 +15,8 @@ import (
 // The reasons a held run is counted under, in the order the Statistics page
 // breaks a tie in. Every condition that withholds a candidate has one, bar a
 // failed read (ConditionModelsUnchecked, ConditionDelegationUnread); several
-// share it: a repository at its cap and a write set overlapping a run in flight
-// both read as repo-busy, and every budget ceiling as budget.
+// share it: a repository at its cap reads as repo-busy, and every budget
+// ceiling as budget.
 const (
 	HoldConcurrency  = "concurrency"
 	HoldRepoBusy     = "repo-busy"
@@ -84,7 +84,7 @@ func holdReason(binding string, budget BudgetConfig) string {
 	switch binding {
 	case ConditionConcurrency:
 		return HoldConcurrency
-	case ConditionRepoCap, ConditionRepoOverlap:
+	case ConditionRepoCap:
 		return HoldRepoBusy
 	case ConditionReviewWIP:
 		return HoldReviewWIP

@@ -78,7 +78,7 @@ func TestAutoMerge(t *testing.T) {
 		{"a findings-only run requests it", "M", "", findingsOnly, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a draft does not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
 		{"an out-of-plan edit does not", "M", "", nil, prCheck{Planned: true, OutOfPlan: []string{"x.go"}}, autoMergeHold{}, false},
-		{"a concurrent run's plan does not", "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, false},
+		{"a concurrent run's plan does not hold it", "S", "", nil, prCheck{Planned: true, Overlap: "M-2"}, autoMergeHold{}, true},
 		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
 		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
 		{"the front-end label does not", "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
@@ -629,8 +629,9 @@ func TestRenderPRNamesWhatPRMetaComputedNotWhatTheModelClaimed(t *testing.T) {
 	if !strings.Contains(body, "\nAdds the widget the runner needs\\.\n") {
 		t.Fatalf("body lacks the build's summary:\n%s", body)
 	}
-	if !strings.Contains(body, "**Concurrent run:** kept this a draft — `M-2`") {
-		t.Fatalf("body does not name the run whose plan these files touch:\n%s", body)
+	if !strings.Contains(body, "**Concurrent run:** `M-2` plans to write some of these files") ||
+		strings.Contains(body, "kept this a draft — `M-2`") {
+		t.Fatalf("body does not name the run whose plan these files touch as information:\n%s", body)
 	}
 }
 
@@ -697,21 +698,19 @@ func TestPlanOverlapNamesTheRunWhosePlanTheseFilesTouch(t *testing.T) {
 		{Ticket: "M-3", Repo: "octo/repo", Size: "M", Files: []string{"web/src/app.go"}},
 	}
 	for name, tt := range map[string]struct {
-		size, repository string
-		changed          []string
-		want             string
+		repository string
+		changed    []string
+		want       string
 	}{
-		"a planned file":                {"S", "octo/repo", []string{"cmd/runner/main.go"}, "M-1"},
-		"only the first match is named": {"S", "octo/repo", []string{"internal/runner/build.go"}, "M-1"},
-		"nothing planned is touched":    {"S", "octo/repo", []string{"docs/readme.md"}, ""},
-		"another repository's plan":     {"S", "octo/repo", []string{"web/src/app.go"}, "M-3"},
-		"no changed files":              {"S", "octo/repo", nil, ""},
-		"an unplanned run is not named": {"S", "octo/repo", []string{"a.go"}, ""},
-		"an M run asks nothing":         {"M", "octo/repo", []string{"cmd/runner/main.go"}, ""},
-		"an L run asks nothing":         {"L", "octo/repo", []string{"cmd/runner/main.go"}, ""},
+		"a planned file":                {"octo/repo", []string{"cmd/runner/main.go"}, "M-1"},
+		"only the first match is named": {"octo/repo", []string{"internal/runner/build.go"}, "M-1"},
+		"nothing planned is touched":    {"octo/repo", []string{"docs/readme.md"}, ""},
+		"another repository's plan":     {"octo/repo", []string{"web/src/app.go"}, "M-3"},
+		"no changed files":              {"octo/repo", nil, ""},
+		"an unplanned run is not named": {"octo/repo", []string{"a.go"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := planOverlap(tt.size, tt.repository, tt.changed, flight); got != tt.want {
+			if got := planOverlap(tt.repository, tt.changed, flight); got != tt.want {
 				t.Fatalf("planOverlap = %q, want %q", got, tt.want)
 			}
 		})
@@ -744,7 +743,7 @@ func TestDraftPR(t *testing.T) {
 		{"a review error", runner.Summary{LoopDetail: "review: agent exit status 1"}, prCheck{}, true},
 		{"a gate failing after the fix rounds", runner.Summary{NeedsOwner: true, LoopDetail: "checks: vet failing after 2 fix rounds (round limit reached)"}, prCheck{}, false},
 		{"an out-of-plan edit", runner.Summary{Ready: true}, prCheck{OutOfPlan: []string{"b.go"}}, true},
-		{"a concurrent run's plan", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, true},
+		{"a concurrent run's plan alone", runner.Summary{Ready: true}, prCheck{Overlap: "M-1"}, false},
 		{"an unread write set", runner.Summary{Ready: true}, prCheck{Unread: true}, true},
 		{"a front-end change", runner.Summary{Ready: true}, prCheck{FrontEnd: []string{"web/"}}, false},
 	} {
@@ -779,7 +778,7 @@ func TestRunWorkflowReadsTheBranchOutOfTheBundle(t *testing.T) {
 	}
 }
 
-// TestRunWorkflowOpensTheDraftPRMetasDecisionNames is the S-overlap draft: the
+// TestRunWorkflowOpensTheDraftPRMetasDecisionNames is the draft decision: the
 // pr job opens a draft from pr-meta's own decision, which the model job's ready
 // output could otherwise override.
 func TestRunWorkflowOpensTheDraftPRMetasDecisionNames(t *testing.T) {
@@ -834,10 +833,10 @@ func TestRenderPRSaysTheLoopOpenedReadyOnlyWhenNothingElseDrafts(t *testing.T) {
 		check prCheck
 		draft bool
 	}{
-		"its findings alone":      {prCheck{Planned: true}, false},
-		"a concurrent run's plan": {prCheck{Planned: true, Overlap: "M-2"}, true},
-		"a changed ticket":        {prCheck{Planned: true, TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
-		"an unread write set":     {prCheck{Planned: true, Unread: true}, true},
+		"its findings alone":            {prCheck{Planned: true}, false},
+		"a concurrent run's plan alone": {prCheck{Planned: true, Overlap: "M-2"}, false},
+		"a changed ticket":              {prCheck{Planned: true, TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
+		"an unread write set":           {prCheck{Planned: true, Unread: true}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", loop, tt.check)
@@ -923,14 +922,13 @@ func TestDraftPRNamesEveryReasonTheRunHoldsItBack(t *testing.T) {
 		check prCheck
 		want  bool
 	}{
-		"a clear write set":          {prCheck{}, false},
-		"no recorded plan":           {prCheck{Planned: false}, false},
-		"an unread write set":        {prCheck{Unread: true}, true},
-		"an edit outside the plan":   {prCheck{OutOfPlan: []string{"a.go"}}, true},
-		"a concurrent run's plan":    {prCheck{Overlap: "FRG-79"}, true},
-		"a planned read that failed": {prCheck{Overlap: "", Unread: true}, true},
-		"a ticket changed mid-run":   {prCheck{TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
-		"an unread ticket change":    {prCheck{TicketChangedUnread: true}, true},
+		"a clear write set":        {prCheck{}, false},
+		"no recorded plan":         {prCheck{Planned: false}, false},
+		"an unread write set":      {prCheck{Unread: true}, true},
+		"an edit outside the plan": {prCheck{OutOfPlan: []string{"a.go"}}, true},
+		"a concurrent run's plan":  {prCheck{Overlap: "FRG-79"}, false},
+		"a ticket changed mid-run": {prCheck{TicketChanged: &dispatcher.TicketChange{At: now, Body: "new"}}, true},
+		"an unread ticket change":  {prCheck{TicketChangedUnread: true}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := draftPR(ready, tt.check); got != tt.want {

@@ -17,12 +17,9 @@ const (
 	ConditionLargeCap    = "large-cap"
 	// ConditionRepoCap withholds a candidate whose repository already holds the
 	// owner's cap of runs in flight.
-	ConditionRepoCap = "repo-cap"
-	// ConditionRepoOverlap withholds a candidate whose planned write set shares a
-	// path with a run in flight in its repository.
-	ConditionRepoOverlap = "repo-overlap"
-	ConditionBlocked     = "blocked"
-	ConditionReviewWIP   = "review-wip"
+	ConditionRepoCap   = "repo-cap"
+	ConditionBlocked   = "blocked"
+	ConditionReviewWIP = "review-wip"
 	// ConditionEstimateFailed withholds a candidate whose estimate could not be
 	// read, before admission is asked.
 	ConditionEstimateFailed = "estimate-failed"
@@ -135,8 +132,7 @@ type Subject struct {
 	// withhold the candidate whether or not a run is in flight.
 	BlockedByOpen []string
 	// Files is the candidate's planned write set, from the plan its plan
-	// stage recorded; empty when nothing is planned yet, which is the write
-	// set that is unknown.
+	// stage recorded; admission does not withhold on it.
 	Files []string
 	// Stage is the stage this claim would dispatch.
 	Stage string
@@ -216,9 +212,8 @@ type AdmitInput struct {
 // Admit reports whether the candidate may start now, and otherwise the first
 // condition that withholds it, checked in this order: the circuit breaker,
 // owner pause, provider halt, a spent OpenCode Go window, peak hours, platform
-// cap, N, the concurrent-L cap, the runs-per-repo cap, a planned write set
-// shared with a run in flight, a blocker, review WIP, then the budget ceilings.
-// It does no IO.
+// cap, N, the concurrent-L cap, the runs-per-repo cap, a blocker, review WIP,
+// then the budget ceilings. It does no IO.
 //
 // The blocker condition holds a candidate back while a blocked-by issue Linear
 // has not completed or canceled still holds it, or while a run in flight bears
@@ -227,10 +222,8 @@ type AdmitInput struct {
 // The runs-per-repo cap holds a candidate back while its repository already has
 // the owner's number of runs in flight, counting a run whose plan has recorded
 // no files as any other. A repository below the cap admits a candidate whatever
-// other runs do, unless the candidate's planned write set shares a path with
-// one of theirs, which the overlap condition withholds. A plan-stage claim
-// writes nothing, its agent holding edit and shell denied, so it overlaps
-// nothing; it counts toward the cap as any running job does.
+// other runs do; a planned write set shared with a run in flight does not hold
+// it.
 //
 // When the open-PR count could not be read, a candidate is admitted only if
 // nothing is in flight.
@@ -271,10 +264,6 @@ func HeldBeforeBudget(in AdmitInput) string {
 		return ConditionLargeCap
 	case inFlightInRepo(in.InFlight, in.Candidate.Repo) >= in.Facts.Limits.RepoCap:
 		return ConditionRepoCap
-	case slices.ContainsFunc(in.InFlight, func(f InFlight) bool {
-		return strings.EqualFold(f.Repo, in.Candidate.Repo) && writeSetsOverlap(f, in.Candidate)
-	}):
-		return ConditionRepoOverlap
 	case blocked(in.Candidate, in.InFlight):
 		return ConditionBlocked
 	case in.Facts.OpenPRsKnown && in.Facts.OpenPRs >= in.Facts.Limits.ReviewWIP,
@@ -304,18 +293,6 @@ func inFlightInRepo(runs []InFlight, repo string) int {
 		}
 	}
 	return n
-}
-
-// writeSetsOverlap reports whether an in-flight run's planned write set shares a
-// path with the candidate's. A plan-stage claim writes nothing, on either side:
-// its agent holds edit and shell denied. A write set with no recorded files is
-// unknown rather than empty, so it overlaps nothing: the runs-per-repo cap is
-// what bounds such a run, not the overlap rule.
-func writeSetsOverlap(f InFlight, c Subject) bool {
-	if f.Stage == StagePlan || c.Stage == StagePlan {
-		return false
-	}
-	return slices.ContainsFunc(f.Files, func(name string) bool { return slices.Contains(c.Files, name) })
 }
 
 // blocked reports a blocker of the candidate: a blocked-by issue Linear still

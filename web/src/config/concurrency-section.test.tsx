@@ -56,6 +56,12 @@ describe("the Concurrency section", () => {
     expect(html).toMatch(/aria-checked="true"[\s\S]*?>10 minutes</);
   });
 
+  it("says runs that plan the same files still run together", () => {
+    expect(draw(poll(10), 10)).toContain(
+      "Up to this many runs in one repository at once, even when their planned files overlap.",
+    );
+  });
+
   it("shows Review WIP first with its helper and the saved value in a stepper", () => {
     const html = draw(poll(10), 10);
     expect(html.indexOf('id="config-review-wip"')).toBeLessThan(html.indexOf(">Runs per repo<"));

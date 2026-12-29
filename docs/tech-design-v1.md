@@ -185,9 +185,15 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
    classifier decides only the remainder, and a manual Linear label always overrides.
 4. **Enqueue or reject** — a ticket above L is rejected with the reason recorded.
 5. **Admit** runs in Linear priority order, oldest-queued first among equals, while every FR-22 and FR-27 condition
-   holds — budget reservations, size, interference, the owner's runs-per-repo cap, the review WIP limit, platform
+   holds — budget reservations, size, the owner's runs-per-repo cap, the review WIP limit, platform
    caps, the circuit breaker — up to N in flight. A run that waits records the
-   *binding* condition.
+   *binding* condition. *Updated (2026-12-28), `FRG-568`:* admission no longer
+   withholds a build whose planned files overlap a run in flight, and a finished
+   build is no longer drafted for it; the PR body names that run as information.
+   A rebase conflict only in files the checks file lists as `generated` is
+   settled by taking main's version and running the checks file's `generate`
+   command, and a mixed conflict shows the agent only the others and runs
+   `generate` after its round.
 6. **Requeue a run stopped on a transient fault** (FRG-132). A run's stop carries a
    class when its recorded detail — or, for a stop that means a job failed outside the
    code (setup, the worktree, the PR job, no readable summary), the failed job's own log

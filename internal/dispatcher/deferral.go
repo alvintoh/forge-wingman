@@ -35,7 +35,6 @@ var conditionWords = map[string]string{
 	ConditionPlatformCap:    "the platform's concurrent-job limit to free up",
 	ConditionPrivateOptIn:   "the plan's private-repository opt-in to be granted",
 	ConditionRepoCap:        "a run slot in its repository",
-	ConditionRepoOverlap:    "a run in flight to stop writing the same files",
 	ConditionReviewWIP:      "the review queue to empty",
 	CeilingGoUsage:          "the plan's usage window to reset",
 	CeilingProviderHalted:   "the provider to be enabled",

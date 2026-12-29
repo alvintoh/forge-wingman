@@ -1968,7 +1968,7 @@ func TestPollNamesTheConditionThatWithheldEachWaitingCandidate(t *testing.T) {
 			{RunID: "run-b", Repo: "octo/a", Priority: 2},
 			{RunID: "run-c", Repo: "octo/b", Priority: 3},
 		},
-		bindings: map[string]string{"run-b": ConditionRepoOverlap, "run-c": ConditionConcurrency},
+		bindings: map[string]string{"run-b": ConditionRepoCap, "run-c": ConditionConcurrency},
 	}
 	res, err := Poll(context.Background(), pollDeps(fakeSource{}, q, &fakeWorkflow{}), lettersConfig)
 	if err != nil {
@@ -1977,7 +1977,7 @@ func TestPollNamesTheConditionThatWithheldEachWaitingCandidate(t *testing.T) {
 	if !slices.Equal(res.Dispatched, []string{"run-a"}) {
 		t.Fatalf("dispatched %v", res.Dispatched)
 	}
-	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{ConditionRepoOverlap, ConditionConcurrency}) {
+	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{ConditionRepoCap, ConditionConcurrency}) {
 		t.Fatalf("deferrals named %v", got)
 	}
 }
@@ -1988,7 +1988,7 @@ func TestPollLeavesAContendedRunQueuedWithNoOutcome(t *testing.T) {
 			{RunID: "run-a", Repo: "octo/a", Priority: 1},
 			{RunID: "run-b", Repo: "octo/a", Priority: 2},
 		},
-		bindings: map[string]string{"run-b": ConditionRepoOverlap},
+		bindings: map[string]string{"run-b": ConditionRepoCap},
 	}
 	var logs strings.Builder
 	deps := pollDeps(fakeSource{}, q, &fakeWorkflow{})
@@ -2432,7 +2432,7 @@ func TestPollLogsWhenEveryCandidateIsDeferred(t *testing.T) {
 	}{
 		"nothing is queued": {},
 		"every candidate is withheld": {candidates: two,
-			bindings: map[string]string{"run-a": ConditionRepoOverlap, "run-b": ConditionConcurrency}, want: true},
+			bindings: map[string]string{"run-a": ConditionRepoCap, "run-b": ConditionConcurrency}, want: true},
 		"one candidate is claimed": {candidates: two, bindings: map[string]string{"run-b": ConditionConcurrency}},
 		"one candidate was taken by another poll": {candidates: two,
 			bindings: map[string]string{"run-b": ConditionConcurrency}, unavailable: map[string]bool{"run-a": true}},
