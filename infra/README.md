@@ -152,7 +152,7 @@ job before its first step when the run's ref is not `main`. A `pull_request` run
 
 | Key | Read by | Where its value is |
 |---|---|---|
-| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
+| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr and note-fix-rounds, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
 | `OPENCODE_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `pr-review.yml` review, `plan-smoke.yml`, `review-smoke.yml` | Secret Manager, `opencode-api-key` |
 | `GEMINI_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `plans-refresh.yml` | Google AI Studio; GitHub never shows a stored value |
 
@@ -850,7 +850,8 @@ The notice for a check that failed on a merge commit reads GraphQL's `statusChec
 instead, with the App's installation token. On a private repository that needs the App's
 **Checks: Read-only** permission, accepted on the installation; it has not been tried on one yet.
 A read GitHub refuses is logged as `mergeChecksUnread reason=refused` with GitHub's message, and
-sends no notice.
+what it refused sends no notice. Data that arrived beside the refusal is still used, so another
+pull request's failed check in the same reply is still told.
 
 `secrets.tf` creates four more, empty and readable by no identity until the code
 that reads each lands and grants its own (`notice.tf` grants the dispatcher

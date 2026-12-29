@@ -9,7 +9,7 @@ import (
 
 // windowed is a provider allowance over three rolling windows — $12/5h,
 // $30/week, $60/month — checked instead of the $20 cash ceiling for provider
-// cost, plus GitHub's 2,000 free runner-minutes/month with no payment method
+// cost, plus a made-up 2,000 free runner-minutes a month with no payment method
 // on file (a hard stop past it).
 var windowed = BudgetConfig{
 	ProviderWindows: []Window{

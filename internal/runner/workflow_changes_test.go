@@ -43,7 +43,7 @@ func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
 		{Path: ".github/workflows/other.yml", Omitted: 7}}})
 	for _, want := range []string{
 		"\n\n`.github/workflows/ci.yml`\n\n````diff\n-on: push\n+  - run: echo ```\n+## Notes @someone\n````\n",
-		"\n\n`.github/workflows/other.yml`\n\n4 more files put back and not named here\n\n7 more lines omitted",
+		"\n\n`.github/workflows/other.yml`\n\nat least 4 more files put back and not named here\n\n7 more lines omitted",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)

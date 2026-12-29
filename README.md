@@ -71,7 +71,8 @@ A run's token never carries the App's `workflows` permission, so GitHub refuses 
 that changes a file under `.github/workflows/`. After the build round and each fix round
 the run therefore puts those files back to its base and keeps the rest; the PR body names
 each one and quotes the dropped lines, so the owner makes that edit by hand
-(`infra/README.md`). A run that changed nothing else stops with `workflow-change`. A push
+(`infra/README.md`). A fix round runs after the body is written, so what it drops is named in
+one comment on the pull request instead. A run that changed nothing else stops with `workflow-change`. A push
 GitHub still refuses is named `workflow-push-refused` by the pr job and fix-push, with
 GitHub's own line as the detail, and pushes nothing.
 

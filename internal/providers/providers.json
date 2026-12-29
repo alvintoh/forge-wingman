@@ -1,6 +1,6 @@
 {
   "cash_limit_usd": 30,
-  "runner_free_minutes": 2000,
+  "runner_free_minutes": 3000,
   "paid_plans": [
     "opencode-go"
   ],

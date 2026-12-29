@@ -66,7 +66,9 @@ func ModelJobIdentity(id Identity) error {
 // round counts against the one fixRoundsBudget measured from that start, and a
 // round the budget leaves no room for, or one past DefaultReviewFixRounds, ends
 // the loop with a result naming FixStopBudget or FixStopCap and writes no
-// artifact. A start ahead of this job's clock by more than FixRoundsClockSkew is
+// artifact. A round that fails after dropping a workflow edit writes the state it
+// was given with that edit added, and no bundle, so the pull request can still
+// name it. A start ahead of this job's clock by more than FixRoundsClockSkew is
 // an error, not a stop: no round may measure its budget from a time that has not
 // happened. An agent, commit or worktree failure is a *StopError, and a round
 // with no findings a plain error.
@@ -131,19 +133,22 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		return FixRoundResult{Round: state.Round, Stop: FixStopBudget, Detail: err.Error()}, nil
 	}
 	if err != nil {
+		keepDropped(d, in.OutDir, state, sum.WorkflowChanges)
 		return FixRoundResult{}, err
 	}
 
 	next := NewFixRoundsState(state.Round+1, round.Step.Round, state.StartedAt, round.Session, findingTexts(issued),
 		append(slices.Clone(state.Declined), round.Declined...))
 	next.Rounds = state.Rounds
-	next = next.WithRound(round)
+	next.WorkflowChanges, next.WorkflowFilesOmitted = state.WorkflowChanges, state.WorkflowFilesOmitted
+	next = next.WithRound(round).withDropped(sum.WorkflowChanges)
 	if err := os.MkdirAll(in.OutDir, 0o700); err != nil {
 		return FixRoundResult{}, fmt.Errorf("creating %s: %w", in.OutDir, err)
 	}
 	bundle := filepath.Join(in.OutDir, FixBundleName)
 	if sha != "" {
 		if err := wt.Bundle(ctx, bundle, in.Branch); err != nil {
+			keepDropped(d, in.OutDir, state, sum.WorkflowChanges)
 			return FixRoundResult{}, stopWith(OutcomeInfraFailure, StopCommit, fmt.Errorf("bundling the round's commit: %w", err))
 		}
 	} else if err := os.Remove(bundle); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -158,6 +163,22 @@ func FixRoundJob(ctx context.Context, d BuildDeps, c BuildConfig, in FixRoundInp
 		res.Stop, res.Detail = FixStopNoChange, fmt.Sprintf("round %d changed no file", next.Round)
 	}
 	return res, nil
+}
+
+// keepDropped writes state with the workflow edits a failed round dropped, when
+// it dropped any. A failure to write is only logged: the round's own error is the
+// one to report.
+func keepDropped(d BuildDeps, dir string, state FixRoundsState, changes []WorkflowChange) {
+	if len(changes) == 0 {
+		return
+	}
+	err := os.MkdirAll(dir, 0o700)
+	if err == nil {
+		err = writeFixState(filepath.Join(dir, FixStateName), state.withDropped(changes))
+	}
+	if err != nil {
+		d.Logger.Error("workflowChangesUnrecorded", "count", len(changes), "error", err.Error())
+	}
 }
 
 // seedOrContinue is the state the round runs from: the previous round's, with its

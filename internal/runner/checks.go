@@ -22,6 +22,10 @@ const (
 	checkTest  = "test"
 )
 
+// goTestTimeoutFlag, in GOFLAGS, is how long the default test gate gives one
+// package. ci.yml, run.yml's check job and the Makefile set the same.
+const goTestTimeoutFlag = "-timeout=20m"
+
 // checkBuild names the gate that compiles every package: RunRepairGates runs it
 // on a resolved rebase, and RunChecks leaves compiling to vet and test.
 const checkBuild = "build"

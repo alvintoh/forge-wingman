@@ -14,7 +14,8 @@
 # folder when the PR closes); `record` validates the model's summary and merges the outcome
 # into the record whatever happened. When pr-meta allows it, `await-0` and up to three
 # fix rounds (fix-round.yml) fix the review's findings on the PR's own branch, and
-# `record-fix-rounds` merges them into the record.
+# `record-fix-rounds` merges them into the record; `note-fix-rounds` comments on the PR with
+# every workflow edit they dropped.
 # With `stage: plan` the model job runs the plan phase alone and
 # `record-plan-stage` records it instead, while check, pr-meta, pr and record are skipped.
 # Needs the GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_MODEL_SERVICE_ACCOUNT and
@@ -425,6 +426,8 @@ jobs:
       - id: test
         if: steps.configured.outputs.mode == 'default'
         continue-on-error: true
+        env:
+          GOFLAGS: -timeout=20m
         run: go test -race -shuffle=on -cover ./...
 
       - id: gate
@@ -1145,6 +1148,54 @@ jobs:
           [[ -n "$ROUND_REASON" || -n "$PUSH_REASON" || "$AWAIT_REASON" == error ]] || exit 0
           echo "::error::fix loop failed: round=${ROUND_REASON:-none} push=${PUSH_REASON:-none} await=${AWAIT_REASON:-none}"
           exit 1
+
+  # Names the workflow edits the fix rounds dropped in one PR comment: the PR body was written
+  # before them. It holds the App token and no cloud identity, and asks for no permission, since
+  # a calling repository grants pull-requests: read. A comment that cannot be posted leaves
+  # this job failed and the run as it was, so no job may need this one.
+  note-fix-rounds:
+    name: note-fix-rounds ${{ inputs.run_id }}
+    needs: [ticket, pr, round-1, round-2, round-3]
+    if: always() && needs.round-1.result != 'skipped'
+    runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions: {}
+    steps:
+      - uses: $/.github/actions/runner-binary
+        with:
+          sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+
+      # Finds none, and succeeds, when no round wrote a state.
+      - id: states
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        continue-on-error: true
+        with:
+          pattern: fix-*
+          path: ${{ runner.temp }}/fix
+
+      - id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Name the dropped workflow edits
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ needs.pr.outputs.number }}
+          AUTHOR: ${{ steps.app-token.outputs.app-slug }}[bot]
+          DOWNLOAD: ${{ steps.states.outcome }}
+        run: |
+          [[ "$DOWNLOAD" != failure ]] || echo "::warning::the fix rounds' states did not download, so a workflow edit they dropped may not be named on the PR"
+          state=()
+          last="$(find "$RUNNER_TEMP/fix" -name fix-state.json 2>/dev/null | sort -V | tail -1)"
+          [[ -z "$last" ]] || state=(-state "$last")
+          "$RUNNER_TEMP/runner" note-fix-rounds -pr "$PR" -author "$AUTHOR" "${state[@]}"
 
   record:
     name: record ${{ inputs.run_id }}
