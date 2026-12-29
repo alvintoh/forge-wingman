@@ -283,7 +283,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   password. The runner chooses the image and how it starts.
 - `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
   network, before the build agent starts, for a tool the gates need and no package manager
-  covers. Its `argv` has a gate's limits.
+  covers. Its `argv` has a gate's limits. A rebase repair runs it only when a generated file
+  conflicts, on `main`'s files.
 - `"generate": {"argv": ["make", "generate"]}` with `"generated": ["*_templ.go", "web/static/app.css"]`,
   beside `gates`, is a command that rewrites the generated files the repository commits, and the
   files it may change. Its `argv` has a gate's limits, and the gate names `generate`,

@@ -4948,9 +4948,10 @@ func TestTheModelWorkflowCapsTheBuildAtNFR1RunCap(t *testing.T) {
 }
 
 // TestTheRebaseRepairStepOutlastsTheRoundItBacksUp holds the repair step's own
-// timeout above the round's fetches, its agent budget and its gates' limit with a
-// margin for the bundle and the container starts, so the step never kills a
-// repair its own limits still allow, and the job's timeout above the step's.
+// timeout above the repair's own total limit with a margin for the container
+// starts and the cleanup, so the step never kills a repair its own limits still
+// allow, that total above what a repair with no generated file needs, and the
+// job's timeout above the step's.
 func TestTheRebaseRepairStepOutlastsTheRoundItBacksUp(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "rebase-repair.yml"))
 	if err != nil {
@@ -4973,9 +4974,12 @@ func TestTheRebaseRepairStepOutlastsTheRoundItBacksUp(t *testing.T) {
 	}
 	stepTimeout := time.Duration(n) * time.Minute
 	const margin = 3 * time.Minute
-	if floor := rebaseRepairFetchTimeout + rebaseRepairLimit + rebaseRepairGatesLimit + margin; stepTimeout < floor {
-		t.Fatalf("the repair step allows %s, want at least the fetches, the agent budget, the gates' limit and a %s margin, %s",
-			stepTimeout, margin, floor)
+	if floor := rebaseRepairTotalLimit + margin; stepTimeout < floor {
+		t.Fatalf("the repair step allows %s, want at least the repair's own limit and a %s margin, %s", stepTimeout, margin, floor)
+	}
+	if floor := rebaseRepairFetchTimeout + rebaseRepairLimit + rebaseRepairGatesLimit; rebaseRepairTotalLimit < floor {
+		t.Fatalf("the repair allows itself %s, want at least the fetches, the agent budget and the gates' limit, %s",
+			rebaseRepairTotalLimit, floor)
 	}
 	job := jobTimeout(t, "rebase-repair.yml", yml, "repair")
 	if job <= stepTimeout {

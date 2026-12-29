@@ -135,6 +135,43 @@ func prMetaOutput(t *testing.T, planned string, base, change func(work string) e
 	return "\n" + string(out)
 }
 
+// TestPRMetaNamesAnotherTicketsConcurrentRunAndNeverItsOwn runs pr-meta beside
+// a claimed run whose plan names the file the branch changes.
+func TestPRMetaNamesAnotherTicketsConcurrentRunAndNeverItsOwn(t *testing.T) {
+	const note = "**Concurrent run:**"
+	for name, tt := range map[string]struct {
+		ticket string
+		named  bool
+	}{
+		"its own ticket's run": {prRecord.Ticket().ID, false},
+		"another ticket's run": {"XYZ-9", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := prMetaOutput(t, "shared.go", func(string) error {
+				ctx := context.Background()
+				client, err := store.OpenFirestore(ctx, "p")
+				if err != nil {
+					return err
+				}
+				row := client.Collection("runs").Doc("concurrent-" + strconv.FormatInt(time.Now().UnixNano(), 10))
+				t.Cleanup(func() {
+					_, _ = row.Delete(context.Background())
+					_ = client.Close()
+				})
+				_, err = row.Set(ctx, map[string]any{"repo": "octo/scratch", "state": "claimed",
+					"ticket_id": tt.ticket, "plan_files": []string{"shared.go"}})
+				return err
+			}, func(work string) error { return writeAll(work, map[string]string{"shared.go": "x"}) })
+			if got := strings.Contains(out, note); got != tt.named {
+				t.Fatalf("body names a concurrent run = %v, want %v:\n%s", got, tt.named, out)
+			}
+			if tt.named && !strings.Contains(out, note+" `"+tt.ticket+"`") {
+				t.Fatalf("body does not name %s:\n%s", tt.ticket, out)
+			}
+		})
+	}
+}
+
 // writeAll writes files, by path under work, making their directories.
 func writeAll(work string, files map[string]string) error {
 	for name, content := range files {

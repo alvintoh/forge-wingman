@@ -405,6 +405,31 @@ func TestRebaseRepairRunsTheGatesInTheChecksImageWithNoNetwork(t *testing.T) {
 	}
 }
 
+// TestRepairGateRunnerKeepsItsCachesInTheJobsTemp holds every host folder the
+// repair's containers may write to a path of this job's own.
+func TestRepairGateRunnerKeepsItsCachesInTheJobsTemp(t *testing.T) {
+	linterOnPath(t)
+	bin := t.TempDir()
+	bun := filepath.Join(bin, "bun")
+	if err := os.WriteFile(bun, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	temp := t.TempDir()
+	c, err := repairGateRunner(context.Background(), testChecksImage, temp, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Bun != bun {
+		t.Errorf("bun = %q, want the host's %q", c.Bun, bun)
+	}
+	for name, dir := range map[string]string{"module cache": c.ModCache, "bun cache": c.BunCache, "setup folder": c.SetupDir} {
+		if filepath.Dir(dir) != temp {
+			t.Errorf("%s = %q, want it in the job's temp folder %q", name, dir, temp)
+		}
+	}
+}
+
 // TestRebaseRepairRefusesWhenTheLinterItsTestsExecIsMissing is the binary the
 // repair's test gate execs: the step fails naming golangci-lint before any gate
 // container or agent starts.
