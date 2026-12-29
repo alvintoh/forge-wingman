@@ -74,6 +74,9 @@ type repairSetup struct {
 	// checks writes this checks file into the base commit, for a repository
 	// whose generate command and generated list the repair reads.
 	checks string
+	// branchChecks writes this checks file on the run's branch, so a test can
+	// tell the repair reads the trusted base's file and never the branch's.
+	branchChecks string
 	// mainChecks overwrites the checks file on the moved main commit, so a test
 	// can tell which commit the repair read it from.
 	mainChecks string
@@ -128,6 +131,13 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 
 	git(work, "checkout", "-q", "-b", repairBranch)
 	writeFile(t, filepath.Join(work, "app.go"), repairBranchSource)
+	if setup.branchChecks != "" {
+		if err := os.MkdirAll(filepath.Join(work, filepath.Dir(ChecksConfigPath)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(work, ChecksConfigPath), setup.branchChecks)
+		git(work, "add", ChecksConfigPath)
+	}
 	if setup.mixedGenerated || setup.deletedGenerated {
 		writeFile(t, filepath.Join(work, "gen.txt"), "branch\n"+setup.genTail)
 	}
@@ -442,9 +452,9 @@ func TestRebaseRepairTimeoutFitsItsOwnBudget(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairRefusesBeforeFetching is every precondition, checked before the
-// git repository is touched at all.
-func TestRebaseRepairRefusesBeforeFetching(t *testing.T) {
+// TestRebaseRepairRefusesBadPreconditions is every precondition, checked before
+// any agent runs.
+func TestRebaseRepairRefusesBadPreconditions(t *testing.T) {
 	tests := []struct {
 		name       string
 		mutate     func(f *repairFixture)
@@ -1036,31 +1046,34 @@ func TestRebaseRepairSettlesAGeneratedOnlyClashWithoutTheAgent(t *testing.T) {
 	agent := &fakeAgent{}
 	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["app.go"]`)})
 	generates := 0
+	var gatesSawGenerated bool
 	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
 		cfg := checksConfigFrom(ctx)
-		if cfg == nil || len(cfg.Gates) != 1 || cfg.Gates[0].Name != gateGenerate ||
-			!slices.Equal(cfg.Gates[0].Argv, []string{"gen-cmd"}) {
-			return "", "", errors.New("the generate gate did not carry the checks file's command")
-		}
-		if cfg.beforeGates != nil {
-			if err := cfg.beforeGates(ctx); err != nil {
+		if repairIsGenerateCall(ctx) {
+			if cfg == nil || !slices.Equal(cfg.Gates[0].Argv, []string{"gen-cmd"}) {
+				return "", "", errors.New("the generate gate did not carry the checks file's command")
+			}
+			if cfg.beforeGates != nil {
+				if err := cfg.beforeGates(ctx); err != nil {
+					return "", "", err
+				}
+			}
+			generates++
+			if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
 				return "", "", err
 			}
+			return "", "", nil
 		}
-		generates++
-		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
-			return "", "", err
+		if cfg == nil || len(cfg.Gates) != 1 || cfg.Gates[0].Name != "go-test" ||
+			!slices.Equal(cfg.Gates[0].Argv, []string{"go", "test", "./..."}) {
+			return "", "", errors.New("the repair gates did not carry the checks file's gates")
 		}
-		return "", "", nil
-	}
-	var gatesSawGenerated bool
-	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
 		raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		gatesSawGenerated = strings.Contains(string(raw), `var Line = "branch"`)
-		return RunRepairGates(ctx, dir)
+		return "", "", nil
 	}
 
 	res, err := fix.run()
@@ -1096,30 +1109,30 @@ func TestRebaseRepairShowsOnlyNonGeneratedConflictsAndGeneratesAfterTheRound(t *
 		checks:         repairGeneratedChecks(`["gen.txt"]`),
 	})
 	generatedAfterRound := false
+	var gatesSawGenerated bool
 	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
 		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
 			if err := cfg.beforeGates(ctx); err != nil {
 				return "", "", err
 			}
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
-		if err != nil {
-			return "", "", err
+		if repairIsGenerateCall(ctx) {
+			raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
+			if err != nil {
+				return "", "", err
+			}
+			generatedAfterRound = string(raw) == repairResolved
+			if err := os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("from-generate\n"), 0o600); err != nil {
+				return "", "", err
+			}
+			return "", "", nil
 		}
-		generatedAfterRound = string(raw) == repairResolved
-		if err := os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("from-generate\n"), 0o600); err != nil {
-			return "", "", err
-		}
-		return "", "", nil
-	}
-	var gatesSawGenerated bool
-	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
 		raw, err := os.ReadFile(filepath.Join(dir, "gen.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		gatesSawGenerated = string(raw) == "from-generate\n"
-		return RunRepairGates(ctx, dir)
+		return "", "", nil
 	}
 
 	res, err := fix.run()
@@ -1186,8 +1199,11 @@ func TestRebaseRepairLeavesAGeneratedListWithoutGenerateToTheAgent(t *testing.T)
 	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
 	const checks = `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"generated":["app.go"]}`
 	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
-	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
-		return "", "", errors.New("generate ran without a generate command")
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran without a generate command")
+		}
+		return "", "", nil
 	}
 
 	if _, err := fix.run(); err != nil {
@@ -1297,6 +1313,9 @@ func TestRebaseRepairSettlesAGeneratedConflictOnALaterCommit(t *testing.T) {
 				return "", "", err
 			}
 		}
+		if !repairIsGenerateCall(ctx) {
+			return "", "", nil
+		}
 		generates++
 		if err := os.WriteFile(filepath.Join(dir, "second.go"), []byte(generatedSecond), 0o600); err != nil {
 			return "", "", err
@@ -1321,17 +1340,57 @@ func TestRebaseRepairSettlesAGeneratedConflictOnALaterCommit(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairFallsBackWhenTheChecksFileIsInvalid keeps a non-generated
-// clash repairable when the base's checks file cannot be parsed.
-func TestRebaseRepairFallsBackWhenTheChecksFileIsInvalid(t *testing.T) {
+// TestRebaseRepairFailsWhenTheChecksFileIsInvalid refuses a base checks file it
+// cannot parse, before any agent or gate runs, rather than downgrading to the
+// fixed gates.
+func TestRebaseRepairFailsWhenTheChecksFileIsInvalid(t *testing.T) {
 	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
 	fix := newRepairFixture(t, agent, repairSetup{checks: "{not json"})
-	if _, err := fix.run(); err != nil {
-		t.Fatalf("repair = %v", err)
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopChecksConfigInvalid {
+		t.Fatalf("err = %v, want the checks-config-invalid stop", err)
 	}
-	if agent.calls != 1 {
-		t.Fatalf("agent calls = %d, want the round to resolve the clash", agent.calls)
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want none", agent.calls)
 	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairFailsWhenTheChecksFileCannotBeRead refuses a base whose
+// checks file cannot be read from git, without touching the branch or fixed gates.
+func TestRebaseRepairFailsWhenTheChecksFileCannotBeRead(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{checks: `{"gates":[{"name":"custom","argv":["true"]}]}`})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *ls-tree*) echo broken >&2; exit 1;; esac\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err = fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "reading the base commit's checks file") {
+		t.Fatalf("err = %v, want the checks file read failure named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want none", agent.calls)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
 }
 
 // TestRebaseRepairRunsSetupBeforeGenerate wires the setup command through the
@@ -1342,6 +1401,7 @@ func TestRebaseRepairRunsSetupBeforeGenerate(t *testing.T) {
 	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
 	setups := 0
 	removed := false
+	removedAtGate := false
 	setupCommit := ""
 	fix.deps.Setup = func(_ context.Context, commit string, setup SetupCommand) (func() error, error) {
 		setupCommit = commit
@@ -1360,6 +1420,10 @@ func TestRebaseRepairRunsSetupBeforeGenerate(t *testing.T) {
 				return "", "", err
 			}
 		}
+		if !repairIsGenerateCall(ctx) {
+			removedAtGate = removed
+			return "", "", nil
+		}
 		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
 			return "", "", err
 		}
@@ -1369,8 +1433,8 @@ func TestRebaseRepairRunsSetupBeforeGenerate(t *testing.T) {
 	if _, err := fix.run(); err != nil {
 		t.Fatalf("repair = %v", err)
 	}
-	if setups != 1 || !removed {
-		t.Fatalf("setup calls = %d, removed = %v, want one run and its folder removed", setups, removed)
+	if setups != 1 || !removed || removedAtGate {
+		t.Fatalf("setup calls = %d, removed = %v, removed at gates = %v; want one run kept through gates", setups, removed, removedAtGate)
 	}
 	// Setup runs with a network, so it only ever reads main's own files.
 	if want := repairGit(t)(fix.repo, "rev-parse", "origin/main"); setupCommit != want {
@@ -1382,15 +1446,18 @@ const repairSetupChecks = `{"gates":[{"name":"go-test","argv":["go","test","./..
 	`"generate":{"argv":["gen-cmd"]},"generated":["%s"]}`
 
 // repairGenerate is a checks runner whose generate command is write, run on the
-// worktree, counting its calls in *calls.
+// worktree, counting its calls in *calls. A configured gate round passes.
 func repairGenerate(calls *int, write func(dir string) error) CheckRunner {
 	return func(ctx context.Context, dir string, _ []string) (string, string, error) {
-		*calls++
 		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
 			if err := cfg.beforeGates(ctx); err != nil {
 				return "", "", err
 			}
 		}
+		if !repairIsGenerateCall(ctx) {
+			return "", "", nil
+		}
+		*calls++
 		return "", "", write(dir)
 	}
 }
@@ -1403,17 +1470,38 @@ func (f repairFixture) repairedBranch(t *testing.T, res RebaseRepairResult) func
 	return func(args ...string) string { return git(f.repo, args...) }
 }
 
-func TestRebaseRepairSkipsSetupWhenNoGeneratedFileConflicts(t *testing.T) {
+func TestRebaseRepairRunsSetupBeforeConfiguredGatesWithoutAGeneratedConflict(t *testing.T) {
 	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
-	fix := newRepairFixture(t, agent, repairSetup{checks: fmt.Sprintf(repairSetupChecks, "gen.txt")})
-	fix.deps.Setup = func(context.Context, string, SetupCommand) (func() error, error) {
-		return nil, errors.New("setup broke")
+	const checks = `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"setup":{"argv":["setup-cmd"]}}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	setups := 0
+	removed := false
+	removedAtGate := false
+	fix.deps.Setup = func(_ context.Context, _ string, setup SetupCommand) (func() error, error) {
+		if !slices.Equal(setup.Argv, []string{"setup-cmd"}) {
+			return nil, errors.New("setup was not run with the checks command")
+		}
+		setups++
+		return func() error {
+			removed = true
+			return nil
+		}, nil
+	}
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran with no generate command")
+		}
+		removedAtGate = removed
+		return "", "", nil
 	}
 	if _, err := fix.run(); err != nil {
-		t.Fatalf("repair = %v, want a clash in no generated file repaired without setup", err)
+		t.Fatalf("repair = %v, want a clash in no generated file repaired with setup", err)
 	}
 	if agent.calls != 1 {
 		t.Fatalf("agent calls = %d, want the one round", agent.calls)
+	}
+	if setups != 1 || removedAtGate || !removed {
+		t.Fatalf("setup calls = %d, removed at gates = %v, removed = %v; want setup once and kept through gates", setups, removedAtGate, removed)
 	}
 }
 
@@ -1655,11 +1743,18 @@ func TestRebaseRepairReadsChecksFromTheBaseCommit(t *testing.T) {
 		mainChecks: repairGeneratedChecks(`["app.go"]`),
 	})
 	generates := 0
+	var gatesRan []string
 	fix.deps.Checks = func(ctx context.Context, dir string, changed []string) (string, string, error) {
 		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
 			if err := cfg.beforeGates(ctx); err != nil {
 				return "", "", err
 			}
+		}
+		if !repairIsGenerateCall(ctx) {
+			for _, g := range checksConfigFrom(ctx).Gates {
+				gatesRan = append(gatesRan, g.Name)
+			}
+			return "", "", nil
 		}
 		generates++
 		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte(repairResolved), 0o600); err != nil {
@@ -1676,6 +1771,9 @@ func TestRebaseRepairReadsChecksFromTheBaseCommit(t *testing.T) {
 	}
 	if generates != 1 {
 		t.Fatalf("generate calls = %d, want one", generates)
+	}
+	if !slices.Equal(gatesRan, []string{"go-test"}) {
+		t.Fatalf("repair gates = %v, want main's go-test gate", gatesRan)
 	}
 }
 
@@ -1714,6 +1812,13 @@ func TestResolveConflictsReportsFailuresContinuingTheRebase(t *testing.T) {
 // whose generated list is generated.
 func repairGeneratedChecks(generated string) string {
 	return `{"gates":[{"name":"go-test","argv":["go","test","./..."]}],"generate":{"argv":["gen-cmd"]},"generated":` + generated + `}`
+}
+
+// repairIsGenerateCall reports whether ctx carries the narrowed checks file a
+// repair's generate command runs under, rather than the repository's gates.
+func repairIsGenerateCall(ctx context.Context) bool {
+	cfg := checksConfigFrom(ctx)
+	return cfg != nil && len(cfg.Gates) == 1 && cfg.Gates[0].Name == gateGenerate
 }
 
 // TestRebaseRepairRefusesABundleWithAMalformedObject is the check on what the
@@ -1871,4 +1976,386 @@ func TestRebaseRepairBoundsTheGatesByTheirOwnLimit(t *testing.T) {
 	if left > rebaseRepairGatesLimit || left < rebaseRepairGatesLimit-time.Minute {
 		t.Fatalf("the gates' deadline was %s away, want the %s limit", left, rebaseRepairGatesLimit)
 	}
+}
+
+// TestRebaseRepairRunsTheChecksFilesGatesAndPostgres is AC1: a resolved rebase
+// runs the checks file's configured gate in a container joined to the Postgres
+// service it lists, not the fixed Go repair gates.
+func TestRebaseRepairRunsTheChecksFilesGatesAndPostgres(t *testing.T) {
+	logFile := fakePostgresDocker(t)
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	const checks = `{"gates":[{"name":"custom","argv":["gate-cmd","x"]}],"services":["postgres"]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	c := testContainerChecks(t)
+	c.GitCommonDir = filepath.Join(fix.repo, ".git")
+	fix.deps.Checks = c.Run
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		t.Fatal("the fixed repair gates ran with a checks file")
+		return "", "", nil
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if _, err := os.Stat(res.Bundle); err != nil {
+		t.Fatalf("bundle = %v, want it written", err)
+	}
+	calls := dockerCalls(t, logFile)
+	servers := callsRunning(calls, "initdb")
+	gates := callsRunning(calls, "gate-cmd")
+	if len(servers) != 1 || len(gates) != 1 {
+		t.Fatalf("docker ran %d Postgres servers and %d configured gates, want one of each", len(servers), len(gates))
+	}
+	server := flagValues(servers[0], "--name")[0]
+	if got := flagValues(gates[0], "--network"); !slices.Equal(got, []string{"container:" + server}) {
+		t.Fatalf("gate network = %v, want container:%s", got, server)
+	}
+	if got := flagValues(gates[0], "--env"); !slices.Contains(got, testDatabaseURL) {
+		t.Fatalf("gate env = %v, want %s", got, testDatabaseURL)
+	}
+	if len(callsRunning(calls, "gofmt")) != 0 || len(callsRunning(calls, "go test")) != 0 {
+		t.Fatalf("docker calls %v, want no fixed Go repair gates", calls)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairPullsPostgresBeforeAgentAndGates mirrors the build's pre-pull:
+// a listed Postgres image is pulled outside the gates' limit before the agent
+// runs, and a pull that cannot finish stops the repair without an agent.
+func TestRebaseRepairPullsPostgresBeforeAgentAndGates(t *testing.T) {
+	const listed = `{"gates":[{"name":"custom","argv":["true"]}],"services":["postgres"]}`
+	const notListed = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	for _, tt := range []struct {
+		name      string
+		checks    string
+		pull      string
+		wantPulls int
+		wantStop  bool
+	}{
+		{"listed", listed, "", 1, false},
+		{"listed and unavailable", listed, "fail", 3, true},
+		{"not listed", notListed, "fail", 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logFile := fakePostgresDocker(t)
+			t.Setenv("DOCKER_PG_ABSENT", "1")
+			t.Setenv("DOCKER_PG_PULL", tt.pull)
+			pullsAtAgent := -1
+			agent := &fakeAgent{edit: func(dir string) error {
+				pullsAtAgent = 0
+				if _, err := os.Stat(logFile); err == nil {
+					pullsAtAgent = dockerPulls(dockerCalls(t, logFile))
+				}
+				return edit("app.go", repairResolved)(dir)
+			}}
+			fix := newRepairFixture(t, agent, repairSetup{checks: tt.checks})
+			fix.deps.postgres.pullPause = time.Millisecond
+			fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+				if repairIsGenerateCall(ctx) {
+					return "", "", errors.New("generate ran with no generate command")
+				}
+				return "", "", nil
+			}
+			_, err := fix.run()
+			if tt.wantStop {
+				var stop *StopError
+				if !errors.As(err, &stop) || stop.Reason != StopChecksRun || stop.Outcome != OutcomeInfraFailure {
+					t.Fatalf("err = %v, want the checks-run infra-failure stop", err)
+				}
+				if !strings.Contains(err.Error(), "postgres image") || agent.calls != 0 {
+					t.Fatalf("err = %v after %d agent calls, want the postgres image named before any agent", err, agent.calls)
+				}
+				if got := dockerPulls(dockerCalls(t, logFile)); got != tt.wantPulls {
+					t.Fatalf("%d pulls, want %d", got, tt.wantPulls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("repair = %v", err)
+			}
+			if agent.calls != 1 || pullsAtAgent != tt.wantPulls {
+				t.Fatalf("agent calls = %d with %d pulls before it, want one call after %d pulls", agent.calls, pullsAtAgent, tt.wantPulls)
+			}
+			got := 0
+			if _, err := os.Stat(logFile); err == nil {
+				got = dockerPulls(dockerCalls(t, logFile))
+			}
+			if got != tt.wantPulls {
+				t.Fatalf("%d pulls, want %d", got, tt.wantPulls)
+			}
+		})
+	}
+}
+
+// TestRebaseRepairUsesFixedGatesWithoutAChecksFile is AC2: a base commit with
+// no checks file still runs today's fixed repair gates and no configured run.
+func TestRebaseRepairUsesFixedGatesWithoutAChecksFile(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent)
+	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		t.Fatal("the checks runner ran with no checks file")
+		return "", "", nil
+	}
+	ran := false
+	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+		ran = true
+		return RunRepairGates(ctx, dir)
+	}
+
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if !ran {
+		t.Fatal("the fixed repair gates did not run")
+	}
+}
+
+// TestRebaseRepairNamesAFailingChecksFileGateAndWritesNoBundle is AC3: a gate
+// the checks file names fails, the repair hands back no bundle and the error
+// names that gate.
+func TestRebaseRepairNamesAFailingChecksFileGateAndWritesNoBundle(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran without a generate command")
+		}
+		return "custom", "the custom gate broke", nil
+	}
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "custom") || !strings.Contains(err.Error(), "the custom gate broke") {
+		t.Fatalf("err = %v, want the failing gate and its output named", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairReadsChecksFromTheBaseNotTheBranch is AC4: a branch that
+// replaces the checks file cannot change the gates its repair runs.
+func TestRebaseRepairReadsChecksFromTheBaseNotTheBranch(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{
+		checks:       `{"gates":[{"name":"base-gate","argv":["true"]}]}`,
+		branchChecks: `{"gates":[{"name":"branch-gate","argv":["true"]}]}`,
+	})
+	var ran []string
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran with no generate command")
+		}
+		for _, g := range checksConfigFrom(ctx).Gates {
+			ran = append(ran, g.Name)
+		}
+		return "", "", nil
+	}
+
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if !slices.Equal(ran, []string{"base-gate"}) {
+		t.Fatalf("repair gates = %v, want only the base's base-gate", ran)
+	}
+}
+
+// TestRebaseRepairBoundsChecksFileGatesByTheirOwnLimit is AC5: configured
+// repair gates keep the gates' deadline.
+func TestRebaseRepairBoundsChecksFileGatesByTheirOwnLimit(t *testing.T) {
+	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)}, repairSetup{checks: checks})
+	var left time.Duration
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran with no generate command")
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("the configured gates ran with no deadline")
+		}
+		left = time.Until(deadline)
+		return "", "", nil
+	}
+	if _, err := fix.run(); err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if left > rebaseRepairGatesLimit || left < rebaseRepairGatesLimit-time.Minute {
+		t.Fatalf("the configured gates' deadline was %s away, want the %s limit", left, rebaseRepairGatesLimit)
+	}
+}
+
+// TestRebaseRepairNamesItsLimitWhenChecksFileGatesOutlastIt is AC5: a repair
+// whose configured gates run out of time names the repair's limit as the reason.
+func TestRebaseRepairNamesItsLimitWhenChecksFileGatesOutlastIt(t *testing.T) {
+	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)}, repairSetup{checks: checks})
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran with no generate command")
+		}
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	_, err := rebaseRepairWithin(context.Background(), fix.deps, fix.cfg, fix.in, 3*time.Second)
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "the repair ran past its 3s limit") {
+		t.Fatalf("err = %v, want the repair's limit named as the reason", err)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRepairGatesWithinNamesTheGatesLimitWhenItRunsOut covers AC5 for the
+// gates' own limit: a gate returning an error, returning nothing, or failing
+// after the limit all report the limit as the cause and gate failures keep it
+// ahead of the gate's own output.
+func TestRepairGatesWithinNamesTheGatesLimitWhenItRunsOut(t *testing.T) {
+	const limit = 20 * time.Millisecond
+	cause := "the repair gates ran past their 20ms limit"
+	for _, tt := range []struct {
+		name        string
+		gate        string
+		output      string
+		err         bool
+		wantOutcome string
+	}{
+		{"an error", "", "", true, "running the repair gates:"},
+		{"no failure reported", "", "", false, "running the repair gates:"},
+		{"a gate failing after the limit", "custom", "gate output", false, "the custom gate failed on the resolved branch:\n" + cause + "\ngate output"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := BuildDeps{
+				ChecksConfig: &ChecksConfig{Gates: []CheckGate{{Name: "custom", Argv: []string{"true"}}}},
+				Checks: func(ctx context.Context, _ string, _ []string) (string, string, error) {
+					<-ctx.Done()
+					if tt.err {
+						return tt.gate, tt.output, ctx.Err()
+					}
+					return tt.gate, tt.output, nil
+				},
+			}
+			err := repairGatesWithin(context.Background(), d, t.TempDir(), limit)
+			var stop *StopError
+			if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+				t.Fatalf("err = %v, want the rebase-conflict stop", err)
+			}
+			if !strings.Contains(err.Error(), tt.wantOutcome) || !strings.Contains(err.Error(), cause) {
+				t.Fatalf("err = %v, want %q and %q", err, tt.wantOutcome, cause)
+			}
+		})
+	}
+}
+
+// TestRebaseRepairRefusesAChecksFileWithoutAChecksRunner names the missing
+// checks runner before any agent runs.
+func TestRebaseRepairRefusesAChecksFileWithoutAChecksRunner(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.Checks = nil
+
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if stop.Err == nil || stop.Err.Error() != "the checks file names gates, but no checks runner is configured" {
+		t.Fatalf("err = %v, want the missing checks runner named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want none", agent.calls)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairRunsChecksFileGatesWithoutRepairGates keeps a checks-file
+// repair working when only the checks runner is wired.
+func TestRebaseRepairRunsChecksFileGatesWithoutRepairGates(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.RepairGates = nil
+	ran := false
+	fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+		if repairIsGenerateCall(ctx) {
+			return "", "", errors.New("generate ran with no generate command")
+		}
+		ran = true
+		return "", "", nil
+	}
+
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if !ran {
+		t.Fatal("the checks file's gates did not run")
+	}
+	if _, err := os.Stat(res.Bundle); err != nil {
+		t.Fatalf("bundle = %v, want it written", err)
+	}
+}
+
+// TestRebaseRepairReadsBaseChecksDespiteCallerConfig keeps AC4: a preset
+// BuildDeps.ChecksConfig cannot bypass the base commit's checks file.
+func TestRebaseRepairReadsBaseChecksDespiteCallerConfig(t *testing.T) {
+	t.Run("an invalid base checks file still stops the repair", func(t *testing.T) {
+		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+		fix := newRepairFixture(t, agent, repairSetup{checks: "{not json"})
+		cfg, err := ParseChecksConfig([]byte(`{"gates":[{"name":"supplied-gate","argv":["true"]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fix.deps.ChecksConfig = cfg
+		_, err = fix.run()
+		var stop *StopError
+		if !errors.As(err, &stop) || stop.Reason != StopChecksConfigInvalid {
+			t.Fatalf("err = %v, want the checks-config-invalid stop", err)
+		}
+		if agent.calls != 0 {
+			t.Fatalf("agent calls = %d, want none", agent.calls)
+		}
+	})
+	t.Run("the base checks file wins", func(t *testing.T) {
+		agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+		fix := newRepairFixture(t, agent, repairSetup{
+			checks: `{"gates":[{"name":"base-gate","argv":["true"]}]}`,
+		})
+		cfg, err := ParseChecksConfig([]byte(`{"gates":[{"name":"supplied-gate","argv":["true"]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fix.deps.ChecksConfig = cfg
+		var ran []string
+		fix.deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+			if repairIsGenerateCall(ctx) {
+				return "", "", errors.New("generate ran with no generate command")
+			}
+			for _, g := range checksConfigFrom(ctx).Gates {
+				ran = append(ran, g.Name)
+			}
+			return "", "", nil
+		}
+		if _, err := fix.run(); err != nil {
+			t.Fatalf("repair = %v", err)
+		}
+		if !slices.Equal(ran, []string{"base-gate"}) {
+			t.Fatalf("repair gates = %v, want the base's base-gate", ran)
+		}
+	})
 }

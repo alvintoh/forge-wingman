@@ -76,9 +76,11 @@ type BuildDeps struct {
 	Setup SetupRunner
 	// postgres is unset outside tests.
 	postgres postgresOptions
-	// RepairGates runs the gates a resolved rebase must pass before its commits
-	// are handed back: gofmt, go vet, the build and the package tests. nil
-	// refuses every repair, so a resolution is never bundled unverified.
+	// RepairGates runs the fixed Go gates a resolved rebase must pass before its
+	// commits are handed back when the base carries no checks file: gofmt, go
+	// vet, the build and the package tests. A checks file's gates run through
+	// Checks instead; nil refuses a repair whose base carries no checks file, so
+	// a resolution is never bundled unverified.
 	RepairGates RepairGateRunner
 	// Format fixes a failing formatting gate in place; nil leaves every gate
 	// failure to the build agent.
