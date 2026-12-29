@@ -59,12 +59,15 @@ var ErrSummaryUnreported = errors.New("summary not reported")
 // Summary is what a build reports for the record job to write, since the build's
 // own identity cannot write the run store.
 type Summary struct {
-	Outcome      Outcome          `json:"outcome"`
-	StopReason   StopReason       `json:"stop_reason,omitempty"`
-	StopDetail   string           `json:"stop_detail,omitempty"`
-	Phase        Phase            `json:"phase"`
-	Steps        []Step           `json:"steps,omitempty"`
-	EditedFiles  []string         `json:"edited_files,omitempty"`
+	Outcome     Outcome    `json:"outcome"`
+	StopReason  StopReason `json:"stop_reason,omitempty"`
+	StopDetail  string     `json:"stop_detail,omitempty"`
+	Phase       Phase      `json:"phase"`
+	Steps       []Step     `json:"steps,omitempty"`
+	EditedFiles []string   `json:"edited_files,omitempty"`
+	// PlanFiles is the plan's repository-relative file list the build ran
+	// against, which pr-meta reads when no plan record exists.
+	PlanFiles    []string         `json:"plan_files,omitempty"`
 	DiffLines    DiffLines        `json:"diff_lines"`
 	DurationsMS  map[string]int64 `json:"durations_ms,omitempty"`
 	RuleStackSHA string           `json:"rule_stack_sha,omitempty"`
@@ -424,6 +427,7 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 // changes, then the oldest steps, until it fits.
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
+	s.PlanFiles = capFiles(s.PlanFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
 	s.capWorkflowFiles()
 	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
@@ -440,6 +444,8 @@ func (s Summary) Encode() (string, error) {
 			s.ReadFiles = s.ReadFiles[:len(s.ReadFiles)/2]
 		case len(s.EditedFiles) > 0:
 			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
+		case len(s.PlanFiles) > 0:
+			s.PlanFiles = s.PlanFiles[:len(s.PlanFiles)/2]
 		case omitLastWorkflowLines(s.WorkflowChanges):
 		case len(s.FixRounds) > 0:
 			s.FixRounds = s.FixRounds[1:]
@@ -541,6 +547,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	s.CommitBody = truncate(s.CommitBody, maxTicketBodyBytes)
 	s.PRSummary = truncate(s.PRSummary, stopDetailLimit)
 	s.EditedFiles = capFiles(s.EditedFiles)
+	s.PlanFiles = capFiles(s.PlanFiles)
 	s.ReadFiles = capFiles(s.ReadFiles)
 	s.ReviewFindings = capFindings(s.ReviewFindings)
 	s.WorkflowChanges = capWorkflowLines(s.WorkflowChanges)
@@ -590,6 +597,14 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 	for _, f := range s.EditedFiles {
 		if !repoRelative(f) {
 			return fmt.Errorf("edited file %q is not a path inside the repository", truncate(f, logErrorLimit))
+		}
+	}
+	if len(s.PlanFiles) > maxEditedFiles {
+		return fmt.Errorf("%d plan files, over %d", len(s.PlanFiles), maxEditedFiles)
+	}
+	for _, f := range s.PlanFiles {
+		if !repoRelative(f) {
+			return fmt.Errorf("plan file %q is not a path inside the repository", truncate(f, logErrorLimit))
 		}
 	}
 	if len(s.ReadFiles) > maxEditedFiles {

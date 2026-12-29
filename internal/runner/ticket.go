@@ -43,9 +43,8 @@ type Ticket struct {
 	SizedBy string `json:"sized_by,omitempty"`
 	Body    string `json:"body"`
 	// PlanFiles is the plan stage's file list, which the run's ticket file
-	// carries to the build: a build handed a plan skips planning and still
-	// checks what it edited against this list. Empty until the plan
-	// stage has recorded one.
+	// carries to the build: a build handed a plan skips planning. Empty until
+	// the plan stage has recorded one.
 	PlanFiles []string `json:"plan_files,omitempty"`
 	// Decisions are the owner decisions this run's plan already settled, which
 	// its ticket file carries into the resumed plan's prompt so the plan need

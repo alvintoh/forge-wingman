@@ -20,11 +20,11 @@ func TestPRMetaHoldsThePRWhenTheBranchChangesTheChecksFile(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	raw := encodedSummary(t, "42-1", now, func(s *runner.Summary) { s.Ready = true })
 	sum := buildSummary(logger, raw, "42-1", prRecord.Ticket(), now)
-	changed := prCheck{Planned: true, Changed: []string{runner.ChecksConfigPath}}
+	changed := prCheck{Planned: true, Changed: []string{runner.ChecksConfigPath}, OutOfPlan: []string{"stray.go"}}
 	if autoMerge(true, prRecord.Ticket(), sum, "", changed, autoMergeHold{}) {
 		t.Fatal("auto-merge enabled for a branch that changes the gates file")
 	}
-	if !autoMerge(true, prRecord.Ticket(), sum, "", prCheck{Planned: true, Changed: []string{"a.go"}}, autoMergeHold{}) {
+	if !autoMerge(true, prRecord.Ticket(), sum, "", prCheck{Planned: true, Changed: []string{"a.go"}, OutOfPlan: []string{"stray.go"}}, autoMergeHold{}) {
 		t.Fatal("auto-merge disabled for a branch that leaves the gates file alone")
 	}
 	out := prOutputs("feat: ABC-1 x", prRecord.Ticket(), sum, "", true, false, changed)
@@ -52,7 +52,7 @@ func TestPRMetaHoldsThePRWhenTheBranchChangesAProtectedPath(t *testing.T) {
 		"unread":  {Unread: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			check := prCheck{Planned: true, Changed: []string{"infra/main.tf"}, Protected: protected}
+			check := prCheck{Planned: true, Changed: []string{"infra/main.tf"}, Protected: protected, OutOfPlan: []string{"stray.go"}}
 			if autoMerge(true, prRecord.Ticket(), sum, "", check, autoMergeHold{}) {
 				t.Error("auto-merge enabled, want the PR held for the owner")
 			}
@@ -69,6 +69,14 @@ func TestPRMetaHoldsThePRWhenTheBranchChangesAProtectedPath(t *testing.T) {
 // prMetaOutput runs pr-meta over a bundled branch and returns its step outputs.
 // The checkout is on main, which base commits to and change's branch starts from.
 func prMetaOutput(t *testing.T, planned string, base, change func(work string) error) string {
+	t.Helper()
+	return prMetaOutputWithPlan(t, planned, true, base, change)
+}
+
+// prMetaOutputWithPlan runs pr-meta over a bundled branch, recording planned as
+// the run's plan when recordPlan is set, or carrying it only in the summary when
+// it is not.
+func prMetaOutputWithPlan(t *testing.T, planned string, recordPlan bool, base, change func(work string) error) string {
 	t.Helper()
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
@@ -92,8 +100,10 @@ func prMetaOutput(t *testing.T, planned string, base, change func(work string) e
 		t.Fatal(err)
 	}
 	queueRunForScratch(t, client, runID)
-	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{planned}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
-		t.Fatal(err)
+	if recordPlan {
+		if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{planned}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	root := t.TempDir()
@@ -122,6 +132,9 @@ func prMetaOutput(t *testing.T, planned string, base, change func(work string) e
 		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
 		s.Ready, s.EditedFiles = true, []string{planned}
+		if !recordPlan {
+			s.PlanFiles = []string{planned}
+		}
 	})
 	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
 		"-bundle", bundle, "-branch", branch, "-template", template}
@@ -259,6 +272,39 @@ func TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout(t *testing.T) {
 	}
 }
 
+// TestPRMetaListsAnOutOfPlanEditFromTheSummaryPlanWithoutARecord covers a
+// single-stage build, which plans in its own job and records no plan on the run:
+// the summary's plan still lists the unplanned file and keeps the M run's
+// planned status for fix rounds.
+func TestPRMetaListsAnOutOfPlanEditFromTheSummaryPlanWithoutARecord(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := client.Collection("settings").Doc("auto-merge")
+	_, _ = settings.Delete(ctx)
+	t.Cleanup(func() {
+		_, _ = settings.Delete(context.Background())
+		_ = client.Close()
+	})
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	const gates = `{"gates":[{"name":"a","argv":["true"]}]}`
+	out := prMetaOutputWithPlan(t, "planned.go", false,
+		func(work string) error { return writeAll(work, map[string]string{runner.ChecksConfigPath: gates}) },
+		func(work string) error { return writeAll(work, map[string]string{"planned.go": "x", "extra.go": "x"}) })
+	for _, want := range []string{"\ndraft=false\n", "\nauto_merge=true\n", "\nfix_rounds=true\n", "**Edited outside the plan:** `extra.go`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
+		}
+	}
+}
+
 // TestPRMetaExemptsGeneratedFilesFromThePlan runs pr-meta over bundled branches
 // whose plan names one file.
 func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
@@ -272,14 +318,15 @@ func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
 		change         map[string]string
 		draft, owner   bool
 		named          string
+		outside        string
 	}{
-		{"a generated file", generated, map[string]string{"a_templ.go": "x"}, false, false, "`a_templ.go`"},
-		{"another file beside it", generated, map[string]string{"a_templ.go": "x", "stray.go": "x"}, true, false, "`a_templ.go`"},
-		{"a list only the branch has", gates + `}`, map[string]string{"a_templ.go": "x", runner.ChecksConfigPath: generated}, true, true, ""},
-		{"a file that cannot be read", `{`, map[string]string{"a_templ.go": "x"}, true, true, ""},
-		{"a protected generated file", gates + `,"generated":["infra"],"protected":["infra"]}`, map[string]string{"infra/main.tf": "x"}, false, true, "`infra/main.tf`"},
+		{"a generated file", generated, map[string]string{"a_templ.go": "x"}, false, false, "`a_templ.go`", ""},
+		{"another file beside it", generated, map[string]string{"a_templ.go": "x", "stray.go": "x"}, false, false, "`a_templ.go`", "`stray.go`"},
+		{"a list only the branch has", gates + `}`, map[string]string{"a_templ.go": "x", runner.ChecksConfigPath: generated}, false, true, "", "`a_templ.go`"},
+		{"a file that cannot be read", `{`, map[string]string{"a_templ.go": "x"}, false, true, "", "`a_templ.go`"},
+		{"a protected generated file", gates + `,"generated":["infra"],"protected":["infra"]}`, map[string]string{"infra/main.tf": "x"}, false, true, "`infra/main.tf`", ""},
 		{"the checks file, listed as generated", gates + `,"generated":[".wingman"]}`,
-			map[string]string{runner.ChecksConfigPath: generated}, false, true, "`.wingman/checks.json`"},
+			map[string]string{runner.ChecksConfigPath: generated}, false, true, "`.wingman/checks.json`", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string]string{"planned.go": "x"}
@@ -299,6 +346,16 @@ func TestPRMetaExemptsGeneratedFilesFromThePlan(t *testing.T) {
 			_, named, _ := strings.Cut(out, "**Generated files the plan does not name**, matched by file name only: ")
 			if named, _, _ = strings.Cut(named, "\n"); named != tt.named {
 				t.Errorf("the body names %q as generated, want %q", named, tt.named)
+			}
+			if tt.outside != "" {
+				_, line, found := strings.Cut(out, "**Edited outside the plan:** ")
+				if !found {
+					t.Errorf("body lacks the Edited outside the plan line:\n%s", out)
+				} else if line, _, _ = strings.Cut(line, "\n"); !strings.Contains(line, tt.outside) {
+					t.Errorf("Edited outside the plan line = %q, want it to name %s", line, tt.outside)
+				}
+			} else if strings.Contains(out, "**Edited outside the plan:**") {
+				t.Errorf("body names an out-of-plan file where none was expected:\n%s", out)
 			}
 		})
 	}

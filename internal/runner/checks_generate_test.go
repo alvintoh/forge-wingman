@@ -427,7 +427,7 @@ func TestBuildCommitsWhatTheLastGenerateWrote(t *testing.T) {
 	}
 }
 
-func TestBuildStillHoldsAnUnplannedFileBesideGeneratedOnes(t *testing.T) {
+func TestBuildLeavesAnUnplannedFileBesideGeneratedOnesReady(t *testing.T) {
 	repo := initRepo(t)
 	commitChecksFile(t, repo, generateChecksFile)
 	deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
@@ -437,8 +437,8 @@ func TestBuildStillHoldsAnUnplannedFileBesideGeneratedOnes(t *testing.T) {
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
 	}
-	if reported.last(t).Ready {
-		t.Error("a file neither planned nor generated left the PR ready")
+	if !reported.last(t).Ready {
+		t.Error("a file neither planned nor generated kept the PR from opening ready")
 	}
 }
 
@@ -458,8 +458,8 @@ func TestARenameToAGeneratedNameDoesNotHideTheDeletedSource(t *testing.T) {
 	if _, err := Build(context.Background(), deps, c); err != nil {
 		t.Fatal(err)
 	}
-	if rec := reported.last(t); rec.Ready || !slices.Equal(rec.EditedFiles, []string{"hand.go", "hand_templ.go", "version.go"}) {
-		t.Errorf("ready = %v with %v, want a draft that names both sides", rec.Ready, rec.EditedFiles)
+	if rec := reported.last(t); !rec.Ready || !slices.Equal(rec.EditedFiles, []string{"hand.go", "hand_templ.go", "version.go"}) {
+		t.Errorf("ready = %v with %v, want a ready build that names both sides", rec.Ready, rec.EditedFiles)
 	}
 }
 
