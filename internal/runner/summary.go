@@ -361,10 +361,11 @@ var buildEndings = func() map[ending]bool {
 		{OutcomeStopped, StopFormatterOutsideDiff, PhaseBuild}:     true,
 		{OutcomeStopped, StopRunBudget, PhaseBuild}:                true,
 		// A review-phase failure ends a build at PhaseReview only for a formatter
-		// that left the run's diff, a provider-setting refusal, which still
+		// that left the run's diff or could not be stopped, a provider-setting refusal, which still
 		// bundles its draft, and a panic below: any other forces a draft and the
 		// build proceeds to PhaseCommit instead (FR-5).
 		{OutcomeStopped, StopFormatterOutsideDiff, PhaseReview}: true,
+		{OutcomeInfraFailure, StopChecksRun, PhaseReview}:       true,
 		{OutcomeStopped, StopProviderSetting, PhaseReview}:      true,
 
 		{OutcomeStopped, StopGitTampered, PhaseCommit}:    true,
