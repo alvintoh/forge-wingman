@@ -33,12 +33,15 @@ const (
 	// findings after the pull request opened: the build's own session, given the
 	// findings, committed to the pull request's branch.
 	PhaseFix Phase = "fix"
-	// PhaseRebase is a rebase-repair round: the one agent call the
-	// rebase-repair subcommand makes to resolve a branch's rebase that
-	// conflicts with the base, before the branch is pushed.
+	// PhaseRebase is a rebase-repair round: an agent call the rebase-repair
+	// subcommand makes to resolve a branch's rebase that conflicts with the
+	// base, before the branch is pushed.
 	PhaseRebase Phase = "rebase"
-	PhaseCommit Phase = "commit"
-	PhasePR     Phase = "pr"
+	// PhaseGateRepair is an agent call the same subcommand makes to fix a gate the
+	// branch fails. One attempt may make both, so their transcripts' names differ.
+	PhaseGateRepair Phase = "gate-repair"
+	PhaseCommit     Phase = "commit"
+	PhasePR         Phase = "pr"
 	// PhaseHandoff is a finished build's last progress report, written when its
 	// reporter stops: it tells a reader the build ended rather than the reporter
 	// going silent.
@@ -49,7 +52,7 @@ const (
 func KnownPhase(p Phase) bool {
 	switch p {
 	case PhaseProjection, PhaseWorktree, PhaseAgentStart, PhasePlan, PhaseBuild, PhaseReview, PhaseFixReview, PhaseFix,
-		PhaseRebase, PhaseCommit, PhasePR, PhaseHandoff:
+		PhaseRebase, PhaseGateRepair, PhaseCommit, PhasePR, PhaseHandoff:
 		return true
 	}
 	return false
@@ -125,7 +128,9 @@ const (
 	// StopRebaseConflict reports the run's commits conflicting with main at the
 	// push: the build survives as its bundle artifact, but the branch cannot be
 	// delivered as built.
-	StopRebaseConflict    StopReason = "rebase-conflict"
+	StopRebaseConflict StopReason = "rebase-conflict"
+	// StopGateRepair reports a repair of a failing gate that could not finish.
+	StopGateRepair        StopReason = "gate-repair"
 	StopSummaryInvalid    StopReason = "summary-invalid"
 	StopSummaryUnreadable StopReason = "summary-unreadable"
 	StopSetup             StopReason = "setup"

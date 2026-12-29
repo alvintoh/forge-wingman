@@ -136,7 +136,7 @@ func TestEstimateSplitsTheMeanCostByRole(t *testing.T) {
 	for id, row := range map[string]map[string]any{
 		fresh("roles-a"): {settledProviderCostField: int64(4_000_000), stepsField: []runner.Step{
 			step(runner.PhasePlan, 0.2), step(runner.PhaseBuild, 1), step(runner.PhaseReview, 0.3), step(runner.PhaseFixReview, 0.1),
-			step(runner.PhaseBuild, 0.4), step(runner.PhaseFix, 0.2), step(runner.PhaseRebase, 0.4),
+			step(runner.PhaseBuild, 0.4), step(runner.PhaseFix, 0.2), step(runner.PhaseRebase, 0.3), step("gate-repair", 0.1),
 			step(runner.PhaseReview, 1_000_001), step(runner.PhaseHandoff, 0.5),
 		}},
 		fresh("roles-b"): {settledProviderCostField: int64(2_000_000), stepsField: []runner.Step{step(runner.PhaseBuild, 2)}},

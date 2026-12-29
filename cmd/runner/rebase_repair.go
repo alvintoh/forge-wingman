@@ -19,7 +19,7 @@ import (
 
 func init() {
 	registerCommand("rebase-repair",
-		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off]  resolve a rebase that conflicts with main in one bounded agent round and write the resolved bundle",
+		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text>]  resolve a rebase that conflicts with main in one bounded agent round, or fix a failing gate in up to two (its output cut to under 128 KiB), and write the resolved bundle",
 		envStage, runWithEnv(rebaseRepair))
 }
 
@@ -39,6 +39,9 @@ var newStorageClient = func(ctx context.Context) (*storage.Client, error) { retu
 // the bundle does — and it holds no GitHub token. A repair that cannot finish
 // fails the step with stop_reason rebase-conflict, so the run keeps the reason it
 // already has.
+//
+// Given -gate and -gate-output it fixes that failing gate on the branch instead
+// of rebasing it, and a failure's stop_reason is gate-repair.
 func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("rebase-repair", flag.ContinueOnError)
 	bundle := fs.String("bundle", "", "the run's bundle, which holds the branch's commits")
@@ -52,10 +55,28 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	agentImage := fs.String("agent-image", "", agentImageRequiredUsage)
 	agentEgress := fs.String("agent-egress", "", agentEgressUsage)
 	checksImage := fs.String("checks-image", "", "Go toolchain image, pinned by digest, that the repair gates run in with no network")
+	gate := fs.String("gate", "", "a gate the branch fails, to fix instead of rebasing; needs -gate-output")
+	gateOutput := fs.String("gate-output", "", "what the failing gate printed, as text, cut to under 128 KiB")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	fail := func(err error) error { return finishRebaseRepair(logger, e.output, runner.RebaseRepairResult{}, err) }
+	gateFlags := 0
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "gate" || f.Name == "gate-output" {
+			gateFlags++
+		}
+	})
+	// A caller whose gate values came out empty must not get a rebase instead.
+	if gateFlags > 0 && (*gate == "" || *gateOutput == "") {
+		return finishRebaseRepair(logger, e.output, runner.StopGateRepair, runner.RebaseRepairResult{},
+			errors.New("a gate repair needs both -gate and -gate-output"))
+	}
+	in := runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID, Remote: *remote, Base: *base, OutDir: *out,
+		Gate: *gate, GateOutput: *gateOutput}
+	finish := func(log *slog.Logger, res runner.RebaseRepairResult, err error) error {
+		return finishRebaseRepair(log, e.output, in.StopReason(), res, err)
+	}
+	fail := func(err error) error { return finish(logger, runner.RebaseRepairResult{}, err) }
 	if err := runner.ModelJobIdentity(e.identity); err != nil {
 		return fail(err)
 	}
@@ -81,7 +102,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 			log := logger.With("attempt", e.attemptID, "ticket", t.ID)
 			gcs, err := newStorageClient(ctx)
 			if err != nil {
-				return finishRebaseRepair(log, e.output, runner.RebaseRepairResult{}, fmt.Errorf("storage client: %w", err))
+				return finish(log, runner.RebaseRepairResult{}, fmt.Errorf("storage client: %w", err))
 			}
 			defer func() { _ = gcs.Close() }()
 			res, err := rebaseRepairJob(ctx, runner.BuildDeps{
@@ -103,9 +124,8 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 				Secrets:   e.secrets,
 				Identity:  e.identity,
 				Ticket:    t,
-			}, runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID,
-				Remote: *remote, Base: *base, OutDir: *out})
-			return finishRebaseRepair(log, e.output, res, err)
+			}, in)
+			return finish(log, res, err)
 		})
 	if !started {
 		return fail(err)
@@ -116,7 +136,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 // repairGateRunner is the repair gates and checks runner in a container of
 // image with no network: the resolved branch's tests are code an agent wrote,
 // and this job holds the model identity's credentials file and the API keys.
-// The gates run no lint gate and no web step of their own, but the default
+// A rebase's gates run no lint gate and no web step of their own, but the default
 // repair gates' `go test ./...` runs the whole module's tests, internal/runner's
 // among them, and those exec golangci-lint, so the host's linter is mounted
 // into the container; it needs the module cache and the repo's git common
@@ -156,16 +176,16 @@ func repairGateRunner(ctx context.Context, image, tempDir, repo string) (runner.
 }
 
 // finishRebaseRepair reports a repair to the step that reads it: the bundle and
-// head it wrote, and on failure the stop reason the run keeps — rebase-conflict
-// for every repair failure, so the run stays repairable by hand or requeue, and
-// its own reason for a refusal before the repair starts (identity, ticket,
-// model). A failed repair is a failed step, logged once here.
-func finishRebaseRepair(logger *slog.Logger, output string, res runner.RebaseRepairResult, err error) error {
+// head it wrote, and on failure the stop reason the run keeps — unfinished, the
+// input's StopReason, for every repair failure, so the run stays repairable by
+// hand or requeue, and its own reason for a refusal before the repair starts
+// (identity, ticket, model). A failed repair is a failed step, logged once here.
+func finishRebaseRepair(logger *slog.Logger, output string, unfinished runner.StopReason, res runner.RebaseRepairResult, err error) error {
 	reason, detail := "", ""
 	if err != nil {
-		reason, detail = string(runner.StopRebaseConflict), err.Error()
+		reason, detail = string(unfinished), err.Error()
 		var stopped *runner.StopError
-		if errors.As(err, &stopped) && stopped.Reason != runner.StopRebaseConflict {
+		if errors.As(err, &stopped) && stopped.Reason != unfinished {
 			reason = string(stopped.Reason)
 		}
 		logger.Error("rebaseRepairFailed", "reason", reason, "err", err)
