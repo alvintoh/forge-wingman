@@ -393,7 +393,7 @@ func namesFinding(entry, text string) bool {
 // expected is the commit the branch must be at when the round's edits are
 // committed: a branch the agent moved elsewhere would carry them onto the wrong
 // base.
-func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, round int, expected, text string) (string, bool, error) {
+func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, round int, expected, text string) (string, bool, error) {
 	if err := wt.Verify(ctx); err != nil {
 		switch {
 		case errors.Is(err, ErrGitTampered):
@@ -410,6 +410,13 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	if before != expected {
 		return "", false, stopWith(OutcomeStopped, StopHeadMoved, fmt.Errorf("%w: the branch is at %s, not %s", ErrHeadMoved, before, expected))
 	}
+	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if err != nil {
+		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if only {
+		return "", false, workflowStop(sum.WorkflowChanges)
+	}
 	var msg CommitMessage
 	msg.adopt(text, c.Ticket.ID)
 	if msg.Subject == "" {
@@ -422,6 +429,9 @@ func fixRoundCommit(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree
 	}
 	if _, err := wt.Commit(ctx, msg.Text()+"\n\n"+FixRoundTrailer+strconv.Itoa(round)); err != nil {
 		return "", false, stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		return "", false, err
 	}
 	after, err := wt.HeadCommit(ctx)
 	if err != nil {
@@ -514,7 +524,7 @@ func RunFixRound(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, s
 		Declined: parseFixDeclines(fixText)}
 	// fixRoundCommit reports an empty commit for a round that changed no file,
 	// so the sha alone says whether the round made one.
-	sha, _, err := fixRoundCommit(ctx, d, c, wt, num, r.Head, fixText)
+	sha, _, err := fixRoundCommit(ctx, d, c, wt, sum, num, r.Head, fixText)
 	if err != nil {
 		return ReviewFixRound{}, "", err
 	}

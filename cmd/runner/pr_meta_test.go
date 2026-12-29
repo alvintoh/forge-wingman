@@ -1190,6 +1190,32 @@ func TestFixRoundsEligibleIgnoresTheAutoMergeDecision(t *testing.T) {
 	}
 }
 
+// TestRenderPRNamesDroppedWorkflowChanges: the PR body carries the dropped
+// workflow files and lines from the build's summary.
+func TestRenderPRNamesDroppedWorkflowChanges(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		encodedSummary(t, "42-1", now, func(s *runner.Summary) {
+			s.Ready = true
+			s.WorkflowChanges = []runner.WorkflowChange{{
+				Path:  ".github/workflows/ci.yml",
+				Lines: []string{"-on: push", "+on: pull_request"},
+			}}
+		}), "42-1", prRecord.Ticket(), now)
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", prCheck{Planned: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"**Workflow changes dropped:**",
+		"`.github/workflows/ci.yml`\n\n```diff\n-on: push\n+on: pull_request\n```",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body lacks %q:\n%s", want, body)
+		}
+	}
+}
+
 // TestPROutputsFixRoundsFollowEligibilityNotTheMergeDecision: whatever pr-meta
 // decided about auto-merge — switch off, a hold or a rate above the guideline all
 // leave merge false — the PR's fix_rounds output is its eligibility alone.

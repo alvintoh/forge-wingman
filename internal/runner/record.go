@@ -157,8 +157,9 @@ const (
 	// StopCredentialAbsent reports a model whose plan's harnesses were all
 	// unready for want of their key.
 	StopCredentialAbsent StopReason = "credential-absent"
-	// StopWorkflowChange names a plan or build that touched a file under
-	// .github/workflows/; only stored rows carry it.
+	// StopWorkflowChange names a run whose changes under .github/workflows/
+	// were put back to its base and nothing else changed, or one whose own
+	// commits change a path there.
 	StopWorkflowChange StopReason = "workflow-change"
 	// StopWorkflowPushRefused reports GitHub refusing the pr job's push of a
 	// change to a workflow file, which the pushing App may not make.
@@ -703,10 +704,11 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 	// merely quotes a marker never classifies an agent or gate failure. Only a
 	// stopped run is classified: a run that reached its PR carries the fault
 	// that did not stop it, and holding it against the run would requeue a
-	// delivered PR. Two stops are never one. A tampered worktree's detail quotes
-	// a path the agent chose, and a rerun reads the same invalid checks file,
-	// though a truncated one's "unexpected EOF" reads as a network fault.
-	if !rec.Succeeded() && rec.StopReason != StopGitTampered && rec.StopReason != StopChecksConfigInvalid {
+	// delivered PR. Three stops are never one. A tampered worktree's detail and a
+	// workflow change's quote a path the agent chose, and a rerun reads the same
+	// invalid checks file, though a truncated one's "unexpected EOF" reads as a
+	// network fault.
+	if !rec.Succeeded() && !slices.Contains([]StopReason{StopGitTampered, StopWorkflowChange, StopChecksConfigInvalid}, rec.StopReason) {
 		words := rec.StopDetail + "\n" + rec.LoopDetail
 		if ReadsJobLog(rec.StopReason) {
 			words += "\n" + in.FailedJobLog

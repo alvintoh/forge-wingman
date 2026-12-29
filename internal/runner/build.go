@@ -580,6 +580,13 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 			d.Logger.Warn("nestedRepositoriesLeftOut", "count", len(left), "paths", truncate(fmt.Sprintf("%q", left), logErrorLimit))
 		}
 	}
+	only, err := dropWorkflowChanges(ctx, d, c, wt, sum)
+	if err != nil {
+		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
+	}
+	if only {
+		return "", workflowStop(sum.WorkflowChanges)
+	}
 	if msg.Subject == "" {
 		pending, err := wt.PendingFiles(ctx)
 		if err != nil {
@@ -588,12 +595,20 @@ func commitWork(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, su
 		msg = FallbackCommitMessage(c.Ticket, pending)
 		d.Logger.Info("commitMessageFallback")
 	}
+	// Before the commit, for the agent's own commits, and after it, for what
+	// staging did to a workflow file.
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		return "", err
+	}
 	files, err := wt.Commit(ctx, msg.Text())
 	if err != nil {
 		return "", stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
 	sum.CommitSubject, sum.CommitBody, sum.PRSummary = msg.Subject, msg.Body, msg.Summary
 	sum.EditedFiles = files
+	if err := wt.verifyWorkflows(ctx, c.Secrets); err != nil {
+		return "", err
+	}
 	if len(files) > 0 {
 		if sum.DiffLines, err = wt.DiffLines(ctx); err != nil {
 			return "", stopWith(OutcomeInfraFailure, StopCommit, err)
