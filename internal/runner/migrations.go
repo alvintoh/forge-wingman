@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,9 +74,6 @@ func MigrationWaitFor(p string, onBase MigrationFileState, baseErr error, branch
 	if !branch.Exists {
 		return nil
 	}
-	if isDownMigration(p) {
-		return nil
-	}
 	if branch.Type != "blob" || branch.Mode == "120000" {
 		return &MigrationWait{Path: p, Statement: "could not be read: not a regular file on the branch"}
 	}
@@ -129,7 +125,7 @@ func (c *ChecksConfig) ChangedMigrations(ctx context.Context, repo, base, branch
 		bMode, bType, onBase, baseErr := gitPathEntry(ctx, bin, repo, base, p)
 		mMode, mType, onBranch, branchErr := gitPathEntry(ctx, bin, repo, branch, p)
 		branchState := MigrationFileState{Exists: onBranch, Mode: mMode, Type: mType, Err: branchErr}
-		if branchErr == nil && onBranch && mType == "blob" && mMode != "120000" && !isDownMigration(p) {
+		if branchErr == nil && onBranch && mType == "blob" && mMode != "120000" {
 			content, rerr := gitBlob(ctx, bin, repo, branch, p)
 			if rerr != nil {
 				branchState.ReadErr = rerr
@@ -146,12 +142,6 @@ func (c *ChecksConfig) ChangedMigrations(ctx context.Context, repo, base, branch
 		}
 	}
 	return res, nil
-}
-
-// isDownMigration reports whether p names a rollback-only migration file.
-func isDownMigration(p string) bool {
-	base := strings.ToLower(path.Base(p))
-	return base == "down.sql" || strings.HasSuffix(base, ".down.sql")
 }
 
 // gitPathEntry finds the git mode and type of p at rev, absent when the tree
@@ -210,17 +200,32 @@ func migrationDanger(raw []byte) (string, bool, error) {
 		return "", false, err
 	}
 	for _, st := range stmts {
-		if dangerInStatement(st.tokens) {
+		toks, err := normalizeSQLTokens(st.tokens)
+		if err != nil {
+			return "", false, err
+		}
+		if dangerInStatement(toks) {
 			return migrationStatementText(src[st.start:st.end]), true, nil
 		}
 	}
 	return "", false, nil
 }
 
+// sqlTokenKind distinguishes a plain word or punctuation mark from a quoted
+// string or number awaiting normalization.
+type sqlTokenKind uint8
+
+const (
+	tokenPlain sqlTokenKind = iota
+	tokenString
+	tokenNumber
+)
+
 // sqlToken is one word or punctuation mark of a migration's deploy section.
 type sqlToken struct {
 	text string
 	pos  int
+	kind sqlTokenKind
 }
 
 // sqlStatement is one semicolon-terminated statement's tokens and its span in
@@ -248,7 +253,7 @@ func migrationStatements(s string) ([]sqlStatement, error) {
 		cur = append(cur, t)
 	}
 	flush := func(end int) {
-		if len(cur) > 0 {
+		if len(cur) > 0 && curStart >= 0 {
 			stmts = append(stmts, sqlStatement{tokens: cur, start: curStart, end: end})
 		}
 		cur = nil
@@ -333,7 +338,7 @@ func migrationStatements(s string) ([]sqlStatement, error) {
 			if !closed {
 				return nil, errors.New("unterminated quoted text")
 			}
-			emitWords(s, contentStart, j-1, add)
+			add(sqlToken{text: s[contentStart : j-1], pos: i, kind: tokenString})
 			i = j
 		case r == '"' || r == '`':
 			quote := byte(r)
@@ -373,7 +378,7 @@ func migrationStatements(s string) ([]sqlStatement, error) {
 				if k < 0 {
 					return nil, errors.New("unterminated dollar-quoted text")
 				}
-				emitWords(s, bodyStart, bodyStart+k, add)
+				add(sqlToken{text: s[bodyStart : bodyStart+k], pos: i, kind: tokenString})
 				i = bodyStart + k + len(delim)
 				continue
 			}
@@ -401,6 +406,7 @@ func migrationStatements(s string) ([]sqlStatement, error) {
 				}
 				break
 			}
+			cur = append(cur, sqlToken{text: s[i:j], pos: i, kind: tokenNumber})
 			i = j
 		case r == ';':
 			flush(i)
@@ -414,8 +420,8 @@ func migrationStatements(s string) ([]sqlStatement, error) {
 	return stmts, nil
 }
 
-// emitWords adds each word inside a quoted span as a token, so a statement
-// written inside quoted text is not hidden.
+// emitWords adds each word inside an executable comment as a token, so a
+// statement it runs is not hidden.
 func emitWords(s string, start, end int, add func(sqlToken)) {
 	wordSpans(s, start, end, func(word string, pos int) {
 		add(sqlToken{text: word, pos: pos})
@@ -454,6 +460,160 @@ func wordSpans(s string, start, end int, fn func(word string, pos int)) {
 			i += size
 		}
 	}
+}
+
+// normalizeSQLTokens resolves static string expressions (concatenated quoted
+// text, CHR/CHAR calls and CONCAT/CONCAT_WS) into one text, then turns quoted
+// text into words. Dynamic text it cannot resolve is an error so the file
+// waits; numbers are dropped after CHR uses them.
+func normalizeSQLTokens(toks []sqlToken) ([]sqlToken, error) {
+	var folded []sqlToken
+	for i := 0; i < len(toks); {
+		if isStringExprStart(toks, i) {
+			val, next, err := evalStringExpr(toks, i)
+			if err != nil {
+				return nil, err
+			}
+			folded = append(folded, sqlToken{text: val, pos: toks[i].pos, kind: tokenString})
+			i = next
+			continue
+		}
+		if toks[i].kind == tokenNumber {
+			i++
+			continue
+		}
+		folded = append(folded, toks[i])
+		i++
+	}
+	for i := 0; i+1 < len(folded); i++ {
+		if folded[i].text == "|" && folded[i+1].text == "|" {
+			return nil, errors.New("dynamic text joined with || cannot be judged")
+		}
+	}
+	var out []sqlToken
+	for _, t := range folded {
+		if t.kind == tokenString {
+			wordSpans(t.text, 0, len(t.text), func(word string, pos int) {
+				out = append(out, sqlToken{text: word, pos: t.pos + pos})
+			})
+			continue
+		}
+		t.kind = tokenPlain
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// isStringExprStart reports whether toks[i] begins a static string expression.
+func isStringExprStart(toks []sqlToken, i int) bool {
+	if toks[i].kind == tokenString {
+		return true
+	}
+	switch toks[i].text {
+	case "CHR", "CHAR", "CONCAT", "CONCAT_WS":
+		return i+1 < len(toks) && toks[i+1].text == "("
+	}
+	return false
+}
+
+// evalStringExpr resolves a static string expression at i, joining fragments
+// with || or adjacent quoted literals, and returns the next token index.
+func evalStringExpr(toks []sqlToken, i int) (string, int, error) {
+	val, next, err := evalStringPrimary(toks, i)
+	if err != nil {
+		return "", i, err
+	}
+	for next < len(toks) {
+		if toks[next].kind == tokenString {
+			rhs, n2, err := evalStringPrimary(toks, next)
+			if err != nil {
+				return "", i, err
+			}
+			val += rhs
+			next = n2
+			continue
+		}
+		if toks[next].text == "|" && next+1 < len(toks) && toks[next+1].text == "|" {
+			j := next + 2
+			if j >= len(toks) || !isStringExprStart(toks, j) {
+				return "", i, errors.New("dynamic text joined with || cannot be judged")
+			}
+			rhs, n2, err := evalStringExpr(toks, j)
+			if err != nil {
+				return "", i, err
+			}
+			val += rhs
+			next = n2
+			continue
+		}
+		break
+	}
+	return val, next, nil
+}
+
+// evalStringPrimary resolves one quoted literal, CHR/CHAR call or
+// CONCAT/CONCAT_WS call.
+func evalStringPrimary(toks []sqlToken, i int) (string, int, error) {
+	t := toks[i]
+	if t.kind == tokenString || t.kind == tokenNumber {
+		return t.text, i + 1, nil
+	}
+	switch t.text {
+	case "CHR", "CHAR":
+		j := i + 2
+		if j+1 >= len(toks) || toks[j].kind != tokenNumber || toks[j+1].text != ")" {
+			return "", i, errors.New("dynamic text built with " + t.text + " cannot be judged")
+		}
+		n, err := strconv.Atoi(toks[j].text)
+		if err != nil || n <= 0 || n > unicode.MaxRune || !utf8.ValidRune(rune(n)) {
+			return "", i, errors.New("dynamic text built with " + t.text + " cannot be judged")
+		}
+		return string(rune(n)), j + 2, nil
+	case "CONCAT", "CONCAT_WS":
+		j := i + 2
+		if j >= len(toks) || toks[j].text == ")" {
+			return "", i, errors.New("dynamic text built with " + t.text + " cannot be judged")
+		}
+		var args []string
+		for {
+			arg, next, err := evalStringArg(toks, j)
+			if err != nil {
+				return "", i, err
+			}
+			args = append(args, arg)
+			j = next
+			if j >= len(toks) {
+				return "", i, errors.New("dynamic text built with " + t.text + " cannot be judged")
+			}
+			if toks[j].text == ")" {
+				j++
+				break
+			}
+			if toks[j].text != "," {
+				return "", i, errors.New("dynamic text built with " + t.text + " cannot be judged")
+			}
+			j++
+		}
+		if t.text == "CONCAT" {
+			return strings.Join(args, ""), j, nil
+		}
+		if len(args) < 2 {
+			return "", i, errors.New("dynamic text built with CONCAT_WS cannot be judged")
+		}
+		return strings.Join(args[1:], args[0]), j, nil
+	}
+	return "", i, errors.New("dynamic text cannot be judged")
+}
+
+// evalStringArg resolves one CONCAT/CONCAT_WS argument.
+func evalStringArg(toks []sqlToken, i int) (string, int, error) {
+	if i < len(toks) && toks[i].kind == tokenNumber {
+		return toks[i].text, i + 1, nil
+	}
+	if i < len(toks) && isStringExprStart(toks, i) {
+		return evalStringExpr(toks, i)
+	}
+	return "", i, errors.New("dynamic text built with CONCAT cannot be judged")
 }
 
 // expandQuoted turns each quoted identifier token into its words, so a

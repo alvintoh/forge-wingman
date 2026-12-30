@@ -49,6 +49,12 @@ func TestMigrationDangerJudgesDeployStatements(t *testing.T) {
 		{"delete across lines", "dElEtE\nFROM users;", true, ""},
 		{"quoted identifier", `DELETE FROM "users";`, true, ""},
 		{"execute quoted delete", "EXECUTE 'DELETE FROM users';", true, ""},
+		{"execute concatenated fragments", "EXECUTE 'DR'||'OP TABLE users';", true, "EXECUTE 'DR'||'OP TABLE users'"},
+		{"execute concatenated across comment", "EXECUTE 'DR' || -- gap\n 'OP TABLE users';", true, ""},
+		{"execute adjacent quoted literals", "EXECUTE 'DR'\n'OP TABLE users';", true, ""},
+		{"execute chr fragments", "EXECUTE chr(68)||chr(82)||chr(79)||chr(80)||' TABLE users';", true, ""},
+		{"execute concat function", "EXECUTE concat('DR','OP TABLE users');", true, ""},
+		{"static chr in safe insert", "INSERT INTO t VALUES (chr(10));", false, ""},
 		{"quoted alter type", "EXECUTE 'ALTER TABLE users ALTER COLUMN id TYPE bigint';", true, ""},
 		{"go exec quoted delete", "package migrations\nfunc up(db DB) { db.Exec(\"DELETE FROM users\") }", true, ""},
 		{"dollar quote body", "DO $$ BEGIN UPDATE users SET name = 'x'; END $$;", true, ""},
@@ -93,6 +99,10 @@ func TestMigrationDangerRefusesWhatItCannotJudge(t *testing.T) {
 		{"wordless quoted identifier", []byte(`"";`)},
 		{"digit quoted identifier", []byte(`"123";`)},
 		{"hash comment or operator", []byte("SELECT 1 # 2;")},
+		{"dynamic chr argument", []byte("EXECUTE chr(68 + 0);")},
+		{"dynamic concat argument", []byte("EXECUTE concat('DR', col);")},
+		{"dynamic pipe operand", []byte("EXECUTE 'DR' || col;")},
+		{"unresolved pipe expression", []byte("SELECT a || b FROM t;")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, _, err := migrationDanger(tt.raw); err == nil {
@@ -178,9 +188,16 @@ func TestChangedMigrationsJudgesNewAndExistingFiles(t *testing.T) {
 			changed: []string{"db/migrations/002.sql"},
 		},
 		{
-			name:    "down file is not judged",
-			branch:  map[string]string{"db/migrations/002.down.sql": "DROP TABLE a;\n"},
-			changed: []string{"db/migrations/002.down.sql"},
+			name:      "down file is judged",
+			branch:    map[string]string{"db/migrations/002.down.sql": "DROP TABLE a;\n"},
+			changed:   []string{"db/migrations/002.down.sql"},
+			wantWaits: []MigrationWait{{Path: "db/migrations/002.down.sql", Statement: "DROP TABLE a"}},
+		},
+		{
+			name:      "down.sql file is judged",
+			branch:    map[string]string{"db/migrations/down.sql": "DELETE FROM a;\n"},
+			changed:   []string{"db/migrations/down.sql"},
+			wantWaits: []MigrationWait{{Path: "db/migrations/down.sql", Statement: "DELETE FROM a"}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
