@@ -15,6 +15,23 @@ import (
 // same two contexts, so a rename here is half a change.
 func MergeChecks() []string { return []string{"go", "web"} }
 
+// ownerPathsCheck is the job of `.github/workflows/owner-paths.yml`, which fails
+// until the owner approves a change under .github/.
+const ownerPathsCheck = "owner-paths"
+
+// isOwnerPathsCheck reports whether a check is ownerPathsCheck, by its own name or
+// by the one GitHub gives it in a repository that calls the workflow.
+func isOwnerPathsCheck(name string) bool {
+	return name == ownerPathsCheck || strings.HasSuffix(name, " / "+ownerPathsCheck)
+}
+
+// codeChecks is the required checks that judge a commit's code. ownerPathsCheck is
+// left out: it runs on pull requests alone, so a commit on main never has it, and its
+// failure means the owner has not approved, not that the code is wrong.
+func codeChecks(required []string) []string {
+	return slices.DeleteFunc(slices.Clone(required), isOwnerPathsCheck)
+}
+
 const (
 	rulesetClass     = "ruleset:"
 	rulesetNoticeKey = "ruleset-"
