@@ -8,8 +8,11 @@ import { useProjects } from "../project-list";
 import { checkingView, useRecheck } from "../project-recheck";
 import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
+import { isGitHubMinutes } from "../running/minutes";
+import { GitHubMinutesBanner } from "../running/minutes-banner";
 import { useRunning } from "../running/read";
 import { RunningSection } from "../running/section";
+import { useRead } from "../stats/use-read";
 
 // The page's top and bottom padding. The title takes the header's 26px gutter, as every screen's
 // does, and the columns follow it 16px on, the page's own rhythm.
@@ -47,13 +50,19 @@ export function Inbox() {
   const read = { ...listRead, state: projects };
   const { known, choose } = useKnownProject(projects.projects, projects.status === "ready");
   const running = useRunning();
+  const { reload: reloadMinutes, ...minutes } = useRead(
+    "/api/github-minutes",
+    isGitHubMinutes,
+    "githubMinutesNotRead",
+  );
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { state: inFlight, refresh: refreshRunning, fetching: runningFetching } = running;
   const refresh = useCallback(() => {
     refreshInbox();
     refreshProjects();
     refreshRunning();
-  }, [refreshInbox, refreshProjects, refreshRunning]);
+    reloadMinutes();
+  }, [refreshInbox, refreshProjects, refreshRunning, reloadMinutes]);
 
   // The oldest read the page draws once the inbox and the projects have landed: the clock's age, and
   // the age a failed re-read names. The runs in flight join it once their read has landed, so a
@@ -82,6 +91,7 @@ export function Inbox() {
       <h1 ref={titleRef} tabIndex={-1} className={`px-padx ${pageTitleClass}`}>
         Overview
       </h1>
+      <GitHubMinutesBanner read={minutes} />
       {/* Narrower than the split, the filter is a disclosure above the sections it narrows. */}
       <div className="mt-4 px-padx lg:pl-4 @[51.25rem]:hidden">
         <ProjectFilterDisclosure

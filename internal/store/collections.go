@@ -3,6 +3,7 @@ package store
 // The collection each kind of record lives in; the singletons live in
 // settingsCollection.
 const (
+	githubMinutesCollection   = "github_minutes"
 	noticesCollection         = "notices"
 	rejectedTicketsCollection = "rejected_tickets"
 	rulesetMarksCollection    = "ruleset_marks"

@@ -63,7 +63,7 @@ func claimStage(cand Candidate, twoStage bool) string {
 // queued (AC1), and a walk whose candidates a non-budget limit withholds reads
 // no history at all (AC5). The OpenCode Go plan's live usage is read at most
 // once too, and only when a candidate's tier is that plan.
-func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, heldOnLabel map[string]bool, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
+func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, heldOnLabel map[string]bool, minutes minutesState, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
 	candidates, err := d.Queue.Candidates(ctx)
 	if err != nil {
 		return nil, err
@@ -137,6 +137,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	chooser := newModelChooser(ctx, d, c)
 	var claims []Claim
 	noticed := map[string]bool{}
+	probeUsed := false
 	// deferClaim keeps the withheld claim — with the words its ticket's session
 	// is told and the condition it was already told — and counts the hold the
 	// ceiling stands for under budget; a ceiling no hold reason covers is
@@ -176,6 +177,20 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionModelsUnchecked)
 			deferClaim(cand, stage, ConditionModelsUnchecked, c.Budget, "")
 			continue
+		}
+		// One private candidate of a paused account may be tried a day; the
+		// pause itself is brought up to date only once the try is dispatched.
+		probe := false
+		if minutes.holds(cand.Repo, cand.Private) {
+			probe = !probeUsed && minutes.active[minutesAccount(cand.Repo)].MayProbe(d.Now())
+			if !probe {
+				d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionGitHubMinutes)
+				if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionGitHubMinutes); err != nil {
+					d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
+				}
+				deferClaim(cand, stage, ConditionGitHubMinutes, c.Budget, "")
+				continue
+			}
 		}
 		est, err := estimateOf(cand.Size)
 		if err != nil {
@@ -243,7 +258,13 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			return claims, err
 		}
 		if ok {
-			claims = append(claims, Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict, Stage: stage, Attempt: cand.Attempt, ClaimedAt: at})
+			claim := Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict,
+				Stage: stage, Attempt: cand.Attempt, ClaimedAt: at, ResumeURL: cand.ResumeURL}
+			if probe {
+				claim.ProbeAccount = minutesAccount(cand.Repo)
+				probeUsed = true
+			}
+			claims = append(claims, claim)
 			continue
 		}
 		if binding == "" {

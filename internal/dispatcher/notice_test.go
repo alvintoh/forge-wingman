@@ -33,6 +33,7 @@ type fakeNotices struct {
 	raised    []Notice
 	posted    []string
 	unclaimed []string
+	cleared   []string
 }
 
 func (n *fakeNotices) Raise(_ context.Context, notice Notice, _ time.Time) error {
@@ -62,7 +63,10 @@ func (n *fakeNotices) Unclaim(_ context.Context, id string) error {
 	return nil
 }
 
-func (n *fakeNotices) Clear(context.Context, string) error { return nil }
+func (n *fakeNotices) Clear(_ context.Context, id string) error {
+	n.cleared = append(n.cleared, id)
+	return nil
+}
 
 // fakePoster records the notices it posted, failing the ones failFor names.
 type fakePoster struct {

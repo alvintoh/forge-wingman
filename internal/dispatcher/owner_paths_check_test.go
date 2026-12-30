@@ -28,6 +28,10 @@ func onGitHub(t *testing.T, fake *fakeChecksGitHub, runs map[string]string) chec
 			_, _ = io.WriteString(w, `{"state":"pending","total_count":0,"statuses":[]}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/annotations") {
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
 		_, sha, _ := strings.Cut(strings.TrimSuffix(r.URL.Path, "/check-runs"), "/commits/")
 		_, _ = io.WriteString(w, `{"check_runs":[`+runs[sha]+`]}`)
 	}))
