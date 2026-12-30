@@ -79,12 +79,20 @@ const READ: ProjectsRead = {
   retry: () => {},
 };
 
+const FATE_OF = () => new Promise<never>(() => {});
+
 // ReadInbox hands the section an inbox read that has settled, so it draws.
 function ReadInbox({ children }: { children: React.ReactNode }) {
-  const merges = useMerges(() => {});
-  const retries = useRetries(() => {}, merges.announce);
-  const cancels = useCancels(() => {}, merges.announce);
-  const state: Inbox["state"] = { status: "ready", runs: [], readAt: READ_AT, stale: false };
+  const merges = useMerges(FATE_OF);
+  const retries = useRetries(FATE_OF, () => {}, merges.announce);
+  const cancels = useCancels(FATE_OF, merges.announce, () => {});
+  const state: Inbox["state"] = {
+    status: "ready",
+    runs: [],
+    readAt: READ_AT,
+    askedAt: READ_AT,
+    stale: false,
+  };
   return (
     <InboxContext
       value={{

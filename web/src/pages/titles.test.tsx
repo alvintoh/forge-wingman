@@ -72,14 +72,21 @@ const { Inbox } = await import("./overview");
 const { Plans, PlansPageView } = await import("./plans");
 const { Stats } = await import("./stats");
 
-const FAILED_INBOX: Inbox["state"] = { status: "error", runs: [], readAt: 0, stale: false };
+const FAILED_INBOX: Inbox["state"] = {
+  status: "error",
+  runs: [],
+  readAt: 0,
+  askedAt: 0,
+  stale: false,
+};
+const FATE_OF = () => new Promise<never>(() => {});
 
 // FailedInbox provides the inbox as a failed read, which a server render never reaches: it holds no
 // effects, so the read it would have made is handed in.
 function FailedInbox({ children }: { children: React.ReactNode }) {
-  const merges = useMerges(() => {});
-  const retries = useRetries(() => {}, merges.announce);
-  const cancels = useCancels(() => {}, merges.announce);
+  const merges = useMerges(FATE_OF);
+  const retries = useRetries(FATE_OF, () => {}, merges.announce);
+  const cancels = useCancels(FATE_OF, merges.announce, () => {});
   return (
     <InboxContext
       value={{
