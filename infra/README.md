@@ -469,13 +469,13 @@ not that it is safe. What an ordinary edit may do, and the risk the owner accept
 
 | Allowed | Risk accepted |
 |---|---|
-| Change or add a script | Scripts are not judged: one can misuse any key its job holds. Outside code is spotted only by a checkout or a common fetch command |
+| Change or add a script | Scripts are not judged: one can misuse any key its job holds. Outside code is spotted only by a checkout or a common fetch command, and outside text only as said below |
 | Edit jobs that only a pull request from a branch of this repository can start | Whoever can push a branch can put its text in front of those jobs' keys |
 | Edit the steps of a local action (`.github/actions/*/action.yml`), judged by the jobs here that use it | Another repository that uses the action gets the edit too |
 | Put the base branch's name, or the head before a push, in a variable | A script that does not quote it can be broken by a branch name |
 | Move a job into an environment `main` already uses | The job can then read what that environment holds |
 | Give a secret `main` already uses to another script, or to an action `main` uses at that commit, in a file no outsider, pull request or caller starts | The secret reaches more code |
-| Add steps to a required job, or reword its scripts and inputs, with every step kept in order and no line that can hide a failure | The check may test less. This depends on `main`'s own copy of the checks also running on the edit, so a push of one must be refused without it |
+| Add steps to a required job, or reword its scripts and inputs, with every step kept in order | The check may test less, or pass where it failed: common ways to hide a failure are held, but a script can always be edited to test less. What covers it is `main`'s own copy of the checks also running on the edit, so a push of one must be refused without it |
 | Take off a job no required check needs, a deploy included, its queue, its `needs`, or an `if` that asks nothing about the run; run a schedule more often | It runs when it did not before |
 
 These always wait: a new or wider permission; a cloud sign-in; a secret `main` does not already use, or
@@ -483,8 +483,23 @@ all of them at once; a publisher; a new trigger; any edit to the jobs of a file 
 start one that has a key or a token that can write, or when the file fetches outside code; a change to an
 `if` that asks for `main`, this repository or a person; a required check removed, renamed or copied; an
 action `main` does not use at that commit; a file added, moved or linked; a file a branch nobody has read
-can run with a key; and anything that cannot be read. The rules are in
-`internal/runner/workflow_rules.go` and `internal/runner/workflow_action.go`.
+can run with a key; an input of a called workflow that decides where it publishes, who it signs in as,
+its environment, its code, its machine or whether a part of it runs; what a local action is given when it
+signs in, publishes or checks out code; other code checked out in a required
+job; a new name for a workflow another waits for; an expression GitHub would refuse; and anything that
+cannot be read. The rules are in `internal/runner/workflow_rules.go`,
+`internal/runner/workflow_sources.go` and `internal/runner/workflow_action.go`.
+
+- **A target read from elsewhere.** Where a publisher, a sign-in or an `environment` reads a variable, an
+  output, a matrix or an input, changing that value waits as changing the target does. What a script file
+  prints, what an action writes to the environment, and what a called workflow puts out are not followed.
+- **A workflow others call** is judged by what starts its callers. GitHub does not say who calls a workflow
+  from another repository, so it waits unless whoever asks for the class says no other repository calls it
+  (`CalledHere`). Nothing says so yet.
+- **Text an outsider wrote.** Any edit to the steps of a job with a key waits when a script of the job asks
+  for an issue, a comment or a review by a common command: `gh issue view`, `gh pr view`, or an API path or
+  query that names them. This is a plain match on the script's text. It misses a script file, another client
+  such as `curl` with a path built from parts, and an action that reads them.
 
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.

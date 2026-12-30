@@ -158,10 +158,11 @@ func widened(old, edited map[string]int) []WorkflowClass {
 }
 
 // hasPower reports whether job can do more than read the repository: write with
-// its token, sign in to a cloud, run in an environment, or read a secret.
+// its token, sign in to a cloud, run in an environment, or read a secret. A job that
+// calls a workflow may do what the called one's environments allow.
 func (w workflow) hasPower(job workflowJob) bool {
 	levels := w.jobPermissions(job)
-	return canWrite(levels) || signsIn(levels) || job.fields["environment"] != nil || w.namesSecret(job)
+	return canWrite(levels) || signsIn(levels) || job.fields["environment"] != nil || job.fields["uses"] != nil || w.namesSecret(job)
 }
 
 // namesSecret reports whether job is given a secret other than its own token.
@@ -193,15 +194,15 @@ var mainOnlyTriggers = []string{
 }
 
 // insiderEvents are the events only someone who can write to the repository, or
-// its own schedule, causes. A calling workflow answers for what starts it.
+// its own schedule, causes.
 var insiderEvents = []string{
-	"push", "schedule", "workflow_dispatch", "repository_dispatch", "workflow_call", "merge_group", "release", "create", "delete",
+	"push", "schedule", "workflow_dispatch", "repository_dispatch", "merge_group", "release", "create", "delete",
 }
 
 // outsiderStarts reports whether someone outside can start w with its keys. A pull
 // request from outside runs with none.
 func (w workflow) outsiderStarts() bool {
-	for event := range w.triggers() {
+	for _, event := range w.events() {
 		if event != "pull_request" && !slices.Contains(insiderEvents, event) {
 			return true
 		}
@@ -267,7 +268,7 @@ const sameRepoGuard = "github.event.pull_request.head.repo.full_name == github.r
 // w that an outsider can cause is one a pull request's author causes. Someone else
 // may review a pull request from here, or comment on it.
 func (w workflow) guardHolds() bool {
-	for event := range w.triggers() {
+	for _, event := range w.events() {
 		if event != "pull_request" && event != "pull_request_target" && !slices.Contains(insiderEvents, event) {
 			return false
 		}
@@ -277,7 +278,7 @@ func (w workflow) guardHolds() bool {
 
 // sameRepoOnly reports whether no outsider can start job id of w: guardHolds, and
 // the job asks sameRepoGuard, or needs a job that does and is skipped with it.
-// A job whose if calls always(), cancelled() or failure() is not skipped with the
+// A job whose if calls any status function, success() too, is not skipped with the
 // jobs it needs, unless it asks that this one was not.
 func (w workflow) sameRepoOnly(id string, seen map[string]bool) bool {
 	parts := conditions(w.jobs[id].fields["if"])
@@ -298,8 +299,10 @@ func (w workflow) sameRepoOnly(id string, seen map[string]bool) bool {
 // job of w runs an outsider's code. A job can hand code or text to another in more
 // ways than the steps show, so the file is judged as a whole. An outsider cannot
 // start a job that is sameRepoOnly in w and, unless it is new, in old.
+// What calls w is judged as part of it.
 func (w workflow) risksKeys(old workflow) bool {
-	power, reached := false, false
+	called := w.called()
+	power, reached := called.power, called.exposed
 	for id, job := range w.jobs {
 		if !w.hasPower(job) {
 			continue
@@ -310,7 +313,7 @@ func (w workflow) risksKeys(old workflow) bool {
 			reached = true
 		}
 	}
-	return power && (reached && w.outsiderStarts() || slices.ContainsFunc(slices.Collect(maps.Values(w.jobs)), w.runsOutsiderCode))
+	return power && (reached && w.outsiderStarts() || called.outsideCode || slices.ContainsFunc(slices.Collect(maps.Values(w.jobs)), w.runsOutsiderCode))
 }
 
 // triggers is w's events, each with its settings, a null node and never nil for one
@@ -684,7 +687,7 @@ func conditions(n *yaml.Node) []string {
 	return parts
 }
 
-var statusCall = regexp.MustCompile(`(?i)\b(always|failure|cancelled)\s*\(`)
+var statusCall = regexp.MustCompile(`(?i)\b(always|failure|cancelled|success)\s*\(`)
 
 // ---- Jobs a required check depends on ----
 
@@ -772,11 +775,13 @@ func diffWorkflow(old, edited workflow, repo repoFacts) []WorkflowClass {
 	classes := []WorkflowClass{WorkflowOrdinary}
 	held, needed := old.requiredJobs(repo.Required)
 	heldNow, _ := edited.requiredJobs(repo.Required)
-	if edited.risksKeys(old) && slices.ContainsFunc(changedKeys(old.top, edited.top), func(key string) bool {
-		return !slices.Contains([]string{"name", "run-name", "on"}, key)
-	}) {
+	if edited.risksKeys(old) && (!sameNode(old.triggers()["workflow_call"], edited.triggers()["workflow_call"]) ||
+		slices.ContainsFunc(changedKeys(old.top, edited.top), func(key string) bool {
+			return !slices.Contains([]string{"name", "run-name", "on"}, key)
+		})) {
 		classes = append(classes, WorkflowOutsiderCode)
 	}
+	classes = append(classes, d.indirectClasses(held)...)
 	for _, key := range changedKeys(old.top, edited.top) {
 		if len(held) > 0 && slices.Contains([]string{"on", "env", "defaults", "concurrency"}, key) {
 			classes = append(classes, WorkflowRequiredCheck)
@@ -879,7 +884,8 @@ func passesFailures(a, b *yaml.Node) bool {
 }
 
 // keepsSteps reports whether every step of old is in edited in the same order, with
-// nothing but its inputs, its name or plain lines of its script changed. A step
+// nothing but its inputs, its name or plain lines of its script changed. No checkout
+// fetches other code or puts it elsewhere. A step
 // added before the last of them has no shell of its own and only plain lines. Any
 // added step has no if, and is a script or an action main uses at its commit.
 func (d workflowDiff) keepsSteps(old, edited []yamlFields) bool {
@@ -895,18 +901,26 @@ func (d workflowDiff) keepsSteps(old, edited []yamlFields) bool {
 		}
 		last += 1 + i
 		matched[last] = true
-		if !passesFailures(was["run"], edited[last]["run"]) {
+		if !passesFailures(was["run"], edited[last]["run"]) || changesCheckout(was, edited[last]) {
 			return false
 		}
 	}
 	for i, step := range edited {
 		if !matched[i] && (step["if"] != nil || step["continue-on-error"] != nil ||
-			step["uses"] != nil && !d.pinnedUse(value(step["uses"])) ||
+			step["uses"] != nil && !d.pinnedUse(value(step["uses"])) || changesCheckout(nil, step) ||
 			i < last && (step["shell"] != nil || !passesFailures(step["run"], nil))) {
 			return false
 		}
 	}
 	return true
+}
+
+// changesCheckout reports whether step checks out other code than was, or to another
+// place.
+func changesCheckout(was, step yamlFields) bool {
+	return actionOf(step) == "actions/checkout" && slices.ContainsFunc(changedKeys(mapping(was["with"]), mapping(step["with"])), func(key string) bool {
+		return slices.Contains(checkoutKeys, strings.ToLower(key))
+	})
 }
 
 // sameButScript reports whether step is was with at most another script, other
@@ -1023,12 +1037,16 @@ func asksWho(n *yaml.Node) bool { return asks(n, "github") }
 // be how it learns who started the run.
 func asksJob(n *yaml.Node) bool { return asks(n, "github") || asks(n, "needs") }
 
-func asks(n *yaml.Node, context string) bool {
-	refs := contexts(value(n))
-	if !hasExpression(value(n)) {
-		refs = contextsOf(value(n))
+// ifContexts is the contexts of an if, which may be an expression without its ${{ }}.
+func ifContexts(n *yaml.Node) []string {
+	if hasExpression(value(n)) {
+		return contexts(value(n))
 	}
-	return slices.ContainsFunc(refs, func(ref string) bool {
+	return contextsOf(value(n))
+}
+
+func asks(n *yaml.Node, context string) bool {
+	return slices.ContainsFunc(ifContexts(n), func(ref string) bool {
 		return ref == "[" || strings.HasPrefix(ref, context+".") || strings.HasPrefix(ref, context+"[")
 	})
 }
@@ -1123,10 +1141,13 @@ func (d workflowDiff) job(old, edited workflowJob, changed []string, added bool)
 			}
 		case "with":
 			class = dataClass(was, n)
-			for name, v := range mapping(n) {
-				// The called workflow may read an input in a script.
-				if !sameNode(mapping(was)[name], v) && slices.ContainsFunc(contexts(value(v)), isOutsider) {
+			for _, name := range changedKeys(mapping(was), mapping(n)) {
+				switch {
+				case slices.ContainsFunc(contexts(value(mapping(n)[name])), isOutsider):
+					// The called workflow may read an input in a script.
 					class = WorkflowExpression
+				case d.repo.inputDecides(value(edited.fields["uses"]), name):
+					class = firstClass(class, WorkflowReusable)
 				}
 			}
 		case "if":
@@ -1225,6 +1246,9 @@ func (d workflowDiff) steps(old, edited workflowJob, power bool) []WorkflowClass
 	shared := []*yaml.Node{old.fields["env"], d.old.top["env"]}
 	tokenWrites := canWrite(d.edited.jobPermissions(edited))
 	var classes []WorkflowClass
+	if power && readsOutsideText(edited) {
+		classes = append(classes, WorkflowOutsiderCode)
+	}
 	pairs := pairSteps(old.steps, edited.steps)
 	for _, step := range old.steps {
 		if asksWho(step["if"]) && !slices.ContainsFunc(pairs, func(was yamlFields) bool { return was != nil && sameFields(was, step) }) {
@@ -1249,6 +1273,10 @@ func (d workflowDiff) steps(old, edited workflowJob, power bool) []WorkflowClass
 		classes = append(classes, newKeys(have, known, now, tokenWrites)...)
 		if was == nil && otherUse(step) && d.edited.sharedSecret(edited) {
 			classes = append(classes, WorkflowSecrets)
+		}
+		if power && otherUse(step) && !d.pinnedUse(value(step["uses"])) && (takesNewSource(was["with"], step["with"]) || takesNewSource(was["env"], step["env"])) {
+			// The value may hold what the job's keys read.
+			classes = append(classes, WorkflowAction)
 		}
 		for _, key := range changedKeys(was, step) {
 			before, n := was[key], step[key]

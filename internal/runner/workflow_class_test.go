@@ -58,6 +58,14 @@ jobs:
 
 var classRepo = repoFacts{Required: []string{"go", "Types"}}
 
+// calledHere is repo with one caller of the workflow at classPath, which a schedule
+// starts, and no other in any repository.
+func calledHere(repo repoFacts) repoFacts {
+	repo.Files = map[string][]byte{".github/workflows/caller.yml": []byte("on: schedule\npermissions: {}\njobs:\n  a:\n    uses: ./" + classPath + "\n")}
+	repo.CalledHere = []string{classPath}
+	return repo
+}
+
 func regular(content string) workflowVersion {
 	return workflowVersion{Mode: regularFileMode, Content: []byte(content)}
 }
@@ -159,11 +167,11 @@ func TestClassifyWorkflowEdit(t *testing.T) {
 		{"a secret for a new action", add(lastStep, "      - uses: a/b@v1\n        with: {k: '${{ secrets.KEY }}'}\n"), WorkflowSecrets},
 		{"a secret for an action's env", add("          no-cache: true\n", "        env: {K: '${{ secrets.KEY }}'}\n"), WorkflowSecrets},
 		{"an environment", add(lintJob, "    environment: production\n"), WorkflowEnvironment},
-		{"a call of another repository's workflow", add("jobs:\n", "  call:\n    uses: a/b/.github/workflows/x.yml@v1\n"), WorkflowReusable},
+		{"a call of another repository's workflow", add("jobs:\n", "  call:\n    uses: a/b/.github/workflows/x.yml@v1\n"), WorkflowBranchPower},
 		{"a schedule", add("  pull_request:\n", "  schedule: [{cron: '0 0 * * *'}]\n"), WorkflowTrigger},
 		{"a new trigger", []string{"  pull_request:\n", "  pull_request_target:\n"}, WorkflowTrigger},
 		{"a trigger's filter", []string{"[main]", "['**']"}, WorkflowTrigger},
-		{"a job that calls a workflow", add("jobs:\n", "  call:\n    uses: ./.github/workflows/x.yml\n"), WorkflowOrdinary},
+		{"a job that calls a workflow", add("jobs:\n", "  call:\n    uses: ./.github/workflows/x.yml\n"), WorkflowBranchPower},
 		{"a job that calls one with secrets", add("jobs:\n", "  call:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n"), WorkflowSecrets},
 
 		{"a job's if", add(lintJob, "    if: false\n"), WorkflowOrdinary},
@@ -184,7 +192,7 @@ func TestClassifyWorkflowEdit(t *testing.T) {
 		{"a step's id", add("        run: bun run lint\n", "        id: x\n"), WorkflowOrdinary},
 		{"a new step with an if", add(lastStep, "      - run: echo\n        if: always()\n"), WorkflowOrdinary},
 		{"a new job with an if", add("jobs:\n", newJobHead+"    if: false\n    steps:\n      - run: echo\n"), WorkflowOrdinary},
-		{"the workflow's name", []string{"name: ci\n", "name: other\n"}, WorkflowOrdinary},
+		{"the workflow's name", []string{"name: ci\n", "name: other\n"}, WorkflowTrigger},
 		{"the workflow's env", add("name: ci\n", "env: {A: b}\n"), WorkflowRequiredCheck},
 		{"no run line", []string{"run: echo done", "run:"}, WorkflowSetting},
 		{"env that is a list", []string{"          MODE: strict\n", "          - MODE\n"}, WorkflowExpression},
@@ -200,7 +208,7 @@ func TestClassifyWorkflowEdit(t *testing.T) {
 		{"an expression in a run line", []string{"echo done", "echo ${{ github.head_ref }}"}, WorkflowExpression},
 		{"an expression in a run block", []string{"run: echo done", "run: |\n          echo\n          echo ${{ github.head_ref }}"}, WorkflowExpression},
 		{"an expression in env", []string{"MODE: strict", "MODE: ${{ github.head_ref }}"}, WorkflowExpression},
-		{"an expression as an env key", []string{"MODE: strict", "${{ insert }}: x"}, WorkflowExpression},
+		{"an expression as an env key", []string{"MODE: strict", "${{ insert }}: x"}, WorkflowUnclassified},
 		{"env that is an expression", []string{"env:\n          MODE: strict", "env: ${{ fromJSON('{}') }}"}, WorkflowExpression},
 		{"an expression in a new step's name", add(lastStep, "      - name: ${{ github.ref }}\n        run: echo\n"), WorkflowOrdinary},
 		{"an expression in a repeated step's name", add(lastStep, "      - name: ${{ github.ref }}\n        uses: actions/checkout@v7\n"), WorkflowAction},
@@ -208,15 +216,15 @@ func TestClassifyWorkflowEdit(t *testing.T) {
 		{"a value in a run line", []string{"echo done", "echo ${{ inputs.x }}"}, WorkflowExpression},
 		{"a whole context in env", []string{"MODE: strict", "MODE: ${{ toJSON(github) }}"}, WorkflowExpression},
 		{"a whole unknown context in env", []string{"MODE: strict", "MODE: ${{ toJSON(vars) }}"}, WorkflowExpression},
-		{"an expression that never ends", []string{"MODE: strict", "MODE: '${{ github.sha'"}, WorkflowSecrets},
+		{"an expression that never ends", []string{"MODE: strict", "MODE: '${{ github.sha'"}, WorkflowUnclassified},
 		{"an expression that ends inside text", []string{"echo done", "echo ${{ '}}' || github.head_ref }}"}, WorkflowExpression},
 		{"an outsider's text in PATH", []string{"MODE: strict", "PATH: ${{ github.head_ref }}"}, WorkflowExpression},
 		{"an outsider's text as an input", []string{"MODE: strict", "INPUT_REF: ${{ github.head_ref }}"}, WorkflowExpression},
 		{"an outsider's text for a script to read by name", []string{"MODE: strict", "SHA: ${{ github.head_ref }}"}, WorkflowExpression},
-		{"an outsider's text for a called workflow", add("jobs:\n", "  call:\n    uses: ./.github/workflows/x.yml\n    with: {a: '${{ github.head_ref }}'}\n"), WorkflowExpression},
+		{"an outsider's text for a called workflow", add("jobs:\n", "  call:\n    uses: ./.github/workflows/x.yml\n    with: {a: '${{ github.head_ref }}'}\n"), WorkflowBranchPower},
 		{"an expression as a shell", add("        run: bun run lint\n", "        shell: ${{ github.head_ref }}\n"), WorkflowExpression},
 		{"an expression as a default shell", add(lintJob, "    defaults: {run: {shell: '${{ github.head_ref }}'}}\n"), WorkflowExpression},
-		{"an outsider's text for an action here", add(lastStep, "      - uses: ./.github/actions/x\n        with: {a: '${{ github.head_ref }}'}\n"), WorkflowExpression},
+		{"an outsider's text for an action here", add(lastStep, "      - uses: ./.github/actions/x\n        with: {a: '${{ github.head_ref }}'}\n"), WorkflowComposite},
 		{"env from an output", []string{"env:\n          MODE: strict", "env: ${{ fromJSON(steps.a.outputs.b) }}"}, WorkflowExpression},
 		{"a job's env from an output", add(lintJob, "    env: ${{ fromJSON(needs.a.outputs.b) }}\n"), WorkflowExpression},
 		{"empty env", []string{"        env:\n          MODE: strict\n", "        env:\n"}, WorkflowOrdinary},
@@ -508,7 +516,7 @@ func TestATriggerWaitsWhereAnOutsiderCausesIt(t *testing.T) {
 			file := func(on string) workflowVersion {
 				return regular("on: " + on + "\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./a\n        env: {A: '${{ secrets.old }}'}\n      - uses: actions/checkout@v7\n        with: {repository: a/b, ref: c}\n")
 			}
-			repo := repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}
+			repo := calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})
 			if got := classifyWorkflowEdit(classPath, file(tt.from), file(tt.to), repo); got != tt.want {
 				t.Fatalf("class = %q, want %q", got, tt.want)
 			}
@@ -657,7 +665,7 @@ func TestPartsThatAreOrdinaryAloneWaitTogether(t *testing.T) {
 			if _, err := parseWorkflow(after.Content); err != nil {
 				t.Fatal(err)
 			}
-			if got := classifyWorkflowEdit(classPath, before, after, repoFacts{Required: []string{"none"}}); got != tt.want {
+			if got := classifyWorkflowEdit(classPath, before, after, calledHere(repoFacts{Required: []string{"none"}})); got != tt.want {
 				t.Fatalf("class = %q, want %q", got, tt.want)
 			}
 		})
@@ -670,7 +678,7 @@ func TestAJobKeepsWhatItWaitedForWhereAnOutsiderStartsIt(t *testing.T) {
 		file := func(needs string) workflowVersion {
 			return regular("on: " + on + "\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: [{run: a}]\n  b:\n    runs-on: ubuntu-latest\n    environment: production\n" + needs + "    steps: [{run: b}]\n")
 		}
-		if got := classifyWorkflowEdit(classPath, file("    needs: a\n"), file(""), repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}); got != want {
+		if got := classifyWorkflowEdit(classPath, file("    needs: a\n"), file(""), calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})); got != want {
 			t.Errorf("%s: class = %q, want %q", on, got, want)
 		}
 	}
@@ -746,7 +754,7 @@ func TestACallIsSeenInEveryFormItIsWritten(t *testing.T) {
 		file := func(condition string) workflowVersion {
 			return regular("on: " + on + "\njobs:\n  a:\n    runs-on: ubuntu-latest\n    environment: production\n    permissions: {contents: write}\n" + condition + "    steps:\n      - run: a\n")
 		}
-		repo := repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}
+		repo := calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})
 		if got := classifyWorkflowEdit(classPath, file("    if: vars.x\n"), file(""), repo); got != want {
 			t.Errorf("on: %s: class = %q, want %q", on, got, want)
 		}
@@ -793,16 +801,16 @@ func TestAJobRenamedToARequiredCheckWaits(t *testing.T) {
 func TestAnIfThatIsTextIsNotAGuard(t *testing.T) {
 	const guard = "github.ref == 'refs/heads/main'"
 	for text, want := range map[string]WorkflowClass{
-		"if: ${{ " + guard + " }}":                  WorkflowOrdinary,
-		"if: " + guard:                              WorkflowOrdinary,
-		"if: |\n      " + guard:                     WorkflowOrdinary,
-		"if: >-\n      ${{ " + guard + " }}":        WorkflowOrdinary,
-		"if: |\n      ${{ " + guard + " }}":         WorkflowBranchPower,
-		"if: >\n      ${{ " + guard + " }}":         WorkflowBranchPower,
-		"if: \" ${{ " + guard + " }}\"":             WorkflowBranchPower,
-		"if: \"${{ " + guard + " }} \"":             WorkflowBranchPower,
-		"if: ${{ " + guard + " }} && ${{ true }}":   WorkflowBranchPower,
-		"if: \"${{ a }} && " + guard + " && b }}\"": WorkflowBranchPower,
+		"if: ${{ " + guard + " }}":                       WorkflowOrdinary,
+		"if: " + guard:                                   WorkflowOrdinary,
+		"if: |\n      " + guard:                          WorkflowOrdinary,
+		"if: >-\n      ${{ " + guard + " }}":             WorkflowOrdinary,
+		"if: |\n      ${{ " + guard + " }}":              WorkflowBranchPower,
+		"if: >\n      ${{ " + guard + " }}":              WorkflowBranchPower,
+		"if: \" ${{ " + guard + " }}\"":                  WorkflowBranchPower,
+		"if: \"${{ " + guard + " }} \"":                  WorkflowBranchPower,
+		"if: ${{ " + guard + " }} && ${{ true }}":        WorkflowBranchPower,
+		"if: \"${{ vars.a }} && " + guard + " && b }}\"": WorkflowBranchPower,
 	} {
 		file := func(run string) workflowVersion {
 			return regular("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions: {contents: write}\n    " + text + "\n    steps:\n      - run: " + run + "\n")
@@ -815,7 +823,7 @@ func TestAnIfThatIsTextIsNotAGuard(t *testing.T) {
 		file := func(condition string) workflowVersion {
 			return regular("on: workflow_call\njobs:\n  a:\n    runs-on: ubuntu-latest\n    environment: production\n    steps:\n      - run: a\n" + condition)
 		}
-		if got := classifyWorkflowEdit(classPath, file("        if: ${{ vars.x }}\n"), file(text), repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}); got != want {
+		if got := classifyWorkflowEdit(classPath, file("        if: ${{ vars.x }}\n"), file(text), calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})); got != want {
 			t.Errorf("a step's %q: class = %q, want %q", text, got, want)
 		}
 	}
@@ -875,7 +883,7 @@ jobs:
 			if _, err := parseWorkflow([]byte(after)); err != nil {
 				t.Fatal(err)
 			}
-			repo := repoFacts{Required: []string{"none"}, Actions: []string{"actions/download-artifact@0c5077e51419868618aeaa5fe8019c62421857d6"}}
+			repo := calledHere(repoFacts{Required: []string{"none"}, Actions: []string{"actions/download-artifact@0c5077e51419868618aeaa5fe8019c62421857d6"}})
 			got := classifyWorkflowEdit(classPath, regular(before), regular(after), repo)
 			// A new job that writes gives the file that reads its power.
 			waits := tt.name == "a job's if" || level == "write" && tt.name != "a name for the workflow" && tt.name != "a comment" && tt.name != "a name for each run" || tt.name == "a job with no if"
@@ -891,7 +899,7 @@ func TestACalledJobWithPowerKeepsItsIf(t *testing.T) {
 	file := func(on, level, job, step string) workflowVersion {
 		return regular("on: " + on + "\njobs:\n  a:\n    runs-on: ubuntu-latest\n    environment: production\n    permissions: {contents: " + level + "}\n" + job + "    steps:\n      - run: a\n" + step)
 	}
-	repo := repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}
+	repo := calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})
 	for _, tt := range []struct {
 		name, on, jobWas, stepWas, job, step string
 		want                                 WorkflowClass
@@ -931,7 +939,7 @@ func TestACalledFileThatFetchesOutsideCodeKeepsItsJobs(t *testing.T) {
 		{"another action given a run", strings.Replace(strings.Replace(download, "A:", "run-id:", 1), "download", "upload", 1), WorkflowOrdinary},
 	} {
 		before := "on: workflow_call\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    environment: production\n    steps:\n" + tt.steps
-		repo := repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}
+		repo := calledHere(repoFacts{Required: []string{"none"}, KeysOnMainOnly: true})
 		if got := classifyWorkflowEdit(classPath, regular(before), regular(before+"      - run: ./b\n"), repo); got != tt.want {
 			t.Errorf("%s: class = %q, want %q", tt.name, got, tt.want)
 		}
@@ -1135,10 +1143,11 @@ func TestANewActionNeverReadsASharedSecret(t *testing.T) {
 		{"the workflow's secret", "env: {K: \"${{ secrets['K'] }}\"}\n", "", "      - uses: " + known + "\n", WorkflowSecrets},
 		{"no secret", "env: {K: a}\n", "", "      - uses: " + known + "\n", WorkflowOrdinary},
 		{"an action here", "", "    env: {K: '${{ secrets.K }}'}\n", "      - uses: ./.github/actions/x\n", WorkflowOrdinary},
+		{"an action here that is not read", "", "    env: {K: '${{ secrets.K }}'}\n", "      - uses: ./.github/actions/y\n", WorkflowComposite},
 		{"a script", "", "    env: {K: '${{ secrets.K }}'}\n", "      - run: ./b\n", WorkflowOrdinary},
 	} {
 		base := "on: schedule\npermissions: {}\n" + tt.top + "jobs:\n  a:\n    runs-on: ubuntu-latest\n" + tt.job + "    steps:\n      - run: ./a\n"
-		repo := repoFacts{Required: []string{"none"}, Actions: []string{known}}
+		repo := repoFacts{Required: []string{"none"}, Actions: []string{known}, Files: map[string][]byte{".github/actions/x/action.yml": []byte("runs:\n  using: composite\n  steps:\n    - run: a\n      shell: bash\n")}}
 		if got := classifyWorkflowEdit(classPath, regular(base), regular(base+tt.step), repo); got != tt.want {
 			t.Errorf("%s: class = %q, want %q", tt.name, got, tt.want)
 		}
@@ -1247,9 +1256,9 @@ func TestACalledWorkflowsSecretsAreCounted(t *testing.T) {
 		{"every secret for one", "    secrets: {A: '${{ secrets.A }}'}\n", "    secrets: inherit\n", WorkflowSecrets},
 		{"one for another", "    secrets: {A: '${{ secrets.A }}'}\n", "    secrets: {A: '${{ secrets.B }}'}\n", WorkflowSecrets},
 		{"one fewer", "    secrets: {A: '${{ secrets.A }}', B: '${{ secrets.B }}'}\n", "    secrets: {A: '${{ secrets.A }}'}\n", WorkflowOrdinary},
-		{"an input", "", "    with: {a: b, c: '${{ inputs.d }}'}\n", WorkflowOrdinary},
-		{"an input beside an outsider's", "    with: {a: '${{ github.head_ref }}'}\n", "    with: {a: '${{ github.head_ref }}', b: c}\n", WorkflowOrdinary},
-		{"an input of a whole context", "", "    with: {a: '${{ toJSON(vars) }}'}\n", WorkflowExpression},
+		{"an input", "", "    with: {a: b, c: '${{ inputs.d }}'}\n", WorkflowReusable},
+		{"an input beside an outsider's", "    with: {a: '${{ github.head_ref }}'}\n", "    with: {a: '${{ github.head_ref }}', b: c}\n", WorkflowOutsiderCode},
+		{"an input of a whole context", "", "    with: {a: '${{ toJSON(vars) }}'}\n", WorkflowReusable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := classifyWorkflowEdit(classPath, file(tt.from), file(tt.to), classRepo); got != tt.want {
@@ -1466,30 +1475,47 @@ func TestHostileYAMLIsRefusedQuickly(t *testing.T) {
 
 // TestAScriptStepInEveryWorkflowHere adds one to the first job of each
 // workflow in this repository. The file whose jobs are required holds it, and so
-// does the one with power that a pull request from a fork starts.
+// do those with power that a pull request from a fork, or a caller not known, starts.
 func TestAScriptStepInEveryWorkflowHere(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", workflowsDir, "*.yml"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no workflow files: %v", err)
 	}
+	files := map[string][]byte{}
+	var all []string
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, workflowsDir+"/"+filepath.Base(p))
+		files[all[len(all)-1]] = b
+	}
 	for _, p := range paths {
 		name := filepath.Base(p)
 		t.Run(name, func(t *testing.T) {
-			b, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
+			b := files[workflowsDir+"/"+name]
 			after := strings.Replace(string(b), "    steps:\n", "    steps:\n      - run: echo more\n", 1)
 			want := WorkflowOrdinary
 			switch name {
 			case "ci.yml":
 				want = WorkflowRequiredCheck
-			case "evidence-cleanup.yml":
+			case "evidence-cleanup.yml", "automerge-withdraw.yml", "pr-review.yml", "run.yml", "caller-probe.yml", "caller-probe-nested.yml",
+				"check.yml", "fix-await.yml", "fix-round.yml", "model.yml", "rebase-repair.yml":
+				// The rest can be called, and nothing here calls them or what does is one of those.
 				want = WorkflowOutsiderCode
 			}
-			repo := repoFacts{Required: []string{"go", "web"}, KeysOnMainOnly: true}
+			repo := repoFacts{Required: []string{"go", "web"}, KeysOnMainOnly: true, Files: files, CalledHere: all}
 			if got := classifyWorkflowEdit(workflowsDir+"/"+name, regular(string(b)), regular(after), repo); got != want {
 				t.Fatalf("class = %q, want %q", got, want)
+			}
+			w, err := parseWorkflow(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.CalledHere = nil
+			if got := classifyWorkflowEdit(workflowsDir+"/"+name, regular(string(b)), regular(after), repo); w.callable() && got == WorkflowOrdinary {
+				t.Fatal("it passes where another repository may call it")
 			}
 		})
 	}

@@ -60,8 +60,9 @@ const (
 	// WorkflowReusable is a call of another workflow, new outside this repository
 	// or pointed somewhere else.
 	WorkflowReusable WorkflowClass = "reusable-workflow"
-	// WorkflowComposite is an edit of a local action whose users cannot be told, or of
-	// another file beside one.
+	// WorkflowComposite is a change to what a local action that signs in, publishes or
+	// checks out code is given, an edit of a local action whose users cannot be told,
+	// or of another file beside one.
 	WorkflowComposite WorkflowClass = "composite-action"
 	// WorkflowFileShape is a file added, removed, renamed, linked or given a mode.
 	WorkflowFileShape WorkflowClass = "file-shape"
@@ -121,6 +122,9 @@ type repoFacts struct {
 	// Files is every workflow and every local action's file, by path, as they are
 	// with the whole change made.
 	Files map[string][]byte
+	// CalledHere is every workflow, by path, that no other repository calls. Files
+	// cannot show that one does, so a workflow not named here may be called by any.
+	CalledHere []string
 }
 
 // classifyWorkflowEdit names what the edit of the file at p from before to after
@@ -129,12 +133,14 @@ type repoFacts struct {
 // does not name, or all of them; a publisher; a new trigger; an outsider's way to a
 // job with power; an if that asks who or what started the run, changed; a required
 // check removed, renamed or copied; an action main does not use at that commit; a
-// file added, moved or linked; and what is not read. The owner accepts these risks
-// in an ordinary edit:
+// file added, moved or linked; and what is not read. Where a target is read from a
+// variable, an output, a matrix or an input, a change to that is a change of the
+// target. A called workflow is started by what starts its callers, and by anyone when
+// repo does not know them all. The owner accepts these risks in an ordinary edit:
 //
 //   - A script is not judged, so it can misuse any key its job holds, and in a file
 //     only insiders start, outside code is spotted only by a checkout or a common
-//     fetch command.
+//     fetch command, and outside text only by a common command that asks for it.
 //   - Jobs that only a pull request from this repository can start count as
 //     insiders', so whoever can push a branch can reach their keys with its text.
 //   - A local action's steps are judged by the jobs here that use it, and a
@@ -144,9 +150,9 @@ type repoFacts struct {
 //   - A secret main names may reach another script, or an action main uses, in a file
 //     no outsider, pull request or caller starts.
 //   - A required job may gain steps and reword its scripts and inputs, so its check
-//     may test less. This depends on main's own copy of the checks also running on
-//     the edit: whoever lets an ordinary edit through must run it, and must refuse
-//     the edit where it cannot.
+//     may test less or pass where it failed. This depends on main's own copy of the
+//     checks also running on the edit: whoever lets an ordinary edit through must run
+//     it, and must refuse the edit where it cannot.
 //   - A job no required check needs may lose an if that asks nothing about the run,
 //     its needs or its queue, a deploy's included, and a schedule may run more often.
 func classifyWorkflowEdit(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
@@ -187,7 +193,12 @@ func workflowEditClass(p string, before, after workflowVersion, repo repoFacts) 
 		// Only comments, quotes or layout changed.
 		return WorkflowOrdinary
 	}
+	old.callers = repo.callersOf(p)
+	edited.callers = old.callers
 	classes := diffWorkflow(old, edited, repo)
+	if value(old.top["name"]) != value(edited.top["name"]) && repo.followed(p, value(old.top["name"]), value(edited.top["name"])) {
+		classes = append(classes, WorkflowTrigger)
+	}
 	if edited.givesABranchPower(repo.KeysOnMainOnly) {
 		classes = append(classes, WorkflowBranchPower)
 	}
@@ -221,6 +232,8 @@ type workflow struct {
 	root *yaml.Node
 	top  yamlFields
 	jobs map[string]workflowJob
+	// callers is what calls it, nil when that is not known.
+	callers *callers
 }
 
 // The keys a workflow, a job and a step may have. Any other makes the file
@@ -261,7 +274,7 @@ func parseWorkflow(b []byte) (workflow, error) {
 		}
 		w.jobs[id] = job
 	}
-	return w, nil
+	return w, checkExpressions(root)
 }
 
 // parseYAML reads b as one document of plain mappings, lists and values.
@@ -292,6 +305,9 @@ func parseJob(n *yaml.Node) (workflowJob, error) {
 	if err != nil {
 		return workflowJob{}, err
 	}
+	if err := checkIf(fields["if"]); err != nil {
+		return workflowJob{}, err
+	}
 	job := workflowJob{fields: fields}
 	steps := fields["steps"]
 	if steps == nil && fields["uses"] != nil {
@@ -314,6 +330,9 @@ func parseSteps(n *yaml.Node, known []string) ([]yamlFields, error) {
 		}
 		if (step["run"] == nil) == (step["uses"] == nil) {
 			return nil, errors.New("a step does not have exactly one of run and uses")
+		}
+		if err := checkIf(step["if"]); err != nil {
+			return nil, err
 		}
 		steps = append(steps, step)
 	}

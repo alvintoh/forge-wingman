@@ -43,8 +43,10 @@ func parseAction(b []byte) (localAction, error) {
 		return localAction{}, errors.New("the action is not a composite one")
 	}
 	a.steps = runs["steps"]
-	_, err = parseSteps(a.steps, actionStepKeys)
-	return a, err
+	if _, err = parseSteps(a.steps, actionStepKeys); err != nil {
+		return localAction{}, err
+	}
+	return a, checkExpressions(root)
 }
 
 // localActionClass is the class of an edit of the local action at p. Its steps are
@@ -79,8 +81,9 @@ func localActionClass(p string, before, after []byte, repo repoFacts) WorkflowCl
 		if err != nil {
 			return WorkflowComposite
 		}
+		w.callers = repo.callersOf(name)
 		for id, job := range w.jobs {
-			if !slices.ContainsFunc(job.steps, func(step yamlFields) bool { return usesAction(step, dir) }) {
+			if !slices.ContainsFunc(job.steps, func(step yamlFields) bool { return usesPath(step, dir) }) {
 				continue
 			}
 			used = true
@@ -93,13 +96,6 @@ func localActionClass(p string, before, after []byte, repo repoFacts) WorkflowCl
 	return namedClass(classes, repo)
 }
 
-// usesAction reports whether step uses the local action in dir, from this checkout,
-// one below it, or by the repository's name.
-func usesAction(step yamlFields, dir string) bool {
-	uses, _, _ := strings.Cut(strings.ToLower(value(step["uses"])), "@")
-	return strings.HasSuffix("/"+strings.Trim(path.Clean(uses), "/"), "/"+strings.ToLower(dir))
-}
-
 // actionInJob is the classes of the change from old to edited as a change of job id
 // of w, which runs the action's steps after the step that uses it.
 func actionInJob(w workflow, id, dir string, old, edited localAction, repo repoFacts) []WorkflowClass {
@@ -110,12 +106,12 @@ func actionInJob(w workflow, id, dir string, old, edited localAction, repo repoF
 		own, _ := parseSteps(a.steps, actionStepKeys)
 		for i, step := range job.steps {
 			inline.steps, steps.Content = append(inline.steps, step), append(steps.Content, job.fields["steps"].Content[i])
-			if usesAction(step, dir) {
+			if usesPath(step, dir) {
 				inline.steps, steps.Content = append(inline.steps, own...), append(steps.Content, a.steps.Content...)
 			}
 		}
 		inline.fields["steps"] = steps
-		out := workflow{root: w.root, top: maps.Clone(w.top), jobs: maps.Clone(w.jobs)}
+		out := workflow{root: w.root, top: maps.Clone(w.top), jobs: maps.Clone(w.jobs), callers: w.callers}
 		out.top["jobs"], out.jobs[id] = a.root, inline
 		return out
 	}
@@ -125,6 +121,21 @@ func actionInJob(w workflow, id, dir string, old, edited localAction, repo repoF
 		classes = append(classes, WorkflowBranchPower)
 	}
 	held, _ := now.requiredJobs(repo.Required)
+	// A step here or in a job that needs this one may read what the action puts out.
+	holding := func(a localAction) workflow {
+		out := workflow{root: w.root, top: w.top, jobs: maps.Clone(w.jobs), callers: w.callers}
+		job := workflowJob{fields: w.jobs[id].fields}
+		for _, step := range w.jobs[id].steps {
+			if usesPath(step, dir) {
+				step = maps.Clone(step)
+				step["action"] = a.root
+			}
+			job.steps = append(job.steps, step)
+		}
+		out.jobs[id] = job
+		return out
+	}
+	classes = append(classes, workflowDiff{old: holding(old), edited: holding(edited), repo: repo}.indirectClasses(held)...)
 	job := now.jobs[id]
 	for _, key := range []string{"inputs", "outputs"} {
 		before, n := old.top[key], edited.top[key]
@@ -133,6 +144,12 @@ func actionInJob(w workflow, id, dir string, old, edited localAction, repo repoF
 		}
 		if held[id] {
 			classes = append(classes, WorkflowRequiredCheck)
+		}
+		if slices.ContainsFunc(job.steps, func(step yamlFields) bool { return slices.Contains(publisherActions, actionOf(step)) }) {
+			classes = append(classes, WorkflowPublisher)
+		}
+		if slices.ContainsFunc(job.steps, func(step yamlFields) bool { return slices.Contains(identityActions, actionOf(step)) }) {
+			classes = append(classes, WorkflowCloudSignIn)
 		}
 		classes = append(classes, dataClass(before, n))
 		classes = append(classes, newKeys(keysIn(nil, before), nil, keysIn(mintedBy(job), n), true)...)
