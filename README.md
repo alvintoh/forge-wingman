@@ -306,9 +306,10 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `merge_che
     `COMMENT ON`; `BEGIN`, `COMMIT`; and setting `lock_timeout` or `statement_timeout`.
   - Everything else waits, harmless or not: `DROP`, `DELETE`, `UPDATE`, a type change, dropping a
     constraint, `CREATE OR REPLACE`, `CREATE SCHEMA`, `VIEW` and `EXTENSION`, a table
-    copied with `LIKE`, `DO` and functions, rows or values read by a query, a foreign key added to
-    an existing table with `ON DELETE CASCADE` or `SET NULL`, and an `INSERT`, `ALTER TABLE`,
-    `CREATE TABLE` or `CREATE INDEX` that calls a function outside a short list of built-in ones.
+    copied with `LIKE`, `DO` and functions, rows or values read by a query, rows for a `pg_`
+    table, a foreign key added to an existing table with `ON DELETE CASCADE` or `SET NULL`, and an
+    `INSERT`, `ALTER TABLE`, `CREATE TABLE` or `CREATE INDEX` that calls a function outside a short
+    list of built-in ones.
   - So does what cannot be read for certain: `$`, `#`, a backslash or a letter outside ASCII
     outside quotes, an `E''` string, a quote or comment left open, a file over 512 KiB, a symlink,
     and any file in the folder that is not SQL.

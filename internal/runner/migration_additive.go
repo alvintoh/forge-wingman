@@ -34,6 +34,12 @@ func (s *sqlStatement) name() bool {
 	return false
 }
 
+// isPostgresOwn reports a name with the prefix Postgres keeps for its own tables
+// and schemas.
+func isPostgresOwn(t sqlToken) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.Trim(t.text, `"`)), "PG_")
+}
+
 func isSQLName(text string) bool {
 	return text[0] == '"' || isSQLWord(text[0])
 }
@@ -132,9 +138,11 @@ func (s *sqlStatement) text() bool {
 
 // addsRows reads INSERT INTO's table, columns and VALUES, then at most an
 // ON CONFLICT that does nothing. A value read by a query waits: a view it names may
-// call any function.
+// call any function. So does a row for Postgres's own tables, which can hold a
+// function's code.
 func (s *sqlStatement) addsRows() bool {
-	if !s.name() {
+	table := s.at
+	if !s.name() || slices.ContainsFunc(s.toks[table:s.at], isPostgresOwn) {
 		return false
 	}
 	_ = s.group()
