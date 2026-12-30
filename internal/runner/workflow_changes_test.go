@@ -391,7 +391,7 @@ func TestBuildDropsAWorkflowChangeAfterEveryAgentRound(t *testing.T) {
 	if agent.calls != 4 || len(checked) != 4 {
 		t.Fatalf("%d agent rounds, gates after %v, want build, rebuild, fix and repair rounds each checked", agent.calls, checked)
 	}
-	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}, Class: WorkflowFileShape}}
+	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}, Class: WorkflowUnclassified}}
 	if got := reported.last(t).WorkflowChanges; !reflect.DeepEqual(got, want) {
 		t.Fatalf("dropped %+v, want the repeated edit named once: %+v", got, want)
 	}
@@ -746,9 +746,9 @@ func TestDroppedWorkflowChangesNameTheirClass(t *testing.T) {
 		got[strings.TrimSuffix(filepath.Base(c.Path), ".yml")] = c.Class
 	}
 	for name, want := range map[string]WorkflowClass{
-		"added-to": WorkflowOrdinary, "guarded": WorkflowRequiredCheck, "signed": WorkflowCloudSignIn, "new": WorkflowFileShape,
+		"added-to": WorkflowOrdinary, "guarded": WorkflowRequiredCheck, "signed": WorkflowCloudSignIn, "new": WorkflowAction,
 		"mode": WorkflowFileShape, "removed": WorkflowFileShape, "linked": WorkflowFileShape,
-		"z00": WorkflowFileShape, "z19": WorkflowUnclassified,
+		"z00": WorkflowAction, "z19": WorkflowUnclassified,
 	} {
 		if got[name] != want {
 			t.Errorf("%s: class = %q, want %q", name, got[name], want)

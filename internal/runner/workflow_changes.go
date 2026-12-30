@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,21 +138,29 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 }
 
 // workflowClass classifies the working tree's edit of the file at p, which git
-// lists with mode before in the base and after now. The required checks are not
-// known here, since reading them takes a call to GitHub, so every job counts as one.
+// lists with mode before in the base and after now. What GitHub holds about the
+// repository is not known here, so more edits are held than need be.
 func (w Worktree) workflowClass(ctx context.Context, p, before, after string) (WorkflowClass, error) {
 	old, edited := workflowVersion{Mode: before}, workflowVersion{Mode: after}
-	if before == regularFileMode && after == regularFileMode {
-		var err error
+	var err error
+	if before == regularFileMode {
 		if old.Content, err = w.git(ctx, "cat-file", "blob", w.Base+":"+p); err != nil {
 			return "", err
 		}
-		// Git calls both sides regular files, so no link is followed here.
-		if edited.Content, err = os.ReadFile(filepath.Join(w.Dir, p)); err != nil {
+	}
+	if after == regularFileMode {
+		// Git calls it a regular file, so no link is followed here.
+		f, err := os.Open(filepath.Join(w.Dir, p))
+		if err != nil {
+			return "", err
+		}
+		defer f.Close() //nolint:errcheck // only read
+		// One byte past the limit is enough for the classifier to refuse the file.
+		if edited.Content, err = io.ReadAll(io.LimitReader(f, maxWorkflowBytes+1)); err != nil {
 			return "", err
 		}
 	}
-	return classifyWorkflowEdit(p, old, edited, nil), nil
+	return classifyWorkflowEdit(p, old, edited, repoFacts{}), nil
 }
 
 // droppedPath is p, a path isWorkflowPath accepts, as a summary may carry it: a

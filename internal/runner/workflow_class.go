@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -23,6 +21,8 @@ const (
 	maxWorkflowDepth = 20
 	// regularFileMode is git's mode for a file that is neither executable nor a link.
 	regularFileMode = "100644"
+	// absentFileMode is git's mode for the missing side of a new or deleted file.
+	absentFileMode = "000000"
 )
 
 // WorkflowClass names what an edit to a workflow file touches. Only
@@ -31,42 +31,43 @@ type WorkflowClass string
 
 // The classes of an edit to a workflow file.
 const (
-	// WorkflowPermissions is a change to what a job's token may do.
+	// WorkflowPermissions is a token given more than it had.
 	WorkflowPermissions WorkflowClass = "permissions"
-	// WorkflowSecrets is a change that names a secret.
+	// WorkflowSecrets is a secret, or a token that can write, sent where it was not.
 	WorkflowSecrets WorkflowClass = "secrets"
-	// WorkflowCloudSignIn is a new way to sign in to a cloud.
+	// WorkflowCloudSignIn is a new way to sign in to a cloud, or another identity.
 	WorkflowCloudSignIn WorkflowClass = "cloud-sign-in"
 	// WorkflowEnvironment is a change to the environment a job runs in.
 	WorkflowEnvironment WorkflowClass = "environment"
-	// WorkflowPublisher is a new action that publishes something.
+	// WorkflowPublisher is a new or changed action that publishes something.
 	WorkflowPublisher WorkflowClass = "publisher"
-	// WorkflowTrigger is a change to what starts the workflow.
+	// WorkflowTrigger is a new trigger, or one that fires more often.
 	WorkflowTrigger WorkflowClass = "trigger"
-	// WorkflowReusable is a change to a call of another workflow.
-	WorkflowReusable WorkflowClass = "reusable-workflow"
 	// WorkflowRequiredCheck is a change to a job main requires, or may require.
 	WorkflowRequiredCheck WorkflowClass = "required-check"
-	// WorkflowPrivileged is any edit to a file that is not plain: one with a job
-	// that has a secret, an environment, more than read access, or no stated limit.
-	WorkflowPrivileged WorkflowClass = "privileged-file"
+	// WorkflowBranchPower is any edit to a file that a branch or a pull request can
+	// run with a write token, a secret or a cloud identity, before anyone reads it.
+	WorkflowBranchPower WorkflowClass = "branch-power"
+	// WorkflowGuard is a condition, a need or a queue taken off a job with power.
+	WorkflowGuard WorkflowClass = "guard"
+	// WorkflowReusable is a call of another workflow, new outside this repository
+	// or pointed somewhere else.
+	WorkflowReusable WorkflowClass = "reusable-workflow"
 	// WorkflowComposite is an edit under .github/actions.
 	WorkflowComposite WorkflowClass = "composite-action"
-	// WorkflowFileShape is a file added, removed, renamed, linked or given a mode.
+	// WorkflowFileShape is a file removed, renamed, linked or given a mode.
 	WorkflowFileShape WorkflowClass = "file-shape"
-	// WorkflowRemoved is a job or a step taken away.
-	WorkflowRemoved WorkflowClass = "removed"
-	// WorkflowAction is a new action, a new input to one, or a version that cannot
-	// be shown to be a later release of the same action.
+	// WorkflowAction is a new action or image, or a version that cannot be shown to
+	// be a later release of the same action.
 	WorkflowAction WorkflowClass = "action"
-	// WorkflowExpression is a changed value that holds a ${{ }} expression.
+	// WorkflowExpression is a ${{ }} expression that could put someone else's text
+	// into a script, or that the classifier cannot follow.
 	WorkflowExpression WorkflowClass = "expression"
-	// WorkflowSetting is a change to any other setting that can skip a check or
-	// move where a job runs.
+	// WorkflowSetting is a value no rule allows, such as a runner GitHub does not host.
 	WorkflowSetting WorkflowClass = "setting"
 	// WorkflowUnclassified is an edit the classifier could not read or place.
 	WorkflowUnclassified WorkflowClass = "unclassified"
-	// WorkflowOrdinary is an edit that grants nothing test code lacks.
+	// WorkflowOrdinary is an edit that adds no power and weakens no guard.
 	WorkflowOrdinary WorkflowClass = "ordinary"
 )
 
@@ -74,8 +75,8 @@ const (
 // several first.
 var workflowClasses = []WorkflowClass{
 	WorkflowPermissions, WorkflowSecrets, WorkflowCloudSignIn, WorkflowEnvironment, WorkflowPublisher,
-	WorkflowTrigger, WorkflowReusable, WorkflowRequiredCheck, WorkflowPrivileged, WorkflowComposite,
-	WorkflowFileShape, WorkflowRemoved, WorkflowAction, WorkflowExpression, WorkflowSetting,
+	WorkflowTrigger, WorkflowRequiredCheck, WorkflowBranchPower, WorkflowGuard, WorkflowReusable,
+	WorkflowComposite, WorkflowFileShape, WorkflowAction, WorkflowExpression, WorkflowSetting,
 	WorkflowUnclassified, WorkflowOrdinary,
 }
 
@@ -96,32 +97,61 @@ type workflowVersion struct {
 	Content []byte
 }
 
+// repoFacts is what a caller knows about the repository an edit is in. The
+// zero value knows nothing, which holds more edits.
+type repoFacts struct {
+	// Required is the check names main's rules require. With none, every job may
+	// be required.
+	Required []string
+	// KeysOnMainOnly reports that every environment, secret and cloud identity is
+	// refused to a run that is not on main.
+	KeysOnMainOnly bool
+	// Actions is every action, with its version, that main's workflows use.
+	Actions []string
+}
+
 // classifyWorkflowEdit names what the edit of the file at p from before to after
-// touches. It is WorkflowOrdinary only when both versions are plain and every
-// difference is one listed here as ordinary.
-//
-// required is the check names main's rules require, which the caller reads from
-// those rules. With none, every job may be required, so each one is held.
-func classifyWorkflowEdit(p string, before, after workflowVersion, required []string) WorkflowClass {
+// touches. The edit is WorkflowOrdinary only when the edited file gives no power to
+// a run from an unread branch, and every difference is one a rule allows because it
+// adds no power and weakens no guard once merged. Code run by a workflow is not
+// judged: the repository's own code already runs there.
+func classifyWorkflowEdit(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
+	added := before.Mode == absentFileMode
 	switch {
 	case strings.HasPrefix(p, compositeActionsDir+"/"):
 		return WorkflowComposite
 	case path.Dir(p) != workflowsDir || path.Ext(p) != ".yml" && path.Ext(p) != ".yaml":
 		return WorkflowUnclassified
-	case before.Mode != regularFileMode || after.Mode != regularFileMode:
+	case !added && before.Mode != regularFileMode || after.Mode != regularFileMode:
 		return WorkflowFileShape
 	}
-	old, err := parseWorkflow(before.Content)
-	if err != nil {
-		return WorkflowUnclassified
+	var old workflow
+	if !added {
+		var err error
+		if old, err = parseWorkflow(before.Content); err != nil {
+			return WorkflowUnclassified
+		}
 	}
 	edited, err := parseWorkflow(after.Content)
 	if err != nil {
 		return WorkflowUnclassified
 	}
-	classes := diffWorkflow(old, edited, required)
-	if !old.plain() || !edited.plain() {
-		classes = append(classes, WorkflowPrivileged)
+	if sameNode(old.root, edited.root) {
+		// Only comments, quotes or layout changed.
+		return WorkflowOrdinary
+	}
+	classes := diffWorkflow(old, edited, repo)
+	if edited.givesABranchPower(repo.KeysOnMainOnly) {
+		classes = append(classes, WorkflowBranchPower)
+	}
+	if len(repo.Required) == 0 {
+		// Every job counts as required, so a reason of the edit's own comes first.
+		known := slices.DeleteFunc(slices.Clone(classes), func(c WorkflowClass) bool {
+			return c == WorkflowRequiredCheck || c == WorkflowOrdinary
+		})
+		if len(known) > 0 {
+			classes = known
+		}
 	}
 	return firstClass(classes...)
 }
@@ -186,6 +216,9 @@ func parseWorkflow(b []byte) (workflow, error) {
 		return workflow{}, err
 	}
 	for id, n := range jobs {
+		if !jobID.MatchString(id) {
+			return workflow{}, errors.New("a job's id is not one GitHub allows")
+		}
 		job, err := parseJob(n)
 		if err != nil {
 			return workflow{}, err
@@ -194,6 +227,8 @@ func parseWorkflow(b []byte) (workflow, error) {
 	}
 	return w, nil
 }
+
+var jobID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 func parseJob(n *yaml.Node) (workflowJob, error) {
 	fields, err := fieldsOf(n, jobKeys)
@@ -236,7 +271,7 @@ func checkNode(n *yaml.Node, depth int) error {
 	case n.Anchor != "":
 		// An alias to nothing does not parse, so this refuses every alias too.
 		return errors.New("the file uses an anchor or an alias")
-	case n.Style&yaml.TaggedStyle != 0:
+	case n.Style&yaml.TaggedStyle != 0 || n.Tag == "!":
 		return errors.New("the file uses a tag")
 	}
 	if n.Kind == yaml.MappingNode {
@@ -273,454 +308,4 @@ func fieldsOf(n *yaml.Node, known []string) (yamlFields, error) {
 		fields[key] = n.Content[i+1]
 	}
 	return fields, nil
-}
-
-// plain reports whether no job of w holds more than CI gives any pull request's
-// own code: read access to the repository on a GitHub-hosted runner.
-func (w workflow) plain() bool {
-	if !plainTriggers(w.top["on"]) || namesSecret(w.root) {
-		return false
-	}
-	for _, job := range w.jobs {
-		permissions := job.fields["permissions"]
-		if permissions == nil {
-			// A job with no permissions of its own has the workflow's. With neither it
-			// has the repository's default, which may be write.
-			permissions = w.top["permissions"]
-		}
-		if !plainPermissions(permissions) || !hostedRunner(job.fields["runs-on"]) ||
-			job.fields["environment"] != nil || job.fields["secrets"] != nil || job.fields["uses"] != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func plainTriggers(on *yaml.Node) bool {
-	if on == nil {
-		return false
-	}
-	names := []*yaml.Node{on}
-	if on.Kind == yaml.SequenceNode {
-		names = on.Content
-	}
-	if on.Kind == yaml.MappingNode {
-		names = nil
-		for i := 0; i < len(on.Content); i += 2 {
-			names = append(names, on.Content[i])
-		}
-	}
-	return len(names) > 0 && !slices.ContainsFunc(names, func(n *yaml.Node) bool {
-		return !slices.Contains([]string{"push", "pull_request", "workflow_dispatch"}, n.Value)
-	})
-}
-
-// plainPermissions reports whether n is a mapping that grants at most reading
-// the repository's contents. A key it does not name grants nothing.
-func plainPermissions(n *yaml.Node) bool {
-	return n != nil && n.Kind == yaml.MappingNode && len(grantsBeyondRead(n)) == 0
-}
-
-// grantsBeyondRead is the keys of permissions mapping n that grant more than
-// reading contents.
-func grantsBeyondRead(n *yaml.Node) []string {
-	var keys []string
-	for i := 0; i < len(n.Content); i += 2 {
-		key, value := n.Content[i].Value, n.Content[i+1].Value
-		if value != "none" && (key != "contents" || value != "read") {
-			keys = append(keys, key)
-		}
-	}
-	return keys
-}
-
-// permissionClass is the class of a change that leaves permissions as n.
-func permissionClass(n *yaml.Node) WorkflowClass {
-	if n != nil && n.Kind == yaml.MappingNode && slices.Equal(grantsBeyondRead(n), []string{"id-token"}) {
-		return WorkflowCloudSignIn
-	}
-	return WorkflowPermissions
-}
-
-var hostedRunnerLabel = regexp.MustCompile(`^ubuntu-(latest|slim|[0-9]{2}\.04(-arm)?)$`)
-
-func hostedRunner(n *yaml.Node) bool {
-	return n != nil && hostedRunnerLabel.MatchString(n.Value)
-}
-
-func hasExpression(s string) bool { return strings.Contains(s, "${{") }
-
-// namesSecret reports whether an expression anywhere in n names the secrets
-// context. Expressions ignore case.
-func namesSecret(n *yaml.Node) bool {
-	if n == nil {
-		return false
-	}
-	return hasExpression(n.Value) && strings.Contains(strings.ToLower(n.Value), "secrets") ||
-		slices.ContainsFunc(n.Content, namesSecret)
-}
-
-// sameNode reports whether a and b hold the same values. Comments and quoting
-// are not values.
-func sameNode(a, b *yaml.Node) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Tag == b.Tag && a.Value == b.Value && slices.EqualFunc(a.Content, b.Content, sameNode)
-}
-
-func sameFields(a, b yamlFields) bool { return maps.EqualFunc(a, b, sameNode) }
-
-// changedKeys is every key whose value differs between a and b.
-func changedKeys(a, b yamlFields) []string {
-	var keys []string
-	for key, n := range a {
-		if !sameNode(n, b[key]) {
-			keys = append(keys, key)
-		}
-	}
-	for key := range b {
-		if a[key] == nil {
-			keys = append(keys, key)
-		}
-	}
-	return keys
-}
-
-// heldKey is the class of a change to a workflow's or a job's key that leaves it
-// as n, for a key no rule calls ordinary.
-func heldKey(key string, n *yaml.Node) WorkflowClass {
-	class := WorkflowSetting
-	switch key {
-	case "permissions":
-		class = permissionClass(n)
-	case "secrets":
-		class = WorkflowSecrets
-	case "environment":
-		class = WorkflowEnvironment
-	case "on":
-		class = WorkflowTrigger
-	case "uses":
-		class = WorkflowReusable
-	}
-	return orSecrets(class, n)
-}
-
-// orSecrets is class, or WorkflowSecrets when n names a secret and class does
-// not come before it.
-func orSecrets(class WorkflowClass, n *yaml.Node) WorkflowClass {
-	if namesSecret(n) {
-		return firstClass(class, WorkflowSecrets)
-	}
-	return class
-}
-
-// diffWorkflow is the class of every difference between old and edited, none
-// when no value differs.
-func diffWorkflow(old, edited workflow, required []string) []WorkflowClass {
-	var classes []WorkflowClass
-	for _, key := range changedKeys(old.top, edited.top) {
-		if key != "jobs" {
-			classes = append(classes, heldKey(key, edited.top[key]))
-		}
-	}
-	var known []yamlFields
-	for _, job := range old.jobs {
-		known = append(known, job.steps...)
-	}
-	held, needed := old.requiredJobs(required)
-	heldNow, _ := edited.requiredJobs(required)
-	for id, job := range old.jobs {
-		now, kept := edited.jobs[id]
-		switch {
-		case kept:
-			changes := diffJob(job, now, held[id], known)
-			if needed[id] && len(changes) > 0 {
-				// A new last step or a short time limit could fail it.
-				changes = append(changes, WorkflowRequiredCheck)
-			}
-			classes = append(classes, changes...)
-		case held[id]:
-			classes = append(classes, WorkflowRequiredCheck)
-		default:
-			classes = append(classes, WorkflowRemoved)
-		}
-	}
-	for id, job := range edited.jobs {
-		if _, had := old.jobs[id]; !had {
-			classes = append(classes, newJob(job, heldNow[id], known)...)
-		}
-	}
-	return classes
-}
-
-// requiredJobs is held, the jobs whose check may be one of required and every job
-// one of those needs, and needed, the second kind alone. A job is skipped when one
-// it needs fails, and a skipped check counts as passed.
-func (w workflow) requiredJobs(required []string) (held, needed map[string]bool) {
-	held, needed = map[string]bool{}, map[string]bool{}
-	var hold func(id string)
-	hold = func(id string) {
-		if held[id] {
-			return
-		}
-		held[id] = true
-		needs := w.jobs[id].fields["needs"]
-		if needs == nil {
-			return
-		}
-		for other := range w.jobs {
-			// GitHub matches job ids without their case.
-			names := func(n *yaml.Node) bool { return strings.EqualFold(n.Value, other) }
-			if names(needs) || slices.ContainsFunc(needs.Content, names) {
-				needed[other] = true
-				hold(other)
-			}
-		}
-	}
-	for id, job := range w.jobs {
-		if mayBeRequired(id, job, required) {
-			hold(id)
-		}
-	}
-	return held, needed
-}
-
-// mayBeRequired reports whether job id can report one of the required checks:
-// under its id or its name, alone or followed by the matrix values or the called
-// job GitHub adds. An unknown list, or a name an expression makes, may be any.
-func mayBeRequired(id string, job workflowJob, required []string) bool {
-	names := []string{id}
-	if n := job.fields["name"]; n != nil {
-		names = append(names, n.Value)
-	}
-	if len(required) == 0 || slices.ContainsFunc(names, hasExpression) {
-		return true
-	}
-	return slices.ContainsFunc(required, func(check string) bool {
-		check = strings.ToLower(check)
-		return slices.ContainsFunc(names, func(name string) bool {
-			name = strings.ToLower(name)
-			return check == name || strings.HasPrefix(check, name+" (") || strings.HasPrefix(check, name+" / ")
-		})
-	})
-}
-
-// diffJob is the class of every difference between two versions of a job. known
-// is the steps the file had.
-func diffJob(old, edited workflowJob, required bool, known []yamlFields) []WorkflowClass {
-	var classes []WorkflowClass
-	for _, key := range changedKeys(old.fields, edited.fields) {
-		n := edited.fields[key]
-		switch key {
-		case "steps":
-			classes = append(classes, diffSteps(old.steps, edited.steps, required, known)...)
-		case "timeout-minutes":
-			classes = append(classes, minutesClass(n))
-		default:
-			classes = append(classes, heldKey(key, n))
-		}
-	}
-	return classes
-}
-
-func newJob(job workflowJob, required bool, known []yamlFields) []WorkflowClass {
-	classes := []WorkflowClass{WorkflowOrdinary}
-	if required {
-		classes = append(classes, WorkflowRequiredCheck)
-	}
-	for key, n := range job.fields {
-		switch {
-		case key == "name", key == "runs-on", key == "permissions" && plainPermissions(n):
-			// Another runner makes the file not plain, and an expression in the name
-			// makes the job one that may be required.
-		case key == "steps":
-			for _, step := range job.steps {
-				classes = append(classes, newStep(step, known))
-			}
-		case key == "timeout-minutes":
-			classes = append(classes, minutesClass(n))
-		default:
-			classes = append(classes, heldKey(key, n))
-		}
-	}
-	return classes
-}
-
-// diffSteps is the class of every difference between a job's steps. In a
-// required job only steps after the last may be added: an earlier one could
-// change what the later ones run.
-func diffSteps(old, edited []yamlFields, required bool, known []yamlFields) []WorkflowClass {
-	if required && (len(edited) < len(old) || !slices.EqualFunc(old, edited[:len(old)], sameFields)) {
-		return []WorkflowClass{WorkflowRequiredCheck}
-	}
-	for len(old) > 0 && len(edited) > 0 && sameFields(old[len(old)-1], edited[len(edited)-1]) {
-		old, edited = old[:len(old)-1], edited[:len(edited)-1]
-	}
-	if len(edited) < len(old) {
-		return []WorkflowClass{WorkflowRemoved}
-	}
-	var classes []WorkflowClass
-	for i, step := range edited {
-		if i < len(old) {
-			classes = append(classes, editedStep(old[i], step)...)
-		} else {
-			classes = append(classes, newStep(step, known))
-		}
-	}
-	return classes
-}
-
-// newStep is the class of adding step. One that uses an action must repeat a
-// step the file already had, its name aside.
-func newStep(step yamlFields, known []yamlFields) WorkflowClass {
-	if uses := step["uses"]; uses != nil {
-		if slices.ContainsFunc(known, func(have yamlFields) bool { return sameFields(unnamed(have), unnamed(step)) }) {
-			return literalOrAbsent(step["name"])
-		}
-		class := newActionClass(uses.Value)
-		for _, n := range step {
-			class = orSecrets(class, n)
-		}
-		return class
-	}
-	var classes []WorkflowClass
-	for key, n := range step {
-		classes = append(classes, runStepClass(key, n))
-	}
-	return firstClass(classes...)
-}
-
-func unnamed(step yamlFields) yamlFields {
-	out := maps.Clone(step)
-	delete(out, "name")
-	return out
-}
-
-// editedStep is the class of every difference between two versions of a step.
-func editedStep(old, edited yamlFields) []WorkflowClass {
-	var classes []WorkflowClass
-	for _, key := range changedKeys(old, edited) {
-		n := edited[key]
-		class := runStepClass(key, n)
-		switch {
-		case key == "uses" && old["uses"] != nil && n != nil:
-			class = versionClass(old["uses"].Value, n.Value)
-		case key == "env" && edited["uses"] != nil:
-			// An action reads its inputs from its environment too.
-			class = orSecrets(WorkflowAction, n)
-		}
-		classes = append(classes, class)
-	}
-	return classes
-}
-
-// runStepClass is the class of a change that leaves key of a run step as n.
-// Changes to an action's own version and environment are editedStep's.
-func runStepClass(key string, n *yaml.Node) WorkflowClass {
-	switch key {
-	case "run":
-		return literalClass(n)
-	case "name", "working-directory":
-		return literalOrAbsent(n)
-	case "env":
-		if n == nil || n.Kind != yaml.MappingNode {
-			return literalOrAbsent(n)
-		}
-		class := WorkflowOrdinary
-		for _, c := range n.Content {
-			class = firstClass(class, literalClass(c))
-		}
-		return class
-	case "timeout-minutes":
-		return minutesClass(n)
-	case "uses":
-		if n != nil {
-			return newActionClass(n.Value)
-		}
-		return WorkflowAction
-	case "with":
-		return orSecrets(WorkflowAction, n)
-	default:
-		return heldKey(key, n)
-	}
-}
-
-func literalOrAbsent(n *yaml.Node) WorkflowClass {
-	if n == nil {
-		return WorkflowOrdinary
-	}
-	return literalClass(n)
-}
-
-// literalClass is ordinary for one scalar with no expression in it.
-func literalClass(n *yaml.Node) WorkflowClass {
-	switch {
-	case n == nil || n.Kind != yaml.ScalarNode || n.Tag == "!!null":
-		return WorkflowSetting
-	case namesSecret(n):
-		return WorkflowSecrets
-	case hasExpression(n.Value):
-		return WorkflowExpression
-	}
-	return WorkflowOrdinary
-}
-
-var minutes = regexp.MustCompile(`^[1-9][0-9]{0,3}$`)
-
-func minutesClass(n *yaml.Node) WorkflowClass {
-	if n != nil && n.Tag == "!!int" && minutes.MatchString(n.Value) {
-		return WorkflowOrdinary
-	}
-	return WorkflowSetting
-}
-
-// The actions whose arrival is named for what it brings. Any other new action
-// waits too, as WorkflowAction.
-var (
-	signInActions    = []string{"google-github-actions/auth", "aws-actions/configure-aws-credentials", "azure/login"}
-	publisherActions = []string{
-		"docker/login-action", "docker/build-push-action", "softprops/action-gh-release", "pypa/gh-action-pypi-publish",
-		"actions/deploy-pages",
-	}
-)
-
-func newActionClass(uses string) WorkflowClass {
-	action, _, _ := strings.Cut(strings.ToLower(uses), "@")
-	switch {
-	case slices.Contains(signInActions, action):
-		return WorkflowCloudSignIn
-	case slices.Contains(publisherActions, action):
-		return WorkflowPublisher
-	}
-	return WorkflowAction
-}
-
-// releaseRef is an action in a repository at a version such as v4 or 4.1.2. The
-// major is at most three digits, so no abbreviated commit is one.
-var releaseRef = regexp.MustCompile(`^[\w-]+/[\w./-]+@v?([0-9]{1,3})(?:\.([0-9]{1,4}))?(?:\.([0-9]{1,4}))?$`)
-
-// versionClass is ordinary for the same action moved to a release no older. A
-// name such as v4 resolves only in the action's own repository, while a commit
-// can come from any fork of it, so a move to or from a commit waits.
-func versionClass(old, edited string) WorkflowClass {
-	from, to := releaseRef.FindStringSubmatch(old), releaseRef.FindStringSubmatch(edited)
-	was, _, _ := strings.Cut(old, "@")
-	if now, _, _ := strings.Cut(edited, "@"); !strings.EqualFold(was, now) {
-		return newActionClass(edited)
-	}
-	if from == nil || to == nil {
-		return WorkflowAction
-	}
-	for i := 1; i < len(to) && to[i] != ""; i++ {
-		a, _ := strconv.Atoi(from[i])
-		b, _ := strconv.Atoi(to[i])
-		if a != b {
-			if b < a {
-				return WorkflowAction
-			}
-			break
-		}
-	}
-	return WorkflowOrdinary
 }
