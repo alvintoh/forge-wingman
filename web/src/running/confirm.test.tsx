@@ -72,6 +72,7 @@ function section(
       () =>
         RunningSection({
           read,
+          minutes: { status: "loading" },
           projects: { status: "ready", total: 0, projects: [], readAt: 1, stale: false },
           refresh: { readAt: 1, stale: false, fetching: false, now: 1, ask: () => {} },
           className: "",

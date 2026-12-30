@@ -10,6 +10,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { isRunning, type RemovalStanding, type RemovedRun, type RunningRun } from "./run";
 import type { RunningState } from "./read";
+import type { GitHubMinutesPause } from "./minutes";
 import { RunningList, RunningSection } from "./section";
 
 const NOW = Date.UTC(2026, 2, 1, 12, 0, 0);
@@ -206,9 +207,11 @@ describe("RunningList caption", () => {
   });
 });
 
-// drawLoading renders the section before its first read lands, inside a router, since the section
-// reads the project filter from the URL.
-async function drawSection(state: Partial<RunningState>): Promise<string> {
+// drawSection renders the section inside a router, since it reads the project filter from the URL.
+async function drawSection(
+  state: Partial<RunningState>,
+  pauses: GitHubMinutesPause[] = [],
+): Promise<string> {
   const section = createElement(RunningSection, {
     read: {
       state: {
@@ -226,6 +229,7 @@ async function drawSection(state: Partial<RunningState>): Promise<string> {
       standingOf: () => undefined,
       remove: () => Promise.resolve(),
     },
+    minutes: { status: "ready", body: { pauses }, url: "/api/github-minutes" },
     projects: { status: "loading", total: 0, projects: [], readAt: 0, stale: false },
     refresh: { readAt: 0, stale: false, fetching: true, now: 0, ask: () => {} },
     className: "",
@@ -235,6 +239,16 @@ async function drawSection(state: Partial<RunningState>): Promise<string> {
   await router.load();
   return renderToString(createElement(RouterProvider, { router }));
 }
+
+describe("RunningSection during a pause of private builds", () => {
+  it("draws the pause as the card's first row, with nothing running too", async () => {
+    const markup = await drawSection({}, [
+      { account: "octo", reason: "", until: "2026-11-01T00:00:00Z" },
+    ]);
+    expect(markup).toMatch(/card-frame[^>]*><div role="status"/);
+    expect(markup.indexOf("Private builds paused")).toBeLessThan(markup.indexOf("Nothing running"));
+  });
+});
 
 describe("RunningSection loading", () => {
   it("holds the caption slot under every skeleton bar", async () => {

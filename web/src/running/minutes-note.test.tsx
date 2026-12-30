@@ -2,16 +2,15 @@ import { describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Read } from "../stats/use-read";
-import { type GitHubMinutes, isGitHubMinutes, pauseWords } from "./minutes";
-import { GitHubMinutesBanner } from "./minutes-banner";
+import { type GitHubMinutes, isGitHubMinutes, PAUSE_WHY, pauseWords } from "./minutes";
+import { GitHubMinutesNote } from "./minutes-note";
 
 const PAUSE = {
   account: "octo",
   reason: "GitHub Actions minutes are used up or a payment failed",
   until: "2026-11-01T00:00:00Z",
 };
-const WORDS =
-  "GitHub Actions minutes are used up or a payment failed for octo. Private builds are paused until 1 Nov 2026, 11:00. One is tried each day in case GitHub allows it sooner. Public builds continue.";
+const WORDS = "Private builds paused until 1 Nov 2026, 11:00";
 
 describe("isGitHubMinutes", () => {
   it("accepts a list of pauses, empty or not", () => {
@@ -30,22 +29,30 @@ describe("isGitHubMinutes", () => {
 });
 
 describe("the pause", () => {
-  it("says why, until when in Sydney, and what carries on", () => {
-    expect(pauseWords(PAUSE)).toBe(WORDS);
+  it("says until when in Sydney, and whose when it is named", () => {
+    expect(pauseWords(PAUSE, false)).toBe(WORDS);
+    expect(pauseWords(PAUSE, true)).toBe(`${WORDS} for octo`);
   });
 
   const draw = (read: Read<GitHubMinutes>) =>
-    renderToStaticMarkup(createElement(GitHubMinutesBanner, { read }));
+    renderToStaticMarkup(createElement(GitHubMinutesNote, { read }));
   const url = "/api/github-minutes";
 
-  it("is drawn for each paused account", () => {
+  it("draws one pause without its account, and why under it", () => {
+    const html = draw({ status: "ready", body: { pauses: [PAUSE] }, url });
+    expect(html).toContain(`${WORDS}</p>`);
+    expect(html).toContain("GitHub minutes used up or a payment failed</p>");
+  });
+
+  it("names the accounts when more than one is paused, and says why once", () => {
     const html = draw({
       status: "ready",
       body: { pauses: [PAUSE, { ...PAUSE, account: "acme" }] },
       url,
     });
-    expect(html).toContain(WORDS);
-    expect(html).toContain("failed for acme.");
+    expect(html).toContain(`${WORDS} for octo</p>`);
+    expect(html).toContain(`${WORDS} for acme</p>`);
+    expect(html.split(PAUSE_WHY)).toHaveLength(2);
   });
 
   it("draws nothing while loading, after a failed read, or with no pause", () => {
