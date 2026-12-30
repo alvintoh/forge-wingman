@@ -83,9 +83,14 @@ const FATE_OF = () => new Promise<never>(() => {});
 
 // ReadInbox hands the section an inbox read that has settled, so it draws.
 function ReadInbox({ children }: { children: React.ReactNode }) {
-  const merges = useMerges(FATE_OF);
+  const merges = useMerges(FATE_OF, () => {});
   const retries = useRetries(FATE_OF, () => {}, merges.announce);
-  const cancels = useCancels(FATE_OF, merges.announce, () => {});
+  const cancels = useCancels(
+    FATE_OF,
+    () => {},
+    merges.announce,
+    () => {},
+  );
   const state: Inbox["state"] = {
     status: "ready",
     runs: [],
