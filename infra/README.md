@@ -494,13 +494,15 @@ To merge a PR that it holds:
    an approval counts only for the commit it was given on.
 2. On the PR's Files changed tab, choose Review changes, Approve, Submit review.
 3. Open the red `owner-paths` check, press Re-run jobs, then Re-run failed jobs. GitHub runs it
-   again for the same commit, up to 30 days after its first run; after that, close and reopen the PR.
+   again for the same commit, up to 30 days after its first run; after that, update the branch, then
+   approve and re-run the new commit's check.
 4. Merge once it is green. The surface's **MERGE PR** refuses while any check is red.
 
-On the owner's own PR, a bot's push turns the check red, and the owner's next push or branch update
-stays red, so the bot's commit is never passed unread. Read every commit, close the PR and reopen
-it, then check that its newest commit is still the one you read. The old red check stays on that
-commit and the surface's **MERGE PR** refuses while any check is red, so merge this one on GitHub.
+On the owner's own PR, a bot's push turns the check red, and it stays red when the owner pushes on
+top or updates the branch. Read every commit, close the PR and reopen it, then check that its newest
+commit is still the one you read. The old red check stays on that commit and the surface's
+**MERGE PR** refuses while any check is red, so once the reopened check is green, update the branch
+or push an empty commit. What the owner pulls and pushes counts as read, a bot's commit included.
 
 A private repository that calls this workflow does so from its own `owner-paths.yml`, in a job that
 grants `actions: read`, `contents: read` and `pull-requests: read`.
@@ -518,6 +520,7 @@ every PR:
   `owner-paths` on `main`'s own commits, where it never runs, and would stop reverting a red `main`.
 - One real bot PR that changes a file under `.github/` went red, was approved, was re-run and went
   green. The runner puts its own workflow edits back, so this one has to be made for the purpose.
+- One owner PR with a red `owner-paths` was closed and reopened, and then merged without a bypass.
 
 The runner's App must not get the Workflows permission before the Actions policy that stops a
 branch's own workflows is active, and this check is required. Until that policy is active, a branch
