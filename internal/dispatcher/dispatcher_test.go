@@ -228,6 +228,34 @@ type fakeQueue struct {
 	// stageURLErr fails that write.
 	stageURLs   []stageRunURLCall
 	stageURLErr error
+
+	// claimedRuns is what ClaimedRuns reports; settledEnded records each
+	// workflow-ended settlement and settledTickets its returned run.
+	claimedRuns       []ClaimedRun
+	claimedRunsErr    error
+	settledEnded      []settleEndedCall
+	settledTickets    map[string]WorkflowSettled
+	settleEndedErr    error
+	minutesStopped    []MinutesStoppedRun
+	minutesStoppedErr error
+	resumed           []resumeMinutesCall
+	resumeMinutesErr  error
+	resumeNotes       map[string]string
+	resumeNoteErr     error
+}
+
+type settleEndedCall struct {
+	runID, workflowRunURL, stage, detail string
+	attempt                              int
+	reason                               runner.StopReason
+	at                                   time.Time
+}
+
+type resumeMinutesCall struct {
+	runID    string
+	at       time.Time
+	rerunURL string
+	note     string
 }
 
 // stageRunURLCall is one address a poll recorded for a claim's dispatch.
@@ -383,6 +411,55 @@ func (q *fakeQueue) RecordWaitingOn(_ context.Context, runID, condition string) 
 	return nil
 }
 
+// ClaimedRuns reports the claimed runs a poll may ask GitHub about.
+func (q *fakeQueue) ClaimedRuns(context.Context) ([]ClaimedRun, error) {
+	return q.claimedRuns, q.claimedRunsErr
+}
+
+// SettleWorkflowEnded records the settlement and returns the run it closed.
+func (q *fakeQueue) SettleWorkflowEnded(_ context.Context, runID string, attempt int, reason runner.StopReason, detail, workflowRunURL, stage string, at time.Time) (WorkflowSettled, bool, error) {
+	if q.settleEndedErr != nil {
+		return WorkflowSettled{}, false, q.settleEndedErr
+	}
+	q.settledEnded = append(q.settledEnded, settleEndedCall{runID: runID, attempt: attempt, reason: reason, detail: detail, workflowRunURL: workflowRunURL, stage: stage, at: at})
+	out, ok := q.settledTickets[runID]
+	if !ok {
+		out = WorkflowSettled{RunID: runID, Ticket: runID, Attempt: attempt, Stage: stage}
+	}
+	return out, true, nil
+}
+
+// MinutesStoppedRuns reports the runs stopped for GitHub minutes.
+func (q *fakeQueue) MinutesStoppedRuns(context.Context) ([]MinutesStoppedRun, error) {
+	return q.minutesStopped, q.minutesStoppedErr
+}
+
+// ResumeMinutesStopped records the resume and returns the state the run takes.
+func (q *fakeQueue) ResumeMinutesStopped(_ context.Context, runID string, at time.Time, rerunURL, note string) (MinutesResumed, error) {
+	if q.resumeMinutesErr != nil {
+		return MinutesResumed{}, q.resumeMinutesErr
+	}
+	q.resumed = append(q.resumed, resumeMinutesCall{runID: runID, at: at, rerunURL: rerunURL, note: note})
+	attempt := 1
+	if rerunURL == "" {
+		attempt = 2
+	}
+	return MinutesResumed{State: "queued", Attempt: attempt}, nil
+}
+
+// RebuildClaim records the rebuild note and the next attempt a refused rerun
+// moves the claimed run to.
+func (q *fakeQueue) RebuildClaim(_ context.Context, runID string, attempt int, note string, _ time.Time) (int, error) {
+	if q.resumeNoteErr != nil {
+		return 0, q.resumeNoteErr
+	}
+	if q.resumeNotes == nil {
+		q.resumeNotes = map[string]string{}
+	}
+	q.resumeNotes[runID] = note
+	return attempt + 1, nil
+}
+
 // RecordStageRunURL records the Actions run a claim's dispatch started.
 func (q *fakeQueue) RecordStageRunURL(_ context.Context, c Claim, url string) error {
 	if q.stageURLErr != nil {
@@ -527,10 +604,11 @@ func (q *fakeQueue) Reject(_ context.Context, r Rejection) error {
 // fakeWorkflow records the run it was asked to start, and answers each dispatch
 // with the address it was given.
 type fakeWorkflow struct {
-	claims []Claim
-	url    string
-	err    error
-	saved  runner.ModelChoice
+	claims      []Claim
+	url         string
+	err         error
+	errOnResume bool
+	saved       runner.ModelChoice
 }
 
 func (w *fakeWorkflow) SavedChoice(context.Context) runner.ModelChoice { return w.saved }
@@ -538,6 +616,9 @@ func (w *fakeWorkflow) SavedChoice(context.Context) runner.ModelChoice { return 
 func (w *fakeWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {
 	if w.err != nil {
 		return "", w.err
+	}
+	if c.ResumeURL != "" && w.errOnResume {
+		return "", errors.New("rerun refused")
 	}
 	w.claims = append(w.claims, c)
 	return w.url, nil
@@ -691,7 +772,109 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 		Reverts:      &fakeReverts{},
 		Checks:       ChecksDeps{Runs: &fakeChecksRuns{}, GitHub: &fakeChecksGitHub{required: MergeChecks()}, Branch: "main"},
 		RulesetMarks: newFakeRulesetMarks(),
+		Runs:         &fakeWorkflowRuns{},
+		Minutes:      &fakeMinutes{},
 	}
+}
+
+// fakeWorkflowRuns answers InspectRun and RunArtifacts from maps keyed by workflow run
+// URL, recording each read.
+type fakeWorkflowRuns struct {
+	infos         map[string]RunInfo
+	infoErr       map[string]error
+	artifacts     map[string][]RunArtifact
+	artifactsErr  map[string]error
+	inspected     []string
+	artifactCalls []string
+}
+
+func (r *fakeWorkflowRuns) InspectRun(_ context.Context, repo, runURL string) (RunInfo, error) {
+	r.inspected = append(r.inspected, runURL)
+	if err := r.infoErr[runURL]; err != nil {
+		return RunInfo{}, err
+	}
+	info, ok := r.infos[runURL]
+	if !ok {
+		return RunInfo{Repo: repo, Status: "queued"}, nil
+	}
+	if info.Repo == "" {
+		info.Repo = repo
+	}
+	return info, nil
+}
+
+func (r *fakeWorkflowRuns) RunArtifacts(_ context.Context, repo, runURL string) ([]RunArtifact, error) {
+	r.artifactCalls = append(r.artifactCalls, runURL)
+	if err := r.artifactsErr[runURL]; err != nil {
+		return nil, err
+	}
+	return r.artifacts[runURL], nil
+}
+
+// fakeMinutes holds the pauses a poll reads and writes.
+type fakeMinutes struct {
+	pauses   []GitHubMinutesPause
+	readErr  error
+	startErr error
+	probeErr error
+	clearErr error
+	started  []GitHubMinutesPause
+	probes   []probeCall
+	cleared  []string
+}
+
+type probeCall struct {
+	account, repo, runID, runURL string
+	at                           time.Time
+}
+
+func (m *fakeMinutes) Pauses(context.Context) ([]GitHubMinutesPause, error) {
+	if m.readErr != nil {
+		return nil, m.readErr
+	}
+	return slices.Clone(m.pauses), nil
+}
+
+func (m *fakeMinutes) StartPause(_ context.Context, p GitHubMinutesPause, at time.Time) (bool, error) {
+	if m.startErr != nil {
+		return false, m.startErr
+	}
+	for _, existing := range m.pauses {
+		if existing.Account == p.Account && existing.Active(at) {
+			return false, nil
+		}
+	}
+	m.started = append(m.started, p)
+	m.pauses = append(m.pauses, p)
+	return true, nil
+}
+
+func (m *fakeMinutes) RecordProbe(_ context.Context, account, repo, runID, runURL string, at time.Time) error {
+	if m.probeErr != nil {
+		return m.probeErr
+	}
+	m.probes = append(m.probes, probeCall{account: account, repo: repo, runID: runID, runURL: runURL, at: at})
+	for i := range m.pauses {
+		if m.pauses[i].Account == account && m.pauses[i].Active(at) {
+			m.pauses[i].LastProbeAt, m.pauses[i].ProbeRepo, m.pauses[i].ProbeRunID, m.pauses[i].ProbeRunURL = at, repo, runID, runURL
+		}
+	}
+	return nil
+}
+
+func (m *fakeMinutes) ClearPause(_ context.Context, account string) error {
+	if m.clearErr != nil {
+		return m.clearErr
+	}
+	m.cleared = append(m.cleared, account)
+	kept := m.pauses[:0]
+	for _, p := range m.pauses {
+		if p.Account != account {
+			kept = append(kept, p)
+		}
+	}
+	m.pauses = kept
+	return nil
 }
 
 // captureLogs gives d a buffer logger and returns it, so a test can assert
@@ -980,6 +1163,8 @@ func TestPollNamesTheDependencyItWasNotGiven(t *testing.T) {
 		"OpenRewrites": func(d *Deps) { d.OpenRewrites = nil },
 		"Escapes":      func(d *Deps) { d.Escapes = nil },
 		"RulesetMarks": func(d *Deps) { d.RulesetMarks = nil },
+		"Runs":         func(d *Deps) { d.Runs = nil },
+		"Minutes":      func(d *Deps) { d.Minutes = nil },
 	}
 	for name, clear := range unset {
 		t.Run(name, func(t *testing.T) {

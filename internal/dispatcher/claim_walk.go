@@ -63,7 +63,7 @@ func claimStage(cand Candidate, twoStage bool) string {
 // queued (AC1), and a walk whose candidates a non-budget limit withholds reads
 // no history at all (AC5). The OpenCode Go plan's live usage is read at most
 // once too, and only when a candidate's tier is that plan.
-func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, heldOnLabel map[string]bool, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
+func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Relations, links map[string]string, heldOnLabel map[string]bool, minutes minutesState, res *Result, history HistoryLoader, prs openPRCount) ([]Claim, error) {
 	candidates, err := d.Queue.Candidates(ctx)
 	if err != nil {
 		return nil, err
@@ -137,6 +137,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	chooser := newModelChooser(ctx, d, c)
 	var claims []Claim
 	noticed := map[string]bool{}
+	probeUsed := false
 	// deferClaim keeps the withheld claim — with the words its ticket's session
 	// is told and the condition it was already told — and counts the hold the
 	// ceiling stands for under budget; a ceiling no hold reason covers is
@@ -177,6 +178,23 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			deferClaim(cand, stage, ConditionModelsUnchecked, c.Budget, "")
 			continue
 		}
+		minutesHeld := minutes.holds(cand.Repo, cand.Private)
+		probe := false
+		if minutesHeld && !minutes.unreadable && !probeUsed {
+			if p, ok := minutes.active[minutesAccount(cand.Repo)]; ok && p.MayProbe(d.Now()) {
+				probe = true
+			}
+		}
+		if minutesHeld && !probe {
+			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionGitHubMinutes)
+			if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionGitHubMinutes); err != nil {
+				d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
+			}
+			deferClaim(cand, stage, ConditionGitHubMinutes, c.Budget,
+				deferralBody(ConditionGitHubMinutes, claimTier{}, relations[cand.RunID], "", d.Now(), 0))
+			continue
+		}
+		minutesHeld = minutesHeld && !probe
 		est, err := estimateOf(cand.Size)
 		if err != nil {
 			// A failed estimate withholds only this candidate, not the whole
@@ -235,7 +253,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		facts := Facts{Limits: limits, Tuning: c.Tuning.OrDefault(), History: history, ProviderHalted: halted(candPlan), BreakerTripped: tripped,
 			OpenPRs: reviewWIPFor(ctx, d, cand, prs), OpenPRsKnown: prs.known, Relations: relations[cand.RunID], Model: candModel,
 			PeakHeld: PeakHeld(mode, candModel, d.Now(), est.Minutes), DecisionMode: c.DecisionMode, GoUsageHeld: goHeld,
-			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild}
+			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild, GitHubMinutesPaused: minutesHeld}
 		claimVerdict := verdictOf(candPlan)
 		at := d.Now()
 		ok, binding, err := d.Queue.TryClaim(ctx, cand.RunID, at, budget, facts, reservation)
@@ -243,7 +261,13 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			return claims, err
 		}
 		if ok {
-			claims = append(claims, Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict, Stage: stage, Attempt: cand.Attempt, ClaimedAt: at})
+			claim := Claim{RunID: cand.RunID, Repo: cand.Repo, Priority: cand.Priority, Verdict: claimVerdict,
+				Stage: stage, Attempt: cand.Attempt, ClaimedAt: at, ResumeURL: cand.ResumeURL}
+			if probe {
+				claim.ProbeAccount = minutesAccount(cand.Repo)
+				probeUsed = true
+			}
+			claims = append(claims, claim)
 			continue
 		}
 		if binding == "" {

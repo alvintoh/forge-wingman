@@ -113,6 +113,12 @@ func (g GitHub) SavedChoice(ctx context.Context) runner.ModelChoice {
 // workflows' jobs onto the plan; every other claim dispatches no stage, which
 // the workflows' own default reads as build.
 func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
+	if c.ResumeURL != "" {
+		if err := g.RerunFailedJobs(ctx, c.Repo, c.ResumeURL); err != nil {
+			return "", err
+		}
+		return c.ResumeURL, nil
+	}
 	inputs := map[string]string{"run_id": c.RunID, "attempt": strconv.Itoa(c.Attempt)}
 	if c.Stage == StagePlan {
 		inputs["stage"] = StagePlan

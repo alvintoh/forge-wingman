@@ -18,26 +18,27 @@ import (
 // share it: a repository at its cap reads as repo-busy, and every budget
 // ceiling as budget.
 const (
-	HoldConcurrency  = "concurrency"
-	HoldRepoBusy     = "repo-busy"
-	HoldReviewWIP    = "review-wip"
-	HoldLargeCap     = "large-cap"
-	HoldBlocked      = "blocked"
-	HoldBudget       = "budget"
-	HoldJobLimit     = "job-limit"
-	HoldBreaker      = "breaker"
-	HoldLabel        = "hold-label"
-	HoldPaused       = "paused"
-	HoldPeakHours    = "peak-hours"
-	HoldProviderDown = "provider-down"
-	HoldNoEstimate   = "no-estimate"
-	HoldPrivateOptIn = "private-opt-in"
+	HoldConcurrency   = "concurrency"
+	HoldRepoBusy      = "repo-busy"
+	HoldReviewWIP     = "review-wip"
+	HoldLargeCap      = "large-cap"
+	HoldBlocked       = "blocked"
+	HoldBudget        = "budget"
+	HoldJobLimit      = "job-limit"
+	HoldBreaker       = "breaker"
+	HoldLabel         = "hold-label"
+	HoldPaused        = "paused"
+	HoldPeakHours     = "peak-hours"
+	HoldProviderDown  = "provider-down"
+	HoldNoEstimate    = "no-estimate"
+	HoldPrivateOptIn  = "private-opt-in"
+	HoldGitHubMinutes = "github-minutes"
 )
 
 // HoldReasons are the reasons a hold is recorded under, in tie order.
 var HoldReasons = []string{
 	HoldConcurrency, HoldRepoBusy, HoldReviewWIP, HoldLargeCap, HoldBlocked, HoldBudget,
-	HoldJobLimit, HoldBreaker, HoldLabel, HoldPaused, HoldPeakHours, HoldProviderDown, HoldNoEstimate, HoldPrivateOptIn,
+	HoldJobLimit, HoldBreaker, HoldLabel, HoldPaused, HoldPeakHours, HoldProviderDown, HoldNoEstimate, HoldPrivateOptIn, HoldGitHubMinutes,
 }
 
 // holdZone is the owner's zone, whose calendar days a hold is counted on.
@@ -110,6 +111,8 @@ func holdReason(binding string, budget BudgetConfig) string {
 		return HoldNoEstimate
 	case ConditionPrivateOptIn:
 		return HoldPrivateOptIn
+	case ConditionGitHubMinutes:
+		return HoldGitHubMinutes
 	}
 	if strings.HasPrefix(binding, CeilingGoUsage+" ") {
 		return HoldBudget

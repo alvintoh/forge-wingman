@@ -105,6 +105,17 @@ const (
 	stopDetailField   = "stop_detail"
 	buildOutcomeField = "build_outcome"
 
+	// workflowRunURLField and workflowRunStageField are the Actions run and
+	// stage that ended without recording an outcome, kept for a later resume.
+	workflowRunURLField   = "workflow_run_url"
+	workflowRunStageField = "workflow_run_stage"
+	// resumeURLField is the Actions run whose failed jobs the next claim
+	// continues instead of dispatching fresh, cleared when that claim books.
+	resumeURLField = "resume_url"
+	// resumeNoteField is Record's own rebuild note, outside the record's other
+	// fields so the dispatcher can write it before the next attempt builds.
+	resumeNoteField = "resume_note"
+
 	// transientField is Record's own transient-fault class, which the runner
 	// records from the failing step's log and a requeue clears: a run between
 	// attempts carries none.
@@ -598,6 +609,7 @@ func (q *Queue) Candidates(ctx context.Context) ([]dispatcher.Candidate, error) 
 			Attempt:      rowAttempt(data),
 			Held:         heldOn(data),
 			DeferralTold: str(data, deferralToldField),
+			ResumeURL:    str(data, resumeURLField),
 		}
 		if n, _ := data[supersededPRField].(int64); n > 0 {
 			cand.SupersededPR = int(n)
@@ -1228,6 +1240,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 			{Path: claimConcurrencyField, Value: len(running) + 1},
 			{Path: waitingOnField, Value: firestore.Delete},
 			{Path: deferralToldField, Value: firestore.Delete},
+			{Path: resumeURLField, Value: firestore.Delete},
 		}
 		if _, recorded := data[decisionModeField]; !recorded {
 			updates = append(updates, firestore.Update{Path: decisionModeField, Value: string(facts.DecisionMode)})
@@ -1821,6 +1834,8 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 			{Path: decisionModeField, Value: firestore.Delete},
 			{Path: prHeadSHAField, Value: firestore.Delete},
 			{Path: checksResultField, Value: firestore.Delete},
+			{Path: resumeURLField, Value: firestore.Delete},
+			{Path: resumeNoteField, Value: firestore.Delete},
 		}
 		// A queued retry reads a refreshed copy, so a change the prior attempt
 		// recorded no longer differs from it. A planned retry keeps its old

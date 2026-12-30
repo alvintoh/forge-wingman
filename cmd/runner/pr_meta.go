@@ -712,12 +712,16 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
+	notes := append(sum.WorkflowChangesNote(), check.GateRepair...)
+	if rec.ResumeNote != "" {
+		notes = append(notes, "", "**Built again:** "+rec.ResumeNote)
+	}
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.frontEndMarks(),
 		(!check.Planned || check.UnrecordedPlan) && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
 		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated,
-		append(sum.WorkflowChangesNote(), check.GateRepair...)...)
+		notes...)
 	if err != nil {
 		return "", "", err
 	}

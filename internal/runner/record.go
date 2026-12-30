@@ -206,6 +206,12 @@ const (
 	// StopChecksConfigInvalid reports a .wingman/checks.json at the starting
 	// commit that broke one of the checks file's rules.
 	StopChecksConfigInvalid StopReason = "checks-config-invalid"
+	// StopGitHubMinutes reports a workflow run whose job GitHub refused because
+	// the account's Actions minutes were used up, so the job never started.
+	StopGitHubMinutes StopReason = "github-minutes"
+	// StopWorkflowEnded reports a workflow run that ended with no outcome
+	// recorded and was not refused for Actions minutes.
+	StopWorkflowEnded StopReason = "workflow-ended"
 )
 
 // WaitReason names why a run's PR waits for the owner rather than merging itself.
@@ -358,6 +364,9 @@ type Record struct {
 	CancelledBy        string    `firestore:"cancelled_by"`
 	// DecisionMode is how the run's plan decisions were settled when it was claimed, empty for a run claimed before it was recorded.
 	DecisionMode DecisionMode `firestore:"decision_mode"`
+	// ResumeNote says why this attempt was built again after the Actions
+	// minutes pause ended, empty for a run no automatic resume rebuilt.
+	ResumeNote string `firestore:"resume_note"`
 	// CommitSubject is the subject the build committed with, and the PR's title.
 	CommitSubject string `firestore:"commit_subject"`
 	// CommitBody is the commit message after its subject.
@@ -680,6 +689,7 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 	rec.Plan = existing.Plan
 	rec.PriorSettledProviderCostMicros, rec.PriorSettledRunnerMinutes = existing.PriorSettledProviderCostMicros, existing.PriorSettledRunnerMinutes
 	rec.DecisionMode = existing.DecisionMode
+	rec.ResumeNote = existing.ResumeNote
 	rec.WaitReason, rec.WaitDetail, rec.MergedByOwnerAt, rec.MergedSHA = existing.WaitReason, existing.WaitDetail, existing.MergedByOwnerAt, existing.MergedSHA
 	rec.CancelledByOwnerAt, rec.CancelledBy = existing.CancelledByOwnerAt, existing.CancelledBy
 	identityErr := in.Identity.CheckAccount()

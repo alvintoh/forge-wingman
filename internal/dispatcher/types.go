@@ -105,6 +105,12 @@ type Claim struct {
 	// later write to that reservation matches on, so an address or a settle is
 	// never applied to a claim booked since.
 	ClaimedAt time.Time
+	// ResumeURL is the Actions run whose failed jobs continue instead of a fresh
+	// workflow dispatch, empty for a normal claim.
+	ResumeURL string
+	// ProbeAccount is the GitHub account this claim is the paused pause's one
+	// daily probe for, empty for any other claim.
+	ProbeAccount string
 }
 
 // Config is the boundary a poll admits inside: the repositories it may

@@ -5,22 +5,39 @@ import (
 	"errors"
 )
 
-// dispatch starts the claimed run, returning it to the queue if GitHub refused
-// it. A release that fails too is joined to the dispatch error rather than
-// replacing it, so the run is not silently left claimed.
-func dispatch(ctx context.Context, d Deps, claim Claim) error {
+// dispatch starts the claimed run, returning the Actions run address, and
+// returns the run to the queue if GitHub refused it. A rerun of a saved model
+// result that GitHub refuses falls back to a fresh dispatch and records why the
+// run was built again. A release that fails too is joined to the dispatch error
+// rather than replacing it, so the run is not silently left claimed.
+func dispatch(ctx context.Context, d Deps, claim Claim) (string, error) {
 	recordVerdict(ctx, d, claim)
 	stageURL, err := d.Workflow.Dispatch(ctx, claim)
+	if err != nil && claim.ResumeURL != "" {
+		d.Logger.Warn("runRerunFailed", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
+		fallback := claim
+		fallback.ResumeURL = ""
+		next, rerr := d.Queue.RebuildClaim(ctx, claim.RunID, claim.Attempt, minutesRebuildRerunFailed, d.Now())
+		if rerr != nil {
+			d.Logger.Warn("runRebuildAttemptFailed", "run", claim.RunID, "err", rerr.Error())
+		} else {
+			fallback.Attempt = next
+			stageURL, err = d.Workflow.Dispatch(ctx, fallback)
+			if err == nil {
+				claim = fallback
+			}
+		}
+	}
 	if err == nil {
 		d.Logger.Info("runDispatched", "run", claim.RunID, "repo", claim.Repo, "priority", claim.Priority, "verdict", string(claim.Verdict))
 		recordStageRunURL(ctx, d, claim, stageURL)
-		return nil
+		return stageURL, nil
 	}
 	d.Logger.Error("runDispatchFailed", "run", claim.RunID, "repo", claim.Repo, "err", err)
 	if rerr := d.Queue.Release(ctx, claim.RunID, d.Now()); rerr != nil {
-		return errors.Join(err, rerr)
+		return "", errors.Join(err, rerr)
 	}
-	return err
+	return "", err
 }
 
 // recordStageRunURL records the Actions run a claim's dispatch started on that

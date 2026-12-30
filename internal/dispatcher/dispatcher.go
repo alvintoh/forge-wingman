@@ -188,6 +188,9 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	res.delegation = withdrawWaiting(ctx, d)
 	LogPhase(d.Logger, "withdraw", start, d.Now())
 	start = d.Now()
+	minutes := reconcileMinutes(ctx, d, issues)
+	LogPhase(d.Logger, "minutes", start, d.Now())
+	start = d.Now()
 	var prs openPRCount
 	if listed {
 		prs, res.Reach = countOpenPRs(ctx, d, c.Repos)
@@ -198,7 +201,7 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	var claims []Claim
 	var claimErr error
 	if listed {
-		claims, claimErr = admitClaims(ctx, d, c, relations, links, heldOnLabel, &res, history, prs)
+		claims, claimErr = admitClaims(ctx, d, c, relations, links, heldOnLabel, minutes, &res, history, prs)
 	}
 	LogPhase(d.Logger, "claim", start, d.Now())
 	start = d.Now()
@@ -213,9 +216,17 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	start = d.Now()
 	for _, claim := range claims {
 		startTicket(ctx, d, claim)
-		if err := dispatch(ctx, d, claim); err != nil {
+		stageURL, err := dispatch(ctx, d, claim)
+		if err != nil {
 			phaseErrs = append(phaseErrs, err)
 			continue
+		}
+		if claim.ProbeAccount != "" {
+			if err := d.Minutes.RecordProbe(ctx, claim.ProbeAccount, claim.Repo, claim.RunID, stageURL, d.Now()); err != nil {
+				d.Logger.Warn("githubMinutesProbeNotRecorded", "run", claim.RunID, "account", claim.ProbeAccount, "err", err.Error())
+			} else {
+				d.Logger.Info("githubMinutesProbeDispatched", "run", claim.RunID, "account", claim.ProbeAccount)
+			}
 		}
 		res.Dispatched = append(res.Dispatched, claim.RunID)
 	}

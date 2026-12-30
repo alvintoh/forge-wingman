@@ -126,7 +126,7 @@ const holdLabelWords = "Build held: waiting for the " + holdTicketLabel + " labe
 // a deferral nothing is to be told about.
 func deferralBody(binding string, tier claimTier, rel Relations, model string, now time.Time, minutes int64) string {
 	switch binding {
-	case ConditionEstimateFailed, ConditionModelsUnchecked, ConditionDelegationUnread:
+	case ConditionEstimateFailed, ConditionModelsUnchecked, ConditionDelegationUnread, ConditionGitHubMinutes:
 		return ""
 	case ConditionBlocked:
 		return blockerWords(rel)
