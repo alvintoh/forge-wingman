@@ -3,7 +3,7 @@ import { useInbox } from "../inbox-context";
 import { TryAgainPill } from "../pill-button";
 import { useProjectFilter } from "../project-filter";
 import { CancelDialog } from "./cancel-dialog";
-import { cancelKey, isCancelHeld } from "./cancel-state";
+import { isCancelHeld } from "./cancel-state";
 import {
   type Cell,
   LIST_DIALOG_ATTR,
@@ -15,10 +15,11 @@ import {
 import { type KindChip, emptyWords, filterRuns, selectionWords, shownWords } from "./kind";
 import { KindChips } from "./kind-chips";
 import { MergeDialog } from "./merge-dialog";
+import { isMergeHeld } from "./merge-state";
 import { type Composing, RetryDialog } from "./retry-dialog";
 import { InboxRow } from "./row";
 import { RowSheet } from "./row-sheet";
-import type { InboxRun } from "./run";
+import { type InboxRun, attemptKey } from "./run";
 
 // InboxSection is the inbox's ACTIONS section: the PRs that wait on the owner, and the runs that
 // stopped. A row opens its sheet of actions; its MERGE PR opens its confirm and then shows
@@ -245,9 +246,9 @@ export function InboxSection() {
   const sheetRun = sheet?.run;
   const busy =
     sheetRun !== undefined &&
-    (rows[sheetRun.run]?.status === "merging" ||
-      isCancelHeld(cancels[cancelKey(sheetRun)]) ||
-      retries[sheetRun.run]?.status === "sending");
+    (isMergeHeld(rows[attemptKey(sheetRun)]) ||
+      isCancelHeld(cancels[attemptKey(sheetRun)]) ||
+      retries[attemptKey(sheetRun)]?.status === "sending");
 
   // However the sheet closed, focus goes back to the row that opened it.
   function handleSheetClose() {
@@ -318,8 +319,8 @@ export function InboxSection() {
                     key={run.run}
                     run={run}
                     now={state.readAt}
-                    state={rows[run.run]}
-                    cancel={cancels[cancelKey(run)]}
+                    state={rows[attemptKey(run)]}
+                    cancel={cancels[attemptKey(run)]}
                     stop={stop?.run === run.run ? stop.cell : undefined}
                     onOpen={handleSheetOpen}
                     onMerge={handleMerge}
@@ -342,7 +343,7 @@ export function InboxSection() {
         <MergeDialog opened={target} onClose={handleClose} onConfirm={handleConfirm} />
         <RetryDialog
           opened={composing}
-          state={composing === null ? undefined : retries[composing.run.run]}
+          state={composing === null ? undefined : retries[attemptKey(composing.run)]}
           draftOf={draftOf}
           onDraft={setDraft}
           onClose={handleComposeClose}

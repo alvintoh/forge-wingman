@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { InboxContext } from "../inbox-context";
 import { type Cancels, useCancels } from "./cancel-state";
-import { type Merges, useMerges } from "./merge-state";
+import { type Merges, useMerges, withHeldRuns } from "./merge-state";
+import { useFates } from "./remembered";
 import { type Retries, useRetries } from "./retry-state";
 import { type InboxRun, isInbox } from "./run";
 
@@ -14,6 +15,8 @@ type InboxState = {
   runs: InboxRun[];
   // When the list was read, so every row's age is against one clock.
   readAt: number;
+  // When that read was asked for, which is what it can vouch for.
+  askedAt: number;
   // A re-read failed while an earlier read is on screen.
   stale: boolean;
 };
@@ -37,6 +40,7 @@ function useInboxRead(): InboxRead {
     status: "loading",
     runs: [],
     readAt: 0,
+    askedAt: 0,
     stale: false,
   });
   const [attempt, setAttempt] = useState(0);
@@ -46,6 +50,7 @@ function useInboxRead(): InboxRead {
     const controller = new AbortController();
 
     async function read() {
+      const askedAt = Date.now();
       const response = await fetch("/api/inbox", {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(READ_DEADLINE_MS)]),
         cache: attempt === 0 ? "default" : "reload",
@@ -60,7 +65,7 @@ function useInboxRead(): InboxRead {
       if (controller.signal.aborted) {
         return;
       }
-      setState({ status: "ready", runs: body.runs, readAt: Date.now(), stale: false });
+      setState({ status: "ready", runs: body.runs, readAt: Date.now(), askedAt, stale: false });
       setFetching(false);
     }
 
@@ -72,7 +77,7 @@ function useInboxRead(): InboxRead {
       setState((previous) =>
         previous.status === "ready"
           ? { ...previous, stale: true }
-          : { status: "error", runs: [], readAt: 0, stale: false },
+          : { status: "error", runs: [], readAt: 0, askedAt: 0, stale: false },
       );
       setFetching(false);
     });
@@ -85,7 +90,7 @@ function useInboxRead(): InboxRead {
     setAttempt((n) => n + 1);
   }, []);
   const retry = useCallback(() => {
-    setState({ status: "loading", runs: [], readAt: 0, stale: false });
+    setState({ status: "loading", runs: [], readAt: 0, askedAt: 0, stale: false });
     setFetching(true);
     setAttempt((n) => n + 1);
   }, []);
@@ -103,10 +108,14 @@ type InboxProviderProps = {
  */
 export function InboxProvider({ children }: InboxProviderProps) {
   const read = useInboxRead();
-  const merges = useMerges(read.refresh);
-  const retries = useRetries(read.refresh, merges.announce);
-  const cancels = useCancels(read.refresh, merges.announce);
+  const fateOf = useFates(read);
+  const { showMerged, ...merges } = useMerges(fateOf, read.refresh);
+  const retries = useRetries(fateOf, read.refresh, merges.announce);
+  const cancels = useCancels(fateOf, read.refresh, merges.announce, showMerged);
+  const state = { ...read.state, runs: withHeldRuns(read.state.runs, merges.rows) };
   return (
-    <InboxContext value={{ ...read, ...merges, ...retries, ...cancels }}>{children}</InboxContext>
+    <InboxContext value={{ ...read, state, ...merges, ...retries, ...cancels }}>
+      {children}
+    </InboxContext>
   );
 }

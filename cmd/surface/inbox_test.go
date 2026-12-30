@@ -617,3 +617,51 @@ func TestInboxMarksAPRRetryableOnlyWhileItIsADraft(t *testing.T) {
 		})
 	}
 }
+
+func getMerged(d Deps) *httptest.ResponseRecorder {
+	d.SPA, d.Logger = fstest.MapFS{}, discardLogger()
+	rec := httptest.NewRecorder()
+	newMux(d).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/inbox?merged=r1", nil))
+	return rec
+}
+
+func TestInboxSaysWhetherARunItNoLongerListsWasMerged(t *testing.T) {
+	for name, tt := range map[string]struct {
+		state dispatcher.PullStatus
+		edit  func(*runner.Record)
+		want  string
+	}{
+		"merged":         {state: dispatcher.PullStatus{Merged: true}, want: "{\"merged\":true}\n"},
+		"closed":         {state: dispatcher.PullStatus{}, want: "{\"merged\":false}\n"},
+		"no PR to merge": {state: dispatcher.PullStatus{Merged: true}, edit: func(r *runner.Record) { r.PRURL = "" }, want: "{\"merged\":false}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			merger, runs, list := &stubMerger{state: tt.state}, mergeRows(tt.edit), &stubInbox{}
+			rec := getMerged(Deps{Merger: merger, Runs: runs, Inbox: list})
+			if rec.Code != http.StatusOK || rec.Body.String() != tt.want {
+				t.Fatalf("answer = %d %s, want 200 %s", rec.Code, rec.Body.String(), tt.want)
+			}
+			if len(merger.merged) != 0 || len(runs.merges) != 0 || list.reads.Load() != 0 {
+				t.Fatalf("merged %v, recorded %v, listed %d times; want the one PR read and nothing written", merger.merged, runs.merges, list.reads.Load())
+			}
+		})
+	}
+}
+
+func TestInboxNeverAnswersAMergeItCouldNotRead(t *testing.T) {
+	for name, tt := range map[string]struct {
+		deps Deps
+		want int
+	}{
+		"no merge token": {Deps{Runs: mergeRows(nil)}, http.StatusServiceUnavailable},
+		"no run store":   {Deps{Merger: readyToMerge()}, http.StatusServiceUnavailable},
+		"no such run":    {Deps{Merger: readyToMerge(), Runs: &stubRuns{}}, http.StatusNotFound},
+		"GitHub unread":  {Deps{Merger: &stubMerger{stateErr: errors.New("timeout")}, Runs: mergeRows(nil)}, http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := getMerged(tt.deps); rec.Code != tt.want {
+				t.Fatalf("answer = %d %s, want %d", rec.Code, rec.Body.String(), tt.want)
+			}
+		})
+	}
+}
