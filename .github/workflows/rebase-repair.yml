@@ -4,6 +4,9 @@
 # command refuses one), and runs the resolved branch's gates in the checks image with no network.
 # It bundles the resolved branch only once those gates pass, and pushes nothing. The bundle is
 # uploaded as `rebase-repair`, which run.yml's pr job pushes; with none it stops on the conflict.
+#
+# Given `gate`, the same job fixes that failing gate on the branch instead, from the `gate-output`
+# check.yml uploaded, and uploads `gate-repair`, a bundle run.yml checks again before any job uses it.
 name: rebase-repair
 
 on:
@@ -18,9 +21,21 @@ on:
       runner_sha256:
         type: string
         required: true
-      main_sha256:
+      # The artifact holding the branch, as wingman.bundle.
+      bundle:
         type: string
         required: true
+      # Its checksum, from the job that wrote it: a job the branch's code runs in can replace an artifact.
+      bundle_sha256:
+        type: string
+        required: true
+      # Needed for a rebase: with none, main's bundle fails its check.
+      main_sha256:
+        type: string
+        default: ''
+      gate:
+        type: string
+        default: ''
     secrets:
       GEMINI_API_KEY:
         required: false
@@ -31,6 +46,9 @@ on:
       # on resolved and reports the round's final outcome, which may still reject it.
       outcome:
         value: ${{ jobs.repair.outputs.outcome }}
+      # The checksum of the bundle a resolved round uploaded, which the jobs that read it verify.
+      bundle_sha256:
+        value: ${{ jobs.repair.outputs.bundle_sha256 }}
       duration_s:
         value: ${{ jobs.repair.outputs.duration_s }}
 
@@ -46,10 +64,12 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # A repair that breaks is a run without one: the pr job then stops on the conflict.
+    # A repair that breaks is a run without one: the pr job then stops on the conflict, or opens
+    # the PR with its gate still failing.
     continue-on-error: true
     outputs:
       outcome: ${{ steps.outcome.outputs.outcome }}
+      bundle_sha256: ${{ steps.outcome.outputs.bundle_sha256 }}
       duration_s: ${{ steps.outcome.outputs.duration_s }}
     env:
       # model.yml's CHECKS_IMAGE: the repair gates run in the image the build's checks do.
@@ -63,20 +83,33 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: bundle
+          name: ${{ inputs.bundle }}
           path: ${{ runner.temp }}
 
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
+
       # The main pr-meta's trial conflicted with, since this checkout keeps no credential to fetch it.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - if: inputs.gate == ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: main-bundle
           path: ${{ runner.temp }}
 
       # Another bundle than the trial's fails the job, and the pr job stops on the conflict.
       - name: Verify main's bundle
+        if: inputs.gate == ''
         env:
           MAIN_SHA256: ${{ inputs.main_sha256 }}
         run: echo "$MAIN_SHA256  $RUNNER_TEMP/main.bundle" | sha256sum --check --strict -
+
+      - if: inputs.gate != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: gate-output
+          path: ${{ runner.temp }}
 
       # forge-wingman's own files are read from here, never from the workspace, which holds the target's code.
       - id: source
@@ -141,16 +174,26 @@ jobs:
           GOOGLE_CLOUD_PROJECT: ${{ steps.auth.outputs.project_id }}
           BRANCH: ${{ inputs.branch }}
           MODEL: ${{ inputs.model }}
+          GATE: ${{ inputs.gate }}
           AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
           AGENT_EGRESS: ${{ vars.WINGMAN_AGENT_EGRESS }}
           WINGMAN_ACCOUNT: ${{ vars.WINGMAN_ACCOUNT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          "$RUNNER_TEMP/runner" rebase-repair -bundle "$RUNNER_TEMP/wingman.bundle" -branch "$BRANCH" \
-            -remote "$RUNNER_TEMP/main.bundle" -base refs/remotes/origin/main \
+          repair=( -remote "$RUNNER_TEMP/main.bundle" -base refs/remotes/origin/main )
+          # Code the model wrote printed the gate's output, so it travels as one quoted argument. The
+          # gate is fixed on the commit the build started from, so nothing newer is fetched.
+          if [[ -n "$GATE" ]]; then
+            repair=( -remote . -base HEAD -gate "$GATE" -gate-output "$(cat "$RUNNER_TEMP/gate-output.txt")" )
+          fi
+          "$RUNNER_TEMP/runner" rebase-repair -bundle "$RUNNER_TEMP/wingman.bundle" -branch "$BRANCH" "${repair[@]}" \
             -out "$RUNNER_TEMP/rebase-repair" -model "$MODEL" -ticket-file "$RUNNER_TEMP/ticket.json" \
             -agent-image "$AGENT_IMAGE" -checks-image "$CHECKS_IMAGE" -agent-egress "$AGENT_EGRESS"
+
+      # run.yml's jobs read a branch from wingman.bundle whichever artifact holds it.
+      - if: ${{ !cancelled() && inputs.gate != '' && steps.repair.outcome == 'success' }}
+        run: cp "$RUNNER_TEMP/rebase-repair/rebase-repair.bundle" "$RUNNER_TEMP/wingman.bundle"
 
       # The bundle is written only once the gates pass, and the step succeeds only after it is.
       # Its name is repairBundleName in internal/runner/rebase_repair.go, which the pr job reads.
@@ -158,8 +201,8 @@ jobs:
         if: ${{ !cancelled() && steps.repair.outcome == 'success' && steps.repair.outputs.bundle != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: rebase-repair
-          path: ${{ steps.repair.outputs.bundle }}
+          name: ${{ inputs.gate != '' && 'gate-repair' || 'rebase-repair' }}
+          path: ${{ inputs.gate != '' && format('{0}/wingman.bundle', runner.temp) || steps.repair.outputs.bundle }}
           if-no-files-found: error
           retention-days: 1
 
@@ -169,10 +212,12 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           UPLOADED: ${{ steps.upload.outcome }}
+          BUNDLE: ${{ steps.repair.outputs.bundle }}
         run: |
           outcome=failed
           [[ "$UPLOADED" == success ]] && outcome=resolved
           echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          [[ "$outcome" == failed ]] || echo "bundle_sha256=$(sha256sum "$BUNDLE" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           [[ -z "${REPAIR_STARTED:-}" ]] || echo "duration_s=$(( $(date +%s) - REPAIR_STARTED ))" >> "$GITHUB_OUTPUT"
 
       # Removes any container or egress network a killed round left behind, containers first: a network in use cannot be removed.

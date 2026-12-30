@@ -63,6 +63,9 @@ on:
         value: ${{ jobs.build.outputs.branch }}
       changed:
         value: ${{ jobs.build.outputs.changed }}
+      # The checksum of the uploaded bundle, which every job that reads it verifies.
+      bundle_sha256:
+        value: ${{ jobs.build.outputs.bundle_sha256 }}
       summary:
         value: ${{ jobs.build.outputs.summary }}
       # loop_detail names why the pre-PR loop left the PR a draft.
@@ -90,6 +93,7 @@ jobs:
       attempt_id: ${{ steps.build.outputs.attempt_id }}
       branch: ${{ steps.build.outputs.branch }}
       changed: ${{ steps.build.outputs.changed }}
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
       summary: ${{ steps.build.outputs.summary }}
       loop_detail: ${{ steps.build.outputs.loop_detail }}
     steps:
@@ -199,11 +203,14 @@ jobs:
           retention-days: 1
 
       # wingman.bundle here, in run.yml's check, pr-meta and pr jobs and in rebase-repair.yml is bundleName in internal/runner/build.go.
-      - if: steps.build.outputs.changed == 'true'
+      - id: bundle
+        if: steps.build.outputs.changed == 'true'
         env:
           GIT_CONFIG_NOSYSTEM: "1"
           GIT_CONFIG_GLOBAL: /dev/null
-        run: git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle verify --quiet "$RUNNER_TEMP/wingman.bundle"
+        run: |
+          git -c core.hooksPath=/dev/null -c core.fsmonitor=false bundle verify --quiet "$RUNNER_TEMP/wingman.bundle"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/wingman.bundle" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - if: steps.build.outputs.changed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

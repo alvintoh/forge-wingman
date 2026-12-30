@@ -117,8 +117,8 @@ func TestARunReadsItsOwnFilesFromItsOwnSource(t *testing.T) {
 	if action := readRepoFile(t, ".github", "actions", "runner-source", "action.yml"); !strings.Contains(action, "outputs:\n  dir:\n") {
 		t.Error("runner-source has no dir output, which every step above reads")
 	}
-	if !slices.Equal(workspaceToolchains, []string{"run.yml"}) || !strings.Contains(workflowJob(t, "run.yml", "check"), "          go-version-file: go.mod\n") {
-		t.Errorf("the workspace's go.mod sets the toolchain in %v, want run.yml's check job alone", workspaceToolchains)
+	if !slices.Equal(workspaceToolchains, []string{"check.yml"}) || !strings.Contains(workflowJob(t, "check.yml", "gates"), "          go-version-file: go.mod\n") {
+		t.Errorf("the workspace's go.mod sets the toolchain in %v, want check.yml alone", workspaceToolchains)
 	}
 	for file, want := range map[string]int{"run.yml": 2, "model.yml": 1, "fix-round.yml": 1, "rebase-repair.yml": 1, "pr-review.yml": 4, "runner-binary": 1} {
 		if sourced[file] != want {

@@ -17,7 +17,7 @@ const (
 // A result comes from one step that finished: the command's own, or the four fixed steps', which
 // run only where it answered mode=default. Anything else leaves failed_gate empty.
 func TestTheCheckJobNamesAGateOnlyFromAFinishedStep(t *testing.T) {
-	job := workflowComment.ReplaceAllString(workflowJob(t, "run.yml", "check"), "")
+	job := workflowComment.ReplaceAllString(workflowJob(t, "check.yml", "gates"), "")
 	head, steps, _ := strings.Cut(job, "    steps:\n")
 	if want := "      failed_gate: ${{ steps.configured.outputs.failed_gate || steps.gate.outputs.failed_gate }}\n"; !strings.Contains(head, want) {
 		t.Errorf("the check job lacks %q", want)
@@ -27,6 +27,8 @@ func TestTheCheckJobNamesAGateOnlyFromAFinishedStep(t *testing.T) {
 		t.Fatal("the check job runs no gates of the repository's own")
 	}
 	own, after, _ := strings.Cut(after, "\n      - ")
+	// The last steps name a repair, never a gate.
+	after, _, _ = strings.Cut(after, "\n      - id: repairable\n")
 	condition := regexp.MustCompile(`(?m)^(?:      - |        )if: (.*)$`)
 	for _, m := range condition.FindAllStringSubmatch(before, -1) {
 		if m[1] != hasFile {
@@ -56,14 +58,14 @@ func TestTheCheckJobNamesAGateOnlyFromAFinishedStep(t *testing.T) {
 }
 
 func TestTheCheckJobGivesTheGatesWhatTheBuildDoes(t *testing.T) {
-	job := workflowJob(t, "run.yml", "check")
+	job := workflowJob(t, "check.yml", "gates")
 	for _, want := range []string{
 		"      CHECKS_IMAGE: " + checksImage(t) + "\n",
 		"    timeout-minutes: 45\n",
 		"      - " + "if: " + hasFile + "\n        run: docker pull \"$CHECKS_IMAGE\"\n",
 		"      - " + "if: " + hasFile + "\n        uses: oven-sh/setup-bun@",
-		`        run: '"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE"'` + "\n",
-		"          sha256: ${{ needs.ticket.outputs.runner_sha256 }}\n",
+		`        run: '"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE" -logs "$RUNNER_TEMP"'` + "\n",
+		"          sha256: ${{ inputs.runner_sha256 }}\n",
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("the check job lacks %q", want)
@@ -73,7 +75,7 @@ func TestTheCheckJobGivesTheGatesWhatTheBuildDoes(t *testing.T) {
 
 // The branch can add or delete a checks file; only the starting commit's counts.
 func TestTheCheckJobLooksForTheStartingCommitsChecksFile(t *testing.T) {
-	script := stepScript(t, "run.yml", "check", "      - id: file\n")
+	script := stepScript(t, "check.yml", "gates", "      - id: file\n")
 	const add = "mkdir -p .wingman && echo {} > .wingman/checks.json && git add . && git commit -qm file\n"
 	for name, tt := range map[string]struct{ start, branch, want string }{
 		"the start has one":      {add, "git rm -q -r .wingman && git commit -qm gone\n", "present=true"},
@@ -100,13 +102,13 @@ func TestTheCheckJobLooksForTheStartingCommitsChecksFile(t *testing.T) {
 // Every fixed gate may fail without stopping the job, so only its outcome, never its conclusion,
 // says that it did.
 func TestTheFixedGatesRunOnTheBranchAndReportTheirOutcomes(t *testing.T) {
-	job := workflowJob(t, "run.yml", "check")
+	job := workflowJob(t, "check.yml", "gates")
 	for marker, want := range map[string]string{
 		"name: Check out the branch": "        run: git checkout -q \"$BRANCH\"\n",
-		"id: gofmt":                  "        run: test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; }\n",
-		"id: vet":                    "        run: go vet ./...\n",
-		"id: lint":                   "        run: golangci-lint run\n",
-		"id: test":                   "        run: go test -race -shuffle=on -cover ./...\n",
+		"id: gofmt":                  "        run: test -z \"$(gofmt -l .)\" || { gofmt -l .; exit 1; } | tee \"$RUNNER_TEMP/gofmt.log\"\n",
+		"id: vet":                    "        run: go vet ./... 2>&1 | tee \"$RUNNER_TEMP/vet.log\"\n",
+		"id: lint":                   "        run: golangci-lint run 2>&1 | tee \"$RUNNER_TEMP/golangci-lint.log\"\n",
+		"id: test":                   "        run: go test -race -shuffle=on -cover ./... 2>&1 | tee \"$RUNNER_TEMP/test.log\"\n",
 		"id: gate": `          GOFMT: ${{ steps.gofmt.outcome }}
           VET: ${{ steps.vet.outcome }}
           LINT: ${{ steps.lint.outcome }}
@@ -121,12 +123,12 @@ func TestTheFixedGatesRunOnTheBranchAndReportTheirOutcomes(t *testing.T) {
 
 // The limit travels in GOFLAGS, so the command stays the one every copy of it runs.
 func TestEveryCopyOfTheGoTestGateAllowsTwentyMinutes(t *testing.T) {
-	const command = "go test -race -shuffle=on -cover ./...\n"
+	const command = "go test -race -shuffle=on -cover ./..."
 	for name, tt := range map[string]struct{ text, want string }{
-		"ci.yml": {workflowJob(t, "ci.yml", "go"), "      - run: " + command + "        env:\n          GOFLAGS: -timeout=20m\n"},
-		"run.yml": {stepText(t, workflowJob(t, "run.yml", "check"), "      - id: test\n") + "\n",
-			"        env:\n          GOFLAGS: -timeout=20m\n        run: " + command},
-		"Makefile": {readRepoFile(t, "Makefile"), "\tGOFLAGS=\"-timeout=20m $$(go env GOFLAGS)\" " + command},
+		"ci.yml": {workflowJob(t, "ci.yml", "go"), "      - run: " + command + "\n        env:\n          GOFLAGS: -timeout=20m\n"},
+		"check.yml": {stepText(t, workflowJob(t, "check.yml", "gates"), "      - id: test\n") + "\n",
+			"        env:\n          GOFLAGS: -timeout=20m\n        run: " + command + " 2>&1 | tee"},
+		"Makefile": {readRepoFile(t, "Makefile"), "\tGOFLAGS=\"-timeout=20m $$(go env GOFLAGS)\" " + command + "\n"},
 	} {
 		if !strings.Contains(tt.text, tt.want) {
 			t.Errorf("%s lacks %q", name, tt.want)
@@ -135,7 +137,7 @@ func TestEveryCopyOfTheGoTestGateAllowsTwentyMinutes(t *testing.T) {
 }
 
 func TestTheFixedGatesNameTheFirstThatDidNotPass(t *testing.T) {
-	script := stepScript(t, "run.yml", "check", "      - id: gate\n")
+	script := stepScript(t, "check.yml", "gates", "      - id: gate\n")
 	for want, outcomes := range map[string][4]string{
 		"none":          {"success", "success", "success", "success"},
 		"gofmt":         {"failure", "failure", "success", "success"},

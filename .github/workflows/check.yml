@@ -1,0 +1,208 @@
+# The gates of a run's bundled branch, called by run.yml on the build's bundle and again on what a
+# gate repair wrote. The branch's code runs here, so the job holds nothing it could misuse: no token
+# and no secret, over the checkout run.yml's ticket job packed. The gates are the ones the starting
+# commit's .wingman/checks.json names, or four fixed Go steps where it has none, so the branch cannot
+# redefine one; a failing gate is named, not fatal.
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      runner_sha256:
+        type: string
+        required: true
+      base_sha256:
+        type: string
+        required: true
+      branch:
+        type: string
+        required: true
+      # The artifact holding the branch, as wingman.bundle.
+      bundle:
+        type: string
+        required: true
+      # Its checksum, from the job that wrote it: a job the branch's code runs in can replace an artifact.
+      bundle_sha256:
+        type: string
+        required: true
+      # The build's summary. Given one, a failing gate that is the build's only problem is named in
+      # repair_gate and what it printed is uploaded as `gate-output`.
+      summary:
+        type: string
+        default: ''
+    outputs:
+      failed_gate:
+        value: ${{ jobs.gates.outputs.failed_gate }}
+      repair_gate:
+        value: ${{ jobs.gates.outputs.repair_gate }}
+
+permissions: {}
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    # check-gates stops itself at 40 minutes and names the gate it was in; the other five are for
+    # the steps before it. A job stopped here names no gate, which reads as unfinished.
+    timeout-minutes: 45
+    env:
+      # model.yml's CHECKS_IMAGE: these gates run in the image the build's checks do.
+      CHECKS_IMAGE: golang:1.27.1@sha256:162be5298a40ed317005c8339c6de4d10d3eef336d66dc8e9259b03ab9d3a6d2
+    # No id-token grant is what keeps the runner identity out of the branch's code.
+    permissions: {}
+    # A check that breaks is reported by pr-meta as a failing one.
+    continue-on-error: true
+    defaults:
+      run:
+        # Naming the shell turns pipefail on, so a gate piped to its log still fails.
+        shell: bash
+    outputs:
+      # One of the two steps writes it. Neither does when the job stops before a result, which
+      # pr-meta and record read as unfinished.
+      failed_gate: ${{ steps.configured.outputs.failed_gate || steps.gate.outputs.failed_gate }}
+      repair_gate: ${{ steps.output.outcome == 'success' && steps.repairable.outputs.gate || '' }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: base
+          path: ${{ runner.temp }}
+
+      # A missing or wrong base fails the job before a gate is named, which pr-meta reports as check.
+      - name: Restore the checkout
+        env:
+          BASE_SHA256: ${{ inputs.base_sha256 }}
+          # As actions/checkout does: with no token here, downloading an LFS file would fail.
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          base="$RUNNER_TEMP/base.tar"
+          echo "$BASE_SHA256  $base" | sha256sum --check --strict -
+          tar -xf "$base"
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::the packed checkout is not at ${GITHUB_SHA}"; exit 1; }
+          git reset --quiet --hard
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.bundle }}
+          path: ${{ runner.temp }}
+
+      - name: Verify the branch's bundle
+        env:
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/wingman.bundle" | sha256sum --check --strict -
+
+      # Only the ref: check-gates reads the checks file from the starting commit, still checked out.
+      # The pattern is branchPattern in internal/runner/build_test.go.
+      - name: Fetch the branch
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
+          git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+
+      - uses: $/.github/actions/runner-binary
+        with:
+          sha256: ${{ inputs.runner_sha256 }}
+
+      - uses: $/.github/actions/golangci-lint
+
+      # Whether to fetch what the file's gates run on. check-gates itself decides which gates run,
+      # so a file this step missed is reported as check, never as a pass.
+      - id: file
+        name: Look for a checks file
+        run: |
+          if git cat-file -e "${GITHUB_SHA}:.wingman/checks.json"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.file.outputs.present == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+          # A run from main also executes branch code, which can write main's shared cache.
+          no-cache: true
+
+      - if: steps.file.outputs.present == 'true'
+        run: docker pull "$CHECKS_IMAGE"
+
+      # Writes mode, and in mode configured the failed gate. Every gate runs in a container.
+      - id: configured
+        name: Run the repository's own gates
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: '"$RUNNER_TEMP/runner" check-gates -branch "$BRANCH" -checks-image "$CHECKS_IMAGE" -logs "$RUNNER_TEMP"'
+
+      # The target's go.mod, from the workspace: this job runs the target's own gates.
+      - if: steps.configured.outputs.mode == 'default'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check out the branch
+        if: steps.configured.outputs.mode == 'default'
+        env:
+          BRANCH: ${{ inputs.branch }}
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: git checkout -q "$BRANCH"
+
+      # The Makefile's check target, a step per gate, named as the runner's gates are. Each
+      # leaves what it printed where check-gates leaves a configured gate's.
+      - id: gofmt
+        if: steps.configured.outputs.mode == 'default'
+        continue-on-error: true
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; } | tee "$RUNNER_TEMP/gofmt.log"
+
+      - id: vet
+        if: steps.configured.outputs.mode == 'default'
+        continue-on-error: true
+        run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/vet.log"
+
+      - id: lint
+        if: steps.configured.outputs.mode == 'default'
+        continue-on-error: true
+        run: golangci-lint run 2>&1 | tee "$RUNNER_TEMP/golangci-lint.log"
+
+      - id: test
+        if: steps.configured.outputs.mode == 'default'
+        continue-on-error: true
+        env:
+          GOFLAGS: -timeout=20m
+        run: go test -race -shuffle=on -cover ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - id: gate
+        name: Name the failing gate
+        if: steps.configured.outputs.mode == 'default'
+        env:
+          GOFMT: ${{ steps.gofmt.outcome }}
+          VET: ${{ steps.vet.outcome }}
+          LINT: ${{ steps.lint.outcome }}
+          TEST: ${{ steps.test.outcome }}
+        run: |
+          gate=none
+          for g in "gofmt:$GOFMT" "vet:$VET" "golangci-lint:$LINT" "test:$TEST"; do
+            [[ "${g#*:}" == success ]] || { gate="${g%%:*}"; break; }
+          done
+          echo "failed_gate=${gate}" >> "$GITHUB_OUTPUT"
+
+      # The branch's code has run in this job, so this answer only starts a repair or none: the
+      # repaired branch is checked again by a job of its own.
+      - id: repairable
+        name: Decide whether a repair may fix the gate
+        if: inputs.summary != '' && (steps.configured.outputs.failed_gate || steps.gate.outputs.failed_gate || 'none') != 'none'
+        continue-on-error: true
+        env:
+          GATE: ${{ steps.configured.outputs.failed_gate || steps.gate.outputs.failed_gate }}
+          SUMMARY: ${{ inputs.summary }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          "$RUNNER_TEMP/runner" check-repairable -failed-gate "$GATE" -gate-log "$RUNNER_TEMP/$GATE.log" \
+            -summary "$SUMMARY" -base "$GITHUB_SHA" -branch "$BRANCH" -out "$RUNNER_TEMP/gate-output.txt"
+
+      - id: output
+        if: steps.repairable.outputs.gate != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-output
+          path: ${{ runner.temp }}/gate-output.txt
+          if-no-files-found: error
+          retention-days: 1

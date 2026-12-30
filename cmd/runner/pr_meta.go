@@ -48,6 +48,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	attemptID := fs.String("attempt-id", e.attemptID, "workflow attempt the build ran in")
 	summary := fs.String("summary", "", "the build's summary, as JSON")
 	checkReport := fs.String("failed-gate", "", "the check job's failed_gate output")
+	gateRepair := fs.String("gate-repair", "", "how the repair of that gate ended, resolved, rejected or failed; empty when none ran")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	loopDetail := fs.String("loop-detail", "", "the pre-PR loop's report of what it left open (FR-5)")
 	template := fs.String("template", runner.DefaultPRTemplate, "pull request template to render")
@@ -114,6 +115,10 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		logger.Warn("supersededByRetryUnread", "run", *runID, "err", err.Error())
 	}
 	sum := buildSummary(logger, *summary, buildAttempt(logger, *attemptID, e), rec.Ticket(), time.Now())
+	repair := runner.RebaseRepairOutcome(*gateRepair)
+	failedGate := repair.GateAfter(runner.FailedGate(*checkReport))
+	gateRepairNote := runner.GateRepairNote(repair, *checkReport, sum.ChecksFailed)
+	sum, *loopDetail = afterGateRepair(sum, *loopDetail, repair)
 	if len(plan.Files) == 0 && len(sum.PlanFiles) > 0 {
 		plan.Files = sum.PlanFiles
 	}
@@ -141,13 +146,15 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		Retried:             retried,
 		TicketChanged:       ticketChanged,
 		TicketChangedUnread: ticketChangedUnread,
+		GateRepair:          gateRepairNote,
+		Repaired:            repair == runner.RebaseRepairResolved,
 	}
 	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
-		rec.Ticket(), sum, runner.FailedGate(*checkReport), check)
+		rec.Ticket(), sum, failedGate, check)
 	check.FrontEndOn = verdict.FrontEndOn
 	check.Hold = verdict.Hold
 	check.Rate = verdict.RateWords
-	title, body, err := renderPR(string(tmpl), rec, sum, runner.FailedGate(*checkReport), *runURL, *loopDetail, check)
+	title, body, err := renderPR(string(tmpl), rec, sum, failedGate, *runURL, *loopDetail, check)
 	if err != nil {
 		return err
 	}
@@ -159,10 +166,23 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	logger.Info("autoMergeDecided", autoMergeDecidedAttrs(verdict, *runID, draft, check)...)
 	// The step outputs and the body share one file, so this error names which
 	// write failed.
-	if err := writeOutputs(e.output, prOutputs(title, rec.Ticket(), sum, runner.FailedGate(*checkReport), verdict.Merge, draft, check)); err != nil {
+	if err := writeOutputs(e.output, prOutputs(title, rec.Ticket(), sum, failedGate, verdict.Merge, draft, check)); err != nil {
 		return fmt.Errorf("writing the step outputs: %w", err)
 	}
 	return writeMultilineOutput(e.output, "body", body)
+}
+
+// afterGateRepair is sum and the pre-PR loop's report once a gate repair ended as
+// repair. A resolved one passed every gate, so a build that ended with one failing
+// opens ready, and its report is worded as from before the repair. What no review
+// has read is prCheck.Repaired's to hold.
+func afterGateRepair(sum runner.Summary, loopDetail string, repair runner.RebaseRepairOutcome) (runner.Summary, string) {
+	if repair != runner.RebaseRepairResolved || (!sum.NeedsOwner && !sum.ChecksFailed) {
+		return sum, loopDetail
+	}
+	sum.Ready, sum.FindingsOnly = sum.ChecksFailed, sum.NeedsOwner
+	sum.NeedsOwner, sum.ChecksFailed = false, false
+	return sum, "before the gate repair: " + loopDetail
 }
 
 // prOutputs is the single-line step outputs pr-meta reports: the title and
@@ -176,7 +196,7 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 		"draft":          strconv.FormatBool(draft),
 		"fix_rounds":     strconv.FormatBool(fixRoundsEligible(t, sum, failedGate, check)),
 		"superseded_pr":  supersededOutput(check.Supersedes),
-		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.frontEnd() || check.checksConfigChanged() || check.Protected.Held()),
+		"needs_owner":    needsOwnerOutput(sum.NeedsOwner || check.Repaired || check.frontEnd() || check.checksConfigChanged() || check.Protected.Held()),
 		// superseded_by_retry words the close comment, so it is set only when a PR is superseded.
 		"superseded_by_retry": retriedOutput(check.Supersedes, check.Retried),
 	}
@@ -184,7 +204,8 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 
 // needsOwnerOutput is the step output marking a PR for the owner's label: a
 // front-end change, a branch that changes the checks file or a protected path,
-// or a pre-open loop that ended with a gate still failing. Empty when none holds.
+// a pre-open loop that ended with a gate still failing, or a repaired gate. Empty
+// when none holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
 		return "true"
@@ -258,6 +279,12 @@ type prCheck struct {
 	// TicketChangedUnread is set when that record could not be read, which
 	// leaves the change unknown rather than absent.
 	TicketChangedUnread bool
+	// GateRepair is the PR body's note on the gate repair, nil when none ran.
+	GateRepair []string
+	// Repaired is set when an agent fixed the failing gate after the build ended.
+	// The PR may still be eligible to merge, and it carries the owner's label until
+	// a review grades it, so a review with no verdict requests no merge.
+	Repaired bool
 }
 
 // ticketChanged reports whether the run's ticket changed after it read it, or
@@ -681,7 +708,8 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.frontEndMarks(),
 		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
-		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated, sum.WorkflowChangesNote()...)
+		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated,
+		append(sum.WorkflowChangesNote(), check.GateRepair...)...)
 	if err != nil {
 		return "", "", err
 	}

@@ -57,8 +57,9 @@ const rebaseRepairTotalLimit = 22 * time.Minute
 const gateRepairRounds = 2
 
 // gateRepairGatesReserve is the least of the total limit a gate repair holds back
-// for a round's gates before its agent starts: a little over this repository's
-// 4.6 minutes. With the 8-minute round it leaves a second round about 4.
+// for a round's gates before its agent starts. A second round holds back the time
+// the first round's gates took, so gates as slow as this repository's, whose race
+// tests alone take about 10 minutes on a runner, leave the limit room for one.
 const gateRepairGatesReserve = 5 * time.Minute
 
 // rebaseRepairJobTimeout is rebase-repair.yml's repair job timeout-minutes, which
