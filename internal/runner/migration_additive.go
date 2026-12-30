@@ -68,15 +68,17 @@ func (s *sqlStatement) adds() bool {
 		return (s.take("LOCK_TIMEOUT") || s.take("STATEMENT_TIMEOUT")) && (s.take("=") || s.take("TO")) && s.at == len(s.toks)-1
 	case s.take("CREATE", "TABLE"):
 		_ = s.take("IF", "NOT", "EXISTS")
-		return s.name() && s.group() && s.done()
-	case s.take("CREATE", "SCHEMA"):
-		_ = s.take("IF", "NOT", "EXISTS")
-		return s.name() && s.done()
-	case s.take("CREATE", "INDEX"), s.take("CREATE", "UNIQUE", "INDEX"), s.take("CREATE", "SEQUENCE"),
-		s.take("CREATE", "TYPE"), s.take("CREATE", "EXTENSION"), s.take("CREATE", "VIEW"), s.take("COMMENT", "ON"):
+		if !s.name() {
+			return false
+		}
+		from := s.at
+		return s.group() && !s.callsUnknown(from) && s.done()
+	case s.take("CREATE", "INDEX"), s.take("CREATE", "UNIQUE", "INDEX"):
+		return s.addsIndex()
+	case s.take("CREATE", "SEQUENCE"), s.take("CREATE", "TYPE"), s.take("CREATE", "EXTENSION"), s.take("CREATE", "VIEW"), s.take("COMMENT", "ON"):
 		return !s.done()
 	case s.take("ALTER", "TYPE"):
-		return s.name() && s.take("ADD", "VALUE")
+		return s.name() && s.take("ADD", "VALUE") && s.addsEnumValue()
 	case s.take("INSERT", "INTO"):
 		return s.addsRows()
 	case s.take("ALTER", "TABLE"):
@@ -85,8 +87,41 @@ func (s *sqlStatement) adds() bool {
 	return false
 }
 
+// addsIndex reads CREATE INDEX's name, table and method, then the rest, which runs
+// on every row already there.
+func (s *sqlStatement) addsIndex() bool {
+	_ = s.take("CONCURRENTLY")
+	_ = s.take("IF", "NOT", "EXISTS")
+	if !s.take("ON") && (!s.name() || !s.take("ON")) {
+		return false
+	}
+	_ = s.take("ONLY")
+	if !s.name() || s.take("USING") && !s.name() {
+		return false
+	}
+	from := s.at
+	s.at = len(s.toks)
+	return from < s.at && !s.callsUnknown(from)
+}
+
+// addsEnumValue reads the new value and where it goes among the others.
+func (s *sqlStatement) addsEnumValue() bool {
+	_ = s.take("IF", "NOT", "EXISTS")
+	return s.text() && (s.done() || (s.take("BEFORE") || s.take("AFTER")) && s.text() && s.done())
+}
+
+// text moves past a string.
+func (s *sqlStatement) text() bool {
+	if s.done() || s.toks[s.at].text[0] != '\'' {
+		return false
+	}
+	s.at++
+	return true
+}
+
 // addsRows reads INSERT INTO's table, columns and VALUES, then at most an
-// ON CONFLICT that does nothing.
+// ON CONFLICT that does nothing. A value read by a query waits: a view it names may
+// call any function.
 func (s *sqlStatement) addsRows() bool {
 	if !s.name() {
 		return false
@@ -101,7 +136,8 @@ func (s *sqlStatement) addsRows() bool {
 			return false
 		}
 	}
-	if s.callsUnknown(from) {
+	queries := func(t sqlToken) bool { return t.text == "SELECT" || t.text == "TABLE" }
+	if s.callsUnknown(from) || slices.ContainsFunc(s.toks[from:s.at], queries) {
 		return false
 	}
 	if s.take("ON", "CONFLICT") {
@@ -151,7 +187,11 @@ func (s *sqlStatement) addsToTable() bool {
 // and may do anything.
 func (s *sqlStatement) callsUnknown(from int) bool {
 	for i := from + 1; i < s.at; i++ {
-		if s.toks[i].text != "(" || !isSQLName(s.toks[i-1].text) || slices.Contains(sqlCalls, s.toks[i-1].text) && s.toks[i-2].text != "." {
+		if s.toks[i].text != "(" || !isSQLName(s.toks[i-1].text) {
+			continue
+		}
+		word, before := s.toks[i-1].text, s.toks[i-2].text
+		if slices.Contains(sqlCalls, word) && before != "." || slices.Contains(sqlPairs[word], before) {
 			continue
 		}
 		name := i - 1
@@ -168,7 +208,15 @@ func (s *sqlStatement) callsUnknown(from int) bool {
 // sqlCalls are the keywords, types and built-in functions that may stand before a
 // parenthesis in a value, a default or a constraint. None changes any data.
 var sqlCalls = strings.Fields(`
-	AND ANY AS CHECK DEFAULT DISTINCT IDENTITY IN KEY NOT OR UNIQUE VALUES
-	BIT CHAR CHARACTER DECIMAL INTERVAL NUMERIC TIME TIMESTAMP TIMESTAMPTZ VARCHAR VARYING VECTOR
+	AND ANY AS CHECK DEFAULT DISTINCT IN NOT OR UNIQUE VALUES WHERE WITH
+	BIT CHAR CHARACTER DECIMAL INTERVAL NUMERIC TIME TIMESTAMP TIMESTAMPTZ VARCHAR VECTOR
 	ABS BTRIM CARDINALITY CHAR_LENGTH COALESCE CURRENT_TIMESTAMP GEN_RANDOM_UUID GREATEST JSONB_TYPEOF
-	LEAST LENGTH LOWER NOW NULLIF NUM_NONNULLS NUM_NULLS OCTET_LENGTH ROUND TRIM UPPER`)
+	LEAST LENGTH LOWER NOW NULLIF NUM_NONNULLS NUM_NULLS OCTET_LENGTH ROUND TO_TSVECTOR TRIM UPPER`)
+
+// sqlPairs are the words that are a keyword only after one of these, and may name a
+// function anywhere else.
+var sqlPairs = map[string][]string{
+	"IDENTITY": {"AS"},
+	"KEY":      {"FOREIGN", "PRIMARY"},
+	"VARYING":  {"BIT", "CHAR", "CHARACTER"},
+}

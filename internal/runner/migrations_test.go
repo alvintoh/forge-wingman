@@ -17,7 +17,11 @@ func TestAMigrationThatOnlyAddsThingsDoesNotWait(t *testing.T) {
 		"table if missing":         `create table if not exists app."A b" (id int);`,
 		"index":                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON a USING gin (lower(n)) WHERE n IS NOT NULL;",
 		"unique index":             "CREATE UNIQUE INDEX i ON a (n);",
-		"sequence, type, schema":   "CREATE SEQUENCE s OWNED BY a.id; CREATE TYPE mood AS ENUM ('sad', 'ok'); CREATE SCHEMA IF NOT EXISTS app;",
+		"sequence and type":        "CREATE SEQUENCE s OWNED BY a.id; CREATE TYPE mood AS ENUM ('sad', 'ok');",
+		"table's own rules":        "CREATE TABLE a (id int, b bit varying(3), n text GENERATED ALWAYS AS (lower(b)) STORED, PRIMARY KEY (id), FOREIGN KEY (id) REFERENCES app.b (id), UNIQUE NULLS NOT DISTINCT (n), CHECK (length(n) > 0));",
+		"index with no name":       "CREATE INDEX ON ONLY app.a (n, id DESC) WITH (fillfactor = 70) WHERE (n > 1);",
+		"search index":             "CREATE INDEX i ON a USING gin (to_tsvector('english', n));",
+		"enum value in its place":  "ALTER TYPE mood ADD VALUE 'ok' BEFORE 'sad';",
 		"extension":                "CREATE EXTENSION IF NOT EXISTS vector;",
 		"view":                     "CREATE VIEW v AS SELECT id, count(*) FROM a GROUP BY id;",
 		"comment on":               "COMMENT ON TABLE a IS 'it''s; DROP TABLE a;';",
@@ -69,6 +73,16 @@ func TestAMigrationThatMayLoseOrRewriteDataWaits(t *testing.T) {
 		"rows calling a schema's own now": {"INSERT INTO a VALUES (app.now());", "INSERT INTO a VALUES (app.now())"},
 		"default calling a function":      {"ALTER TABLE a ADD COLUMN b int DEFAULT wipe();", "ALTER TABLE a ADD COLUMN b int DEFAULT wipe()"},
 		"a function called after a name":  {"ALTER TABLE a ADD CHECK (app.wipe(b));", "ALTER TABLE a ADD CHECK (app.wipe(b))"},
+		"table whose default calls":       {"CREATE TABLE b (id int, n int DEFAULT wipe());", "CREATE TABLE b (id int, n int DEFAULT wipe())"},
+		"table whose check calls":         {"CREATE TABLE b (id int CHECK (wipe() > 0));", "CREATE TABLE b (id int CHECK (wipe() > 0))"},
+		"rows read by a query":            {"INSERT INTO a VALUES ((SELECT n FROM v));", "INSERT INTO a VALUES ((SELECT n FROM v))"},
+		"rows read from a table":          {"INSERT INTO a VALUES (1), ((TABLE v));", "INSERT INTO a VALUES (1), ((TABLE v))"},
+		"index calling a function":        {"CREATE INDEX i ON a (wipe(id));", "CREATE INDEX i ON a (wipe(id))"},
+		"index filter calling a function": {"CREATE UNIQUE INDEX i ON a USING btree (id) WHERE app.wipe(id);", "CREATE UNIQUE INDEX i ON a USING btree (id) WHERE app.wipe(id)"},
+		"a function named key":            {"ALTER TABLE a ADD CHECK (key(id));", "ALTER TABLE a ADD CHECK (key(id))"},
+		"a function named identity":       {"ALTER TABLE a ADD CHECK (identity(id));", "ALTER TABLE a ADD CHECK (identity(id))"},
+		"more than an enum value":         {"ALTER TYPE mood ADD VALUE 'ok' AFTER 'sad' wipe();", "ALTER TYPE mood ADD VALUE 'ok' AFTER 'sad' wipe()"},
+		"new schema":                      {"CREATE SCHEMA IF NOT EXISTS app;", "CREATE SCHEMA IF NOT EXISTS app"},
 		"select":                          {"SELECT wipe();", "SELECT wipe()"},
 		"table from a query":              {"CREATE TABLE b AS SELECT 1;", "CREATE TABLE b AS SELECT 1"},
 		"table with columns from a query": {"CREATE TABLE b (id) AS SELECT wipe();", "CREATE TABLE b (id) AS SELECT wipe()"},
@@ -141,6 +155,8 @@ func TestGolangMigrateKeepsItsRollbackInItsOwnFile(t *testing.T) {
 		"up file":                       {"m/1_a.up.sql", add, false},
 		"up file that drops":            {"m/1_a.up.sql", drop, true},
 		"up file with another's marker": {"m/1_a.up.sql", "-- +goose Up\n" + add + "\n-- +goose Down\n" + drop, true},
+		"up file of another kind":       {"m/1_a.up.pgsql", "-- +goose Up\n" + add + "\n-- +goose Down\n" + drop, true},
+		"folder named like an up file":  {"m.up.d/1.sql", "-- +goose Up\n" + add + "\n-- +goose Down\n" + drop, false},
 		"down file":                     {"m/1_a.down.sql", drop, false},
 		"down file goose would run":     {"m/1_a.down.sql", "-- +goose Up\n" + drop, true},
 		"down file dbmate would run":    {"m/1_a.down.sql", "-- migrate:up\n" + drop, true},
@@ -216,6 +232,25 @@ func TestMigrationNotesNameEveryWait(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("migrationNotes = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestMigrationNotesStopAtTheirCap(t *testing.T) {
+	waits := slices.Repeat([]MigrationWait{{"m/1.sql", "DROP TABLE a"}}, maxMigrationNotes+3)
+	got := strings.Join(migrationNotes(waits), "\n")
+	if strings.Count(got, "m/1.sql") != maxMigrationNotes || !strings.HasSuffix(got, "\n- and 3 more") {
+		t.Fatalf("migrationNotes = %q, want %d named and 3 more", got, maxMigrationNotes)
+	}
+}
+
+func TestAWaitingMigrationHoldsThePRAndIsNamedInItsBody(t *testing.T) {
+	change := ProtectedChange{Migrations: []MigrationWait{{"m/1.sql", "DROP TABLE a"}}}
+	if !change.Held() {
+		t.Error("Held() = false with a waiting migration, want true")
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", nil, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, change, nil)
+	if err != nil || !strings.Contains(body, "- `m/1.sql`: `DROP TABLE a`") {
+		t.Fatalf("PRBody = %v, %q; want the waiting migration named", err, body)
 	}
 }
 

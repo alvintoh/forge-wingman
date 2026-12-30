@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -42,8 +43,9 @@ func notAdditive(p, src string) (string, error) {
 	case strings.HasSuffix(p, ".down.sql") && !strings.Contains(src, "+goose") && !strings.Contains(src, "migrate:"):
 		return "", nil // golang-migrate runs this file on a rollback only
 	}
-	// golang-migrate reads no markers, so in its files a Down line is a comment.
-	stmts, err := deployStatements(src, !strings.HasSuffix(p, ".up.sql"))
+	// golang-migrate reads no markers, so in its files, which may end in anything
+	// after .up, a Down line is a comment.
+	stmts, err := deployStatements(src, !strings.Contains(path.Base(p), ".up."))
 	for _, toks := range stmts {
 		s := sqlStatement{toks: toks}
 		if s.adds() {

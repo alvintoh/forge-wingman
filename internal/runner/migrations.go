@@ -113,13 +113,20 @@ func readMigration(ctx context.Context, repo, base, branch, p string) MigrationF
 	return f
 }
 
+// maxMigrationNotes caps the migrations named, so the PR body stays in GitHub's limit.
+const maxMigrationNotes = 20
+
 // migrationNotes are the PR body's lines naming each migration that waits.
 func migrationNotes(waits []MigrationWait) []string {
 	if len(waits) == 0 {
 		return nil
 	}
 	lines := []string{"", "**Migration waits for the owner:** it may remove or rewrite existing data, or could not be judged"}
-	for _, w := range waits {
+	for i, w := range waits {
+		if i == maxMigrationNotes {
+			lines = append(lines, fmt.Sprintf("- and %d more", len(waits)-i))
+			break
+		}
 		lines = append(lines, "- "+codeSpan(w.Path)+": "+codeSpan(w.Why))
 	}
 	return lines

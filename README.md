@@ -301,20 +301,24 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `merge_che
   waits for the owner when it changes a migration `main` already has, or adds one that is not
   known to only add things, and it names the file and the statement:
   - These pass: `CREATE TABLE` with its columns written out, `CREATE [UNIQUE] INDEX`, `SEQUENCE`,
-    `TYPE`, `SCHEMA`, `EXTENSION` and `VIEW`; `ALTER TABLE` where every action is an `ADD` or
+    `TYPE`, `EXTENSION` and `VIEW`; `ALTER TABLE` where every action is an `ADD` or
     `ALTER COLUMN … SET DEFAULT`; `ALTER TYPE … ADD VALUE`; `INSERT … VALUES`, with at most
     `ON CONFLICT DO NOTHING`; `COMMENT ON`; `BEGIN`, `COMMIT`; and setting `lock_timeout` or
     `statement_timeout`.
   - Everything else waits, harmless or not: `DROP`, `DELETE`, `UPDATE`, a type change, dropping a
-    constraint, `CREATE OR REPLACE`, `DO` and functions, rows inserted from a query, a foreign key
-    added to an existing table with `ON DELETE CASCADE` or `SET NULL`, and an `INSERT` or
-    `ALTER TABLE` that calls a function outside a short list of built-in ones.
+    constraint, `CREATE OR REPLACE`, `CREATE SCHEMA`, `DO` and functions, rows or values read by a
+    query, a foreign key added to an existing table with `ON DELETE CASCADE` or `SET NULL`, and an
+    `INSERT`, `ALTER TABLE`, `CREATE TABLE` or `CREATE INDEX` that calls a function outside a short
+    list of built-in ones.
+  - Known limit: a function the database already has can still run through a custom operator, a
+    domain's check or `row.function`. A pull request cannot add any of these without waiting.
   - So does what cannot be read for certain: `$`, `#`, a backslash or a letter outside ASCII
     outside quotes, an `E''` string, a quote or comment left open, a file over 512 KiB, a symlink,
     and any file in the folder that is not SQL.
   - A rollback is not judged. It is what follows `-- +goose Down` or `-- migrate:down` (dbmate),
     spelled exactly so at the start of a line, below the same tool's `Up` marker, or a new
-    golang-migrate `.down.sql` file. Any other `Down` comment hides nothing.
+    golang-migrate `.down.sql` file. Any other `Down` comment hides nothing. So the folder must be
+    run by goose, dbmate or golang-migrate: a tool that runs every file would run the rollbacks.
   - A fix round or a repair may not change any migration, so neither can remove the wait.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
