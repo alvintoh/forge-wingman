@@ -331,7 +331,9 @@ it changes a protected path or `.github/`, or left generated files out of its di
 and risk holds are gone and the rewrite rate is a guideline only. A run's own workflow
 edit is put back and quoted in its PR body, which holds nothing; a run that changed
 nothing else stops with `workflow-change`. `ci.yml` runs from the PR's own copy, so a PR
-that edits it runs its own required checks, which is one reason such a PR waits.
+that edits it runs its own required checks, which is one reason such a PR waits. GitHub has its
+own check of this, `owner-paths` (`infra/README.md`): the owner approves the newest commit, then
+re-runs it.
 *(Owner's decision 2026-12-30: every change under `.github/` waits, since jobs that hold keys run
 its workflows and actions. It supersedes the 2026-12-01 decision that let a workflow edit merge
 itself.)*

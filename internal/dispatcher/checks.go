@@ -138,7 +138,7 @@ func settleRunChecks(ctx context.Context, d Deps, run UnsettledRun, required map
 		d.Logger.Warn("checksReadFailed", "run", run.ID, "repo", repo, "pr", number, "err", names.err)
 		return ""
 	}
-	outcome, err := gh.ChecksOutcome(ctx, repo, sha, names.names)
+	outcome, err := gh.ChecksOutcome(ctx, repo, sha, codeChecks(names.names))
 	if err != nil {
 		d.Logger.Warn("checksReadFailed", "run", run.ID, "repo", repo, "pr", number, "sha", sha, "err", err)
 		return ""

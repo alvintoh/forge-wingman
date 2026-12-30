@@ -49,7 +49,7 @@ func TestTheReviewWorkflowsJobsStartOnlyForAPullRequestTheyMayActOn(t *testing.T
 // A pull request's author chooses its title and branch, and an expression is pasted into the
 // script before the shell reads it, so a script takes every value from its environment.
 func TestTheReviewWorkflowsScriptsHoldNoExpression(t *testing.T) {
-	for file, want := range map[string]string{"pr-review.yml": "pr-review-post -pr", "automerge-withdraw.yml": "--disable-auto"} {
+	for file, want := range map[string]string{"pr-review.yml": "pr-review-post -pr", "automerge-withdraw.yml": "--disable-auto", "owner-paths.yml": "Re-run failed jobs"} {
 		scripts := runScripts(readRepoFile(t, ".github", "workflows", file))
 		if !strings.Contains(scripts, want) {
 			t.Fatalf("%s's scripts were not read", file)
@@ -65,7 +65,7 @@ func TestTheReviewWorkflowsScriptsHoldNoExpression(t *testing.T) {
 func TestTheReviewWorkflowsDownloadNoRepository(t *testing.T) {
 	git := regexp.MustCompile(`(?m)^.*\bgit\b.*$`)
 	download := regexp.MustCompile(`\bgh +(?:repo|pr +checkout)\b|\b(?:tarball|zipball|archive)\b`)
-	for file, want := range map[string]string{"pr-review.yml": `git init -q "$RUNNER_TEMP/empty"`, "automerge-withdraw.yml": ""} {
+	for file, want := range map[string]string{"pr-review.yml": `git init -q "$RUNNER_TEMP/empty"`, "automerge-withdraw.yml": "", "owner-paths.yml": ""} {
 		yml := readRepoFile(t, ".github", "workflows", file)
 		scripts := runScripts(yml)
 		var got []string

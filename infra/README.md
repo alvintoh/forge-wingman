@@ -473,18 +473,58 @@ whether GitHub allows that when `main` brings a workflow change is not known. If
 the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updates it with
 `gh pr update-branch <number>`.
 
-`main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass,
-and no approval is required. An auto-merge request waits on those checks; the
-runner only requests it and can change none of them.
+`main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass, and
+`owner-paths` too once the step below is done, and no approval is required. An auto-merge
+request waits on those checks; the runner only requests it and can change none of them.
 Every repository's rule must also require branches to be up to date before merging: a file
 `main` moved into `.github/` after the review would otherwise not be seen as one there.
 
-**Owner step, not yet switched on:** "Require review from Code Owners" in that ruleset's pull
-request rule. `.github/CODEOWNERS` names the owner for everything under `.github/`, but until the
-setting is on GitHub only asks for that review; what holds such a PR is the runner itself, which
-never requests its merge. Once it is on, GitHub refuses any merge of such a PR, the surface's
-**MERGE PR** included, until the owner approves it on GitHub. GitHub lets nobody approve their own
-PR, so the owner's own changes there then need a bypass entry in the ruleset.
+**A change under `.github/` waits for the owner twice over.** The runner never requests its merge,
+and `owner-paths.yml` is GitHub's own check of the same thing. It passes at once when a PR changes
+nothing there. Otherwise it passes only when the owner approved the PR's newest commit, or when the
+owner opened the PR and also made its last change, since GitHub lets nobody approve their own PR.
+It fails when it cannot read all it needs, and on a PR into any branch but `main`.
+
+To merge a PR that it holds:
+
+1. If the PR is behind `main`, update its branch first. An approval counts only for the commit it
+   was given on.
+2. On the PR's Files changed tab, choose Review changes, Approve, Submit review.
+3. Open the red `owner-paths` check, press Re-run jobs, then Re-run failed jobs. GitHub runs it
+   again for the same commit, up to 30 days after its first run; after that, close and reopen the PR.
+4. Merge once it is green. The surface's **MERGE PR** refuses while any check is red.
+
+If a bot pushed to the owner's own PR, the check turns red. Read the new commits, then close the PR
+and reopen it.
+
+"Require review from Code Owners" is on in the same ruleset, and `.github/CODEOWNERS` names the owner
+for everything under `.github/`. It only makes GitHub ask for the review: `main` requires no
+approval, so it holds no merge (measured 2026-12-30). Requiring one approval would hold every PR.
+
+**Owner step, not yet switched on: require `owner-paths`.** Until then a red one holds nothing on
+GitHub. Do it only once all of these are true, because a required check that never reports holds
+every PR:
+
+- `owner-paths.yml` is on `main`.
+- The dispatcher and the surface built from that commit are live. An older dispatcher would wait for
+  `owner-paths` on `main`'s own commits, where it never runs, and would stop reverting a red `main`.
+- `owner-paths` has reported on one PR.
+
+Then open Settings, Rules, Rulesets, `protect-main`, Require status checks to pass, Add checks. Type
+`owner-paths`, choose GitHub Actions as its source, and save. A PR opened before the workflow was on
+`main` has no such check, and shows it as expected until its branch is updated, which the ruleset
+asks for anyway. Read the rule back, which must list `go`, `web` and `owner-paths`:
+
+```sh
+gh api repos/alvintoh/forge-wingman/rules/branches/main \
+  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks'
+```
+
+To undo it, remove `owner-paths` from the same list.
+
+The check does not stop a branch that sets out to forge it: a workflow the branch adds runs with the
+branch's own copy, and a job there can also be named `owner-paths`. How GitHub settles two checks of
+one name from two workflows is not documented. Read the diff before you approve or merge.
 
 Auto-merge is off for a repository until all three are set:
 

@@ -132,7 +132,7 @@ func firstRedCommit(ctx context.Context, d Deps, repo, branch string, chain []st
 		return "", false
 	}
 	for i, sha := range chain {
-		outcome, err := d.Checks.GitHub.ChecksOutcome(ctx, repo, sha, required)
+		outcome, err := d.Checks.GitHub.ChecksOutcome(ctx, repo, sha, codeChecks(required))
 		if err != nil {
 			d.Logger.Warn("redMainUnread", "reason", "checks", "repo", repo, "sha", sha, "err", err)
 			return "", false

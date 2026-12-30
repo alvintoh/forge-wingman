@@ -713,8 +713,9 @@ type PullSummary struct {
 	// AutoMergeRequested is whether GitHub shows an auto-merge request standing,
 	// false when it does not say.
 	AutoMergeRequested bool
-	// MergeCheckFailed is whether a check of MergeChecks failed on the head commit,
-	// which Checks does not say: a review's failing status merges all the same.
+	// MergeCheckFailed is whether a check of MergeChecks, or ownerPathsCheck, failed on
+	// the head commit, which Checks does not say: a review's failing status merges all
+	// the same.
 	MergeCheckFailed bool
 	// ReviewRunning is whether a job of the pr-review workflow is unfinished on the
 	// head commit. Its last job requests the merge.
@@ -819,7 +820,7 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 			sum.Checks = rollupChecks(rollup.State)
 			sum.ChecksSummary = namesInState(rollup.Contexts.Nodes, sum.Checks)
 			sum.MergeCheckFailed = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
-				return c.state() == CheckFailing && slices.Contains(MergeChecks(), c.name())
+				return c.state() == CheckFailing && (slices.Contains(MergeChecks(), c.name()) || isOwnerPathsCheck(c.name()))
 			})
 			sum.ReviewRunning = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
 				return c.Status != "COMPLETED" && slices.Contains(reviewJobs, c.Name)
