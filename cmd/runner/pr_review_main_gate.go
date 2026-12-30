@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path"
 	"slices"
 	"strings"
@@ -37,9 +38,10 @@ const (
 type mainGate struct {
 	// Checks are the checks a merge waits for.
 	Checks []string
-	// Protected are the protected entries the pull request changes.
+	// Protected are the protected entries and the files under .github/ the pull
+	// request changes.
 	Protected []string
-	// ProtectedUnread is set when the entries it changes are not known.
+	// ProtectedUnread is set when what it changes of them is not all known.
 	ProtectedUnread bool
 	// Changed are the files the pull request changes, a renamed one under both its
 	// names, and empty when they are not all known, which is itself a hold.
@@ -104,8 +106,8 @@ func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int
 	return m
 }
 
-// judgeFiles holds a pull request that changes a path cfg protects or the checks
-// file itself, or whose files are not all known.
+// judgeFiles holds a pull request that changes a path cfg protects, a file under
+// .github/ or the checks file itself, or whose files are not all known.
 func (m *mainGate) judgeFiles(cfg *runner.ChecksConfig, files []changedFile, err error, want int) {
 	if err != nil {
 		m.ProtectedUnread = true
@@ -132,12 +134,16 @@ func (m *mainGate) judgeFiles(cfg *runner.ChecksConfig, files []changedFile, err
 		return
 	}
 	m.Changed = changed
-	m.Protected = cfg.ProtectedChanged(changed)
+	m.Protected = cfg.OwnerPaths(changed)
 	if runner.ChangesChecksConfig(changed) && !slices.Contains(m.Protected, runner.ChecksConfigPath) {
 		m.Protected = append(m.Protected, runner.ChecksConfigPath)
 	}
-	if len(m.Protected) > 0 {
-		m.hold(protectedPathReason, "it changes the protected "+plural(len(m.Protected), "path", "paths")+" "+codeList(m.Protected), nil)
+	protected, githubFiles := runner.SplitOwnerPaths(m.Protected)
+	if len(protected) > 0 {
+		m.hold(protectedPathReason, "it changes the protected "+plural(len(protected), "path", "paths")+" "+codeList(protected), nil)
+	}
+	if githubFiles != "" {
+		m.hold(protectedPathReason, "it changes "+githubFiles, nil)
 	}
 }
 
@@ -229,4 +235,32 @@ func codeSpan(s string) string {
 	}
 	fence := strings.Repeat("`", run+1)
 	return fence + " " + s + " " + fence
+}
+
+// changedFile is one file a pull request changes; Previous is its old path when
+// the change renames it.
+type changedFile struct {
+	Name     string `json:"filename"`
+	Previous string `json:"previous_filename"`
+}
+
+// files are the files the pull request changes, up to maxFilePages pages. It is
+// kept here, in a protected file, because every hold on a changed path trusts it.
+func (g pullRequests) files(ctx context.Context, number int) ([]changedFile, error) {
+	var all []changedFile
+	for page := 1; page <= maxFilePages; page++ {
+		var batch []changedFile
+		path := fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=%d&page=%d", g.Repo, number, filesPerPage, page)
+		if err := g.call(ctx, http.MethodGet, path, "", nil, maxFilesBytes, &batch); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(batch, func(f changedFile) bool { return f.Name == "" }) {
+			return nil, fmt.Errorf("GitHub's listing of %s holds a file with no name", path)
+		}
+		all = append(all, batch...)
+		if len(batch) < filesPerPage {
+			break
+		}
+	}
+	return all, nil
 }

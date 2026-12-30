@@ -283,13 +283,13 @@ func TestPRMetaFailsWhenTheStepOutputsCannotBeWritten(t *testing.T) {
 	}
 }
 
-// TestPRMetaOpensAWorkflowChangeLikeAnyOther: a branch whose write set touches
-// a workflow file neither fails pr-meta nor holds its PR.
-func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
+// TestPRMetaFollowsTheRepositorysChoice: a branch nothing else holds is eligible
+// while its repository's choice is on, and only then.
+func TestPRMetaFollowsTheRepositorysChoice(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
-	const workflow = ".github/workflows/ci.yml"
+	const changed = "main.go"
 	ctx := context.Background()
 	client, err := store.OpenFirestore(ctx, "p")
 	if err != nil {
@@ -305,7 +305,7 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	queueRunForScratch(t, client, runID)
-	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{workflow}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
+	if err := records.WritePlan(ctx, runID, runner.PlanRecord{Files: []string{changed}, BaseSHA: strings.Repeat("a", 40)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -319,14 +319,11 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	gitIn(t, work, "fetch", "-q", "origin")
 	branch := runner.BranchName(prRecord.Ticket().BranchSegment(), "42-1")
 	gitIn(t, work, "checkout", "-q", "-b", branch)
-	if err := os.MkdirAll(filepath.Join(work, ".github", "workflows"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(work, changed), []byte("package main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(work, workflow), []byte("on: push\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, work, "add", workflow)
-	gitIn(t, work, "commit", "-qm", "ci")
+	gitIn(t, work, "add", changed)
+	gitIn(t, work, "commit", "-qm", "change")
 	bundle := filepath.Join(root, "run.bundle")
 	gitIn(t, work, "bundle", "create", bundle, "origin/main.."+branch)
 	gitIn(t, work, "checkout", "-q", "main")
@@ -347,12 +344,12 @@ func TestPRMetaOpensAWorkflowChangeLikeAnyOther(t *testing.T) {
 	env := map[string]string{"GOOGLE_CLOUD_PROJECT": "p", "RUNNER_TEMP": dir, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
 		"WINGMAN_ACCOUNT": "octo", "GITHUB_REPOSITORY_OWNER": "octo", "GITHUB_REPOSITORY": "octo/scratch", "GITHUB_OUTPUT": filepath.Join(dir, "output")}
 	summary := encodedSummary(t, "42-1", time.Now(), func(s *runner.Summary) {
-		s.Ready, s.EditedFiles = true, []string{workflow}
+		s.Ready, s.EditedFiles = true, []string{changed}
 	})
 	args := []string{"pr-meta", "-run-id", runID, "-repository", "octo/scratch", "-summary", summary,
 		"-bundle", bundle, "-branch", branch, "-template", template}
 	if err := run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), args, func(k string) string { return env[k] }); err != nil {
-		t.Fatalf("pr-meta failed on a workflow change: %v", err)
+		t.Fatalf("pr-meta failed: %v", err)
 	}
 	out, err := os.ReadFile(env["GITHUB_OUTPUT"])
 	if err != nil {

@@ -318,23 +318,23 @@ commands instead.
 ## What waits for the owner
 
 A front-end runner PR while its project's Front-end changes switch is off, one whose
-review graded a finding high, and one that changes `.wingman/checks.json` or a path it
-protects (the cloud setup and the code that decides what may merge) wait for the owner's
-merge. Findings graded med
-or low, a finding that disputes the ticket, size L, the review sample and a workflow
-edit merge themselves once go and web
-pass; a failing check, a changed ticket and an unconfirmed decision still hold,
+review graded a finding high, one that changes `.wingman/checks.json` or a path it
+protects (the cloud setup and the code that decides what may merge), and one that changes
+anything under `.github/` wait for the owner's merge. The last holds in every repository, with or
+without a checks file. Findings graded med
+or low, a finding that disputes the ticket, size L and the review sample merge themselves once go
+and web pass; a failing check, a changed ticket and an unconfirmed decision still hold,
 because none can merge safely. Of the review's own reporting only a high finding
 holds: `pr-review-post` adds `wingman:needs-owner` and requests no merge, and
 takes the label off an eligible PR once a newer head's review grades none high, unless
-it changes a protected path or left generated files out of its diff. The specialist
+it changes a protected path or `.github/`, or left generated files out of its diff. The specialist
 and risk holds are gone and the rewrite rate is a guideline only. A run's own workflow
 edit is put back and quoted in its PR body, which holds nothing; a run that changed
-nothing else stops with `workflow-change`. The owner accepted the
-trade-off that `ci.yml` runs from the PR's own copy, so a PR that edits it runs
-its own required checks.
-*(Owner's decision 2026-12-01, against GitHub's security-hardening guidance and
-the OpenSSF Scorecard, which both want a human review of workflow changes.)*
+nothing else stops with `workflow-change`. `ci.yml` runs from the PR's own copy, so a PR
+that edits it runs its own required checks, which is one reason such a PR waits.
+*(Owner's decision 2026-12-30: every change under `.github/` waits, since jobs that hold keys run
+its workflows and actions. It supersedes the 2026-12-01 decision that let a workflow edit merge
+itself.)*
 
 - **A new workflow trigger needs the repo's Actions policy.** The repo is public, and since
   GitHub enforced its default policy on 2026-12-02 a workflow whose event the repo's policy

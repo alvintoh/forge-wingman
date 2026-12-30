@@ -79,8 +79,9 @@ type OpenFindings int
 // which holds nothing. drift is the
 // ticket change the run found after it read its ticket, nil when the ticket did
 // not change. checksConfigChanged notes that the branch changes the checks file,
-// which holds the PR for the owner. protected names the protected paths the
-// branch changes, or that they could not be read, which holds it too.
+// which holds the PR for the owner. protected names the protected paths and the
+// files under .github/ the branch changes, or that the protected list could not be
+// read, each of which holds it too.
 // unplannedGenerated are the changed files the plan does not name that the
 // checks file calls generated, which hold nothing. workflowNote is
 // the run's Summary.WorkflowChangesNote.
@@ -165,13 +166,18 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				notes = append(notes, "", "**Protected paths unread:** the starting commit's "+codeSpan(ChecksConfigPath)+
 					" could not be read, so this waits for the owner — whether the branch changes a protected path is unknown")
 			}
-			if len(protected.Paths) > 0 {
-				spans := make([]string, len(protected.Paths))
-				for i, p := range protected.Paths {
+			entries, githubFiles := SplitOwnerPaths(protected.Paths)
+			if len(entries) > 0 {
+				spans := make([]string, len(entries))
+				for i, p := range entries {
 					spans[i] = codeSpan(p)
 				}
 				notes = append(notes, "", "**Protected path changed:** the branch changes "+strings.Join(spans, ", ")+
 					", so this waits for the owner — the starting commit's "+codeSpan(ChecksConfigPath)+" protects it")
+			}
+			if githubFiles != "" {
+				notes = append(notes, "", "**GitHub folder changed:** the branch changes "+githubFiles+
+					", so this waits for the owner — every change there does, whatever "+codeSpan(ChecksConfigPath)+" protects")
 			}
 			notes = append(notes, workflowNote...)
 			if noPlan {

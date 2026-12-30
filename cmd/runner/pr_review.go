@@ -529,7 +529,7 @@ func highHeld(p pull, reviewedSHA string, g reviewGrades) bool {
 
 // needsOwnerAction is what a review does to p's needs-owner label. A finding
 // graded high on a run's pull request at the reviewed head adds it, and so does a
-// change to a protected path, whatever the review graded, unless p carries it
+// change to a protected path or .github/, whatever the review graded, unless p carries it
 // already. Otherwise a review that graded its findings at that head takes it off
 // one pr-meta marked eligible, except while what p changes of the protected paths
 // is unknown or generated files were left out of the diff, since the finding that
