@@ -301,3 +301,56 @@ func TestFreshClaimsNeverCrowdOutAPendingNotice(t *testing.T) {
 		t.Fatalf("claimed %v, want the pending notice alone", got)
 	}
 }
+
+// A week or month hold is raised by the live reading, which knows the reset, and
+// by the look-back, which stands for a whole period: whichever comes first, one
+// notice stands until the real reset, and the next window raises another.
+func TestANoticeWithAnUntilIsRaisedOnceUntilTheEarliestOne(t *testing.T) {
+	reset := noticeAt.Add(48 * time.Hour)
+	for name, order := range map[string][]time.Time{
+		"live first":      {reset, noticeAt.Add(168 * time.Hour)},
+		"look-back first": {noticeAt.Add(168 * time.Hour), reset},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := fresh("until")
+			n, _ := noticesOver(t, id)
+			raise := func(at, until time.Time) []string {
+				t.Helper()
+				if err := n.Raise(context.Background(), dispatcher.Notice{ID: id, Class: "deferral:week", Link: "https://linear.app/x", Until: until}, at); err != nil {
+					t.Fatal(err)
+				}
+				ids := claimedIDs(t, n, at, at.Add(-15*time.Minute), id)
+				for range ids {
+					if err := n.Posted(context.Background(), id, at); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return ids
+			}
+			if got := raise(noticeAt, order[0]); len(got) != 1 {
+				t.Fatalf("the first raise posted %v, want one", got)
+			}
+			for i, at := range []time.Time{noticeAt.Add(time.Hour), reset.Add(-time.Second)} {
+				if got := raise(at, order[1-i]); len(got) != 0 {
+					t.Fatalf("a raise at %v posted %v, want the first to stand", at, got)
+				}
+			}
+			if got := raise(reset, reset.Add(168*time.Hour)); len(got) != 1 {
+				t.Fatalf("the next window posted %v, want one", got)
+			}
+		})
+	}
+}
+
+func TestANoticeWithNoUntilIsNeverRaisedAgain(t *testing.T) {
+	id := fresh("no-until")
+	n, _ := noticesOver(t, id)
+	for i, at := range []time.Time{noticeAt, noticeAt.Add(365 * 24 * time.Hour)} {
+		if err := n.Raise(context.Background(), dispatcher.Notice{ID: id, Class: "stuck:run-1"}, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := claimedIDs(t, n, at, noticeAt.Add(-time.Hour), id); len(got) != 1-i {
+			t.Fatalf("raise %d left %v to post, want only the first", i+1, got)
+		}
+	}
+}

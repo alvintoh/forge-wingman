@@ -136,7 +136,6 @@ func TestDeferralBody(t *testing.T) {
 		"a private opt-in":                        {binding: ConditionPrivateOptIn, want: "Build held: waiting for the plan's private-repository opt-in to be granted."},
 		"a repository run slot":                   {binding: ConditionRepoCap, want: "Build held: waiting for a run slot in its repository."},
 		"the review queue":                        {binding: ConditionReviewWIP, want: "Build held: waiting for the review queue to empty."},
-		"the go usage window":                     {binding: CeilingGoUsage, want: "Build held: waiting for the plan's usage window to reset."},
 		"a halted provider":                       {binding: CeilingProviderHalted, want: "Build held: waiting for the provider to be enabled."},
 		"a blocker with the ticket the poll read": {binding: ConditionBlocked, rel: open, want: "Build held: blocked by FRG-9."},
 		"a blocker held by an in-flight run":      {binding: ConditionBlocked, rel: Relations{Known: true, BlockedBy: []string{"FRG-2"}, Blocks: []string{"FRG-3"}}, want: "Build held: waiting for the run in flight on a related ticket (FRG-2, FRG-3) to finish."},

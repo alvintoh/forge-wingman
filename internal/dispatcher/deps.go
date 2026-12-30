@@ -51,8 +51,8 @@ type Deps struct {
 	Estimator    Estimator
 	Visibility   RepoVisibility
 	Providers    ProviderHalts
-	// GoUsage is optional: left unset, admission holds nothing on the OpenCode
-	// Go plan's live windows and logs goUsageNotRead.
+	// GoUsage is optional: left unset, admission judges the OpenCode Go plan by
+	// its fixed limits and logs goUsageNotRead.
 	GoUsage   GoUsageReader
 	Breaker   Breaker
 	Phases    Phases

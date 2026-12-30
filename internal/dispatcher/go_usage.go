@@ -7,19 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/money"
 )
 
 // GoUsagePlan is the paid plan whose live usage GoUsageEndpoint reports.
 const GoUsagePlan = "opencode-go"
 
-// GoUsageEndpoint is the plan's usage route: first-party but undocumented, and
-// the only source of the usage a plan's own fixed limits cannot see. The vendor's
-// own client reads it, and on 2026-11-09 it answered {"usage":{"rolling":…,
-// "weekly":…,"monthly":…}} with a status, a whole-number percent and an ISO
-// resetsAt in each window.
+// GoUsageEndpoint is the plan's usage route, the only source of the usage a
+// plan's own fixed limits cannot see. The vendor's own client reads it, and on
+// 2026-11-09 it answered {"usage":{"rolling":…,"weekly":…,"monthly":…}} with a
+// status, a whole-number percent and an ISO resetsAt in each window. The vendor
+// documents those same fields at https://opencode.ai/inference/go/v1/usage
+// (https://opencode.ai/docs/console/go/); the two answers have not been compared.
 const GoUsageEndpoint = "https://opencode.ai/zen/go/v1/usage"
 
 // CeilingGoUsage names the hold a spent OpenCode Go window puts on a run; the
@@ -95,6 +100,19 @@ func (w GoUsageWindow) Binding() string {
 	return CeilingGoUsage + " " + w.Name + " resets " + w.resets()
 }
 
+// ceilingOf is the one name of the ceiling binding holds a run on: a live hold's
+// is its window as the plan's configuration names it, the name a hold on the
+// look-back carries, so a reading that comes and goes, or a reset that moves,
+// does not read as another hold. Any other binding is its own name.
+func ceilingOf(binding string) string {
+	live, ok := strings.CutPrefix(binding, CeilingGoUsage+" ")
+	if !ok {
+		return binding
+	}
+	window, _, _ := strings.Cut(live, " resets ")
+	return GoUsagePlan + "-" + window
+}
+
 func (w GoUsageWindow) resets() string {
 	return w.ResetsAt.UTC().Format(time.RFC3339)
 }
@@ -111,47 +129,92 @@ func (u GoUsage) unknownStatuses() []string {
 	return out
 }
 
-// newGoUsageHold is a poll's live OpenCode Go usage: the first candidate on
+// used is the share of limit the vendor reports spent in w. The percent is a whole
+// number, so it is off by at most a point; past 100 nothing fits, whatever it is.
+func (w GoUsageWindow) used(limit money.Micros) money.Micros {
+	return limit.ScaleUp(money.Micros(math.Ceil(min(w.Percent, 101))), 100)
+}
+
+// heldWords is how a held run's ticket is told it waits for w to reset.
+func (w GoUsageWindow) heldWords() string {
+	return "Build held: waiting for the plan's " + w.Name + " usage window to reset at " +
+		w.resetWords() + "."
+}
+
+func (w GoUsageWindow) resetWords() string {
+	return w.ResetsAt.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
+// WithGoUsage is cfg judging each of the plan's windows by usage rather than by
+// the cost of the runs that settled inside a look-back of the same length: the
+// vendor's window starts and resets on its own dates and counts use this
+// dispatcher never sees. A window usage does not carry, or whose reset has passed
+// by at, keeps the look-back.
+func (cfg BudgetConfig) WithGoUsage(usage GoUsage, at time.Time) BudgetConfig {
+	live := map[string]GoUsageWindow{}
+	for _, w := range usage.Windows {
+		if w.ResetsAt.After(at) {
+			live[ceilingOf(w.Binding())] = w
+		}
+	}
+	cfg.Live = live
+	return cfg
+}
+
+// newGoUsageReading is a poll's live OpenCode Go usage: the first candidate on
 // that plan reads it and every later one reuses the answer, so the route is
 // read at most once a poll. A read that fails, times out or comes back in an
-// unknown shape is logged once as goUsageNotRead and holds nothing, leaving the
-// plan's fixed limits to decide.
-func newGoUsageHold(ctx context.Context, d Deps) func(at time.Time) (GoUsageWindow, bool) {
+// unknown shape is logged once as goUsageNotRead and carries no window, leaving
+// the plan's fixed limits to decide. Either line says which the poll used.
+func newGoUsageReading(ctx context.Context, d Deps) func() GoUsage {
 	var (
 		read  bool
 		usage GoUsage
 	)
-	return func(at time.Time) (GoUsageWindow, bool) {
+	return func() GoUsage {
 		if read {
-			return usage.SpentWindow(at)
+			return usage
 		}
 		read = true
 		if d.GoUsage == nil {
-			d.Logger.Warn("goUsageNotRead", "err", "no usage reader configured")
-			return GoUsageWindow{}, false
+			d.Logger.Warn("goUsageNotRead", "judged_by", "estimate", "err", "no usage reader configured")
+			return usage
 		}
 		got, err := d.GoUsage.Read(ctx)
 		if err != nil {
-			d.Logger.Warn("goUsageNotRead", "err", err.Error())
-			return GoUsageWindow{}, false
+			d.Logger.Warn("goUsageNotRead", "judged_by", "estimate", "err", err.Error())
+			return usage
 		}
 		usage = got
+		live, passed := usage.shares(d.Now())
+		d.Logger.Info("goUsageRead", "judged_by", "live", "windows", strings.Join(live, ","), "reset_passed", strings.Join(passed, ","))
 		if unknown := usage.unknownStatuses(); len(unknown) > 0 {
 			d.Logger.Warn("goUsageStatusUnknown", "statuses", strings.Join(unknown, ","))
 		}
-		return usage.SpentWindow(at)
+		return usage
 	}
 }
 
-// goUsageDeferral is the ceiling a deferral on binding is counted under and
-// the log attributes it adds: a hold on the spent Go window counts under the
-// stable CeilingGoUsage, with the window and its reset as separate attributes,
-// so one log token groups every such hold whatever its reset time.
-func goUsageDeferral(binding string, held GoUsageWindow, spent bool) (string, []any) {
-	if !spent || binding != held.Binding() {
-		return binding, nil
+// shares lists each window as "<window>=<percent>", and apart from them the names
+// of those whose reset has passed by at, which the look-back judges instead.
+func (u GoUsage) shares(at time.Time) (live, passed []string) {
+	for _, w := range u.Windows {
+		if w.ResetsAt.After(at) {
+			live = append(live, fmt.Sprintf("%s=%v", w.Name, w.Percent))
+		} else {
+			passed = append(passed, w.Name)
+		}
 	}
-	return CeilingGoUsage, []any{"window", held.Name, "resets", held.resets()}
+	return live, passed
+}
+
+// heldOn is the window binding names, false for a run no live window held.
+func (u GoUsage) heldOn(binding string) (GoUsageWindow, bool) {
+	i := slices.IndexFunc(u.Windows, func(w GoUsageWindow) bool { return w.Binding() == binding })
+	if i < 0 {
+		return GoUsageWindow{}, false
+	}
+	return u.Windows[i], true
 }
 
 // GoUsageClient reads the plan's usage with the key Token yields: the same key
