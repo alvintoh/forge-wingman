@@ -1,4 +1,4 @@
-import { MONTHS } from "../sydney-date-time";
+import { sydneyDateTime } from "../sydney-date-time";
 
 /** One account's pause on private builds, as GET /api/github-minutes serves it. */
 export type GitHubMinutesPause = {
@@ -36,12 +36,7 @@ export function isGitHubMinutes(body: unknown): body is GitHubMinutes {
   );
 }
 
-/**
- * pauseWords says why private builds are paused and when they start again. The date is UTC, as
- * GitHub resets the minutes at midnight there.
- */
+/** pauseWords says why private builds are paused and when, on Sydney's clock, they start again. */
 export function pauseWords({ account, reason, until }: GitHubMinutesPause): string {
-  const end = new Date(until);
-  const date = `${end.getUTCDate()} ${MONTHS[end.getUTCMonth()]} ${end.getUTCFullYear()}`;
-  return `${reason} for ${account}. Private builds are paused until ${date} (UTC), or until the one tried each day starts. Public builds continue.`;
+  return `${reason} for ${account}. Private builds are paused until ${sydneyDateTime(until)}. One is tried each day in case GitHub allows it sooner. Public builds continue.`;
 }

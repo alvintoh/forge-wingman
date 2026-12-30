@@ -11,7 +11,7 @@ const PAUSE = {
   until: "2026-11-01T00:00:00Z",
 };
 const WORDS =
-  "GitHub Actions minutes are used up or a payment failed for octo. Private builds are paused until 1 Nov 2026 (UTC), or until the one tried each day starts. Public builds continue.";
+  "GitHub Actions minutes are used up or a payment failed for octo. Private builds are paused until 1 Nov 2026, 11:00. One is tried each day in case GitHub allows it sooner. Public builds continue.";
 
 describe("isGitHubMinutes", () => {
   it("accepts a list of pauses, empty or not", () => {
@@ -30,7 +30,7 @@ describe("isGitHubMinutes", () => {
 });
 
 describe("the pause", () => {
-  it("says why, until which UTC day, and what carries on", () => {
+  it("says why, until when in Sydney, and what carries on", () => {
     expect(pauseWords(PAUSE)).toBe(WORDS);
   });
 
