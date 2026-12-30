@@ -160,8 +160,9 @@ func (s *sqlStatement) addsRows() bool {
 		return false
 	}
 	if s.take("ON", "CONFLICT") {
+		from = s.at
 		_ = s.group()
-		return s.take("DO", "NOTHING") && s.done()
+		return !s.callsUnknown(from) && s.take("DO", "NOTHING") && s.done()
 	}
 	return s.done()
 }

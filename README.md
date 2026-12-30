@@ -312,7 +312,7 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `merge_che
     list of built-in ones.
   - So does what cannot be read for certain: `$`, `#`, a backslash or a letter outside ASCII
     outside quotes, an `E''` string, a quote or comment left open, a file over 512 KiB, a symlink,
-    and any file in the folder that is not SQL.
+    and a file whose text is not SQL.
   - Known limit: a function the database already has can still run through a custom operator, a
     domain's check, `row.function`, a function that shares a listed name, or a table's own triggers
     and defaults. A pull request cannot create a function, operator, domain or trigger without
