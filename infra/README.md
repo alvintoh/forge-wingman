@@ -481,21 +481,29 @@ Every repository's rule must also require branches to be up to date before mergi
 
 **A change under `.github/` waits for the owner twice over.** The runner never requests its merge,
 and `owner-paths.yml` is GitHub's own check of the same thing. It passes at once when a PR changes
-nothing there. Otherwise it passes only when the owner approved the PR's newest commit, or when the
-owner opened the PR and also made its last change, since GitHub lets nobody approve their own PR.
-It fails when it cannot read all it needs, and on a PR into any branch but `main`.
+nothing there: `.github` is the same at the PR's commit and where its branch left `main`. Otherwise
+it passes only when the owner approved the PR's newest commit. GitHub lets nobody approve their own
+PR, so the owner's own passes when the owner opened or reopened it, or pushed on top of a commit
+this check had passed. It fails when it cannot read all it needs, and on a PR into any branch but
+`main`. A change of base starts no run: it cannot make a green answer wrong, and a red one is re-run.
 
 To merge a PR that it holds:
 
-1. If the PR is behind `main`, update its branch first. An approval counts only for the commit it
-   was given on.
+1. Check that its base is `main`: an approval given before the base changed was given on another
+   diff, and it still counts. If the PR is behind `main`, update its branch before you approve, since
+   an approval counts only for the commit it was given on.
 2. On the PR's Files changed tab, choose Review changes, Approve, Submit review.
 3. Open the red `owner-paths` check, press Re-run jobs, then Re-run failed jobs. GitHub runs it
    again for the same commit, up to 30 days after its first run; after that, close and reopen the PR.
 4. Merge once it is green. The surface's **MERGE PR** refuses while any check is red.
 
-If a bot pushed to the owner's own PR, the check turns red. Read the new commits, then close the PR
-and reopen it.
+On the owner's own PR, a bot's push turns the check red, and the owner's next push or branch update
+stays red, so the bot's commit is never passed unread. Read every commit, close the PR and reopen
+it, then check that its newest commit is still the one you read. The surface judges the newest run of
+each check, so the old red one does not hold **MERGE PR**.
+
+A private repository that calls this workflow does so from its own `owner-paths.yml`, in a job that
+grants `actions: read`, `contents: read` and `pull-requests: read`.
 
 "Require review from Code Owners" is on in the same ruleset, and `.github/CODEOWNERS` names the owner
 for everything under `.github/`. It only makes GitHub ask for the review: `main` requires no
@@ -508,12 +516,19 @@ every PR:
 - `owner-paths.yml` is on `main`.
 - The dispatcher and the surface built from that commit are live. An older dispatcher would wait for
   `owner-paths` on `main`'s own commits, where it never runs, and would stop reverting a red `main`.
-- `owner-paths` has reported on one PR.
+- One real bot PR that changes a file under `.github/` went red, was approved, was re-run and went
+  green. The runner puts its own workflow edits back, so this one has to be made for the purpose.
+
+The runner's App must not get the Workflows permission before the Actions policy that stops a
+branch's own workflows is active, and this check is required. Until that policy is active, a branch
+that can add a workflow can report a check named `owner-paths` itself.
 
 Then open Settings, Rules, Rulesets, `protect-main`, Require status checks to pass, Add checks. Type
-`owner-paths`, choose GitHub Actions as its source, and save. A PR opened before the workflow was on
-`main` has no such check, and shows it as expected until its branch is updated, which the ruleset
-asks for anyway. Read the rule back, which must list `go`, `web` and `owner-paths`:
+`owner-paths`, choose GitHub Actions as its source, set the same source for `go` and `web`, and
+save. A PR opened before the workflow was on `main` has no such check, and shows it as expected
+until its branch is updated, which the ruleset asks for anyway. Read the rule back. It must list
+`go`, `web` and `owner-paths`, each with `"integration_id": 15368`, which is GitHub Actions; a line
+without one accepts that name from any App:
 
 ```sh
 gh api repos/alvintoh/forge-wingman/rules/branches/main \

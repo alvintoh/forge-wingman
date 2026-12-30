@@ -739,9 +739,12 @@ func TestGitHubChecksGreenNeedsEveryRunPassingAndAnyStatusSuccessful(t *testing.
 		name, runs, status string
 		want, wantErr      bool
 	}{
-		{"all passing", `{"total_count":3,"check_runs":[{"conclusion":"success"},{"conclusion":"neutral"},{"conclusion":"skipped"}]}`, noStatus, true, false},
-		{"one failed", `{"total_count":2,"check_runs":[{"conclusion":"success"},{"conclusion":"failure"}]}`, noStatus, false, false},
-		{"one running", `{"total_count":2,"check_runs":[{"conclusion":"success"},{"conclusion":null}]}`, noStatus, false, false},
+		{"all passing", `{"check_runs":[` + finished("go", "success") + "," + finished("web", "neutral") + "," + finished("shots", "skipped") + `]}`, noStatus, true, false},
+		{"one failed", `{"check_runs":[` + finished("go", "failure") + "," + finished("web", "success") + `]}`, noStatus, false, false},
+		{"one running", `{"check_runs":[` + finished("go", "success") + `,{"id":2,"name":"web","status":"in_progress"}]}`, noStatus, false, false},
+		{"failed, then a newer run passed", `{"check_runs":[{"id":2,"name":"go","status":"completed","conclusion":"success"},` + finished("go", "failure") + `]}`, noStatus, true, false},
+		{"passed, then a newer run failed", `{"check_runs":[{"id":2,"name":"go","status":"completed","conclusion":"failure"},` + finished("go", "success") + `]}`, noStatus, false, false},
+		{"passed, then a newer run is going", `{"check_runs":[{"id":2,"name":"go","status":"queued"},` + finished("go", "success") + `]}`, noStatus, false, false},
 		{"none", `{"total_count":0,"check_runs":[]}`, noStatus, false, false},
 		{"more than a page", `{"total_count":150,"check_runs":[{"conclusion":"success"}]}`, noStatus, false, true},
 		{"status success", green, `{"state":"success","total_count":1}`, true, false},
@@ -808,6 +811,11 @@ func TestGitHubPullSummariesReadsEveryPullInOneGraphQLRequest(t *testing.T) {
 	if calls != 1 || path != "/graphql" {
 		t.Fatalf("%d requests to %s, want one to /graphql", calls, path)
 	}
+	for _, want := range []string{"totalCount nodes", "databaseId name"} {
+		if !strings.Contains(req.Query, want) {
+			t.Errorf("the query lacks %q:\n%s", want, req.Query)
+		}
+	}
 	if req.Variables["o2"] != "octo" || req.Variables["n2"] != "other" || req.Variables["p2"] != float64(9) || strings.Contains(req.Query, "octo") {
 		t.Fatalf("variables = %v, query %q, want the repository passed as variables", req.Variables, req.Query)
 	}
@@ -849,11 +857,44 @@ func TestGitHubPullSummariesTellsAFailedMergeCheckFromAFailedReview(t *testing.T
 	}
 }
 
+// A reopened pull request keeps the runs from before on its head, and GitHub's own
+// state goes on counting them.
+func TestGitHubPullSummariesReadsTheNewestRunOfEachCheck(t *testing.T) {
+	const run = `{"__typename":"CheckRun","databaseId":%d,"name":"owner-paths","status":%q,"conclusion":%q}`
+	failed, passed := fmt.Sprintf(run, 1, "COMPLETED", "FAILURE"), fmt.Sprintf(run, 1, "COMPLETED", "SUCCESS")
+	review := `,{"__typename":"StatusContext","context":"wingman-review","state":"FAILURE"}`
+	for name, tt := range map[string]struct {
+		contexts, state, summary string
+		total                    int
+		failed                   bool
+	}{
+		"failed, then passed":                           {contexts: fmt.Sprintf(run, 2, "COMPLETED", "SUCCESS") + "," + failed, state: CheckGreen, summary: "owner-paths"},
+		"failed, then going":                            {contexts: failed + "," + fmt.Sprintf(run, 2, "QUEUED", ""), state: CheckPending, summary: "owner-paths"},
+		"passed, then failed":                           {contexts: passed + "," + fmt.Sprintf(run, 2, "COMPLETED", "FAILURE"), state: CheckFailing, summary: "owner-paths", failed: true},
+		"failed, then passed, the review failing":       {contexts: failed + "," + fmt.Sprintf(run, 2, "COMPLETED", "SUCCESS") + review, state: CheckFailing, summary: "wingman-review"},
+		"failed, then passed, with more than were read": {contexts: failed + "," + fmt.Sprintf(run, 2, "COMPLETED", "SUCCESS"), total: 51, state: CheckFailing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := summaryOfRollup(t, "FAILURE", tt.total, tt.contexts)
+			if got.Checks != tt.state || got.ChecksSummary != tt.summary || got.MergeCheckFailed != tt.failed {
+				t.Fatalf("summary = %+v, want %+v", got, tt)
+			}
+		})
+	}
+}
+
 // summaryOf reads one open pull request whose head carries contexts.
 func summaryOf(t *testing.T, contexts string) PullSummary {
 	t.Helper()
+	return summaryOfRollup(t, "PENDING", 0, contexts)
+}
+
+// summaryOfRollup reads one whose checks GitHub calls state, contexts being those it
+// lists of total.
+func summaryOfRollup(t *testing.T, state string, total int, contexts string) PullSummary {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"r0":{"pullRequest":{"state":"OPEN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"nodes":[`+contexts+`]}}}}]}}}}}`)
+		_, _ = fmt.Fprintf(w, `{"data":{"r0":{"pullRequest":{"state":"OPEN","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":%q,"contexts":{"totalCount":%d,"nodes":[%s]}}}}]}}}}}`, state, total, contexts)
 	}))
 	defer srv.Close()
 	ref := PullRef{"octo/scratch", 7}

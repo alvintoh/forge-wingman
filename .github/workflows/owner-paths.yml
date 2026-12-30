@@ -5,6 +5,9 @@
 # never checks the branch out. An approval starts nothing: pull_request_review would run
 # the branch's copy. So the owner approves, then re-runs the red check, which keeps the
 # event and commit it first ran for. Anything it cannot read fails the check.
+# It compares two fixed commits, so nothing done to the PR while it runs changes the answer.
+# It does not listen for `edited`: a change of base cannot make a green answer wrong, and
+# every change of title would start a run.
 # The job has no condition, since GitHub counts a skipped required check as passed.
 name: owner-paths
 
@@ -12,8 +15,10 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened]
   # A calling repository's own pull_request_target workflow calls this file at main, and
-  # the event, owner and token are then that repository's. A caller's job named owner-paths
-  # reports the check as "owner-paths / owner-paths".
+  # the event, owner and token are then that repository's. That file must be named
+  # owner-paths.yml, since its runs are read by that name, and must grant the three
+  # permissions below; a private repository's files are read with contents: read. A
+  # caller's job named owner-paths reports the check as "owner-paths / owner-paths".
   workflow_call:
 
 permissions: {}
@@ -28,12 +33,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
+      contents: read
       pull-requests: read
     steps:
       - name: Require the owner's approval of a change under .github/
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+          REPO: repos/${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           OWNER: ${{ github.repository_owner }}
           SENDER: ${{ github.event.sender.login }}
@@ -49,32 +59,42 @@ jobs:
             done
             return 1
           }
-          # The PR is read after its files, so a push in between shows as a moved head.
-          files="$(read_api --paginate "$PULL/files?per_page=100" --jq '.[] | {filename, previous_filename}')" ||
-            fail "GitHub could not list the files this pull request changes. To try again, $rerun."
-          pull="$(read_api "$PULL" --jq '{base: .base.ref, head: .head.sha, author: .user.login, changed: .changed_files}')" ||
+          # The root entry named .github at a commit, in any letter case, as inGitHubDir in
+          # internal/runner/protected_paths.go matches it. Its sha covers every file below it.
+          github_dir() {
+            read_api "$REPO/git/trees/$1" --jq 'if .truncated == false then [.tree[]
+              | select(.path | ascii_downcase == ".github") | {path, mode, sha}] | tojson else error("GitHub cut the list") end'
+          }
+          pull="$(read_api "$REPO/pulls/$PR" --jq '{base: .base.ref, author: .user.login}')" ||
             fail "GitHub could not read this pull request. To try again, $rerun."
-          # Another base hides files, and this check would stay green after a change of base.
+          # An approval given on another base was given on another diff.
           [[ "$(jq -r .base <<<"$pull")" == main ]] ||
             fail "This check judges only a pull request into main. Once its base is main, $rerun."
-          [[ "$(jq -r .head <<<"$pull")" == "$HEAD_SHA" ]] ||
-            fail "This run is for an older commit. Use the owner-paths check of the newest commit instead."
-          changed="$(jq -r .changed <<<"$pull")"
-          listed="$(jq -s 'map(.filename) | unique | length' <<<"$files")"
-          [[ "$changed" =~ ^[1-9][0-9]*$ && "$listed" -ge "$changed" ]] ||
-            fail "GitHub listed $listed of the $changed files this pull request changes, so a file under .github/ could be missing. Split it into smaller pull requests."
-          # The folder matches in any letter case, as inGitHubDir in internal/runner/protected_paths.go does.
-          touched="$(jq -rs 'map(.filename, .previous_filename // empty)
-            | map(select(split("/")[0] | ascii_downcase == ".github")) | unique[] | @json' <<<"$files")"
-          [[ -n "$touched" ]] || { echo "nothing under .github/ changes"; exit 0; }
-          echo "$touched"
+          # The full ref, since a tag can also be named main. Only the first page carries the
+          # files, which are not needed.
+          fork="$(read_api "$REPO/compare/refs/heads/main...$HEAD_SHA?per_page=1&page=2" --jq '.merge_base_commit.sha // ""')" && [[ -n "$fork" ]] ||
+            fail "GitHub could not find where this branch left main. To try again, $rerun."
+          old="$(github_dir "$fork")" && new="$(github_dir "$HEAD_SHA")" ||
+            fail "GitHub could not read .github/ on main and on this branch. To try again, $rerun."
+          [[ "$old" != "$new" ]] || { echo "nothing under .github/ changes"; exit 0; }
+          echo ".github/ differs between ${fork:0:12} on main and ${HEAD_SHA:0:12}"
           if [[ "$(jq -r .author <<<"$pull")" == "$OWNER" ]]; then
+            read_it="Read every commit. If they are right, close this pull request and reopen it."
             [[ "$SENDER" == "$OWNER" ]] ||
-              fail "$SENDER pushed to your pull request, which changes files under .github/. Read the new commits. If they are right, close this pull request and reopen it."
+              fail "$SENDER made the last change to your pull request, which changes files under .github/. $read_it"
+            # A push on top of a commit this check did not pass would carry that commit along.
+            # The event keeps out the runs of a workflow that a branch holds under this name.
+            if [[ "$ACTION" == synchronize ]]; then
+              before="$(read_api "$REPO/actions/workflows/owner-paths.yml/runs?event=pull_request_target&head_sha=$BEFORE_SHA&per_page=100" \
+                --jq '.workflow_runs | max_by(.id) | .conclusion // "none"')" ||
+                fail "GitHub could not read this check's run on the commit before your push. To try again, $rerun."
+              [[ "$before" == success ]] ||
+                fail "This check has not passed on ${BEFORE_SHA:0:12}, the commit before your push. If it is still running, wait for it, then $rerun. If it failed, that commit may hold changes you have not read. $read_it"
+            fi
             echo "$OWNER opened this pull request and made its last change"
             exit 0
           fi
-          reviews="$(read_api --paginate "$PULL/reviews?per_page=100" --jq '.[] | {login: .user.login, state, commit_id}')" ||
+          reviews="$(read_api --paginate "$REPO/pulls/$PR/reviews?per_page=100" --jq '.[] | {login: .user.login, state, commit_id}')" ||
             fail "GitHub could not list the reviews of this pull request. To try again, $rerun."
           # A comment leaves an earlier approval standing, as it does on GitHub.
           latest="$(jq -rs --arg owner "$OWNER" 'map(select(.login == $owner and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))))

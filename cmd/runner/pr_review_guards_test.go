@@ -61,9 +61,10 @@ func TestTheReviewWorkflowsScriptsHoldNoExpression(t *testing.T) {
 }
 
 // The only git command makes the empty repository the review starts in; any other, or a gh one
-// that downloads a repository, could bring in the caller's code or the pull request's.
+// that downloads a repository, could bring in the caller's code or the pull request's. "git/" is
+// part of an API path.
 func TestTheReviewWorkflowsDownloadNoRepository(t *testing.T) {
-	git := regexp.MustCompile(`(?m)^.*\bgit\b.*$`)
+	git := regexp.MustCompile(`(?m)^.*\bgit\b(?:[^/].*)?$`)
 	download := regexp.MustCompile(`\bgh +(?:repo|pr +checkout)\b|\b(?:tarball|zipball|archive)\b`)
 	for file, want := range map[string]string{"pr-review.yml": `git init -q "$RUNNER_TEMP/empty"`, "automerge-withdraw.yml": "", "owner-paths.yml": ""} {
 		yml := readRepoFile(t, ".github", "workflows", file)
