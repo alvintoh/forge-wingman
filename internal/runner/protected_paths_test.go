@@ -292,6 +292,53 @@ func TestChangesChecksConfigCoversADirectoryInTheFilesPlace(t *testing.T) {
 	}
 }
 
+func TestProtectedChangedIncludesMigrationsAndOwnerPathsExcludesThem(t *testing.T) {
+	cfg := &ChecksConfig{Protected: []string{"infra"}, Migrations: "db/migrations"}
+	changed := []string{"db/migrations/001.sql", "a.go"}
+	if got := cfg.ProtectedChanged(changed); !slices.Equal(got, []string{"db/migrations/001.sql"}) {
+		t.Fatalf("ProtectedChanged = %q, want the migration file", got)
+	}
+	if got := cfg.OwnerPaths(changed); len(got) != 0 {
+		t.Fatalf("OwnerPaths = %q, want nothing: migrations are judged by statement", got)
+	}
+	if got := (*ChecksConfig)(nil).ProtectedChanged(changed); got != nil {
+		t.Fatalf("nil config ProtectedChanged = %q, want none", got)
+	}
+}
+
+func TestFixPushRefusesACommitThatChangesAMigration(t *testing.T) {
+	f := protectedPushFixture(t, `{`+oneGate+`,"migrations":"db/migrations"}`)
+	bundle := f.round(t, f.expected, pushBranch, func() {
+		writeRepoFile(t, f.work, "db/migrations/001.sql", "CREATE TABLE a (id int);\n")
+		runnerCommit(t, f.work, "fix")
+	})
+	mustGit(t, f.work, "checkout", "-q", "-f", "main")
+	_, err := FixPush(context.Background(), f.input(bundle))
+	wantRefusal(t, err, FixPushProtectedPath)
+	if !strings.Contains(err.Error(), "db/migrations/001.sql") || f.originHead(t) != f.expected {
+		t.Fatalf("err = %v, origin at %s; want the migration named and nothing pushed", err, f.originHead(t))
+	}
+}
+
+func TestCheckRepairableRefusesABranchThatChangesAMigration(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, `{`+oneGate+`,"migrations":"db/migrations"}`)
+	base := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
+	mustGit(t, repo, "checkout", "-q", "-b", "wingman/x")
+	writeRepoFile(t, repo, "db/migrations/001.sql", "CREATE TABLE a (id int);\n")
+	mustGit(t, repo, "add", ".")
+	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "branch")
+	raw, err := json.Marshal(Summary{NeedsOwner: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = CheckRepairable(t.Context(), CheckRepairableInput{Reported: "test", Output: "--- FAIL: TestX\n",
+		Summary: string(raw), Repo: repo, Base: base, Branch: "wingman/x"})
+	if err == nil || !strings.Contains(err.Error(), "a migration") {
+		t.Fatalf("CheckRepairable = %v, want the branch refused naming a migration", err)
+	}
+}
+
 // protectedPushFixture is a checkout on main, whose checks file is mainConfig,
 // and a pull request branch whose own copy no longer protects anything.
 func protectedPushFixture(t *testing.T, mainConfig string) pushFixture {

@@ -251,8 +251,8 @@ gates and, when its diff touches `web/`, the frontend check after them, so it fa
 wherever CI's `web` job would.
 
 A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults.
-A file may leave `gates` out and hold only `protected`, `merge_checks` or `generated`, and the
-defaults then run exactly as with no file:
+A file may leave `gates` out and hold only `protected`, `migrations`, `merge_checks` or
+`generated`, and the defaults then run exactly as with no file:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
   stops the plan, build or rebase repair before any model runs, and the log names
@@ -269,8 +269,8 @@ defaults then run exactly as with no file:
   ran out: 22 minutes in all, of which each round keeps at least 5 for its gates, or the time
   the gates before it took. Gates of about 11 minutes, as this repository's are, leave room for
   one round. It refuses
-  an empty flag, a repair that touches a file the build did not, a protected path, the checks
-  file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
+  an empty flag, a repair that touches a file the build did not, a protected path, a migration,
+  the checks file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
   a round leaves before the gates run. Cut the output to under 128 KiB, the most Linux passes
   in one argument. Like a rebase repair, it refuses to start beside a GitHub token and uploads
   each call's transcript, under the `gate-repair` phase; neither adds its agent cost to the
@@ -296,6 +296,22 @@ defaults then run exactly as with no file:
   means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
   leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
   and `?` are refused; `[` is allowed.
+- `"migrations": "db/migrations"`, with or without `gates`, names the folder holding the
+  repository's migrations. It must be a folder inside the repository, not `.`. A pull request
+  that adds a migration there waits for the owner when its deploy section drops a table, column,
+  schema or type, runs `DELETE`, `TRUNCATE`, `UPDATE` or `REPLACE` on existing rows (including a
+  `MERGE` that deletes), or changes a column's type; one that only adds things keeps the rules
+  it has without the field. A rollback section is not judged: a line-leading comment reading
+  `Down` alone, or `Down` after a `goose`, `migrate` or `dbmate` prefix (for example `-- Down`,
+  `-- +goose Down`, `-- +migrate Down`, `-- migrate:down`, or a block comment), ends the deploy
+  part once an `Up` marker or deploy content came before it; a `Down` marker before any deploy
+  content is a stray comment and hides nothing. Comments, quoted text, letter case and line
+  breaks do not hide a statement, and a migration that cannot be read or judged waits (a `#`
+  outside quotes waits too, since MySQL reads it as a comment and Postgres as an operator). A change
+  to a migration already on the default branch always waits. The PR names each waiting file and
+  the statement it waits for. A fix round or repair may not change a migration, so it cannot
+  remove the wait. A file without `migrations` behaves as today. The folder is a plain relative
+  path under `protected`'s rules.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
@@ -355,7 +371,7 @@ which opens as a draft without a repair. A red build does not qualify when:
 - the check job named no gate, or the gate ran out of time or printed nothing;
 - the build stopped on an error, its review errored, or its commit left a repository out;
 - a high review finding is open;
-- the build or its branch touched a workflow, the checks file or a protected path;
+- the build or its branch touched a workflow, the checks file, a protected path or a migration;
 - only the build's own checks failed and the check job then passed. Nothing is left to repair, and
   the pull request opens as a draft.
 
@@ -363,8 +379,8 @@ A second check then runs every gate on the repaired branch. If all pass, the pul
 ready with that branch; otherwise it opens with the build's own branch, its failing gate named. No
 review has read a repair, so a repaired pull request carries `wingman:needs-owner` from the start:
 a clean review takes the owner label off only where the pull request is eligible for auto-merge,
-grades nothing high, changes no protected path and nothing under `.github/`, and had no generated
-files left out of its diff;
+grades nothing high, changes no protected path, waiting migration or anything under `.github/`,
+and had no generated files left out of its diff;
 the merge then follows as usual, but a review with no verdict leaves it waiting for the owner.
 Each job that reads a branch checks its
 bundle against the checksum its writer reported. Either way the pull request says a repair ran, and

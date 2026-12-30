@@ -40,7 +40,8 @@ const (
 	// FixPushWorkflowRefused: GitHub refused the commit's change to a workflow
 	// file, which the pushing App holds no permission to make.
 	FixPushWorkflowRefused FixPushReason = "workflow-push-refused"
-	// FixPushProtectedPath: the commit adds, edits or deletes a protected path.
+	// FixPushProtectedPath: the commit adds, edits or deletes a protected path or
+	// migration.
 	FixPushProtectedPath FixPushReason = "protected-path"
 )
 
@@ -86,7 +87,7 @@ type FixPushHead struct {
 type FixPushInput struct {
 	// Repo is the checkout the bundle is fetched into and pushed from; its own
 	// git config carries the push credential, and its HEAD, which must not be the
-	// pull request's branch, names the protected paths.
+	// pull request's branch, names the protected paths and migrations.
 	Repo string
 	// Bundle is the path of the round's bundle.
 	Bundle string
@@ -253,10 +254,10 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	// HEAD is the checkout's own commit, main's, never the pull request's branch.
 	cfg, err := LoadChecksConfig(ctx, in.Repo)
 	if err != nil {
-		return refuse(FixPushProtectedPath, "the protected paths could not be read: %v", err)
+		return refuse(FixPushProtectedPath, "the protected paths and migrations could not be read: %v", err)
 	}
 	if paths := cfg.ProtectedChanged(changed); len(paths) > 0 {
-		return refuse(FixPushProtectedPath, "the commit changes protected paths: %q", paths)
+		return refuse(FixPushProtectedPath, "the commit changes protected paths or migrations: %q", paths)
 	}
 	who, err := runGit(ctx, bin, in.Repo, nil, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", incomingRef)
 	if err != nil {

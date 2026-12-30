@@ -134,8 +134,10 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if checksErr != nil {
 		logger.Warn("checksFileUnread", "run", *runID, "err", checksErr.Error())
 	}
+	protected := protectedChange(checks, checksErr, changed)
+	protected.Migrations = migrationChangeFor(ctx, logger, *runID, checks, checksErr, err, *branch, changed)
 	check := prCheck{
-		Protected:           protectedChange(checks, checksErr, changed),
+		Protected:           protected,
 		Planned:             planRecorded(plan),
 		UnrecordedPlan:      !recordedPlan && len(plan.Files) > 0,
 		Changed:             changed,
@@ -207,9 +209,9 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 }
 
 // needsOwnerOutput is the step output marking a PR for the owner's label: a
-// front-end change, a branch that changes the checks file, a protected path or a
-// file under .github/, a pre-open loop that ended with a gate still failing, or a repaired gate. Empty
-// when none holds.
+// front-end change, a branch that changes the checks file, a protected path, a
+// waiting migration or a file under .github/, a pre-open loop that ended with a
+// gate still failing, or a repaired gate. Empty when none holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
 		return "true"
@@ -479,14 +481,14 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // ownerAttention reports whether the run's PR must wait for the owner rather
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
 // the run read it — failing a check gate, a pre-open loop that ended red for the
-// owner, changing front-end code while the project's front-end choice is off,
-// changing the checks file, a protected path or a file under .github/, holding a
-// provisional decision the owner has not confirmed, a size-M or L run with no
-// recorded plan, or an auto-merge hold — the switch, its repository's choice,
-// its settings or the escape latch. A size-S run needs no plan: its write set
-// is never trusted, so the absence of one holds nothing. Neither the size nor
-// the review sample holds a PR, and the rewrite rate is a guideline and holds
-// nothing.
+// changing front-end code while the project's front-end choice is off,
+// changing the checks file, a protected path, a waiting migration or a file
+// under .github/, holding a provisional decision the owner has not confirmed,
+// a size-M or L run with no recorded plan, or an auto-merge hold — the switch,
+// its repository's choice, its settings or the escape latch. A size-S run needs
+// no plan: its write set is never trusted, so the absence of one holds nothing.
+// Neither the size nor the review sample holds a PR, and the rewrite rate is a
+// guideline and holds nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
 		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || check.Protected.Held() ||
@@ -712,6 +714,7 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
 	notes := append(sum.WorkflowChangesNote(), check.GateRepair...)
+	notes = append(notes, migrationNotes(check.Protected.Migrations)...)
 	if rec.ResumeNote != "" {
 		notes = append(notes, "", "**Built again:** "+rec.ResumeNote)
 	}
@@ -728,6 +731,41 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 		body = frontEndBodyMarker + "\n" + body
 	}
 	return prTitle(sum, t), body, nil
+}
+
+// migrationChangeFor checks checks's migrations folder against the branch's
+// changed files, holding on a read failure.
+func migrationChangeFor(ctx context.Context, logger *slog.Logger, runID string, checks *runner.ChecksConfig,
+	checksErr, changedErr error, branch string, changed []string) runner.MigrationChange {
+	if checksErr != nil || changedErr != nil {
+		return runner.MigrationChange{}
+	}
+	migrations, err := checks.ChangedMigrations(ctx, workRepo, mainRef, branch, changed)
+	if err != nil {
+		logger.Warn("migrationsUnread", "run", runID, "err", err.Error())
+		migrations.Unread = true
+	}
+	return migrations
+}
+
+// migrationNotes are the PR body's lines naming each waiting migration and the
+// statement it waits for, or why its migrations could not be checked.
+func migrationNotes(c runner.MigrationChange) []string {
+	if !c.Held() {
+		return nil
+	}
+	lines := []string{"", "**Migration waits for the owner:**"}
+	if c.Unread {
+		lines = append(lines, "- the branch's migrations could not be checked")
+	}
+	for _, w := range c.Waits {
+		line := "- " + codeSpan(w.Path)
+		if w.Statement != "" {
+			line += " — " + codeSpan(w.Statement)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // prTitle is the subject the build committed with, or the ticket's Subject for

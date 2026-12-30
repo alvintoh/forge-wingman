@@ -842,7 +842,7 @@ func TestGateRepairRefusesWhatItMayNotChange(t *testing.T) {
 			`files the build did not: "app_test.go"`},
 		{"a file the gates wrote", nil, write("extra.go", "package x\n"), `the gates changed: "extra.go"`},
 		{"a built file the gates rewrote", repair, write("app.go", repairBranchSource), `the gates changed: "app.go"`},
-		{"a protected path the build changed too", write("notes.txt", "again\n"), nil, `protected paths: "notes.txt"`},
+		{"a protected path the build changed too", write("notes.txt", "again\n"), nil, `protected paths or migrations: "notes.txt"`},
 		{"the checks file the build changed too", write(ChecksConfigPath, `{}`), nil, "the repair changed " + ChecksConfigPath},
 		{"a workflow", write(".github/workflows/ci.yml", "on: push\n"), nil, "a file under .github/workflows"},
 		{"a commit of its own", func(dir string) error { return errors.Join(repair(dir), commit(dir)) }, nil, "moved the branch's head"},

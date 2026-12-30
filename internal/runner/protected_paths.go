@@ -27,19 +27,36 @@ const githubDir = ".github"
 const maxGitHubFilesNamed = 20
 
 // ProtectedChange is what a branch changes that waits for the owner: what
-// OwnerPaths names, and Unread when the starting commit's protected list could
-// not be read, which leaves only the files under .github/ known.
+// OwnerPaths names, the migrations that wait, and Unread when the starting
+// commit's protected list could not be read, which leaves only the files under
+// .github/ known.
 type ProtectedChange struct {
-	Paths  []string
-	Unread bool
+	Paths      []string
+	Unread     bool
+	Migrations MigrationChange
 }
 
 // Held reports whether the change waits for the owner.
-func (c ProtectedChange) Held() bool { return c.Unread || len(c.Paths) > 0 }
+func (c ProtectedChange) Held() bool {
+	return c.Unread || len(c.Paths) > 0 || c.Migrations.Held()
+}
 
 // ProtectedChanged is the protected entries that changed, a list of
-// repository-relative paths as git names them, touches. A nil config has none.
+// repository-relative paths as git names them, touches, then the changed files
+// under the migrations folder. A fix push or repair may not change a migration,
+// so it cannot remove a wait. A nil config has none.
 func (c *ChecksConfig) ProtectedChanged(changed []string) []string {
+	paths := c.protectedChanged(changed)
+	for _, p := range c.migrationPaths(changed) {
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+// protectedChanged is the protected entries that changed, without migrations.
+func (c *ChecksConfig) protectedChanged(changed []string) []string {
 	if c == nil {
 		return nil
 	}
@@ -55,9 +72,10 @@ func (c *ChecksConfig) ProtectedChanged(changed []string) []string {
 // OwnerPaths is what in changed makes a pull request wait for the owner's merge:
 // the protected entries it touches, then each file under .github/, which waits in
 // every repository, with or without a checks file. An entry under .github/ is left
-// out, since the files that touch it are named themselves.
+// out, since the files that touch it are named themselves. Migrations are judged
+// by their statements, not by this list.
 func (c *ChecksConfig) OwnerPaths(changed []string) []string {
-	paths := slices.DeleteFunc(c.ProtectedChanged(changed), inGitHubDir)
+	paths := slices.DeleteFunc(c.protectedChanged(changed), inGitHubDir)
 	files := slices.DeleteFunc(slices.Clone(changed), func(p string) bool { return !inGitHubDir(p) })
 	slices.Sort(files)
 	return append(paths, slices.Compact(files)...)

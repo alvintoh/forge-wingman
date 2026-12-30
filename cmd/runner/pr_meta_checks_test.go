@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -254,6 +256,191 @@ func TestPRMetaNamesAnotherTicketsConcurrentRunAndNeverItsOwn(t *testing.T) {
 				t.Fatalf("body does not name %s:\n%s", tt.ticket, out)
 			}
 		})
+	}
+}
+
+// TestPRMetaHoldsABranchThatChangesAMigration runs pr-meta over bundled
+// branches with and without a migrations folder configured.
+func TestPRMetaHoldsABranchThatChangesAMigration(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := client.Collection("settings").Doc("auto-merge")
+	_, _ = settings.Delete(ctx)
+	t.Cleanup(func() {
+		_, _ = settings.Delete(context.Background())
+		_ = client.Close()
+	})
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	const config = `{"gates":[{"name":"a","argv":["true"]}],"migrations":"db/migrations"}`
+	withConfig := func(extra map[string]string) func(work string) error {
+		return func(work string) error {
+			files := map[string]string{runner.ChecksConfigPath: config}
+			for name, body := range extra {
+				files[name] = body
+			}
+			return writeAll(work, files)
+		}
+	}
+	for name, tt := range map[string]struct {
+		planned string
+		base    func(work string) error
+		change  func(work string) error
+		owner   bool
+		body    []string
+		absent  []string
+	}{
+		"safe new migration": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "CREATE TABLE a (id int);\n"})
+			},
+			absent: []string{"**Migration waits for the owner:**"},
+		},
+		"dangerous new migration": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "DROP TABLE users;\n"})
+			},
+			owner: true,
+			body:  []string{"**Migration waits for the owner:**", "`db/migrations/002.sql`", "`DROP TABLE users`"},
+		},
+		"dangerous statement hidden by comment and case": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "dRoP/* x */tAbLe\nusers;\n"})
+			},
+			owner: true,
+			body:  []string{"`db/migrations/002.sql`", "dRoP/* x */tAbLe users"},
+		},
+		"down section is not judged": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "CREATE TABLE a (id int);\n-- Down\nDROP TABLE a;\n"})
+			},
+			absent: []string{"**Migration waits for the owner:**"},
+		},
+		"existing migration edited": {
+			planned: "db/migrations/001.sql",
+			base:    withConfig(map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\n"}),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\nALTER TABLE a ADD COLUMN b text;\n"})
+			},
+			owner: true,
+			body:  []string{"`db/migrations/001.sql`", "already on the default branch"},
+		},
+		"existing migration deleted": {
+			planned: "db/migrations/001.sql",
+			base:    withConfig(map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\n"}),
+			change: func(work string) error {
+				return os.Remove(filepath.Join(work, "db/migrations/001.sql"))
+			},
+			owner: true,
+			body:  []string{"`db/migrations/001.sql`", "already on the default branch"},
+		},
+		"migration cannot be judged": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "INSERT INTO a VALUES ('x);\n"})
+			},
+			owner: true,
+			body:  []string{"`db/migrations/002.sql`", "could not be judged"},
+		},
+		"migration is not valid UTF-8": {
+			planned: "db/migrations/002.sql",
+			base:    withConfig(nil),
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "DELETE FROM a;\xff"})
+			},
+			owner: true,
+			body:  []string{"`db/migrations/002.sql`", "could not be judged"},
+		},
+		"no migrations folder keeps today's rules": {
+			planned: "db/migrations/002.sql",
+			base: func(work string) error {
+				return writeAll(work, map[string]string{runner.ChecksConfigPath: `{"gates":[{"name":"a","argv":["true"]}]}`})
+			},
+			change: func(work string) error {
+				return writeAll(work, map[string]string{"db/migrations/002.sql": "DROP TABLE users;\n"})
+			},
+			absent: []string{"**Migration waits for the owner:**"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := prMetaOutput(t, tt.planned, tt.base, tt.change)
+			owner := "\nneeds_owner=\n"
+			autoMerge := "\nauto_merge=true\n"
+			if tt.owner {
+				owner = "\nneeds_owner=true\n"
+				autoMerge = "\nauto_merge=false\n"
+			}
+			for _, want := range []string{owner, autoMerge} {
+				if !strings.Contains(out, want) {
+					t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
+				}
+			}
+			for _, want := range tt.body {
+				if !strings.Contains(out, want) {
+					t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
+				}
+			}
+			for _, absent := range tt.absent {
+				if strings.Contains(out, absent) {
+					t.Errorf("GITHUB_OUTPUT = %q, must not hold %q", out, absent)
+				}
+			}
+		})
+	}
+}
+
+func TestMigrationNotesNamesEveryWaitAndOnlyWhenHeld(t *testing.T) {
+	if got := migrationNotes(runner.MigrationChange{}); got != nil {
+		t.Fatalf("migrationNotes with nothing waiting = %q, want nil", got)
+	}
+	waits := make([]runner.MigrationWait, 11)
+	for i := range waits {
+		waits[i] = runner.MigrationWait{
+			Path:      fmt.Sprintf("db/migrations/%02d.sql", i+1),
+			Statement: fmt.Sprintf("DROP TABLE t%d", i+1),
+		}
+	}
+	lines := strings.Join(migrationNotes(runner.MigrationChange{Waits: waits}), "\n")
+	for _, w := range waits {
+		for _, want := range []string{w.Path, w.Statement} {
+			if !strings.Contains(lines, want) {
+				t.Errorf("migrationNotes = %q, want %q", lines, want)
+			}
+		}
+	}
+	if strings.Contains(lines, "and 1 more") {
+		t.Errorf("migrationNotes counted a wait instead of naming it: %q", lines)
+	}
+	unread := strings.Join(migrationNotes(runner.MigrationChange{Unread: true}), "\n")
+	if !strings.Contains(unread, "could not be checked") {
+		t.Errorf("migrationNotes for unread = %q, want it to say could not be checked", unread)
+	}
+}
+
+func TestMigrationChangeForRecordsAnUnreadableMigrationCheck(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	got := migrationChangeFor(context.Background(), logger, "run-1", &runner.ChecksConfig{Migrations: "db/migrations"},
+		nil, nil, "branch", []string{"db/migrations/001.sql"})
+	if !got.Unread || !strings.Contains(buf.String(), "migrationsUnread") {
+		t.Fatalf("migrationChangeFor = %+v, log %q; want an unread hold logged", got, buf.String())
 	}
 }
 

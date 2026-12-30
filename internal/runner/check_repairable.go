@@ -31,7 +31,7 @@ type CheckRepairableInput struct {
 // limit, which its next run would hit too; the build ended with that gate failing or
 // would open its pull request ready, with no high finding open; its commit left
 // nothing out; and neither the build nor the branch touched a workflow, the checks
-// file or a protected path.
+// file, a protected path or a migration.
 //
 // It decides only whether an agent's time is spent. The gates run again on what a
 // repair writes, and pr-meta judges that branch as it does any other.
@@ -70,7 +70,7 @@ func CheckRepairable(ctx context.Context, in CheckRepairableInput) (gate, output
 	case err != nil:
 		return "", "", err
 	case ChangesChecksConfig(changed) || touchesPath(changed, workflowsDir) || len(checks.ProtectedChanged(changed)) > 0:
-		return "", "", errors.New("the branch changes a workflow, the checks file or a protected path")
+		return "", "", errors.New("the branch changes a workflow, the checks file, a protected path or a migration")
 	}
 	return gate, output, nil
 }

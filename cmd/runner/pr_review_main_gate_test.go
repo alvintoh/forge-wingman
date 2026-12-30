@@ -272,6 +272,101 @@ func TestAChangeUnderTheGitHubFolderHoldsThePullRequestForTheOwner(t *testing.T)
 	}
 }
 
+// migrationMain builds main's gate replies for a repository whose migrations
+// folder holds mainFiles on main and headFiles at the reviewed head.
+func migrationMain(mainFiles, headFiles, blob mainReply) map[string]mainReply {
+	main := mainWith(`{`+oneGate+`,"migrations":"db/migrations"}`, nil)
+	main[mainTreeURI] = tree(wingmanDir, `{"path":"db","mode":"040000","type":"tree","sha":"mdb"}`)
+	main["/repos/o/r/git/trees/mdb"] = tree(`{"path":"migrations","mode":"040000","type":"tree","sha":"mmig"}`)
+	main["/repos/o/r/git/trees/mmig"] = mainFiles
+	main["/repos/o/r/git/trees/"+headSHA] = tree(`{"path":"db","mode":"040000","type":"tree","sha":"hdb"}`)
+	main["/repos/o/r/git/trees/hdb"] = tree(`{"path":"migrations","mode":"040000","type":"tree","sha":"hmig"}`)
+	main["/repos/o/r/git/trees/hmig"] = headFiles
+	main["/repos/o/r/git/blobs/hb1"] = blob
+	main[filesURI] = changing(changedFile{Name: "db/migrations/001.sql"})
+	return main
+}
+
+func TestAMigrationThatWaitsHoldsThePullRequestForTheOwner(t *testing.T) {
+	const headFile = `{"path":"001.sql","mode":"100644","type":"blob","sha":"hb1"}`
+	mainHasFile := tree(`{"path":"001.sql","mode":"100644","type":"blob","sha":"mb1"}`)
+	noFiles, headHasFile := tree(), tree(headFile)
+	const mig = "db/migrations/001.sql"
+	for name, tt := range map[string]struct {
+		main       map[string]mainReply
+		pull       map[string]any
+		wantMerge  string
+		wantWithd  string
+		wantWords  []string
+		wantLabels []string
+		wantReason string
+	}{
+		"dangerous new migration":                          {main: migrationMain(noFiles, headHasFile, mainReply{body: "DROP TABLE users;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `DROP TABLE users`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"leading down comment still judged":                {main: migrationMain(noFiles, headHasFile, mainReply{body: "-- Down\nDROP TABLE users;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `DROP TABLE users`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"merge delete at the head":                         {main: migrationMain(noFiles, headHasFile, mainReply{body: "MERGE INTO users t USING s ON t.id = s.id WHEN MATCHED THEN DELETE;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"safe add-only migration":                          {main: migrationMain(noFiles, headHasFile, mainReply{body: "CREATE TABLE a (id int);\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=true\n", wantWithd: notWithdrawn},
+		"down section is safe":                             {main: migrationMain(noFiles, headHasFile, mainReply{body: "CREATE TABLE a (id int);\n-- Down\nDROP TABLE a;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=true\n", wantWithd: notWithdrawn},
+		"existing migration editable only with owner":      {main: migrationMain(mainHasFile, headHasFile, mainReply{body: "CREATE TABLE a (id int);\nALTER TABLE a ADD COLUMN b text;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `changes a migration already on the default branch`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"existing migration deletion waits":                {main: migrationMain(mainHasFile, noFiles, mainReply{}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `changes a migration already on the default branch`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"existing migration names its dangerous statement": {main: migrationMain(mainHasFile, headHasFile, mainReply{body: "DROP TABLE users;\n"}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `DROP TABLE users`"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"an unreadable blob waits":                         {main: migrationMain(noFiles, headHasFile, mainReply{status: http.StatusBadGateway}), pull: autoMergeRequested(eligible()), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "` — `could not be read:"}, wantLabels: []string{addNeedsOwner}, wantReason: migrationWaitReason},
+		"an existing needs owner label is kept":            {main: migrationMain(noFiles, headHasFile, mainReply{body: "DROP TABLE users;\n"}), pull: autoMergeRequested(eligible(needsOwnerLabel)), wantMerge: "merge=false\n", wantWithd: withdrawn, wantWords: []string{"it changes migration `" + mig + "`"}, wantLabels: []string{}, wantReason: migrationWaitReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePulls{pull: tt.pull, main: tt.main}
+			output, logs := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))
+			if !strings.Contains(output, tt.wantMerge) || !strings.Contains(output, tt.wantWithd) {
+				t.Fatalf("output = %q, want %q and %q", output, tt.wantMerge, tt.wantWithd)
+			}
+			if !slices.Equal(f.labels, tt.wantLabels) {
+				t.Fatalf("label requests = %q, want %q", f.labels, tt.wantLabels)
+			}
+			for _, want := range tt.wantWords {
+				if !strings.Contains(f.created[0], want) {
+					t.Fatalf("comment = %q, want %q", f.created[0], want)
+				}
+			}
+			if tt.wantReason != "" && !strings.Contains(logs, "reason="+tt.wantReason+" ") {
+				t.Fatalf("log = %q, want reason %s", logs, tt.wantReason)
+			}
+		})
+	}
+}
+
+func TestAMigrationReadFailureAtTheHeadHoldsTheMerge(t *testing.T) {
+	const headFile = `{"path":"001.sql","mode":"100644","type":"blob","sha":"hb1"}`
+	for name, tt := range map[string]struct {
+		main func() map[string]mainReply
+		want string
+	}{
+		"head tree fails": {
+			main: func() map[string]mainReply {
+				m := migrationMain(tree(), tree(headFile), mainReply{body: "CREATE TABLE a (id int);\n"})
+				m["/repos/o/r/git/trees/"+headSHA] = mainReply{status: http.StatusBadGateway}
+				return m
+			},
+			want: "could not be read from the branch",
+		},
+		"main tree fails": {
+			main: func() map[string]mainReply {
+				m := migrationMain(tree(), tree(headFile), mainReply{body: "CREATE TABLE a (id int);\n"})
+				m["/repos/o/r/git/trees/mdb"] = mainReply{status: http.StatusBadGateway}
+				return m
+			},
+			want: "could not be judged",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePulls{pull: autoMergeRequested(eligible()), main: tt.main()}
+			output, logs := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))
+			if !strings.Contains(output, "merge=false\n") || !strings.Contains(output, withdrawn) ||
+				!strings.Contains(f.created[0], tt.want) || !strings.Contains(logs, "reason="+migrationWaitReason+" ") {
+				t.Fatalf("output = %q, comment = %q, log = %q; want %q", output, f.created[0], logs, tt.want)
+			}
+		})
+	}
+}
+
 func TestADraftThatChangesAProtectedPathGetsTheLabel(t *testing.T) {
 	f := &fakePulls{pull: draft(eligible()), main: mainWith(protectsInfra, map[string]mainReply{filesURI: changing(changedFile{Name: "infra/main.tf"})})}
 	output, _ := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))
