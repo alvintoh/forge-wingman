@@ -372,7 +372,7 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 		return claim, true, true
 	}
 	var refused *APIError
-	if err == nil && (!errors.As(cause, &refused) || refused.Status >= http.StatusInternalServerError) {
+	if err == nil && (!errors.As(cause, &refused) || refused.Status >= http.StatusInternalServerError || rateLimited(refused)) {
 		err = cause
 	}
 	if err == nil && info.PROpened {
@@ -387,6 +387,12 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 		return Claim{}, false, false
 	}
 	return next, false, true
+}
+
+// rateLimited reports whether GitHub refused only because it was asked too often. It
+// answers 403 or 429 for that, and only the words tell such a 403 from a real refusal.
+func rateLimited(err *APIError) bool {
+	return err.Status == http.StatusTooManyRequests || strings.Contains(strings.ToLower(err.Reason), "rate limit")
 }
 
 // rebuildClaim moves claim to its next attempt, to be built from the start.

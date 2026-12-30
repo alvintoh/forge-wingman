@@ -480,6 +480,8 @@ func TestDispatchOfAFailedRerunBuildsAgainOnlyWhenGitHubRefusedIt(t *testing.T) 
 		"accepted, running":    {info: RunInfo{Status: "in_progress"}, cause: context.DeadlineExceeded, kept: true},
 		"timed out, not shown": {info: ended, cause: context.DeadlineExceeded, settled: runner.StopGitHubMinutes},
 		"GitHub failed":        {info: ended, cause: &APIError{Status: 502}, settled: runner.StopGitHubMinutes},
+		"asked too often, 429": {info: ended, cause: &APIError{Status: 429}, settled: runner.StopGitHubMinutes},
+		"asked too often, 403": {info: ended, cause: &APIError{Status: 403, Reason: "You have exceeded a secondary Rate Limit"}, settled: runner.StopGitHubMinutes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q, w := &fakeQueue{rebuildErr: tt.rebuildErr}, &fakeWorkflow{errOnResume: tt.cause}
