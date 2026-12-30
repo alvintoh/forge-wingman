@@ -368,6 +368,12 @@ func workflowLinesCapped(changes []WorkflowChange) bool {
 	})
 }
 
+// ordinaryNote states the risks the owner accepts in an ordinary edit.
+const ordinaryNote = "Class `ordinary` means no rule holds the edit for the owner. It does not mean the edit is safe. " +
+	"Scripts are not judged, so a script can misuse any key its job holds. " +
+	"The edit may also give a job's token more permission, checks and statuses included, send a secret the file already names to another of its steps or jobs, " +
+	"start the workflow more often, or take the `if`, `needs` or queue off a job that no required check depends on, a deploy included."
+
 // WorkflowChangesNote is the PR body's lines naming every workflow file the run
 // put back, none when it put none back. It quotes the dropped lines in a fence,
 // which renders them literally and keeps the indentation YAML depends on.
@@ -377,6 +383,9 @@ func (s Summary) WorkflowChangesNote() []string {
 	}
 	notes := []string{"", "**Workflow changes dropped:** this run may not push a change under `" + workflowsDir +
 		"/`, so these files are unchanged on this branch; make the edits by hand"}
+	if slices.ContainsFunc(s.WorkflowChanges, func(c WorkflowChange) bool { return c.Class == WorkflowOrdinary }) {
+		notes = append(notes, "", ordinaryNote)
+	}
 	omitted := 0
 	for _, c := range s.WorkflowChanges {
 		name := codeSpan(c.Path)

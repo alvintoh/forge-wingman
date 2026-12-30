@@ -31,9 +31,11 @@ type WorkflowClass string
 
 // The classes of an edit to a workflow file.
 const (
-	// WorkflowPermissions is a token given more than it had.
+	// WorkflowPermissions is a token given a permission that can start or change
+	// workflows, one GitHub does not list, or every one.
 	WorkflowPermissions WorkflowClass = "permissions"
-	// WorkflowSecrets is a secret, or a token that can write, sent where it was not.
+	// WorkflowSecrets is a secret the file did not name, or a key sent to code from
+	// another repository.
 	WorkflowSecrets WorkflowClass = "secrets"
 	// WorkflowCloudSignIn is a new way to sign in to a cloud, or another identity.
 	WorkflowCloudSignIn WorkflowClass = "cloud-sign-in"
@@ -41,14 +43,17 @@ const (
 	WorkflowEnvironment WorkflowClass = "environment"
 	// WorkflowPublisher is a new or changed action that publishes something.
 	WorkflowPublisher WorkflowClass = "publisher"
-	// WorkflowTrigger is a new trigger, or one that fires more often.
+	// WorkflowTrigger is a new event an outsider can cause, or one that fires more often.
 	WorkflowTrigger WorkflowClass = "trigger"
 	// WorkflowRequiredCheck is a change to a job main requires, or may require.
 	WorkflowRequiredCheck WorkflowClass = "required-check"
 	// WorkflowBranchPower is any edit to a file that a branch or a pull request can
 	// run with a write token, a secret or a cloud identity, before anyone reads it.
 	WorkflowBranchPower WorkflowClass = "branch-power"
-	// WorkflowGuard is a condition, a need or a queue taken off a job with power.
+	// WorkflowOutsiderCode is a job with power that comes to run code an outsider wrote.
+	WorkflowOutsiderCode WorkflowClass = "outsider-code"
+	// WorkflowGuard is what kept an outsider from starting a job with power, or a
+	// checkout from keeping its token, taken off.
 	WorkflowGuard WorkflowClass = "guard"
 	// WorkflowReusable is a call of another workflow, new outside this repository
 	// or pointed somewhere else.
@@ -75,8 +80,8 @@ const (
 // several first.
 var workflowClasses = []WorkflowClass{
 	WorkflowPermissions, WorkflowSecrets, WorkflowCloudSignIn, WorkflowEnvironment, WorkflowPublisher,
-	WorkflowTrigger, WorkflowRequiredCheck, WorkflowBranchPower, WorkflowGuard, WorkflowReusable,
-	WorkflowComposite, WorkflowFileShape, WorkflowAction, WorkflowExpression, WorkflowSetting,
+	WorkflowTrigger, WorkflowRequiredCheck, WorkflowBranchPower, WorkflowOutsiderCode, WorkflowGuard,
+	WorkflowReusable, WorkflowComposite, WorkflowFileShape, WorkflowAction, WorkflowExpression, WorkflowSetting,
 	WorkflowUnclassified, WorkflowOrdinary,
 }
 
@@ -112,9 +117,12 @@ type repoFacts struct {
 
 // classifyWorkflowEdit names what the edit of the file at p from before to after
 // touches. The edit is WorkflowOrdinary only when the edited file gives no power to
-// a run from an unread branch, and every difference is one a rule allows because it
-// adds no power and weakens no guard once merged. Code run by a workflow is not
-// judged: the repository's own code already runs there.
+// a run from an unread branch or to an outsider's code, and every difference is one
+// a rule allows. The owner accepts these risks in an ordinary edit: a script is not
+// judged, so it can misuse any key its job holds; a job's token can gain read or
+// write, checks and statuses included; a secret the file names can reach another of
+// its steps or jobs; a job that no required check depends on can lose its if, its
+// needs or its queue, a deploy's included; and a workflow can start more often.
 func classifyWorkflowEdit(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
 	added := before.Mode == absentFileMode
 	switch {
