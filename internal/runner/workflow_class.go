@@ -31,8 +31,8 @@ type WorkflowClass string
 
 // The classes of an edit to a workflow file.
 const (
-	// WorkflowPermissions is a token given a permission that can start or change
-	// workflows, one GitHub does not list, or every one.
+	// WorkflowPermissions is a token given a permission that can control workflow
+	// runs or report a check as passed, one GitHub does not list, or every one.
 	WorkflowPermissions WorkflowClass = "permissions"
 	// WorkflowSecrets is a secret the file did not name, or a key sent to code from
 	// another repository.
@@ -50,10 +50,11 @@ const (
 	// WorkflowBranchPower is any edit to a file that a branch or a pull request can
 	// run with a write token, a secret or a cloud identity, before anyone reads it.
 	WorkflowBranchPower WorkflowClass = "branch-power"
-	// WorkflowOutsiderCode is a job with power that comes to run code an outsider wrote.
+	// WorkflowOutsiderCode is any edit to the jobs of a file where one has power, when
+	// an outsider can start the file or it fetches code an outsider wrote.
 	WorkflowOutsiderCode WorkflowClass = "outsider-code"
-	// WorkflowGuard is what kept an outsider from starting a job with power, or a
-	// checkout from keeping its token, taken off.
+	// WorkflowGuard is a guard taken off or changed: the if of a job with power that
+	// another workflow can start, or what kept a checkout from keeping its token.
 	WorkflowGuard WorkflowClass = "guard"
 	// WorkflowReusable is a call of another workflow, new outside this repository
 	// or pointed somewhere else.
@@ -117,13 +118,30 @@ type repoFacts struct {
 
 // classifyWorkflowEdit names what the edit of the file at p from before to after
 // touches. The edit is WorkflowOrdinary only when the edited file gives no power to
-// a run from an unread branch or to an outsider's code, and every difference is one
-// a rule allows. The owner accepts these risks in an ordinary edit: a script is not
-// judged, so it can misuse any key its job holds; a job's token can gain read or
-// write, checks and statuses included; a secret the file names can reach another of
-// its steps or jobs; a job that no required check depends on can lose its if, its
-// needs or its queue, a deploy's included; and a workflow can start more often.
+// a run from an unread branch, and every difference is one a rule allows. In a file
+// with power that an outsider can start, no difference in a job is. The owner
+// accepts these risks in an ordinary edit: a script is not judged, so it can misuse
+// any key its job holds; in a file only insiders start, an outsider's code is
+// spotted only by a checkout or a common fetch command; a job's token can gain read
+// or write, and with contents it can start other workflows; a secret the file names
+// can reach another of its steps or jobs; a job that no required check depends on
+// can lose its if, its needs or its queue, a deploy's included; and a workflow can
+// start more often.
 func classifyWorkflowEdit(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
+	return unlessPanic(func() WorkflowClass { return workflowEditClass(p, before, after, repo) })
+}
+
+// unlessPanic is what classify returns, and WorkflowUnclassified when it panics.
+func unlessPanic(classify func() WorkflowClass) (class WorkflowClass) {
+	defer func() {
+		if recover() != nil {
+			class = WorkflowUnclassified
+		}
+	}()
+	return classify()
+}
+
+func workflowEditClass(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
 	added := before.Mode == absentFileMode
 	switch {
 	case strings.HasPrefix(p, compositeActionsDir+"/"):

@@ -371,7 +371,9 @@ func workflowLinesCapped(changes []WorkflowChange) bool {
 // ordinaryNote states the risks the owner accepts in an ordinary edit.
 const ordinaryNote = "Class `ordinary` means no rule holds the edit for the owner. It does not mean the edit is safe. " +
 	"Scripts are not judged, so a script can misuse any key its job holds. " +
-	"The edit may also give a job's token more permission, checks and statuses included, send a secret the file already names to another of its steps or jobs, " +
+	"Where a job has a key and someone outside the repository can start the workflow, every edit to its jobs waits. " +
+	"In other workflows, outside code is spotted only by a checkout or a common fetch command, so a script that fetches it another way is missed. " +
+	"The edit may also give a job's token more permission (with `contents: write` the job can start other workflows), send a secret the file already names to another of its steps or jobs, " +
 	"start the workflow more often, or take the `if`, `needs` or queue off a job that no required check depends on, a deploy included."
 
 // WorkflowChangesNote is the PR body's lines naming every workflow file the run

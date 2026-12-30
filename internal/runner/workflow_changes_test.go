@@ -49,6 +49,11 @@ func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
 		}
 	}
+	for _, risk := range []string{"with `contents: write` the job can start other workflows", "spotted only by a checkout or a common fetch command"} {
+		if !strings.Contains(ordinaryNote, risk) {
+			t.Fatalf("the note lacks %q", risk)
+		}
+	}
 	for class, want := range map[WorkflowClass]bool{WorkflowOrdinary: true, WorkflowSecrets: false} {
 		body := bodyWithDroppedWorkflows(t, Summary{WorkflowChanges: []WorkflowChange{{Path: ".github/workflows/ci.yml", Class: class}}})
 		if got := strings.Contains(body, "It does not mean the edit is safe."); got != want {

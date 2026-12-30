@@ -463,6 +463,26 @@ permission, and the run stops as `workflow-push-refused` with GitHub's line as t
 asks the App only for the permissions it uses, never Workflows, so this holds before the
 permission is removed too.
 
+The PR names a class for each edit it put back, which says what the edit touches. No class lets
+an edit through: every one is still put back. `ordinary` means no rule holds the edit for the owner,
+not that it is safe. The owner accepts these risks in an ordinary edit:
+
+- Scripts are not judged, so a script can misuse any key its job holds.
+- In a workflow no outsider can start, code from outside the repository is spotted only by a
+  checkout or a common fetch command. A script that fetches it another way is missed.
+- A job's token can gain permissions. With `contents: write` the job can start other workflows.
+- A secret the file already names can reach another of its steps or jobs.
+- A job that no required check depends on, a deploy included, can lose its `if`, `needs` or queue.
+- The workflow can start more often.
+
+An edit waits for the owner when, among other things, it lets a branch nobody has read run with a
+key or a token that can write, touches a required check, gives a token `actions`, `checks` or
+`statuses` write, adds a cloud sign-in, an environment, a publisher or a secret the file did not
+name, or cannot be read. Every edit to the jobs of a file waits, a script line included, when one of
+its jobs has a key or a token that can write and someone outside the repository can start the file
+(a comment, an issue, `pull_request_target`, `workflow_run`) or it fetches outside code. Comments and
+layout do not wait. The rules are in `internal/runner/workflow_rules.go`.
+
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.
 
