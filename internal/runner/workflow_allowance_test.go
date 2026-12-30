@@ -86,6 +86,21 @@ jobs:
 		{"a job that always runs", "if: vars.x", "if: always()", WorkflowOutsiderCode},
 		{"code of the pull request", "run: c", "run: gh pr checkout 1", WorkflowOutsiderCode},
 	})
+	// Someone outside can comment on, or act in another way about, a pull request
+	// from here, so the guard holds for what only its author or an insider does.
+	for on, want := range map[string]WorkflowClass{
+		"pull_request_target": WorkflowOrdinary, "[pull_request, pull_request_target, push]": WorkflowOrdinary,
+		"{pull_request_target: {types: [labeled, edited, closed]}}": WorkflowOrdinary,
+		"pull_request_review": WorkflowOutsiderCode, "pull_request_review_comment": WorkflowOutsiderCode,
+		"[pull_request_target, pull_request_review]": WorkflowOutsiderCode, "[pull_request_target, issue_comment]": WorkflowOutsiderCode,
+		"[pull_request_target, not_an_event]": WorkflowOutsiderCode, "workflow_run": WorkflowOutsiderCode,
+	} {
+		file := strings.NewReplacer("on: pull_request_target", "on: "+on, "permissions: {issues: write}", "environment: one").Replace(guarded)
+		checkAllowance(t, file, repoFacts{Required: []string{"none"}, KeysOnMainOnly: true}, []allowanceCase{
+			{on + ": the guarded job", "run: a", "run: d", want},
+			{on + ": the job that needs it", "run: b", "run: d", want},
+		})
+	}
 	cycle := strings.NewReplacer("    if: FIRST\n", "    needs: second\n", "SECOND", "vars.x").Replace(base)
 	checkAllowance(t, cycle, repo, []allowanceCase{{"jobs that need each other", "run: b", "run: d", WorkflowOutsiderCode}})
 	unguarded := strings.NewReplacer("FIRST", "vars.x", "SECOND", "vars.x").Replace(base)

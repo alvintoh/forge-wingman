@@ -259,17 +259,30 @@ func (w workflow) runsOutsiderCode(job workflowJob) bool {
 }
 
 // sameRepoGuard holds only for a pull request from a branch of this repository, which
-// takes write access to push.
+// takes write access to push. A member of the organization that owns the repository
+// may open one from a branch already here with less.
 const sameRepoGuard = "github.event.pull_request.head.repo.full_name == github.repository"
 
-// sameRepoOnly reports whether job id of w runs for no other event an outsider can
-// cause: it asks sameRepoGuard, or it needs a job that does and is skipped with it.
+// guardHolds reports whether sameRepoGuard keeps outsiders out of w: every event of
+// w that an outsider can cause is one a pull request's author causes. Someone else
+// may review a pull request from here, or comment on it.
+func (w workflow) guardHolds() bool {
+	for event := range w.triggers() {
+		if event != "pull_request" && event != "pull_request_target" && !slices.Contains(insiderEvents, event) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameRepoOnly reports whether no outsider can start job id of w: guardHolds, and
+// the job asks sameRepoGuard, or needs a job that does and is skipped with it.
 // A job whose if calls always(), cancelled() or failure() is not skipped with the
 // jobs it needs, unless it asks that this one was not.
 func (w workflow) sameRepoOnly(id string, seen map[string]bool) bool {
 	parts := conditions(w.jobs[id].fields["if"])
 	if slices.Contains(parts, sameRepoGuard) {
-		return true
+		return w.guardHolds()
 	}
 	if seen[id] {
 		return false
@@ -776,8 +789,8 @@ func diffWorkflow(old, edited workflow, repo repoFacts) []WorkflowClass {
 			if held[id] {
 				classes = append(classes, WorkflowRequiredCheck)
 			}
-			if asksJob(job.fields["if"]) {
-				// A new job may be this one without its if.
+			if old.guardedNeed(id, map[string]bool{}) {
+				// A new job may be this one without its if or its needs.
 				classes = append(classes, WorkflowGuard)
 			}
 			continue
