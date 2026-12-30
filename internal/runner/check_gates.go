@@ -15,9 +15,10 @@ import (
 // the build's configuredRoundBudget.
 const CheckGatesLimit = 40 * time.Minute
 
-// The modes a check-gates run reports: default when the starting commit has
-// no checks file, configured for every other case, an unreadable or invalid
-// file included.
+// The modes a check-gates run reports: default when the starting commit has no
+// checks file, or a metadata-only file with no gates, services, setup or
+// generate; configured for every other case, an unreadable or invalid file
+// included.
 const (
 	CheckGatesModeDefault    = "default"
 	CheckGatesModeConfigured = "configured"
@@ -56,10 +57,12 @@ type CheckGatesResult struct {
 // out under the temp directory, runs setup over the starting commit's files
 // once, runs generate once before the gates when the file has one, and then
 // runs the gates in the file's order with its services. The file's format
-// command never runs: its edits would not be in the branch. A starting commit with
-// no checks file reports default and runs nothing. A gates file that cannot be
-// read or parsed, an absent branch, an unpinned image, or a failing service,
-// setup command or docker reports check and logs why.
+// command never runs: its edits would not be in the branch. A starting commit
+// with no checks file reports default and runs nothing; a file that leaves
+// gates out and names no setup, generate or services reports default too, while
+// one with any of those still runs through the checks runner. A gates file that
+// cannot be read or parsed, an absent branch, an unpinned image, or a failing
+// service, setup command or docker reports check and logs why.
 func CheckGates(ctx context.Context, logger *slog.Logger, now func() time.Time, in CheckGatesInput) CheckGatesResult {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -76,6 +79,12 @@ func CheckGates(ctx context.Context, logger *slog.Logger, now func() time.Time, 
 	defer cancel()
 
 	cfg, err := LoadChecksConfig(runCtx, in.Repo)
+	if err == nil && cfg != nil && len(cfg.Gates) == 0 && cfg.Setup == nil && cfg.Generate == nil &&
+		len(cfg.Services) == 0 {
+		// Nothing in the file needs this job's runner: the workflow's default
+		// gates run exactly as they do with no checks file.
+		return CheckGatesResult{Mode: CheckGatesModeDefault}
+	}
 	if err == nil && cfg == nil {
 		return CheckGatesResult{Mode: CheckGatesModeDefault}
 	}

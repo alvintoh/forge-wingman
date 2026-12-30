@@ -250,14 +250,16 @@ A run checks its own work before its pull request opens. By default it runs thos
 gates and, when its diff touches `web/`, the frontend check after them, so it fails
 wherever CI's `web` job would.
 
-A repository names its own gates in `.wingman/checks.json`, which replace those defaults:
+A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults;
+leaving `gates` out runs the defaults exactly as with no file:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
   stops the plan, build or rebase repair before any model runs, and the log names
   `checks-config-invalid` and the rule it broke. A rebase repair reads the file from the
   trusted base commit it rebases onto, never the branch, and runs its gates and services;
-  without one it runs the fixed Go repair gates. A failing gate names itself and writes no
-  bundle, and the repair's time limit names itself when it runs out.
+  without configured gates it runs the fixed Go repair gates, and its gates may use whatever
+  the repair's 22-minute limit has left. A failing gate names itself and writes no bundle, and
+  the repair's time limit names itself when it runs out.
 - `runner rebase-repair -gate <name> -gate-output <text>` fixes a failing gate on the run's
   branch instead of rebasing it. The agent gets up to two rounds, and after each the format
   command, generate command and gates run as in a build: those of the checks file in the
@@ -295,11 +297,14 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
   `main` as it is then, not from the starting commit, and holds the merge when it cannot.
   `pr-review.yml` looks at `main`'s rules once more, for the same checks, before it asks.
-- `gates` is required: a file with only `protected` or `merge_checks` is invalid, and so is one
-  that repeats a top-level field.
+- `gates` may be left out: the default Go gates, and the web steps when the diff touches `web/`,
+  then run exactly as with no file. A file that names `gates` must hold 1 to 10 of them, and one
+  that repeats a top-level field is invalid. In the check job, a file with no gates and no
+  `setup` or `generate` leaves the default Go steps to the workflow as with no file.
 - `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other
-  service is accepted. Tests reach it through `TEST_DATABASE_URL`, as a superuser with no
-  password. The runner chooses the image and how it starts.
+  service is accepted, and a list of services needs gates. Tests reach it through
+  `TEST_DATABASE_URL`, as a superuser with no password. The runner chooses the image and how
+  it starts.
 - `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
   network, before the build agent starts, for a tool the gates need and no package manager
   covers. Its `argv` has a gate's limits. A rebase repair runs it over `main`'s files before
@@ -315,7 +320,8 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   An entry that starts with `*` matches every file whose name ends with the rest; any other is a
   path and matches itself and everything under it. The list holds up to 50 entries of up to 200
   characters, under `protected`'s rules for a path, except that `.` and `*` alone are refused, as
-  is a second `*` or a `/` after one. `generate` needs at least one entry.
+  is a second `*` or a `/` after one. `generate` needs at least one entry. A rebase repair runs
+  `generate` after any agent round as well as after taking main's generated conflicts.
 
 ```json
 {
@@ -355,8 +361,10 @@ which opens as a draft without a repair. A red build does not qualify when:
 A second check then runs every gate on the repaired branch. If all pass, the pull request opens
 ready with that branch; otherwise it opens with the build's own branch, its failing gate named. No
 review has read a repair, so a repaired pull request carries `wingman:needs-owner` from the start:
-its review takes the label off when it grades nothing high, and the merge then follows as usual, but
-a review with no verdict leaves it waiting for the owner. Each job that reads a branch checks its
+a clean review takes the owner label off only where the pull request is eligible for auto-merge,
+grades nothing high, changes no protected path, and had no generated files left out of its diff;
+the merge then follows as usual, but a review with no verdict leaves it waiting for the owner.
+Each job that reads a branch checks its
 bundle against the checksum its writer reported. Either way the pull request says a repair ran, and
 the run record keeps `gate_repair` (`resolved`, `rejected` when the second check
 failed, `failed` when the repair wrote no branch) and its time in `durations_ms`.

@@ -58,6 +58,7 @@ type CheckGate struct {
 
 // ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
 // before its pull request opens, in their own order, and the services they need.
+// A nil or empty Gates runs the default gates.
 type ChecksConfig struct {
 	Gates    []CheckGate `json:"gates"`
 	Services []string    `json:"services,omitempty"`
@@ -200,69 +201,68 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			return nil, checksConfigErr("unknown field %q", k)
 		}
 	}
-	gatesRaw, ok := top["gates"]
-	if !ok {
-		return nil, checksConfigErr("gates must hold 1 to %d entries, got 0", maxChecksGates)
-	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(gatesRaw, &entries); err != nil {
-		return nil, checksConfigErr("gates: %v", err)
-	}
-	if len(entries) < 1 || len(entries) > maxChecksGates {
-		return nil, checksConfigErr("gates must hold 1 to %d entries, got %d", maxChecksGates, len(entries))
-	}
-	cfg := &ChecksConfig{Gates: make([]CheckGate, 0, len(entries))}
-	names := make(map[string]bool, len(entries))
-	for i, entry := range entries {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(entry, &fields); err != nil {
-			return nil, checksConfigErr("gate %d: invalid JSON: %v", i, err)
+	cfg := &ChecksConfig{}
+	if gatesRaw, ok := top["gates"]; ok {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(gatesRaw, &entries); err != nil {
+			return nil, checksConfigErr("gates: %v", err)
 		}
-		if fields == nil {
-			return nil, checksConfigErr("gate %d must be an object", i)
+		if len(entries) < 1 || len(entries) > maxChecksGates {
+			return nil, checksConfigErr("gates must hold 1 to %d entries, got %d", maxChecksGates, len(entries))
 		}
-		for k := range fields {
-			switch k {
-			case "name", "argv", "dir":
-			default:
-				return nil, checksConfigErr("gate %d: unknown field %q", i, k)
+		cfg.Gates = make([]CheckGate, 0, len(entries))
+		names := make(map[string]bool, len(entries))
+		for i, entry := range entries {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(entry, &fields); err != nil {
+				return nil, checksConfigErr("gate %d: invalid JSON: %v", i, err)
 			}
-		}
-		var name string
-		if v, ok := fields["name"]; ok {
-			if err := json.Unmarshal(v, &name); err != nil {
-				return nil, checksConfigErr("gate %d: name: %v", i, err)
+			if fields == nil {
+				return nil, checksConfigErr("gate %d must be an object", i)
 			}
-		}
-		if !gateNamePattern.MatchString(name) {
-			return nil, checksConfigErr("gate %d name %q must match ^[a-z0-9-]{1,40}$", i, name)
-		}
-		if name == gateGenerate || name == gateNone || name == gateUnnamed || name == gateUnfinished {
-			return nil, checksConfigErr("gate %d is named %q, which is a reserved name", i, name)
-		}
-		if names[name] {
-			return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
-		}
-		names[name] = true
-		argv, err := parseArgv(fmt.Sprintf("gate %q", name), fields["argv"])
-		if err != nil {
-			return nil, err
-		}
-		dir := "."
-		if v, ok := fields["dir"]; ok {
-			var dp *string
-			if err := json.Unmarshal(v, &dp); err != nil {
-				return nil, checksConfigErr("gate %q: dir: %v", name, err)
-			}
-			if dp != nil {
-				clean, err := checkGateDir(*dp)
-				if err != nil {
-					return nil, checksConfigErr("gate %q dir: %v", name, err)
+			for k := range fields {
+				switch k {
+				case "name", "argv", "dir":
+				default:
+					return nil, checksConfigErr("gate %d: unknown field %q", i, k)
 				}
-				dir = clean
 			}
+			var name string
+			if v, ok := fields["name"]; ok {
+				if err := json.Unmarshal(v, &name); err != nil {
+					return nil, checksConfigErr("gate %d: name: %v", i, err)
+				}
+			}
+			if !gateNamePattern.MatchString(name) {
+				return nil, checksConfigErr("gate %d name %q must match ^[a-z0-9-]{1,40}$", i, name)
+			}
+			if name == gateGenerate || name == gateNone || name == gateUnnamed || name == gateUnfinished {
+				return nil, checksConfigErr("gate %d is named %q, which is a reserved name", i, name)
+			}
+			if names[name] {
+				return nil, checksConfigErr("gate %q name is repeated; every gate name must be unique", name)
+			}
+			names[name] = true
+			argv, err := parseArgv(fmt.Sprintf("gate %q", name), fields["argv"])
+			if err != nil {
+				return nil, err
+			}
+			dir := "."
+			if v, ok := fields["dir"]; ok {
+				var dp *string
+				if err := json.Unmarshal(v, &dp); err != nil {
+					return nil, checksConfigErr("gate %q: dir: %v", name, err)
+				}
+				if dp != nil {
+					clean, err := checkGateDir(*dp)
+					if err != nil {
+						return nil, checksConfigErr("gate %q dir: %v", name, err)
+					}
+					dir = clean
+				}
+			}
+			cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
 		}
-		cfg.Gates = append(cfg.Gates, CheckGate{Name: name, Argv: argv, Dir: dir})
 	}
 	if raw, ok := top["services"]; ok {
 		services, err := parseServices(raw)
@@ -270,6 +270,9 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			return nil, err
 		}
 		cfg.Services = services
+	}
+	if len(cfg.Services) > 0 && len(cfg.Gates) == 0 {
+		return nil, checksConfigErr("services needs gates; the default gates cannot start a service")
 	}
 	if raw, ok := top["setup"]; ok {
 		argv, err := parseCommand("setup", raw)
@@ -395,12 +398,9 @@ func checkGateDir(dir string) (string, error) {
 	return clean, nil
 }
 
-// runnable reports a config a runner cannot use: no gate, or a gate with no
-// argv. The parser refuses both.
+// runnable reports a config a runner cannot use: a gate with no argv. The
+// parser refuses one, and no gates at all runs the default gates.
 func (c *ChecksConfig) runnable() error {
-	if len(c.Gates) == 0 {
-		return errors.New("the checks file names no gate")
-	}
 	for _, g := range c.Gates {
 		if len(g.Argv) == 0 {
 			return fmt.Errorf("gate %s has no argv", g.Name)
@@ -408,6 +408,10 @@ func (c *ChecksConfig) runnable() error {
 	}
 	return nil
 }
+
+// hasConfiguredGates reports whether cfg names gates of its own; without any,
+// the default gates run.
+func hasConfiguredGates(cfg *ChecksConfig) bool { return cfg != nil && len(cfg.Gates) > 0 }
 
 // safeGateDir is gateDir's path under root, or an error the build agent can act
 // on when any part of it is missing, a symlink or not a directory. A symlink is

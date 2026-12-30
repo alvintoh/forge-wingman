@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -21,6 +22,16 @@ func TestParseChecksConfigDefaultsDirAndAcceptsAFile(t *testing.T) {
 	}
 	if len(cfg.Gates) != 2 || cfg.Gates[0].Dir != "." || cfg.Gates[1].Dir != "web" {
 		t.Fatalf("gates = %+v, want two gates with dirs . and web", cfg.Gates)
+	}
+}
+
+func TestParseChecksConfigAllowsLeavingGatesOut(t *testing.T) {
+	cfg, err := ParseChecksConfig([]byte(`{"protected":["infra/main.tf"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Gates) != 0 || !slices.Equal(cfg.Protected, []string{"infra/main.tf"}) {
+		t.Fatalf("cfg = %+v, want the protected list and no configured gates", cfg)
 	}
 }
 
@@ -89,6 +100,12 @@ func TestParseChecksConfigRejectsInvalidFiles(t *testing.T) {
 		{"duplicate case-variant key", `{"gates":[{"name":"a","argv":["true"]}],"Gates":[]}`, "unknown field"},
 		{"nested unknown field", `{"gates":[{"name":"a","argv":["true"],"timeout":1}]}`, "unknown field"},
 		{"no gates", `{"gates":[]}`, "1 to 10"},
+		{"gates is not an array", `{"gates":{}}`, "gates: json"},
+		{"a gate entry is not JSON-unmarshalable", `{"gates":[5]}`, "gate 0: invalid JSON"},
+		{"a gate entry is null", `{"gates":[null]}`, "must be an object"},
+		{"a gate name is not a string", `{"gates":[{"name":5,"argv":["true"]}]}`, "gate 0: name:"},
+		{"a gate dir is not a string", `{"gates":[{"name":"a","argv":["true"],"dir":5}]}`, "dir:"},
+		{"services without gates", `{"services":["postgres"]}`, "services needs gates"},
 		{"too many gates", `{"gates":[` + strings.Join(manyGates, ",") + `]}`, "1 to 10"},
 		{"bad gate name", `{"gates":[{"name":"Bad","argv":["true"]}]}`, "name"},
 		{"reserved name none", `{"gates":[{"name":"none","argv":["true"]}]}`, "reserved"},
@@ -111,6 +128,23 @@ func TestParseChecksConfigRejectsInvalidFiles(t *testing.T) {
 				t.Fatalf("err = %v, want a checks-config-invalid naming %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadChecksConfigReadsAFileAtTheSizeLimit(t *testing.T) {
+	repo := initRepo(t)
+	base := `{"protected":["infra/main.tf"]}`
+	raw := base + strings.Repeat(" ", maxChecksConfigBytes-len(base))
+	commitChecksFile(t, repo, raw)
+	cfg, err := LoadChecksConfig(context.Background(), repo)
+	if err != nil || cfg == nil {
+		t.Fatalf("LoadChecksConfig at the size limit = %+v, %v; want accepted", cfg, err)
+	}
+	if !slices.Equal(cfg.Protected, []string{"infra/main.tf"}) {
+		t.Fatalf("protected = %q, want the listed path", cfg.Protected)
+	}
+	if _, err := ParseChecksConfig([]byte(raw)); err != nil {
+		t.Fatalf("ParseChecksConfig at the size limit = %v; want accepted", err)
 	}
 }
 
@@ -196,37 +230,48 @@ func TestSafeGateDirRefusesADirTheBranchChanged(t *testing.T) {
 }
 
 // TestOnlyAConfiguredRoundGetsTheRoundBudget reads the deadline the check runner
-// is given: a checks file's round gets the round's own budget, and today's gates
-// what the run has left before its commit reserve.
+// is given: a round with configured gates gets the round's own budget, and the
+// default gates — with no checks file or one naming no gates — what the run has
+// left before its commit reserve.
 func TestOnlyAConfiguredRoundGetsTheRoundBudget(t *testing.T) {
 	if worst := nfr1BuildBudget + configuredRoundBudget + nfr1CommitReserve; configuredRoundBudget <= 0 || worst > nfr1RunCap {
 		t.Fatalf("a round started at the build budget's end leaves the run at %s, over its %s cap", worst, nfr1RunCap)
 	}
-	for _, configured := range []bool{true, false} {
-		repo := initRepo(t)
-		if configured {
-			commitChecksFile(t, repo, `{"gates":[{"name":"a","argv":["true"]}]}`)
-		}
-		deps, _, _ := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
-		ran := false
-		deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
-			ran = true
-			deadline, ok := ctx.Deadline()
-			want := nfr1RunCap - nfr1CommitReserve
-			if configured {
-				want = configuredRoundBudget
+	for _, tt := range []struct {
+		name string
+		file string
+		want bool
+	}{
+		{"configured gates", `{"gates":[{"name":"a","argv":["true"]}]}`, true},
+		{"gateless checks file", `{"protected":["infra/main.tf"]}`, false},
+		{"no checks file", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := initRepo(t)
+			if tt.file != "" {
+				commitChecksFile(t, repo, tt.file)
 			}
-			if left := time.Until(deadline); !ok || left > want || left < want-time.Minute {
-				t.Errorf("configured %v: deadline in %s (set %v), want %s", configured, left, ok, want)
+			deps, _, _ := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\n")})
+			ran := false
+			deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
+				ran = true
+				deadline, ok := ctx.Deadline()
+				want := nfr1RunCap - nfr1CommitReserve
+				if tt.want {
+					want = configuredRoundBudget
+				}
+				if left := time.Until(deadline); !ok || left > want || left < want-time.Minute {
+					t.Errorf("configured %v: deadline in %s (set %v), want %s", tt.want, left, ok, want)
+				}
+				return "", "", nil
 			}
-			return "", "", nil
-		}
-		if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
-			t.Fatal(err)
-		}
-		if !ran {
-			t.Fatal("the checks never ran")
-		}
+			if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
+				t.Fatal(err)
+			}
+			if !ran {
+				t.Error("the checks never ran")
+			}
+		})
 	}
 }
 
@@ -409,9 +454,25 @@ func TestRunChecksConfiguredGateErrors(t *testing.T) {
 			t.Fatalf("RunChecks = %q, %v; want the gate that could not start failing", gate, err)
 		}
 	})
-	t.Run("no gates", func(t *testing.T) {
-		if _, _, err := RunChecks(withChecksConfig(context.Background(), &ChecksConfig{}), dir, nil); err == nil {
-			t.Fatal("RunChecks passed a config naming no gate")
+	t.Run("no gates runs the default gates", func(t *testing.T) {
+		dir := initModule(t)
+		writeModuleFile(t, dir, "x.go", "package x\nfunc Add(a,b int) int { return a+b }\n")
+		gate, _, err := RunChecks(withChecksConfig(context.Background(), &ChecksConfig{}), dir, nil)
+		if err != nil || gate != checkGofmt {
+			t.Fatalf("RunChecks = %q, %v; want the default gofmt gate", gate, err)
+		}
+	})
+	t.Run("a gateless file with setup is refused on the host", func(t *testing.T) {
+		for _, cfg := range []*ChecksConfig{
+			{Setup: &SetupCommand{Argv: []string{"setup-cmd"}}},
+			{Format: &FormatCommand{Argv: []string{"format-cmd"}}},
+			{Generate: &GenerateCommand{Argv: []string{"gen-cmd"}}, Generated: []string{"*_gen.go"}},
+			{Services: []string{servicePostgres}},
+		} {
+			if _, _, err := RunChecks(withChecksConfig(context.Background(), cfg), dir, nil); err == nil ||
+				!strings.Contains(err.Error(), "only the checks container") {
+				t.Fatalf("cfg %+v: RunChecks = %v, want refused on the host", cfg, err)
+			}
 		}
 	})
 }
@@ -589,6 +650,32 @@ func TestConfiguredGatesGetNoFormatterPass(t *testing.T) {
 	}
 }
 
+func TestGatelessChecksFileGetsFormatterPass(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, `{"protected":["infra/main.tf"]}`)
+	agent := &fakeAgent{edit: edit("version.go", "package x\n")}
+	deps, _, _ := testDeps(validObjects(), agent)
+	var formatted []string
+	deps.Format = formatterWriting(&formatted, "version.go")
+	calls := 0
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		calls++
+		if calls == 1 {
+			return checkGofmt, "gofmt lists version.go", nil
+		}
+		return "", "", nil
+	}
+	if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
+		t.Fatal(err)
+	}
+	if len(formatted) != 1 {
+		t.Fatalf("formatter ran %d times, want one default formatter pass", len(formatted))
+	}
+	if calls != 2 {
+		t.Fatalf("checks ran %d times, want 2", calls)
+	}
+}
+
 func TestConfiguredGatesGetNoCompileRepairRound(t *testing.T) {
 	repo := initRepo(t)
 	commitChecksFile(t, repo, `{"gates":[{"name":"vet","argv":["true"]}]}`)
@@ -632,7 +719,8 @@ func TestAConfiguredRoundThatRunsOutSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		deps := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler), ChecksConfig: &ChecksConfig{}}
+		deps := BuildDeps{Now: time.Now, Logger: slog.New(slog.DiscardHandler),
+			ChecksConfig: &ChecksConfig{Gates: []CheckGate{{Name: "a", Argv: []string{"true"}}}}}
 		deps.Checks = func(ctx context.Context, _ string, _ []string) (string, string, error) {
 			<-ctx.Done()
 			return "g", context.Cause(ctx).Error(), nil

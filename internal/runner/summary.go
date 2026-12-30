@@ -427,9 +427,10 @@ func StoppedSummary(reason StopReason, err error, now time.Time) Summary {
 	}
 }
 
-// Encode renders the summary as one line of JSON within maxSummaryBytes: first
-// dropping edited file names from the end, then the lines of dropped workflow
-// changes, then the oldest steps, until it fits.
+// Encode renders the summary as one line of JSON within maxSummaryBytes,
+// giving up read and plan files first, then dropped workflow changes, fix
+// rounds, oldest steps, review findings, and edited files last, until it fits.
+// A step the summary's ending requires is kept.
 func (s Summary) Encode() (string, error) {
 	s.EditedFiles = capFiles(s.EditedFiles)
 	s.PlanFiles = capFiles(s.PlanFiles)
@@ -447,22 +448,38 @@ func (s Summary) Encode() (string, error) {
 		switch {
 		case len(s.ReadFiles) > 0:
 			s.ReadFiles = s.ReadFiles[:len(s.ReadFiles)/2]
-		case len(s.EditedFiles) > 0:
-			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
 		case len(s.PlanFiles) > 0:
 			s.PlanFiles = s.PlanFiles[:len(s.PlanFiles)/2]
 		case omitLastWorkflowLines(s.WorkflowChanges):
 		case len(s.FixRounds) > 0:
 			s.FixRounds = s.FixRounds[1:]
-		case len(s.Steps) > 0:
+		case s.canDropStep():
 			s.Steps = s.Steps[1:]
 		case len(s.ReviewFindings) > 0:
 			s.ReviewFindingsOmitted += len(s.ReviewFindings) - len(s.ReviewFindings)/2
 			s.ReviewFindings = s.ReviewFindings[:len(s.ReviewFindings)/2]
+		case len(s.EditedFiles) > 0:
+			s.EditedFiles = s.EditedFiles[:len(s.EditedFiles)/2]
 		default:
 			return "", fmt.Errorf("summary is %d bytes, over %d", len(b), maxSummaryBytes)
 		}
 	}
+}
+
+// canDropStep reports whether the oldest step can be dropped without leaving
+// the summary without the agent step its ending requires.
+func (s Summary) canDropStep() bool {
+	if len(s.Steps) == 0 {
+		return false
+	}
+	if s.Phase != PhaseCommit && s.Outcome != OutcomeAgentFailed && s.Outcome != OutcomeBudgetStop {
+		return true
+	}
+	agentStep := s.Phase
+	if s.Phase == PhaseCommit {
+		agentStep = PhaseBuild
+	}
+	return len(s.Steps) > 1 && slices.ContainsFunc(s.Steps[1:], func(st Step) bool { return st.Phase == agentStep })
 }
 
 func capFiles(files []string) []string {

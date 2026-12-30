@@ -36,20 +36,13 @@ const rebaseRepairLimit = 8 * time.Minute
 // round could not finish its conflict, so none starts.
 const rebaseRepairFloor = 2 * time.Minute
 
-// rebaseRepairGatesLimit bounds the repair gates together, after the round. A
-// gate still running at it is reported failed, so the repair fails closed rather
-// than running into the step's own timeout. From cold build caches, as each gate
-// container's are, this repository's vet, build and tests take about 4.6 minutes
-// on a laptop, so the limit leaves a slower runner nearly twice that.
-const rebaseRepairGatesLimit = 9 * time.Minute
-
 // rebaseRepairGenerateLimit bounds the generate command the repair runs, so a
 // mixed clash's agent round, generate and gates stay inside the step's timeout.
 const rebaseRepairGenerateLimit = 3 * time.Minute
 
 // rebaseRepairTotalLimit bounds the whole repair, setup and every generate
 // included, so it stops with its reason before the step's own timeout kills it.
-// It holds the round's budget and the gates' limit whole, and it is a gate
+// A clash repair's gates may use whatever it has left, and it is a gate
 // repair's only limit on its gates.
 const rebaseRepairTotalLimit = 22 * time.Minute
 
@@ -233,9 +226,11 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 	switch {
 	case d.Checks == nil && in.repairsGate():
 		return RebaseRepairResult{}, failf("no checks runner is configured, so the gate could not be run again")
-	case d.Checks == nil && cfg != nil:
+	case d.Checks == nil && hasConfiguredGates(cfg):
 		return RebaseRepairResult{}, failf("the checks file names gates, but no checks runner is configured")
-	case d.RepairGates == nil && cfg == nil && !in.repairsGate():
+	case d.Checks == nil && cfg != nil && cfg.Generate != nil:
+		return RebaseRepairResult{}, failf("the checks file names a generate command, but no checks runner is configured")
+	case d.RepairGates == nil && !hasConfiguredGates(cfg) && !in.repairsGate():
 		return RebaseRepairResult{}, failf("no repair gates are configured, so a resolution could not be verified")
 	}
 	d.ChecksConfig = cfg
@@ -301,7 +296,11 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 	}
 	// A gate repair ends on the round whose gates passed.
 	if !in.repairsGate() {
-		if err := repairGatesWithin(ctx, d, wt.Dir, rebaseRepairGatesLimit); err != nil {
+		left := limit - d.Now().Sub(began)
+		if left <= 0 {
+			return RebaseRepairResult{}, failf("the repair ran past its %s limit", limit)
+		}
+		if err := repairGatesWithin(ctx, d, wt.Dir, left); err != nil {
 			return RebaseRepairResult{}, err
 		}
 	}
@@ -481,9 +480,9 @@ func repairGatesWithin(ctx context.Context, d BuildDeps, dir string, limit time.
 
 // runRepairGates runs the gates a resolved rebase must pass: a checks file's
 // gates and services through the checks runner, or the fixed Go repair gates
-// when the base carries no checks file.
+// when the base carries no checks file or a file naming no gates.
 func runRepairGates(ctx context.Context, d BuildDeps, dir string) (string, string, error) {
-	if d.ChecksConfig != nil {
+	if hasConfiguredGates(d.ChecksConfig) {
 		return d.Checks(withChecksConfig(ctx, d.ChecksConfig), dir, nil)
 	}
 	return d.RepairGates(ctx, dir)
@@ -601,9 +600,10 @@ func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, ba
 // end. A conflict only in files the checks file lists as generated is settled
 // without an agent: main's version is taken and the checks file's generate
 // command rewrites it. A conflict with both generated and other files shows the
-// agent only the others, then runs generate after its round. Every conflicted
-// path the agent resolved is checked for a conflict marker and staged, and the
-// rebase is continued leaving nothing uncommitted. A rebase that stops on another
+// agent only the others, then runs generate after its round; any round the
+// agent runs ends with generate when the file has one. Every conflicted path
+// the agent resolved is checked for a conflict marker and staged, and the rebase
+// is continued leaving nothing uncommitted. A rebase that stops on another
 // commit's non-generated conflict after this round is left for the owner, since
 // one agent round is all the job runs; a later generated-only conflict is
 // settled the same way without an agent. Once the rebase ends, generate runs
@@ -611,6 +611,7 @@ func rebaseOnto(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, ba
 func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, conflicts []rebaseConflict, editor []string, started time.Time) error {
 	generated, others := splitGeneratedConflicts(d.ChecksConfig, conflicts)
 	agentRound := false
+	hasGenerate := d.ChecksConfig != nil && d.ChecksConfig.Generate != nil
 	gen := repairGenerator{d: d}
 	for {
 		if len(generated) > 0 {
@@ -618,6 +619,7 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 				return err
 			}
 		}
+		ranRound := false
 		if len(others) > 0 {
 			if agentRound {
 				return fmt.Errorf("the rebase conflicted again after the round resolved %d file(s)", len(conflicts))
@@ -625,9 +627,9 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 			if err := resolveAgentConflicts(ctx, d, c, wt, others, started); err != nil {
 				return err
 			}
-			agentRound = true
+			agentRound, ranRound = true, true
 		}
-		if len(generated) > 0 {
+		if len(generated) > 0 || (ranRound && hasGenerate) {
 			if err := gen.run(ctx, wt); err != nil {
 				return err
 			}

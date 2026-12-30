@@ -357,7 +357,7 @@ func timedChecks(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, ro
 		return "", "", err
 	}
 	cctx := withChecksConfig(ctx, d.ChecksConfig)
-	if d.ChecksConfig != nil {
+	if hasConfiguredGates(d.ChecksConfig) {
 		var cancel context.CancelFunc
 		cctx, cancel = context.WithTimeoutCause(cctx, configuredRoundBudget, errRoundLimit)
 		defer cancel()
@@ -418,7 +418,7 @@ func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree
 		if err != nil {
 			return "", "", stopWith(OutcomeInfraFailure, StopChecksRun, err)
 		}
-		if d.ChecksConfig != nil || d.Format == nil || !isFormatGate(gate) || formatted[gate] {
+		if hasConfiguredGates(d.ChecksConfig) || d.Format == nil || !isFormatGate(gate) || formatted[gate] {
 			return gate, output, nil
 		}
 		formatted[gate] = true

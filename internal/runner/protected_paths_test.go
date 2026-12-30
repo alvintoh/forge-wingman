@@ -148,6 +148,53 @@ func TestATruncatedChecksFileIsNeverRecordedAsATransientFault(t *testing.T) {
 	}
 }
 
+// TestRepositoryChecksConfigProtectsTheProtectedPaths keeps this repository's
+// .wingman/checks.json in step with the terraform files and merge code it ships.
+func TestRepositoryChecksConfigProtectsTheProtectedPaths(t *testing.T) {
+	root := filepath.Join("..", "..")
+	raw, err := os.ReadFile(filepath.Join(root, ChecksConfigPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseChecksConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(root, "infra", "*.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no infra/*.tf files found")
+	}
+	required := []string{
+		"infra/apply-image.sh",
+		"infra/settings.auto.tfvars",
+		"cmd/runner/auto_merge.go",
+		"cmd/runner/pr_meta.go",
+		"cmd/runner/pr_review.go",
+		"cmd/runner/pr_review_main_gate.go",
+		"internal/dispatcher/auto_merge.go",
+		"internal/runner/protected_paths.go",
+	}
+	for _, file := range files {
+		required = append(required, filepath.ToSlash(filepath.Join("infra", filepath.Base(file))))
+	}
+	if len(cfg.Protected) != len(required) {
+		t.Fatalf("protected has %d entries, want %d: %q", len(cfg.Protected), len(required), cfg.Protected)
+	}
+	for _, rel := range required {
+		if !slices.Contains(cfg.Protected, rel) {
+			t.Errorf("%s is missing from %s's protected list", rel, ChecksConfigPath)
+		}
+	}
+	for _, rel := range cfg.Protected {
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s is stale in %s: %v", rel, ChecksConfigPath, err)
+		}
+	}
+}
+
 func TestProtectedChangedMatchesAPathAndEverythingUnderIt(t *testing.T) {
 	for _, tt := range []struct {
 		name, protected, changed string

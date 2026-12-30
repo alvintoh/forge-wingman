@@ -1,0 +1,26 @@
+{
+  "protected": [
+    "cmd/runner/auto_merge.go",
+    "cmd/runner/pr_meta.go",
+    "cmd/runner/pr_review.go",
+    "cmd/runner/pr_review_main_gate.go",
+    "infra/apis.tf",
+    "infra/apply-image.sh",
+    "infra/dispatcher.tf",
+    "infra/firestore.tf",
+    "infra/identity.tf",
+    "infra/linear_app.tf",
+    "infra/notice.tf",
+    "infra/outputs.tf",
+    "infra/registry.tf",
+    "infra/secrets.tf",
+    "infra/settings.auto.tfvars",
+    "infra/storage.tf",
+    "infra/surface.tf",
+    "infra/variables.tf",
+    "infra/versions.tf",
+    "infra/webhook.tf",
+    "internal/dispatcher/auto_merge.go",
+    "internal/runner/protected_paths.go"
+  ]
+}

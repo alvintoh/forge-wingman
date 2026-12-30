@@ -324,7 +324,8 @@ edit merge themselves once go and web
 pass; a failing check, a changed ticket and an unconfirmed decision still hold,
 because none can merge safely. Of the review's own reporting only a high finding
 holds: `pr-review-post` adds `wingman:needs-owner` and requests no merge, and
-takes the label off once a newer head's review grades none high. The specialist
+takes the label off an eligible PR once a newer head's review grades none high, unless
+it changes a protected path or left generated files out of its diff. The specialist
 and risk holds are gone and the rewrite rate is a guideline only. A run's own workflow
 edit is put back and quoted in its PR body, which holds nothing; a run that changed
 nothing else stops with `workflow-change`. The owner accepted the

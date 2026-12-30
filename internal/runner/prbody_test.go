@@ -194,6 +194,24 @@ func TestPRBodyRendersOutOfPlanFilesAsInertCode(t *testing.T) {
 	}
 }
 
+func TestPRBodyCapsTheOutOfPlanFileList(t *testing.T) {
+	many := make([]string, maxOutOfPlanNamed+2)
+	for i := range many {
+		many[i] = fmt.Sprintf("stray/%03d.go", i)
+	}
+	body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", many, false, nil, false, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, ProtectedChange{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "**Edited outside the plan:** `stray/000.go`"
+	if !strings.Contains(body, want) || !strings.Contains(body, "and 2 more") {
+		t.Fatalf("body does not cut the out-of-plan list at %d:\n%s", maxOutOfPlanNamed, body)
+	}
+	if strings.Contains(body, "stray/050.go") {
+		t.Fatalf("body lists a file past the cap:\n%s", body)
+	}
+}
+
 func TestPRBodyNamesTheUnplannedGeneratedFiles(t *testing.T) {
 	const note = "\n\n**Generated files the plan does not name**, matched by file name only: "
 	many := make([]string, maxGeneratedNamed+2)
