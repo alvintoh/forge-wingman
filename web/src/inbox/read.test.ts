@@ -341,8 +341,11 @@ describe("a merge that was not made", () => {
     expect(inbox.announcement).toBe("Whether DEMO-1 in acme/widgets was merged could not be read.");
   });
 
-  it("says so at once when the server failed before it asked GitHub", async () => {
+  it("says so at once when the server failed before it asked GitHub, though the list cannot be read", async () => {
     answer = { after: 0, status: 500 };
+    await pass(500);
+    readable = false;
+    const before = reads.length;
     void inbox.merge(listed(), "abc123");
     await pass(0);
     expect(row()).toMatchObject({
@@ -350,6 +353,7 @@ describe("a merge that was not made", () => {
       words: "The merge was not made. Try again.",
       retry: true,
     });
+    expect(reads.slice(before)).toEqual(["/api/inbox"]);
   });
 
   it("says GitHub could not be asked once a read begun after the answer still lists it", async () => {
@@ -541,14 +545,28 @@ describe("a cancel", () => {
     expect(cancelOf()).toBeUndefined();
   });
 
-  it("says at once that the surface could not record it", async () => {
+  it("says at once that the surface could not record it, though the list cannot be read", async () => {
     answer = { after: 0, status: 500 };
+    await pass(500);
+    readable = false;
+    const before = reads.length;
     void inbox.cancel(listed());
     await pass(0);
     expect(cancelOf()).toEqual({
       status: "failed",
       words: "The surface could not record it. Try again.",
     });
+    expect(reads).toHaveLength(before + 1);
+  });
+
+  it("sent again after one that was written all the same reads Cancelled", async () => {
+    answer = { after: 0, status: 500 };
+    void inbox.cancel(listed());
+    await pass(0);
+    answer = { after: 0, status: 200, body: { status: "already-cancelled" } };
+    void inbox.cancel(listed());
+    await pass(0);
+    expect(cancelOf()).toEqual({ status: "cancelled" });
   });
 
   it("says at once why it was refused, though the list cannot be read", async () => {
@@ -643,26 +661,43 @@ describe("a retry", () => {
     expect(retryOf()).toBeUndefined();
   });
 
-  it("whose server failed was not sent if its attempt is still listed, and its note is kept", async () => {
-    answer = { after: 0, status: 500 };
-    inbox.setDraft("run-1", "Try it another way");
-    const sent = inbox.sendRetry(listed(), "Try it another way");
-    await pass(0);
-    expect(await sent).toBe(false);
-    expect(retryOf()).toEqual({
-      status: "failed",
-      words: "The retry could not be sent. Your note is kept.",
-    });
-    expect(inbox.draftOf("run-1")).toBe("Try it another way");
-  });
+  it.each([500, 502])(
+    "answered %i says at once it was not sent, though the list cannot be read, and keeps its note",
+    async (status) => {
+      answer = { after: 0, status };
+      readable = false;
+      const before = reads.length;
+      inbox.setDraft("run-1", "Try it another way");
+      const sent = inbox.sendRetry(listed(), "Try it another way");
+      await pass(0);
+      expect(await sent).toBe(false);
+      expect(retryOf()).toEqual({
+        status: "failed",
+        words: "The retry could not be sent. Your note is kept.",
+      });
+      expect(inbox.draftOf("run-1")).toBe("Try it another way");
+      expect(reads).toHaveLength(before + 1);
+    },
+  );
 
-  it("whose server failed was queued all the same if its attempt left the list", async () => {
+  it("whose server failed though it was queued leaves the list with its attempt", async () => {
     answer = { after: 0, status: 500 };
     runs = [];
+    void inbox.sendRetry(listed(), "Try it another way");
+    await pass(0);
+    expect(shown()).toEqual([]);
+  });
+
+  it("sent again after one that was queued all the same counts as queued", async () => {
+    answer = { after: 0, status: 500 };
+    void inbox.sendRetry(listed(), "Try it another way");
+    await pass(0);
+    answer = { after: 0, status: 200, body: { status: "already-retried", attempt: 1 } };
     const sent = inbox.sendRetry(listed(), "Try it another way");
     await pass(0);
     expect(await sent).toBe(true);
-    expect(retryOf()).toBeUndefined();
+    expect(retryOf()).toEqual({ status: "sending" });
+    expect(inbox.announcement).toBe("Retry queued for DEMO-1 in acme/widgets.");
   });
 
   it("that is queued stays under way until its attempt leaves, so it is not sent twice", async () => {

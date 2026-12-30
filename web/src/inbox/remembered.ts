@@ -166,11 +166,6 @@ export type FateOf = (
   vouches?: (listed: InboxRun) => boolean,
 ) => Promise<Fate>;
 
-/** isServerFault is an answer from a surface that failed; a 503 is a refusal of its own. */
-export function isServerFault(response: Response): boolean {
-  return response.status >= 500 && response.status !== 503;
-}
-
 /** unanswered is an action with no answer: a read tells its fate once no server works on it. */
 export function unanswered(at: number): Sent {
   return { at, settledBy: at + ANSWERED_BY_MS };

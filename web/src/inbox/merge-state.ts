@@ -4,7 +4,6 @@ import {
   JOINED_READ_MS,
   type Sent,
   answered,
-  isServerFault,
   leaving,
   sendAction,
   unanswered,
@@ -81,11 +80,8 @@ async function failureOf(response: Response): Promise<Refusal> {
   if (response.status === 503) {
     return { words: "Merging is not set up on this surface.", retry: false };
   }
-  // The surface answers 500 only before it asks GitHub for the merge.
-  if (response.status === 500) {
-    return { ...NOT_MADE, checkAfter: 0 };
-  }
-  if (isServerFault(response)) {
+  // The surface answers 500 only before it asks GitHub for the merge, so only the others leave it open.
+  if (response.status > 500) {
     return {
       words: "GitHub could not be asked. Try again.",
       retry: true,

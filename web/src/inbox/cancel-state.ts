@@ -3,7 +3,6 @@ import {
   type FateOf,
   type Sent,
   answered,
-  isServerFault,
   leaving,
   sendAction,
   unanswered,
@@ -38,7 +37,8 @@ function isAnswer(body: unknown): body is { status: string } {
 
 // failureOf words a cancel that did not go through: 401 a request that lost its sign-in, 404 a run
 // no longer listed, 409 one that neither waits on the owner nor has stopped for it, 503 a surface
-// with no run store, and the rest the surface refusing it.
+// with no run store, another 5xx a write it could not make, and the rest the surface refusing it. A
+// cancel sent again after one that was written all the same is answered as already made.
 function failureOf(response: Response): string {
   if (response.status === 401) {
     return "You are not signed in.";
@@ -52,6 +52,9 @@ function failureOf(response: Response): string {
   if (response.status === 503) {
     return "Cancelling is not set up on this surface.";
   }
+  if (response.status >= 500) {
+    return NOT_RECORDED_WORDS;
+  }
   return "The surface refused it. Try again.";
 }
 
@@ -61,9 +64,6 @@ async function sendCancel(run: InboxRun, at: number): Promise<CancelOutcome> {
   const response = await sendAction(run, "cancel", {});
   if (response === null) {
     return { status: "unanswered", sent: unanswered(at) };
-  }
-  if (isServerFault(response)) {
-    return { status: "unanswered", sent: answered(at) };
   }
   if (!response.ok) {
     return { status: "failed", words: failureOf(response) };
