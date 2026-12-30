@@ -1,6 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { postJSON } from "../post-json";
+import { REMEMBER_MS, useRemembered } from "./merge-state";
 import type { InboxRun } from "./run";
+
+const CANCEL_KEY = "forge-wingman.inbox.cancels";
 
 /** What a row shows while its cancel is under way, once it is made, or why it did not go through. */
 export type CancelState =
@@ -18,6 +21,8 @@ type CancelOutcome =
 // A cancel that did not go through: the words the row says, and whether sending it again could
 // change the answer.
 type Failure = { words: string; retry: boolean };
+
+type CancelTarget = { run: string; ticket: string; repo: string; attempt?: number };
 
 function isAnswer(body: unknown): body is { status: string } {
   if (typeof body !== "object" || body === null) {
@@ -51,12 +56,14 @@ function failureOf(response: Response): Failure {
 
 // sendCancel asks the surface to cancel run, as the owner it is signed in as. A run already cancelled
 // or merged is answered as such rather than cancelled twice.
-async function sendCancel(run: InboxRun): Promise<CancelOutcome> {
+async function sendCancel(run: CancelTarget, signal?: AbortSignal): Promise<CancelOutcome> {
   let response: Response;
   try {
-    response = await postJSON(`/api/runs/${encodeURIComponent(run.run)}/cancel`, {});
+    response = await postJSON(`/api/runs/${encodeURIComponent(run.run)}/cancel`, {}, signal);
   } catch (err: unknown) {
-    console.error("cancelNotSent", err);
+    if (signal?.aborted !== true) {
+      console.error("cancelNotSent", err);
+    }
     return { status: "failed", words: "The request did not reach the surface.", retry: true };
   }
   if (!response.ok) {
@@ -80,7 +87,7 @@ async function sendCancel(run: InboxRun): Promise<CancelOutcome> {
 
 // announcementOf is what the live region tells a cancel: the cancel made, the answer that the run was
 // already cancelled or merged, or why it did not go through.
-function announcementOf(run: InboxRun, outcome: CancelOutcome): string {
+function announcementOf(run: CancelTarget, outcome: CancelOutcome): string {
   const where = `${run.ticket} in ${run.repo}`;
   switch (outcome.status) {
     case "cancelled":
@@ -95,13 +102,50 @@ function announcementOf(run: InboxRun, outcome: CancelOutcome): string {
 }
 
 /** cancelKey is where a run's cancel state is kept: its own attempt's, never an earlier one's. */
-export function cancelKey(run: InboxRun): string {
+export function cancelKey(run: { run: string; attempt?: number }): string {
   return `${run.run}#${run.attempt ?? 0}`;
 }
 
 /** isCancelHeld is a cancel that is out or made, so its row takes no action until it leaves. */
 export function isCancelHeld(state: CancelState | undefined): boolean {
   return state?.status === "sending" || state?.status === "cancelled";
+}
+
+type CancelEntry = {
+  state: CancelState;
+  expiresAt: number;
+  run: string;
+  attempt: number;
+  ticket: string;
+  repo: string;
+};
+
+function isCancelState(value: unknown): value is CancelState {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const state = value as Record<string, unknown>;
+  if (state.status === "sending" || state.status === "cancelled") {
+    return true;
+  }
+  return state.status === "failed" && typeof state.words === "string";
+}
+
+function isCancelEntry(value: unknown): value is CancelEntry {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const entry = value as Record<string, unknown>;
+  return (
+    isCancelState(entry.state) &&
+    typeof entry.expiresAt === "number" &&
+    Number.isFinite(entry.expiresAt) &&
+    typeof entry.run === "string" &&
+    typeof entry.attempt === "number" &&
+    Number.isInteger(entry.attempt) &&
+    typeof entry.ticket === "string" &&
+    typeof entry.repo === "string"
+  );
 }
 
 export type Cancels = {
@@ -111,48 +155,150 @@ export type Cancels = {
   cancel: (run: InboxRun) => Promise<void>;
 };
 
-// useCancels holds the cancels made from the list beside the read itself, so a cancel in flight, a
-// cancel made and the words of one that failed outlive the Overview being closed and opened again.
-// announce is the live region merges and retries use as well.
-export function useCancels(refresh: () => void, announce: (words: string) => void): Cancels {
-  const [cancels, setCancels] = useState<Record<string, CancelState>>({});
-  const sending = useRef(new Set<string>());
+// useCancels holds the cancels made from the list beside the read itself, remembering a cancel in
+// flight and one made across page changes. announce is the live region merges and retries use as
+// well. runs, when given, is the last inbox read: a remembered cancel is dropped once that read no
+// longer lists its run on the attempt it was sent for. onAlreadyMerged, when given, marks the row
+// merged when the cancel finds its PR already merged.
+export function useCancels(
+  refresh: () => void,
+  announce: (words: string) => void,
+  runs?: readonly InboxRun[],
+  onAlreadyMerged?: (run: CancelTarget) => void,
+): Cancels {
+  const remembered = useRemembered<CancelEntry>({
+    key: CANCEL_KEY,
+    isEntry: isCancelEntry,
+  });
+  const { entries, states: cancels, active, put, drop, forget, scheduleExpiry, begin } = remembered;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const announceRef = useRef(announce);
+  announceRef.current = announce;
+  const alreadyMergedRef = useRef(onAlreadyMerged);
+  alreadyMergedRef.current = onAlreadyMerged;
 
-  // cancel posts one cancel. The row says it is under way and then says it is cancelled until the
-  // re-read removes it, or says why it did not go through; a failure a second send cannot change
-  // re-reads the list.
-  const cancel = useCallback(
-    async (run: InboxRun) => {
-      const key = cancelKey(run);
-      if (sending.current.has(key)) {
+  const putEntry = (
+    key: string,
+    state: CancelState,
+    meta: {
+      expiresAt?: number;
+      run: string;
+      attempt: number;
+      ticket: string;
+      repo: string;
+    },
+  ) => {
+    put(key, {
+      state,
+      expiresAt: meta.expiresAt ?? Date.now() + REMEMBER_MS,
+      run: meta.run,
+      attempt: meta.attempt,
+      ticket: meta.ticket,
+      repo: meta.repo,
+    });
+  };
+
+  const startCancel = async (
+    target: CancelTarget,
+    options: { expiresAt?: number } = {},
+  ): Promise<void> => {
+    const key = cancelKey(target);
+    const call = begin(key);
+    if (call === null) {
+      return;
+    }
+    const attempt = target.attempt ?? 0;
+    putEntry(
+      key,
+      { status: "sending" },
+      {
+        run: target.run,
+        attempt,
+        ticket: target.ticket,
+        repo: target.repo,
+        expiresAt: options.expiresAt,
+      },
+    );
+    try {
+      const outcome = await sendCancel(target, call.controller.signal);
+      if (!call.isCurrent()) {
         return;
       }
-      sending.current.add(key);
-      const settle = (next: CancelState | undefined) =>
-        setCancels((previous) => {
-          const rest = { ...previous };
-          if (next === undefined) {
-            delete rest[key];
-            return rest;
-          }
-          return { ...rest, [key]: next };
-        });
-      settle({ status: "sending" });
-      const outcome = await sendCancel(run);
-      sending.current.delete(key);
-      announce(announcementOf(run, outcome));
+      announceRef.current(announcementOf(target, outcome));
       if (outcome.status === "failed") {
-        settle({ status: "failed", words: outcome.words });
+        putEntry(
+          key,
+          { status: "failed", words: outcome.words },
+          {
+            run: target.run,
+            attempt,
+            ticket: target.ticket,
+            repo: target.repo,
+          },
+        );
         if (!outcome.retry) {
-          refresh();
+          refreshRef.current();
         }
         return;
       }
-      settle(outcome.status === "already-merged" ? undefined : { status: "cancelled" });
-      refresh();
-    },
-    [announce, refresh],
-  );
+      if (outcome.status === "already-merged") {
+        drop(key);
+        if (alreadyMergedRef.current === undefined) {
+          refreshRef.current();
+        } else {
+          alreadyMergedRef.current(target);
+        }
+        return;
+      }
+      putEntry(
+        key,
+        { status: "cancelled" },
+        {
+          run: target.run,
+          attempt,
+          ticket: target.ticket,
+          repo: target.repo,
+        },
+      );
+      refreshRef.current();
+    } finally {
+      call.finish();
+    }
+  };
+
+  const cancel = useCallback((run: InboxRun) => startCancel(run), []);
+
+  useEffect(() => {
+    if (runs === undefined) {
+      return;
+    }
+    const listed = new Map(runs.map((run) => [run.run, run]));
+    for (const [key, entry] of Object.entries(entries.current)) {
+      const listedRun = listed.get(entry.run);
+      const matches = listedRun !== undefined && (listedRun.attempt ?? 0) === entry.attempt;
+      if (!matches) {
+        if (entry.state.status === "sending" && active.current.has(key)) {
+          continue;
+        }
+        forget(key);
+        continue;
+      }
+      scheduleExpiry(key);
+      if (entry.state.status === "sending" && !active.current.has(key)) {
+        // Resume only while the list still shows the run on the attempt the cancel was sent for.
+        void startCancel(
+          {
+            run: entry.run,
+            ticket: entry.ticket,
+            repo: entry.repo,
+            attempt: entry.attempt,
+          },
+          { expiresAt: entry.expiresAt },
+        );
+      }
+    }
+  }, [runs]);
 
   return { cancels, cancel };
 }

@@ -3,7 +3,7 @@ import { useInbox } from "../inbox-context";
 import { TryAgainPill } from "../pill-button";
 import { useProjectFilter } from "../project-filter";
 import { CancelDialog } from "./cancel-dialog";
-import { cancelKey, isCancelHeld } from "./cancel-state";
+import { type Cancels, cancelKey, isCancelHeld } from "./cancel-state";
 import {
   type Cell,
   LIST_DIALOG_ATTR,
@@ -15,10 +15,27 @@ import {
 import { type KindChip, emptyWords, filterRuns, selectionWords, shownWords } from "./kind";
 import { KindChips } from "./kind-chips";
 import { MergeDialog } from "./merge-dialog";
+import type { RowState } from "./merge-state";
 import { type Composing, RetryDialog } from "./retry-dialog";
+import type { RetryState } from "./retry-state";
 import { InboxRow } from "./row";
 import { RowSheet } from "./row-sheet";
 import type { InboxRun } from "./run";
+
+/** sheetBusy says whether the opened row's sheet must hide its actions for an in-flight action. */
+export function sheetBusy(
+  run: InboxRun | undefined,
+  rows: Record<string, RowState | undefined>,
+  cancels: Cancels["cancels"],
+  retries: Record<string, RetryState | undefined>,
+): boolean {
+  return (
+    run !== undefined &&
+    (rows[run.run]?.status === "merging" ||
+      isCancelHeld(cancels[cancelKey(run)]) ||
+      retries[run.run]?.status === "sending")
+  );
+}
 
 // InboxSection is the inbox's ACTIONS section: the PRs that wait on the owner, and the runs that
 // stopped. A row opens its sheet of actions; its MERGE PR opens its confirm and then shows
@@ -37,7 +54,6 @@ export function InboxSection() {
     rows,
     announcement,
     merge,
-    clearRefusal,
     retries,
     draftOf,
     setDraft,
@@ -186,7 +202,6 @@ export function InboxSection() {
   }
 
   function handleMerge(run: InboxRun) {
-    clearRefusal(run);
     setTarget({ run });
   }
 
@@ -243,11 +258,7 @@ export function InboxSection() {
   }
 
   const sheetRun = sheet?.run;
-  const busy =
-    sheetRun !== undefined &&
-    (rows[sheetRun.run]?.status === "merging" ||
-      isCancelHeld(cancels[cancelKey(sheetRun)]) ||
-      retries[sheetRun.run]?.status === "sending");
+  const busy = sheetBusy(sheetRun, rows, cancels, retries);
 
   // However the sheet closed, focus goes back to the row that opened it.
   function handleSheetClose() {

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { InboxContext } from "../inbox-context";
 import { type Cancels, useCancels } from "./cancel-state";
-import { type Merges, useMerges } from "./merge-state";
+import { type Merges, retainInboxRuns, useMerges } from "./merge-state";
 import { type Retries, useRetries } from "./retry-state";
 import { type InboxRun, isInbox } from "./run";
 
@@ -103,10 +103,20 @@ type InboxProviderProps = {
  */
 export function InboxProvider({ children }: InboxProviderProps) {
   const read = useInboxRead();
-  const merges = useMerges(read.refresh);
-  const retries = useRetries(read.refresh, merges.announce);
-  const cancels = useCancels(read.refresh, merges.announce);
+  const retained = useRef(new Map<string, InboxRun>());
+  const listed = read.state.status === "ready" ? read.state.runs : undefined;
+  const merges = useMerges(read.refresh, listed);
+  const retries = useRetries(read.refresh, merges.announce, listed);
+  const cancels = useCancels(read.refresh, merges.announce, listed, merges.markMerged);
+  let state = read.state;
+  if (read.state.status === "ready") {
+    const runs = retainInboxRuns(retained.current, read.state.runs, merges.rows);
+    retained.current = new Map(runs.map((run) => [run.run, run]));
+    state = { ...read.state, runs };
+  }
   return (
-    <InboxContext value={{ ...read, ...merges, ...retries, ...cancels }}>{children}</InboxContext>
+    <InboxContext value={{ ...read, state, ...merges, ...retries, ...cancels }}>
+      {children}
+    </InboxContext>
   );
 }
