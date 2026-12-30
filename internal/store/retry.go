@@ -119,7 +119,7 @@ func (q *Queue) RetryWithNote(ctx context.Context, runID string, req RetryReques
 				return "", nil, ErrAttemptMoved
 			case mergedRow(row):
 				return "", nil, ErrRunMerged
-			case cancelledRow(row), removedRow(row):
+			case cancelledRow(row):
 				return "", nil, ErrRunCancelled
 			case str(row, outcomeField) == string(runner.OutcomeNoChanges):
 				return "", nil, ErrRunNoChanges

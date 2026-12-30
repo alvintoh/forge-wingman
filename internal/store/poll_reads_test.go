@@ -149,11 +149,11 @@ func (pollRuns) InspectRun(context.Context, string, string, string) (dispatcher.
 	return dispatcher.RunInfo{Status: "queued"}, nil
 }
 
+func (pollRuns) CancelRun(context.Context, string, string) error { return nil }
+
 func (pollRuns) RunArtifacts(context.Context, string, string) ([]dispatcher.RunArtifact, error) {
 	return nil, nil
 }
-
-func (pollRuns) CancelRun(context.Context, string, string) error { return nil }
 
 // pollTeller posts nothing: this file asserts the poll's reads, not its posts.
 type pollTeller struct{}

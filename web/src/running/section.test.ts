@@ -8,14 +8,16 @@ import {
 } from "@tanstack/react-router";
 import { createElement } from "react";
 import { renderToStaticMarkup, renderToString } from "react-dom/server";
-import { isRunning, type RunningRun } from "./run";
+import { isRunning, type RemovalStanding, type RemovedRun, type RunningRun } from "./run";
+import type { RunningState } from "./read";
 import { RunningList, RunningSection } from "./section";
 
 const NOW = Date.UTC(2026, 2, 1, 12, 0, 0);
 
 function run(ticket: string, minutes: number, limit: number, progress?: unknown): RunningRun {
   return {
-    run: ticket,
+    run: `run-${ticket}`,
+    attempt: 2,
     ticket,
     repo: "acme/widgets",
     stage: "building",
@@ -49,9 +51,17 @@ function linkNamed(markup: string, name: string): Link | undefined {
   return links(markup).find((link) => attr(link.attrs, "aria-label") === name);
 }
 
-function draw(runs: RunningRun[], count = runs.length): string {
+// draw draws the runs' rows, every one with its removal standing as given.
+function draw(runs: RunningRun[], count = runs.length, standing?: RemovalStanding): string {
   return renderToStaticMarkup(
-    createElement(RunningList, { runs, count, now: NOW, named: false, projects: [] }),
+    createElement(RunningList, {
+      runs,
+      count,
+      now: NOW,
+      named: false,
+      projects: [],
+      removal: { standingOf: () => standing, ask: () => {}, again: () => {} },
+    }),
   );
 }
 
@@ -198,15 +208,23 @@ describe("RunningList caption", () => {
 
 // drawLoading renders the section before its first read lands, inside a router, since the section
 // reads the project filter from the URL.
-async function drawLoading(): Promise<string> {
+async function drawSection(state: Partial<RunningState>): Promise<string> {
   const section = createElement(RunningSection, {
     read: {
-      state: { status: "loading", runs: [], removed: [], readAt: 0, stale: false },
-      fetching: true,
+      state: {
+        status: "ready",
+        runs: [],
+        removed: [],
+        readAt: NOW,
+        askedAt: NOW,
+        stale: false,
+        ...state,
+      },
+      fetching: false,
       refresh: () => {},
       retry: () => {},
-      pendingRemove: {},
-      removeRun: () => {},
+      standingOf: () => undefined,
+      remove: () => Promise.resolve(),
     },
     projects: { status: "loading", total: 0, projects: [], readAt: 0, stale: false },
     refresh: { readAt: 0, stale: false, fetching: true, now: 0, ask: () => {} },
@@ -220,41 +238,35 @@ async function drawLoading(): Promise<string> {
 
 describe("RunningSection loading", () => {
   it("holds the caption slot under every skeleton bar", async () => {
-    const markup = await drawLoading();
+    const markup = await drawSection({ status: "loading" });
     const slots = markup.match(/<span class="mt-1 block h-4 w-40 rounded-tag bg-track"><\/span>/g);
     expect(slots).toHaveLength(3);
   });
 });
 
-async function drawReady(runs: RunningRun[], removed: { ticket: string }[]): Promise<string> {
-  const section = createElement(RunningSection, {
-    read: {
-      state: { status: "ready", runs, removed, readAt: NOW, stale: false },
-      fetching: false,
-      refresh: () => {},
-      retry: () => {},
-      pendingRemove: {},
-      removeRun: () => {},
-    },
-    projects: { status: "ready", total: 0, projects: [], readAt: NOW, stale: false },
-    refresh: { readAt: NOW, stale: false, fetching: false, now: NOW, ask: () => {} },
-    className: "",
-  });
-  const root = createRootRoute({ component: () => section });
-  const router = createRouter({ routeTree: root, history: createMemoryHistory() });
-  await router.load();
-  return renderToString(createElement(RouterProvider, { router }));
-}
-
-describe("RunningSection gone line", () => {
-  it("names a removed ticket under the heading", async () => {
-    const markup = await drawReady([run("DEMO-74", 5, 90)], [{ ticket: "ACM-41" }]);
-    expect(markup).toContain("ACM-41 was removed. Its ticket is on hold.");
+describe("RunningSection removed runs", () => {
+  const gone = (over: Partial<RemovedRun> = {}): RemovedRun => ({
+    ticket: "ACM-41",
+    repo: "acme/widgets",
+    ended_first: false,
+    ...over,
   });
 
-  it("draws no gone line when nothing was removed", async () => {
-    const markup = await drawReady([run("DEMO-74", 5, 90)], []);
-    expect(markup).not.toContain("was removed. Its ticket is on hold.");
+  it("names a removed run under the heading, over the card", async () => {
+    const markup = await drawSection({ removed: [gone()] });
+    const at = markup.indexOf("ACM-41 was removed. Its ticket is on hold.");
+    expect(at).toBeGreaterThan(markup.indexOf("</h2>"));
+    expect(at).toBeLessThan(markup.indexOf("Nothing running"));
+  });
+
+  it("says a run that finished first was not removed", async () => {
+    const markup = await drawSection({ removed: [gone({ ended_first: true })] });
+    expect(markup).toContain("ACM-41 finished before it could be removed. Its ticket is on hold.");
+    expect(markup).not.toContain("was removed");
+  });
+
+  it("holds the line's status region with nothing removed, so the next one is heard", async () => {
+    expect(await drawSection({})).toContain('<div role="status" class="text-cap');
   });
 });
 
@@ -330,59 +342,32 @@ describe("RunningList link targets", () => {
 });
 
 describe("RunningList removal", () => {
-  it("draws a grey bin named and titled for the run's ticket", () => {
-    const markup = draw([run("DEMO-74", 5, 90)]);
-    expect(markup).toContain('aria-label="Remove DEMO-74"');
-    expect(markup).toContain('title="Remove DEMO-74"');
-    expect(markup).toContain("size-11");
-    expect(markup).toContain("size-8");
+  const BIN = 'aria-label="Remove DEMO-74"';
+  const NOT_REMOVED = "Not removed. The build could not be stopped.";
+  const both = linked(TICKET_URL, RUN_URL);
+
+  it("draws a bin named and titled for the ticket, 32px in a 44px area", () => {
+    const markup = draw([both]);
+    const bin = markup.match(/<button [^>]*aria-label="Remove DEMO-74"[^>]*>.*?<\/button>/)?.[0];
+    expect(bin).toContain('title="Remove DEMO-74"');
+    expect(bin).toContain("size-8");
+    expect(bin).toContain("before:-inset-1.5");
   });
 
-  it("hides the bin and says Removing while the removal is under way, keeping both links", () => {
-    const markup = renderToStaticMarkup(
-      createElement(RunningList, {
-        runs: [{ ...linked(TICKET_URL, RUN_URL), remove: "removing" }],
-        count: 1,
-        now: NOW,
-        named: false,
-        projects: [],
-        removalOf: (r: RunningRun) => r.remove,
-      }),
-    );
-    expect(markup).toContain('aria-label="Open DEMO-74 in Linear"');
-    expect(markup).toContain('aria-label="Open the building run on GitHub"');
-    expect(markup).toContain("Removing…");
+  it("says Removing in the caption's place, without the bin and with both links", () => {
+    const markup = draw([both], 1, "removing");
+    expect(markup).toMatch(/<p role="status"[^>]*>Removing…<\/p>/);
+    expect(markup).not.toContain(BIN);
+    expect(captions(markup)).toEqual([]);
+    expect(links(markup)).toHaveLength(2);
   });
 
-  it("hides the bin while removing", () => {
-    const markup = renderToStaticMarkup(
-      createElement(RunningList, {
-        runs: [{ ...run("DEMO-74", 5, 90), remove: "removing" }],
-        count: 1,
-        now: NOW,
-        named: false,
-        projects: [],
-      }),
-    );
-    expect(markup).not.toContain('aria-label="Remove DEMO-74"');
-    expect(markup).toContain("Removing…");
-    expect(markup).not.toContain("Step ");
-  });
-
-  it("says Not removed with TRY AGAIN when the stop failed", () => {
-    const markup = renderToStaticMarkup(
-      createElement(RunningList, {
-        runs: [{ ...run("DEMO-74", 5, 90), remove: "failed" }],
-        count: 1,
-        now: NOW,
-        named: false,
-        projects: [],
-        onRetryRemove: () => {},
-      }),
-    );
-    expect(markup).toContain("Not removed. The build could not be stopped.");
-    expect(markup).toContain("TRY AGAIN");
-    expect(markup).toContain('aria-label="Remove DEMO-74"');
+  it("says a removal was not made, and offers it again in the bin's stead", () => {
+    const markup = draw([both], 1, "failed");
+    expect(markup).toMatch(new RegExp(`<p role="alert"[^>]*>${NOT_REMOVED}</p>`));
+    expect(markup).toMatch(/<button [^>]*aria-label="Try again to remove DEMO-74"/);
+    expect(markup).not.toContain(BIN);
+    expect(links(markup)).toHaveLength(2);
   });
 });
 

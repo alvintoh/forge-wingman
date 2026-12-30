@@ -127,9 +127,8 @@ func (g GitHub) InspectRun(ctx context.Context, repo, runURL, runID string) (Run
 	return info, nil
 }
 
-// CancelRun asks GitHub to cancel the workflow run at runURL of repo. A run
-// GitHub has already completed answers a conflict, which the caller tells from
-// a refusal by reading the run again.
+// CancelRun asks GitHub to cancel the workflow run at runURL of repo. GitHub
+// answers a run it has already completed with a conflict.
 func (g GitHub) CancelRun(ctx context.Context, repo, runURL string) error {
 	ref, err := parseWorkflowRunURL(runURL, repo)
 	if err != nil {

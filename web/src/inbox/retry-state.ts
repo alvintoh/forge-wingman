@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import { isRefusal } from "./merge-state";
 import { type FateOf, leaving, sendAction, unanswered, useActions, useResumed } from "./remembered";
-import { type InboxRun, attemptKey } from "./run";
+import { type InboxRun, attemptKey, isInboxRun } from "./run";
 
 // Why a retry the server refused with 409 (or 503) cannot go ahead; sending it again cannot change them.
 const refusalWords: Record<string, string> = {
@@ -120,7 +120,7 @@ export function useRetries(
     },
     [begin, fateOf, end],
   );
-  useResumed("retry", resume);
+  useResumed("retry", isInboxRun, resume);
 
   return { retries, draftOf, setDraft, clearRetryFailure, sendRetry };
 }

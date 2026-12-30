@@ -27,8 +27,6 @@ type SettledRun struct {
 	Merged     bool
 	// Cancelled is whether the owner cancelled the run from its inbox row.
 	Cancelled bool
-	// Removed is whether the owner removed the running run from the list.
-	Removed   bool
 	SettledAt time.Time
 }
 
@@ -51,7 +49,7 @@ func (r *Records) settledPage(ctx context.Context, after *firestore.DocumentSnap
 	}
 	iter := q.Limit(limit).
 		Select(ticketIDField, repoField, outcomeField, stopReasonField, waitReasonField, settledAtField,
-			mergedByOwnerAtField, rewriteMergedAtField, cancelledByOwnerAtField, removedAtField).
+			mergedByOwnerAtField, rewriteMergedAtField, cancelledByOwnerAtField).
 		Documents(ctx)
 	defer iter.Stop()
 	var out []SettledRun
@@ -124,7 +122,6 @@ func historyRun(id string, row map[string]any) SettledRun {
 	run.SettledAt, _ = row[settledAtField].(time.Time)
 	cancelled, _ := row[cancelledByOwnerAtField].(time.Time)
 	run.Cancelled = !cancelled.IsZero()
-	run.Removed = removedRow(row)
 	return run
 }
 

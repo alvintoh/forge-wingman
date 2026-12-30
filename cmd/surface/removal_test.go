@@ -26,7 +26,7 @@ type stubRemoves struct {
 	removals []string
 }
 
-func (s *stubRemoves) RecordRemove(_ context.Context, id, by string, _ time.Time) (string, error) {
+func (s *stubRemoves) RecordRemove(_ context.Context, id string, attempt int, by string, _ time.Time) (string, error) {
 	err, ok := s.runs[id]
 	if !ok {
 		return "", runner.ErrRecordNotFound
@@ -34,7 +34,7 @@ func (s *stubRemoves) RecordRemove(_ context.Context, id, by string, _ time.Time
 	if err != nil {
 		return "", err
 	}
-	s.removals = append(s.removals, id+"@"+by)
+	s.removals = append(s.removals, fmt.Sprintf("%s#%d@%s", id, attempt, by))
 	if status, ok := s.byStatus[id]; ok {
 		return status, nil
 	}
@@ -56,7 +56,7 @@ func postRemoval(t *testing.T, d Deps, run, contentType, body, email string) *ht
 	return rec
 }
 
-const removeBody = `{}`
+const removeBody = `{"attempt":2}`
 
 func TestRemoveRecordsTheRequestAndTheSignedInOwner(t *testing.T) {
 	removes := &stubRemoves{runs: map[string]error{"r1": nil}}
@@ -64,7 +64,7 @@ func TestRemoveRecordsTheRequestAndTheSignedInOwner(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != "{\"status\":\"requested\"}\n" {
 		t.Fatalf("answer = %d %s, want the request recorded", rec.Code, rec.Body.String())
 	}
-	if want := []string{"r1@owner@example.com"}; !slices.Equal(removes.removals, want) {
+	if want := []string{"r1#2@owner@example.com"}; !slices.Equal(removes.removals, want) {
 		t.Fatalf("removals = %v, want %v", removes.removals, want)
 	}
 }
@@ -72,11 +72,11 @@ func TestRemoveRecordsTheRequestAndTheSignedInOwner(t *testing.T) {
 func TestRemoveRecordsTheAssertionsOwnerNotTheBodys(t *testing.T) {
 	removes := &stubRemoves{runs: map[string]error{"r1": nil}}
 	rec := postRemoval(t, Deps{Removes: removes}, "r1", "application/json",
-		`{"by":"someone@evil.example"}`, "owner@example.com")
+		`{"attempt":2,"by":"someone@evil.example"}`, "owner@example.com")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answer = %d %s", rec.Code, rec.Body.String())
 	}
-	if want := []string{"r1@owner@example.com"}; !slices.Equal(removes.removals, want) {
+	if want := []string{"r1#2@owner@example.com"}; !slices.Equal(removes.removals, want) {
 		t.Fatalf("removals = %v, want the assertion's address and not the body's", removes.removals)
 	}
 }
@@ -121,6 +121,43 @@ func TestRemoveOfARunNotRunningIsRefused(t *testing.T) {
 	}
 }
 
+func TestRemoveOfARunOnALaterAttemptIsRefused(t *testing.T) {
+	removes := &stubRemoves{runs: map[string]error{"r1": store.ErrAttemptMoved}}
+	rec := postRemoval(t, Deps{Removes: removes}, "r1", "application/json", removeBody, "owner@example.com")
+	if rec.Code != http.StatusConflict || rec.Body.String() != "{\"reason\":\"attempt-moved\"}\n" {
+		t.Fatalf("answer = %d %s, want an attempt-moved refusal", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRemoveWithoutTheAttemptItSawIsRefused(t *testing.T) {
+	for _, body := range []string{"", "{}", `{"attempt":-1}`, `{"attempt":"2"}`} {
+		removes := &stubRemoves{runs: map[string]error{"r1": nil}}
+		rec := postRemoval(t, Deps{Removes: removes}, "r1", "application/json", body, "owner@example.com")
+		if rec.Code != http.StatusBadRequest || len(removes.removals) != 0 {
+			t.Fatalf("body %q: answer = %d, removals %v, want a 400 and no request", body, rec.Code, removes.removals)
+		}
+	}
+}
+
+func TestRemoveWakesTheDispatcherOnceForANewRequest(t *testing.T) {
+	for _, tc := range []struct {
+		status  string
+		wakeErr error
+		wakes   int
+	}{
+		{store.RemoveRequested, nil, 1},
+		{store.RemoveRequested, errors.New("cloud run is down"), 1},
+		{store.RemoveAlreadyRequested, nil, 0},
+	} {
+		waker := &stubWaker{err: tc.wakeErr}
+		removes := &stubRemoves{runs: map[string]error{"r1": nil}, byStatus: map[string]string{"r1": tc.status}}
+		rec := postRemoval(t, Deps{Removes: removes, Recheck: Recheck{Waker: waker}}, "r1", "application/json", removeBody, "owner@example.com")
+		if rec.Code != http.StatusOK || waker.wakes != tc.wakes {
+			t.Fatalf("%s, wake error %v: answer = %d with %d wakes, want 200 with %d", tc.status, tc.wakeErr, rec.Code, waker.wakes, tc.wakes)
+		}
+	}
+}
+
 func TestRemoveOfAnUnknownRunIsNotFound(t *testing.T) {
 	rec := postRemoval(t, Deps{Removes: &stubRemoves{}}, "absent", "application/json", removeBody, "owner@example.com")
 	if rec.Code != http.StatusNotFound {
@@ -140,8 +177,8 @@ func TestRemoveReportsAStoreItCannotWrite(t *testing.T) {
 	removes := &stubRemoves{runs: map[string]error{"r1": errors.New("firestore unreachable")}}
 	rec := postRemoval(t, Deps{Removes: removes, Logger: slog.New(slog.NewTextHandler(&log, nil))},
 		"r1", "application/json", removeBody, "owner@example.com")
-	if rec.Code != http.StatusInternalServerError || !strings.Contains(log.String(), "ownerRemovalNotRecorded") {
-		t.Fatalf("answer = %d %s, log = %q, want a 500 naming ownerRemovalNotRecorded", rec.Code, rec.Body.String(), log.String())
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(log.String(), "ownerRemoveNotRecorded") {
+		t.Fatalf("answer = %d %s, log = %q, want a 500 naming ownerRemoveNotRecorded", rec.Code, rec.Body.String(), log.String())
 	}
 }
 

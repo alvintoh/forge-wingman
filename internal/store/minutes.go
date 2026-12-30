@@ -19,7 +19,8 @@ import (
 )
 
 // ClaimedRuns lists claimed runs with no outcome and the Actions run their
-// current claim dispatched, read from the ledger beside the row.
+// current claim dispatched, read from the ledger beside the row. A run the owner
+// is removing is left out: the removal ends it.
 func (q *Queue) ClaimedRuns(ctx context.Context) ([]dispatcher.StageRun, error) {
 	ledger, err := q.ledgerOutsideTx(ctx)
 	if err != nil {
@@ -54,10 +55,7 @@ func (q *Queue) ClaimedRuns(ctx context.Context) ([]dispatcher.StageRun, error) 
 		}
 		row := snap.Data()
 		entry := byRun[snap.Ref.ID]
-		if str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" || rowAttempt(row) != entry.Attempt {
-			continue
-		}
-		if removeActive(row) {
+		if str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" || rowAttempt(row) != entry.Attempt || removing(row) {
 			continue
 		}
 		out = append(out, dispatcher.StageRun{
@@ -71,8 +69,8 @@ func (q *Queue) ClaimedRuns(ctx context.Context) ([]dispatcher.StageRun, error) 
 // SettleWorkflowEnded ends a claimed run whose workflow run completed with no
 // outcome recorded: it records the stop, the workflow run URL and its stage,
 // frees the claim's ledger reservations, and returns the Linear state the ticket
-// held before the claim and whether it settled. A row that moved on, already recorded an outcome, or is on another attempt is left
-// alone.
+// held before the claim and whether it settled. A row that moved on, already recorded an outcome, is on another attempt or is
+// being removed by the owner is left alone.
 func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun, reason runner.StopReason, detail string, at time.Time) (string, bool, error) {
 	rowRef := q.client.Collection(runsCollection).Doc(run.RunID)
 	ledgerRef := q.ledgerRef()
@@ -88,24 +86,19 @@ func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun
 			return err
 		}
 		row := snap.Data()
-		if str(row, stateField) != stateClaimed || hasEnded(row) || rowAttempt(row) != run.Attempt || removeActive(row) {
+		if str(row, stateField) != stateClaimed || hasEnded(row) || rowAttempt(row) != run.Attempt || removing(row) {
 			return nil
 		}
 		ledger, err := q.readLedger(tx, ledgerRef)
 		if err != nil {
 			return err
 		}
-		if err := tx.Update(rowRef, []firestore.Update{
-			{Path: outcomeField, Value: string(runner.OutcomeStopped)},
-			{Path: buildOutcomeField, Value: string(runner.OutcomeStopped)},
-			{Path: stopReasonField, Value: string(reason)},
-			{Path: stopDetailField, Value: detail},
-			{Path: settledAtField, Value: at},
-			{Path: updatedAtField, Value: at},
-			{Path: workflowRunURLField, Value: run.WorkflowRunURL},
-			{Path: workflowRunStageField, Value: run.Stage},
-			{Path: ticketStateField, Value: firestore.Delete},
-		}); err != nil {
+		if err := tx.Update(rowRef, append(workflowEndedUpdates(reason, detail, at),
+			firestore.Update{Path: updatedAtField, Value: at},
+			firestore.Update{Path: workflowRunURLField, Value: run.WorkflowRunURL},
+			firestore.Update{Path: workflowRunStageField, Value: run.Stage},
+			firestore.Update{Path: ticketStateField, Value: firestore.Delete},
+		)); err != nil {
 			return err
 		}
 		ticketState, settled = str(row, ticketStateField), true
@@ -117,6 +110,17 @@ func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun
 	return ticketState, settled, nil
 }
 
+// workflowEndedUpdates stops a row whose workflow run recorded no outcome.
+func workflowEndedUpdates(reason runner.StopReason, detail string, at time.Time) []firestore.Update {
+	return []firestore.Update{
+		{Path: outcomeField, Value: string(runner.OutcomeStopped)},
+		{Path: buildOutcomeField, Value: string(runner.OutcomeStopped)},
+		{Path: stopReasonField, Value: string(reason)},
+		{Path: stopDetailField, Value: detail},
+		{Path: settledAtField, Value: at},
+	}
+}
+
 // MinutesStoppedRuns lists every run stopped with the GitHub minutes reason
 // and not yet resumed, in run id order.
 func (q *Queue) MinutesStoppedRuns(ctx context.Context) ([]dispatcher.StageRun, error) {
@@ -124,7 +128,7 @@ func (q *Queue) MinutesStoppedRuns(ctx context.Context) ([]dispatcher.StageRun, 
 		Where(stopReasonField, "==", string(runner.StopGitHubMinutes)).
 		Select(repoField, ticketIDField, stateField, outcomeField, stopReasonField,
 			attemptField, workflowRunURLField, workflowRunStageField,
-			cancelledByOwnerAtField, mergedByOwnerAtField, rewriteMergedAtField).
+			cancelledByOwnerAtField, mergedByOwnerAtField, rewriteMergedAtField, removalField).
 		Documents(ctx)
 	defer iter.Stop()
 	var out []dispatcher.StageRun
@@ -137,7 +141,7 @@ func (q *Queue) MinutesStoppedRuns(ctx context.Context) ([]dispatcher.StageRun, 
 			return nil, fmt.Errorf("listing the runs stopped for GitHub minutes: %w", err)
 		}
 		row := snap.Data()
-		if str(row, stateField) != stateClaimed || str(row, stopReasonField) != string(runner.StopGitHubMinutes) || cancelledRow(row) || mergedRow(row) {
+		if str(row, stateField) != stateClaimed || str(row, stopReasonField) != string(runner.StopGitHubMinutes) || cancelledRow(row) || mergedRow(row) || removing(row) {
 			continue
 		}
 		out = append(out, dispatcher.StageRun{
@@ -278,6 +282,10 @@ func (q *Queue) RebuildClaim(ctx context.Context, runID string, attempt int, not
 			updates = append(updates, firestore.Update{Path: resumeNoteField, Value: note})
 		} else {
 			updates = append(updates, firestore.Update{Path: resumeNoteField, Value: firestore.Delete})
+		}
+		// The claim is the same one, so a removal asked of it moves with it.
+		if removing(row) {
+			updates = append(updates, firestore.Update{Path: removalField + ".attempt", Value: next})
 		}
 		return tx.Update(rowRef, updates)
 	})

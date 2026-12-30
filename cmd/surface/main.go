@@ -90,7 +90,7 @@ func run(logger *slog.Logger) error {
 		defer func() { _ = fsc.Close() }()
 		records := store.NewRecords(fsc).WithLogger(logger)
 		comparison, inbox, runs, history, success = records, records, records, records, records
-		cancels, removes, shapes = records, records, records
+		cancels, shapes = records, records
 		plans = store.NewPlans(fsc)
 		githubMinutes = store.NewGitHubMinutes(fsc)
 		rates = providers.NewLoader(store.NewModelRates(fsc), logger)
@@ -104,7 +104,7 @@ func run(logger *slog.Logger) error {
 		seedFrontEndChoices(context.Background(), logger, phases, switches)
 		retries = queue
 		recommender = queue
-		running = queue
+		running, removes = queue, queue
 		concurrency = queue
 		projects = ProjectStores{
 			Projects: phases, Snapshots: store.NewPhaseSnapshots(fsc), Reaches: reaches,

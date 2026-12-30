@@ -9,7 +9,7 @@ import {
   useActions,
   useResumed,
 } from "./remembered";
-import type { InboxRun } from "./run";
+import { type InboxRun, isInboxRun } from "./run";
 
 /** What a row shows while its cancel is under way, once it is made, or why it did not go through. */
 export type CancelState =
@@ -173,7 +173,7 @@ export function useCancels(
     },
     [begin, finish],
   );
-  useResumed("cancel", resume);
+  useResumed("cancel", isInboxRun, resume);
 
   return { cancels, cancel };
 }

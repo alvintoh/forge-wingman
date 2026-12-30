@@ -10,7 +10,7 @@ import {
   useActions,
   useResumed,
 } from "./remembered";
-import { type InboxRun, attemptKey } from "./run";
+import { type InboxRun, attemptKey, isInboxRun } from "./run";
 
 const MERGED_HOLD_MS = 3_000;
 const MERGED_READ_DEADLINE_MS = 15_000;
@@ -282,7 +282,7 @@ export function useMerges(fateOf: FateOf, refresh: () => void): MergeActions {
     },
     [begin, finish],
   );
-  useResumed("merge", resume);
+  useResumed("merge", isInboxRun, resume);
 
   return { rows, announcement, announce: setAnnouncement, merge, clearRefusal, showMerged };
 }
