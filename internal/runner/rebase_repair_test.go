@@ -1605,6 +1605,49 @@ func TestRebaseRepairShowsOnlyNonGeneratedConflictsAndGeneratesAfterTheRound(t *
 	}
 }
 
+// TestRebaseRepairGeneratesAfterARoundWithNoGeneratedConflicts covers a
+// generate-configured repository whose clash is only in source files: generate
+// still runs after the agent round so the generated output cannot go stale.
+func TestRebaseRepairGeneratesAfterARoundWithNoGeneratedConflicts(t *testing.T) {
+	agent := &fakeAgent{edit: edit("app.go", repairResolved)}
+	fix := newRepairFixture(t, agent, repairSetup{checks: repairGeneratedChecks(`["gen.txt"]`)})
+	generates := 0
+	sawResolved := false
+	fix.deps.Checks = func(ctx context.Context, dir string, _ []string) (string, string, error) {
+		if cfg := checksConfigFrom(ctx); cfg != nil && cfg.beforeGates != nil {
+			if err := cfg.beforeGates(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		if repairIsGenerateCall(ctx) {
+			raw, err := os.ReadFile(filepath.Join(dir, "app.go"))
+			if err != nil {
+				return "", "", err
+			}
+			sawResolved = string(raw) == repairResolved
+			generates++
+			if err := os.WriteFile(filepath.Join(dir, "gen.txt"), []byte("from-generate\n"), 0o600); err != nil {
+				return "", "", err
+			}
+			return "", "", nil
+		}
+		return "", "", nil
+	}
+	res, err := fix.run()
+	if err != nil {
+		t.Fatalf("repair = %v", err)
+	}
+	if agent.calls != 1 || generates != 1 || !sawResolved {
+		t.Fatalf("agent calls = %d, generate calls = %d, saw resolved = %v; want one each after the round",
+			agent.calls, generates, sawResolved)
+	}
+	git := repairGit(t)
+	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
+	if got := git(fix.repo, "show", "refs/heads/repaired:gen.txt"); got != "from-generate" {
+		t.Fatalf("bundle gen.txt = %q, want generate's output", got)
+	}
+}
+
 // TestRebaseRepairLeavesRebaseConflictWhenGenerateFails is AC6: a clash the
 // generate command cannot settle ends on rebase-conflict with its reason, and
 // writes no bundle.
@@ -1770,8 +1813,8 @@ func TestRebaseRepairSettlesAGeneratedConflictOnALaterCommit(t *testing.T) {
 	if agent.calls != 1 {
 		t.Fatalf("agent calls = %d, want one round for the first commit", agent.calls)
 	}
-	if generates != 1 {
-		t.Fatalf("generate calls = %d, want one for the later generated conflict", generates)
+	if generates != 2 {
+		t.Fatalf("generate calls = %d, want one after the round and one for the later generated conflict", generates)
 	}
 	git := repairGit(t)
 	git(fix.repo, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/repaired")
@@ -2397,25 +2440,91 @@ func TestRebaseRepairRefusesAChangeTheRoundLeftUncommitted(t *testing.T) {
 	fix.wantNoWorktree(t)
 }
 
-// TestRebaseRepairBoundsTheGatesByTheirOwnLimit is the gates' own deadline,
-// which keeps a hung gate from running into the step's timeout.
-func TestRebaseRepairBoundsTheGatesByTheirOwnLimit(t *testing.T) {
-	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)})
+// TestRebaseRepairBoundsTheGatesByTheTotalLimitsLeft is the gates' deadline:
+// what the repair's total limit has left after the round, not a fixed cap.
+func TestRebaseRepairBoundsTheGatesByTheTotalLimitsLeft(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent)
+	now := fix.now
+	fix.deps.Now = func() time.Time { return now }
+	agent.edit = func(dir string) error {
+		now = now.Add(10 * time.Minute)
+		return edit("app.go", repairResolved)(dir)
+	}
 	var left time.Duration
-	fix.deps.RepairGates = func(ctx context.Context, dir string) (string, string, error) {
+	fix.deps.RepairGates = func(ctx context.Context, _ string) (string, string, error) {
 		deadline, ok := ctx.Deadline()
 		if !ok {
 			t.Fatal("the gates ran with no deadline")
 		}
 		left = time.Until(deadline)
-		return RunRepairGates(ctx, dir)
+		return "", "", nil
 	}
 	if _, err := fix.run(); err != nil {
 		t.Fatalf("repair = %v", err)
 	}
-	if left > rebaseRepairGatesLimit || left < rebaseRepairGatesLimit-time.Minute {
-		t.Fatalf("the gates' deadline was %s away, want the %s limit", left, rebaseRepairGatesLimit)
+	want := rebaseRepairTotalLimit - 10*time.Minute
+	if left > want || left < want-time.Minute {
+		t.Fatalf("the gates' deadline was %s away, want the %s the total limit left", left, want)
 	}
+}
+
+// TestRebaseRepairFailsClosedWhenTheTotalLimitIsSpentBeforeGates covers a
+// clash repair whose round used the whole total limit: the gates never run and
+// the stop names the total limit.
+func TestRebaseRepairFailsClosedWhenTheTotalLimitIsSpentBeforeGates(t *testing.T) {
+	agent := &fakeAgent{}
+	fix := newRepairFixture(t, agent)
+	now := fix.now
+	fix.deps.Now = func() time.Time { return now }
+	agent.edit = func(dir string) error {
+		now = now.Add(rebaseRepairTotalLimit)
+		return edit("app.go", repairResolved)(dir)
+	}
+	gatesRan := false
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		gatesRan = true
+		return "", "", nil
+	}
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "the repair ran past its 22m0s limit") {
+		t.Fatalf("err = %v, want the total limit named", err)
+	}
+	if gatesRan {
+		t.Fatal("the gates ran after the total limit was spent")
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairRefusesGenerateWithoutChecksRunner keeps the early refusal
+// for a generate-only checks file with no checks runner.
+func TestRebaseRepairRefusesGenerateWithoutChecksRunner(t *testing.T) {
+	agent := &fakeAgent{}
+	const checks = `{"generate":{"argv":["gen-cmd"]},"generated":["app.go"]}`
+	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.Checks = nil
+	_, err := fix.run()
+	var stop *StopError
+	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
+		t.Fatalf("err = %v, want the rebase-conflict stop", err)
+	}
+	if !strings.Contains(err.Error(), "generate command, but no checks runner") {
+		t.Fatalf("err = %v, want the missing checks runner named", err)
+	}
+	if agent.calls != 0 {
+		t.Fatalf("agent calls = %d, want none", agent.calls)
+	}
+	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bundle stat = %v, want no bundle written", err)
+	}
+	fix.wantNoWorktree(t)
 }
 
 // TestRebaseRepairRunsTheChecksFilesGatesAndPostgres is AC1: a resolved rebase
@@ -2606,9 +2715,9 @@ func TestRebaseRepairReadsChecksFromTheBaseNotTheBranch(t *testing.T) {
 	}
 }
 
-// TestRebaseRepairBoundsChecksFileGatesByTheirOwnLimit is AC5: configured
-// repair gates keep the gates' deadline.
-func TestRebaseRepairBoundsChecksFileGatesByTheirOwnLimit(t *testing.T) {
+// TestRebaseRepairBoundsChecksFileGatesByTheTotalLimitsLeft is AC5:
+// configured repair gates get what the repair's total limit has left.
+func TestRebaseRepairBoundsChecksFileGatesByTheTotalLimitsLeft(t *testing.T) {
 	const checks = `{"gates":[{"name":"custom","argv":["true"]}]}`
 	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)}, repairSetup{checks: checks})
 	var left time.Duration
@@ -2626,8 +2735,8 @@ func TestRebaseRepairBoundsChecksFileGatesByTheirOwnLimit(t *testing.T) {
 	if _, err := fix.run(); err != nil {
 		t.Fatalf("repair = %v", err)
 	}
-	if left > rebaseRepairGatesLimit || left < rebaseRepairGatesLimit-time.Minute {
-		t.Fatalf("the configured gates' deadline was %s away, want the %s limit", left, rebaseRepairGatesLimit)
+	if left > rebaseRepairTotalLimit || left < rebaseRepairTotalLimit-time.Minute {
+		t.Fatalf("the configured gates' deadline was %s away, want the %s limit", left, rebaseRepairTotalLimit)
 	}
 }
 

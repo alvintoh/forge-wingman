@@ -272,11 +272,11 @@ func TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout(t *testing.T) {
 	}
 }
 
-// TestPRMetaListsAnOutOfPlanEditFromTheSummaryPlanWithoutARecord covers a
-// single-stage build, which plans in its own job and records no plan on the run:
-// the summary's plan still lists the unplanned file and keeps the M run's
-// planned status for fix rounds.
-func TestPRMetaListsAnOutOfPlanEditFromTheSummaryPlanWithoutARecord(t *testing.T) {
+// TestPRMetaHoldsAnMOrLRunWithoutARecordedPlan covers a single-stage build,
+// which plans in its own job and records no plan on the run: the summary's plan
+// still lists unplanned files and keeps fix rounds, while the PR is not
+// eligible for auto-merge and says so.
+func TestPRMetaHoldsAnMOrLRunWithoutARecordedPlan(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
 	}
@@ -298,7 +298,8 @@ func TestPRMetaListsAnOutOfPlanEditFromTheSummaryPlanWithoutARecord(t *testing.T
 	out := prMetaOutputWithPlan(t, "planned.go", false,
 		func(work string) error { return writeAll(work, map[string]string{runner.ChecksConfigPath: gates}) },
 		func(work string) error { return writeAll(work, map[string]string{"planned.go": "x", "extra.go": "x"}) })
-	for _, want := range []string{"\ndraft=false\n", "\nauto_merge=true\n", "\nfix_rounds=true\n", "**Edited outside the plan:** `extra.go`"} {
+	for _, want := range []string{"\ndraft=false\n", "\nauto_merge=false\n", "\nfix_rounds=true\n",
+		"**No recorded plan:**", "**Edited outside the plan:** `extra.go`"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
 		}

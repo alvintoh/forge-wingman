@@ -553,6 +553,14 @@ func TestHostGatesRefuseAServiceTheyCannotStart(t *testing.T) {
 	}
 }
 
+func TestContainerDefaultGatesRefuseServicesWithoutGates(t *testing.T) {
+	cfg := &ChecksConfig{Services: []string{servicePostgres}}
+	gate, _, err := testContainerChecks(t).Run(withChecksConfig(context.Background(), cfg), initModule(t), nil)
+	if err == nil || gate != "" || !strings.Contains(err.Error(), "needs gates") {
+		t.Fatalf("Run = %q, %v; want an error naming gates", gate, err)
+	}
+}
+
 func TestAGuardProbeCarriesTheChecksFileToThePackageTest(t *testing.T) {
 	cfg := &ChecksConfig{Services: []string{servicePostgres}}
 	var got *ChecksConfig

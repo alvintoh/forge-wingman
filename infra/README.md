@@ -510,13 +510,15 @@ commands, were removed (`adr/0018`); eligibility now follows the settings above.
 those documents or that field — they are left where they are, so a run row that carries an
 old `autonomy` field is read exactly as one that does not.
 
-With the switch and the repository's choice on, a run's PR of any size that edits
-nothing outside its recorded plan
-(an S run needs none), fails no check gate and is not a front-end change waiting for the
-owner gets the `wingman:auto-merge-eligible` label, which must exist in the repository. Neither the
+With the switch and the repository's choice on, a run's PR of any size that fails no check gate
+and is not a front-end change waiting for the owner gets the `wingman:auto-merge-eligible` label,
+which must exist in the repository. Neither the
 size nor the review sample takes part any more (updated 2026-12-01). A size-M or L run
 with no recorded plan is never
 labelled, and its PR body says so; a size-S run is labelled without one.
+This repository's `.wingman/checks.json` protects every `infra/*.tf` file,
+`infra/apply-image.sh` and `infra/settings.auto.tfvars`, plus the code that decides what
+may merge, so a change to any of them waits for the owner; `infra/README.md` is not protected.
 A front-end PR while its project's Front-end changes choice is off, and a run whose
 pre-open loop ended with a gate still failing after its fix
 rounds, get the `wingman:needs-owner` label on the PR when it opens, which must exist in the

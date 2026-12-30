@@ -145,11 +145,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				notes = append(notes, "", "**Write set unread:** kept this a draft — the files this run changed could not be read from its bundle, so nothing about its write set is known")
 			}
 			if len(outOfPlan) > 0 {
-				spans := make([]string, len(outOfPlan))
-				for i, f := range outOfPlan {
-					spans[i] = codeSpan(f)
-				}
-				notes = append(notes, "", "**Edited outside the plan:** "+strings.Join(spans, ", "))
+				notes = append(notes, "", outOfPlanNote(outOfPlan))
 			}
 			if len(unplannedGenerated) > 0 {
 				notes = append(notes, "", unplannedGeneratedNote(unplannedGenerated))
@@ -179,7 +175,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			}
 			notes = append(notes, workflowNote...)
 			if noPlan {
-				notes = append(notes, "", "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run, so nothing it changed could be checked against one")
+				notes = append(notes, "", "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run")
 			}
 			if autoMergeHold != "" {
 				notes = append(notes, "", "**Auto-merge held:** "+plainText(autoMergeHold))
@@ -229,6 +225,23 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 // maxGeneratedNamed is how many generated files a PR's notes name: a generated
 // directory can hold enough to pass GitHub's limit on a body.
 const maxGeneratedNamed = 50
+
+// maxOutOfPlanNamed is how many unplanned files a PR's notes name, for the same
+// reason.
+const maxOutOfPlanNamed = 50
+
+func outOfPlanNote(files []string) string {
+	named := files[:min(len(files), maxOutOfPlanNamed)]
+	spans := make([]string, len(named))
+	for i, f := range named {
+		spans[i] = codeSpan(f)
+	}
+	note := "**Edited outside the plan:** " + strings.Join(spans, ", ")
+	if more := len(files) - len(named); more > 0 {
+		note += fmt.Sprintf(" and %d more", more)
+	}
+	return note
+}
 
 func unplannedGeneratedNote(files []string) string {
 	named := files[:min(len(files), maxGeneratedNamed)]

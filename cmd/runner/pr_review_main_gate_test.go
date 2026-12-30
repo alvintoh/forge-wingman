@@ -151,7 +151,7 @@ func TestAReadOfMainThatFailsHoldsTheMerge(t *testing.T) {
 		"main's files, no listing":        {map[string]mainReply{mainTreeURI: {body: `{}`}}, unread, checksConfigUnreadReason},
 		"the directory, 404":              {mainWith(valid, map[string]mainReply{wingmanURI: missing}), unread, checksConfigUnreadReason},
 		"the file, 404":                   {mainWith(valid, map[string]mainReply{checksURI: missing}), unread, checksConfigUnreadReason},
-		"the file holds no gates":         {mainWith(`{"merge_checks":["go"]}`, nil), invalid, checksConfigInvalidReason},
+		"the file holds an invalid field": {mainWith(`{"extra":1}`, nil), invalid, checksConfigInvalidReason},
 		"the file is a symlink":           {mainWith(valid, map[string]mainReply{wingmanURI: tree(`{"path":"checks.json","mode":"120000","type":"blob","sha":"b1"}`)}), invalid, checksConfigInvalidReason},
 		"the file is a directory":         {mainWith(valid, map[string]mainReply{wingmanURI: tree(`{"path":"checks.json","mode":"040000","type":"tree","sha":"b1"}`)}), invalid, checksConfigInvalidReason},
 		"the directory is a symlink":      {mainWith(valid, map[string]mainReply{mainTreeURI: tree(`{"path":".wingman","mode":"120000","type":"blob","sha":"d1"}`)}), invalid, checksConfigInvalidReason},

@@ -73,7 +73,10 @@ func TestAutoMerge(t *testing.T) {
 		{"a ready M run requests it", "M", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"an unplanned S run requests it", "S", "", nil, prCheck{}, autoMergeHold{}, true},
 		{"a run with no recorded plan does not", "M", "", nil, prCheck{}, autoMergeHold{}, false},
+		{"a summary-only plan does not", "M", "", nil, prCheck{Planned: true, UnrecordedPlan: true}, autoMergeHold{}, false},
+		{"an S run with a summary-only plan does", "S", "", nil, prCheck{Planned: true, UnrecordedPlan: true}, autoMergeHold{}, true},
 		{"an unplanned L run does not", "L", "", nil, prCheck{}, autoMergeHold{}, false},
+		{"a summary-only L plan does not", "L", "", nil, prCheck{Planned: true, UnrecordedPlan: true}, autoMergeHold{}, false},
 		{"an L run requests it", "L", "", nil, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a findings-only run requests it", "M", "", findingsOnly, prCheck{Planned: true}, autoMergeHold{}, true},
 		{"a draft does not", "M", "", func(s *runner.Summary) { s.Ready = false }, prCheck{Planned: true}, autoMergeHold{}, false},
@@ -945,6 +948,22 @@ func TestRenderPRNamesAMissingPlan(t *testing.T) {
 	}
 }
 
+func TestRenderPRNamesAnUnrecordedPlanAndListsOutOfPlanFiles(t *testing.T) {
+	now := time.Now()
+	sum := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
+		encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	check := prCheck{Planned: true, UnrecordedPlan: true, OutOfPlan: []string{"extra.go"}}
+	_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"**No recorded plan:**", "**Edited outside the plan:** `extra.go`"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body lacks %q:\n%s", want, body)
+		}
+	}
+}
+
 func TestDraftPRNamesEveryReasonTheRunHoldsItBack(t *testing.T) {
 	now := time.Now()
 	ready := buildSummary(slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -1282,6 +1301,7 @@ func TestFixRoundsEligible(t *testing.T) {
 		{"a front-end change is not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, false},
 		{"size M with no plan is not", "M", "", nil, prCheck{}, false},
 		{"size M with a plan is", "M", "", nil, prCheck{Planned: true}, true},
+		{"size M with a summary-only plan is", "M", "", nil, prCheck{Planned: true, UnrecordedPlan: true}, true},
 		{"size S with no plan is", "S", "", nil, prCheck{}, true},
 		{"an unconfirmed decision alone is", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, true},
 		{"unread decisions alone are", "M", "", nil, prCheck{Planned: true, ProvisionalUnread: true}, true},

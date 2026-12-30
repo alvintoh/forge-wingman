@@ -41,7 +41,9 @@ const mainRef = "origin/main"
 //
 // The write set is this job's own: the files the branch changes, read out of the
 // bundle the model job uploaded, measured against the plan the run record
-// carries, or the plan the build's summary carries when the record has none.
+// carries, or the plan the build's summary carries when the record has none. An
+// M or L run whose record carries no plan holds auto-merge and is named in the
+// PR body.
 func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) error {
 	fs := flag.NewFlagSet("pr-meta", flag.ContinueOnError)
 	runID := fs.String("run-id", "", "run record to read the ticket from")
@@ -119,6 +121,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	failedGate := repair.GateAfter(runner.FailedGate(*checkReport))
 	gateRepairNote := runner.GateRepairNote(repair, *checkReport, sum.ChecksFailed)
 	sum, *loopDetail = afterGateRepair(sum, *loopDetail, repair)
+	recordedPlan := planRecorded(plan)
 	if len(plan.Files) == 0 && len(sum.PlanFiles) > 0 {
 		plan.Files = sum.PlanFiles
 	}
@@ -134,6 +137,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	check := prCheck{
 		Protected:           protectedChange(checks, checksErr, changed),
 		Planned:             planRecorded(plan),
+		UnrecordedPlan:      !recordedPlan && len(plan.Files) > 0,
 		Changed:             changed,
 		Unread:              err != nil,
 		OutOfPlan:           outOfPlan(checks, plan, changed),
@@ -233,8 +237,12 @@ func retriedOutput(superseded int, retried bool) string {
 // prCheck is what pr-meta establishes about a run's write set beyond what its
 // summary claims.
 type prCheck struct {
-	// Planned is set when the run's plan recorded a write set; the zero value holds the PR.
+	// Planned is set when the run's plan or its build summary names a write
+	// set; the zero value holds the PR.
 	Planned bool
+	// UnrecordedPlan is set when Planned comes only from the build summary, not
+	// from a plan the run record carries; an M/L PR still holds auto-merge.
+	UnrecordedPlan bool
 	// Changed is the write set the branch carries, read out of its bundle.
 	Changed []string
 	// Protected is what Changed touches of the starting commit's protected paths.
@@ -408,11 +416,10 @@ func underPrefix(files []string, prefix string) bool {
 
 // outOfPlan is what the branch's changed files hold that the plan the run
 // record or the build's summary carries does not name. A run no plan stage
-// recorded — an S ticket, and
-// every run until the plan stage is switched on — has no trusted list to be
-// outside of, so nothing is out of plan. A file checks lists as generated is
-// not either; checks is nil when it was not read. The PR body lists these
-// files and they hold nothing.
+// recorded — an S ticket, and every run until the plan stage is switched on —
+// has no trusted list to be outside of, so nothing is out of plan. A file
+// checks lists as generated is not either; checks is nil when it was not read.
+// The PR body lists these files and they hold nothing.
 func outOfPlan(checks *runner.ChecksConfig, plan runner.PlanRecord, changed []string) []string {
 	if len(plan.Files) == 0 {
 		return nil
@@ -483,7 +490,8 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // nothing.
 func ownerAttention(t runner.Ticket, sum runner.Summary, failedGate string, check prCheck, hold autoMergeHold) bool {
 	return waitReason(sum, check, hold.Reason) != "" ||
-		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || check.Protected.Held() || (!check.Planned && t.Size != "S")
+		failedGate != "" || sum.NeedsOwner || check.checksConfigChanged() || check.Protected.Held() ||
+		((!check.Planned || check.UnrecordedPlan) && t.Size != "S")
 }
 
 // waitReason is the first reason the run's PR waits for the owner, empty when
@@ -706,7 +714,7 @@ func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, ru
 	t := rec.Ticket()
 	body, err = runner.PRBody(tmpl, t, sum.PRSummary, failedGate, runURL, loopDetail,
 		!draftPR(sum, check), check.Overlap, check.OutOfPlan, check.Unread, check.frontEndMarks(),
-		!check.Planned && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
+		(!check.Planned || check.UnrecordedPlan) && t.Size != "S", sum.ReviewFindings, sum.ReviewFindingsOmitted, sum.ReviewSecondRound,
 		sum.GuardsUntested, runner.OpenFindings(sum.ReviewFindingsOpen), check.Provisional, check.Supersedes, check.Retried,
 		check.Rate, check.Hold.Detail, check.ticketDrift(t.Body), check.checksConfigChanged(), check.Protected, check.UnplannedGenerated,
 		append(sum.WorkflowChangesNote(), check.GateRepair...)...)

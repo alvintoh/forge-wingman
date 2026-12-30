@@ -77,9 +77,10 @@ var dockerEnvNames = slices.Concat(checkEnvNames, []string{"DOCKER_"})
 // directory is the container's own memory. When the run's diff touches webDir
 // it runs the web job's steps too, in containers of the same image that hold
 // the worktree, the host's bun and a bun cache warmed beforehand. A checks file
-// on the starting commit replaces the default gates: each configured gate runs
-// in that same container with the linter and bun mounted, after bun packages
-// are fetched for every directory whose gate runs bun.
+// on the starting commit with gates replaces the default gates: each configured
+// gate runs in that same container with the linter and bun mounted, after bun
+// packages are fetched for every directory whose gate runs bun; a file leaving
+// gates out runs the defaults exactly as with no file.
 //
 // Packages are fetched in containers too, since the branch's go.mod, lockfile
 // and .npmrc steer a fetch and the host holds a credentials file and API keys.
@@ -206,8 +207,11 @@ func (c ContainerChecks) RunRepairGates(ctx context.Context, dir string) (string
 // out ahead of the default gates.
 func (c ContainerChecks) Run(ctx context.Context, dir string, changed []string) (string, string, error) {
 	cfg := checksConfigFrom(ctx)
-	if cfg != nil {
+	if hasConfiguredGates(cfg) {
 		return c.runConfigured(ctx, dir, cfg)
+	}
+	if cfg != nil && len(cfg.Services) > 0 {
+		return "", "", fmt.Errorf("the checks file lists %s, which needs gates", strings.Join(cfg.Services, ", "))
 	}
 	dir, fetchNote, err := c.gateDir(ctx, dir)
 	if err != nil {
@@ -508,7 +512,7 @@ func (c ContainerChecks) forDefaultTests() ContainerChecks {
 // container failing to start argv, which is an error, not a gate failure.
 func (c ContainerChecks) runGate(ctx context.Context, dir, cache, gate string, argv ...string) (stdout, stderr string, failed bool, err error) {
 	return c.runContainer(ctx, gate, func(name string) hardenedRun {
-		return c.gateRun(name, dir, cache, argv)
+		return c.withSetup(ctx, c.gateRun(name, dir, cache, argv))
 	})
 }
 
@@ -516,7 +520,7 @@ func (c ContainerChecks) runGate(ctx context.Context, dir, cache, gate string, a
 // reporting as runGate does.
 func (c ContainerChecks) runWebGate(ctx context.Context, dir, gate string, argv ...string) (stdout, stderr string, failed bool, err error) {
 	return c.runContainer(ctx, gate, func(name string) hardenedRun {
-		return c.webGateRun(name, dir, argv)
+		return c.withSetup(ctx, c.webGateRun(name, dir, argv))
 	})
 }
 

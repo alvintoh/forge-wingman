@@ -17,7 +17,7 @@ const planFileListInstruction = "Do not edit any files or run any shell commands
 	"End your final response with a fenced code block listing every file you plan to add or change, " +
 	"one repository-relative path per line and nothing else in the block. Include the test file " +
 	"alongside each source file you expect it to need — if the build edits a file this list does not " +
-	"name, its PR opens as a draft that lists those files:\n\n" +
+	"name, its PR body lists those files when the plan is recorded or carried in its summary:\n\n" +
 	"```plan-files\npath/one.go\npath/one_test.go\npath/two.go\n```"
 
 // planDecisionInstruction is appended to the plan-files instruction for a guided

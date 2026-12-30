@@ -524,6 +524,9 @@ func TestEncodeFitsTheLimitAndStaysOnOneLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &encoded); err != nil {
 		t.Fatal(err)
 	}
+	if len(encoded.Steps) != 1 {
+		t.Fatalf("steps = %d, want the build step its ending requires kept before edited files shrink", len(encoded.Steps))
+	}
 	for _, files := range [][]string{encoded.EditedFiles, encoded.PlanFiles} {
 		for _, f := range files {
 			if len(f) > maxPathBytes+len("…") {
@@ -906,6 +909,33 @@ func TestEncodeTrimsFilesReadBeforeSteps(t *testing.T) {
 	}
 	if len(got.ReadFiles) == 0 || len(got.ReadFiles) >= maxEditedFiles {
 		t.Fatalf("kept %d read files, want some trimmed", len(got.ReadFiles))
+	}
+}
+
+// TestEncodeKeepsEditedFilesOverOtherLists asserts a summary over the size limit
+// sheds its read and plan lists before the run's edited files.
+func TestEncodeKeepsEditedFilesOverOtherLists(t *testing.T) {
+	s := validSummary()
+	long := strings.Repeat("d/", 200)
+	for i := range maxEditedFiles {
+		s.ReadFiles = append(s.ReadFiles, fmt.Sprintf("%sr%03d.go", long, i))
+		s.PlanFiles = append(s.PlanFiles, fmt.Sprintf("%sp%03d.go", long, i))
+	}
+	for i := range 40 {
+		s.EditedFiles = append(s.EditedFiles, fmt.Sprintf("%se%03d.go", long, i))
+	}
+	s.EditedFiles = append(s.EditedFiles, "version.go")
+	edited := len(s.EditedFiles)
+	raw, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Summary
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.EditedFiles) != edited {
+		t.Fatalf("edited files = %d, want all %d kept while read and plan files could go", len(got.EditedFiles), edited)
 	}
 }
 

@@ -300,6 +300,28 @@ func TestSetupChangesOnlyAGatesHome(t *testing.T) {
 	}
 }
 
+func TestSetupMountsForGatelessDefaultGates(t *testing.T) {
+	logFile := fakeDocker(t)
+	c, dir := testContainerChecks(t), initModule(t)
+	cfg := &ChecksConfig{Setup: &setupTools}
+	if gate, output, err := c.Run(withChecksConfig(context.Background(), cfg), dir, nil); err != nil || gate != "" {
+		t.Fatalf("Run = %q, %q, %v; want the default gates passing", gate, output, err)
+	}
+	calls := gateCalls(t, logFile)
+	if len(calls) == 0 {
+		t.Fatal("no default gate ran")
+	}
+	mount := bindMount(c.SetupDir, containerSetupDir, true)
+	for _, args := range calls {
+		if !slices.Contains(flagValues(args, "--mount"), mount) {
+			t.Errorf("gate mounts = %v, want the setup folder %s", flagValues(args, "--mount"), mount)
+		}
+		if !slices.Contains(flagValues(args, "--env"), "HOME="+containerSetupDir) {
+			t.Errorf("gate env = %v, want HOME=%s", flagValues(args, "--env"), containerSetupDir)
+		}
+	}
+}
+
 func TestAGuardProbeCarriesTheChecksFileToTheWebTests(t *testing.T) {
 	cfg := &ChecksConfig{Setup: &setupTools}
 	var got *ChecksConfig

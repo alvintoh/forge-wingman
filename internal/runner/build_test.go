@@ -5055,8 +5055,8 @@ func TestTheRebaseRepairStepOutlastsTheRoundItBacksUp(t *testing.T) {
 	if floor := rebaseRepairTotalLimit + margin; stepTimeout < floor {
 		t.Fatalf("the repair step allows %s, want at least the repair's own limit and a %s margin, %s", stepTimeout, margin, floor)
 	}
-	if floor := rebaseRepairFetchTimeout + rebaseRepairLimit + rebaseRepairGatesLimit; rebaseRepairTotalLimit < floor {
-		t.Fatalf("the repair allows itself %s, want at least the fetches, the agent budget and the gates' limit, %s",
+	if floor := rebaseRepairFetchTimeout + rebaseRepairLimit + rebaseRepairGenerateLimit; rebaseRepairTotalLimit < floor {
+		t.Fatalf("the repair allows itself %s, want at least the fetches, the agent budget and the generate limit, %s",
 			rebaseRepairTotalLimit, floor)
 	}
 	job := jobTimeout(t, "rebase-repair.yml", yml, "repair")
