@@ -96,7 +96,7 @@ func packedCheckout(t *testing.T, setup string) (temp, head, sha256 string, err 
 }
 
 func TestTheCheckJobRestoresTheTicketJobsCheckout(t *testing.T) {
-	restore := stepScript(t, "run.yml", "check", "      - name: Restore the checkout\n")
+	restore := stepScript(t, "check.yml", "gates", "      - name: Restore the checkout\n")
 	temp, head, sum, err := packedCheckout(t, "git config extensions.worktreeConfig true && git config --worktree core.sparseCheckout false && git config --unset extensions.worktreeConfig")
 	if err != nil || len(sum) != 64 {
 		t.Fatalf("packing: %v, sha256 %q", err, sum)
@@ -137,7 +137,7 @@ func TestTheCheckJobRestoresTheTicketJobsCheckout(t *testing.T) {
 // git-lfs downloads a file as git writes it out unless this is set, and the job has no token to
 // download a private repository's with.
 func TestTheCheckJobDownloadsNoLFSFile(t *testing.T) {
-	job := workflowJob(t, "run.yml", "check")
+	job := workflowJob(t, "check.yml", "gates")
 	for _, name := range []string{"name: Restore the checkout", "name: Check out the branch"} {
 		if !strings.Contains(stepText(t, job, "      - "+name+"\n"), "          GIT_LFS_SKIP_SMUDGE: \"1\"\n") {
 			t.Errorf("the check job's %q step may download LFS files", name)
@@ -167,17 +167,16 @@ func TestTheTicketJobSharesNoCheckoutThatMayHoldACredential(t *testing.T) {
 // The check job holds no token, and a base it cannot restore leaves the gate unnamed, which
 // pr-meta and record report as check rather than as a pass.
 func TestACheckWithoutItsBaseNamesNoGate(t *testing.T) {
-	check := workflowComment.ReplaceAllString(workflowJob(t, "run.yml", "check"), "")
+	check := workflowComment.ReplaceAllString(workflowJob(t, "check.yml", "gates"), "")
 	for _, bad := range []string{"actions/checkout@", "github.token", "secrets.", "id-token", "vars."} {
 		if strings.Contains(check, bad) {
 			t.Errorf("the check job holds %q", bad)
 		}
 	}
 	for _, want := range []string{
-		"    needs: [ticket, model]\n",
 		"    permissions: {}\n",
 		"          name: base\n          path: ${{ runner.temp }}\n",
-		"          BASE_SHA256: ${{ needs.ticket.outputs.base_sha256 }}\n",
+		"          BASE_SHA256: ${{ inputs.base_sha256 }}\n",
 	} {
 		if !strings.Contains(check, want) {
 			t.Errorf("the check job lacks %q", want)
@@ -280,7 +279,7 @@ func TestTheRepairReadsNoMainBundleButTheTrials(t *testing.T) {
 	}
 	repair := workflowJob(t, "rebase-repair.yml", "repair")
 	step := stepText(t, repair, "      - name: Verify main's bundle\n")
-	if strings.Contains(step, "continue-on-error") || strings.Contains(step, "        if:") {
+	if strings.Contains(step, "continue-on-error") || !strings.Contains(step, "\n        if: inputs.gate == ''\n") {
 		t.Error("the repair may go on past another bundle")
 	}
 	download, check, round := strings.Index(repair, "name: main-bundle\n"), strings.Index(repair, step), strings.Index(repair, "- id: repair\n")

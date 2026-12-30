@@ -1802,7 +1802,8 @@ off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real 
 The run's artifacts belong to the second repository and are readable by whoever can read it. Two
 hold its code: `base`, the commit the run started from, and `main-bundle`, the commits `main`
 gained since, uploaded only when the branch conflicts with them. Neither holds a credential, and
-both are kept for a day.
+both are kept for a day. A build whose only problem was a failing gate adds `gate-output`, the end of
+what that gate printed, and `gate-repair`, the repaired branch, kept as long.
 
 ### Admit it
 

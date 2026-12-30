@@ -39,6 +39,8 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 	rebaseRepair := fs.String("rebase-repair", "", "how the rebase-repair round ended, resolved, rejected or failed; empty when the rebase needed none")
 	rebaseRepairSeconds := fs.Int("rebase-repair-s", 0, "wall-clock seconds the rebase-repair round ran")
 	rebaseRepairJob := fs.String("rebase-repair-job", "", "the rebase-repair job's result: success or failure when a round ran, skipped or empty when none did")
+	gateRepair := fs.String("gate-repair", "", "how the repair of the failing gate ended, resolved, rejected or failed; empty when none ran")
+	gateRepairSeconds := fs.Int("gate-repair-s", 0, "wall-clock seconds the gate repair ran")
 	checkReport := fs.String("failed-gate", "", "the check job's failed_gate output, empty when it did not run")
 	runURL := fs.String("run-url", "", "URL of the workflow run")
 	autoMerge := fs.Bool("auto-merge", false, "the pr job marked the PR eligible for auto-merge")
@@ -86,6 +88,8 @@ func record(ctx context.Context, logger *slog.Logger, getenv func(string) string
 		PRDuration:           time.Duration(*prSeconds) * time.Second,
 		RebaseRepair:         repair,
 		RebaseRepairDuration: time.Duration(*rebaseRepairSeconds) * time.Second,
+		GateRepair:           runner.RebaseRepairOutcome(*gateRepair),
+		GateRepairDuration:   time.Duration(*gateRepairSeconds) * time.Second,
 		CheckReport:          *checkReport,
 		FailedJobLog:         failedJobLogForRun(ctx, logger, getenv),
 		RunURL:               *runURL,

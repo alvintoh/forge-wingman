@@ -59,10 +59,12 @@ func KnownPhase(p Phase) bool {
 }
 
 // RebaseRepairOutcome is how a run's rebase-repair round ended, as the pr job
-// that reads its bundle judged it: resolved when the bundle was taken and
-// replayed onto current main, rejected when the pr job would not take it, and
+// that reads its bundle judged it, or how its gate repair ended, as the check
+// job's second run judged that. A rebase repair is resolved when the bundle was
+// taken and replayed onto current main, rejected when the pr job would not take it, and
 // failed when the round wrote none or its branch met a main that moved again.
-// Empty is a run whose rebase needed no round.
+// A gate repair is resolved when every gate passed on its bundle, rejected when
+// one did not, and failed when it wrote none. Empty is a run that needed no round.
 type RebaseRepairOutcome string
 
 const (
@@ -74,6 +76,15 @@ const (
 // Valid reports whether o is one of the outcomes above.
 func (o RebaseRepairOutcome) Valid() bool {
 	return o == RebaseRepairResolved || o == RebaseRepairRejected || o == RebaseRepairFailed
+}
+
+// GateAfter is the gate still failing once a gate repair that ended as o has run
+// on failed: none when it resolved, since the check job passed its branch.
+func (o RebaseRepairOutcome) GateAfter(failed string) string {
+	if o == RebaseRepairResolved {
+		return ""
+	}
+	return failed
 }
 
 // RebaseRepairOutcomeFrom is the outcome a run records from what the pr job
@@ -317,6 +328,9 @@ type Record struct {
 	// RebaseRepair is how the run's rebase-repair round ended, empty when its
 	// rebase needed none; the round's run time is DurationsMS[PhaseRebase].
 	RebaseRepair RebaseRepairOutcome `firestore:"rebase_repair"`
+	// GateRepair is how the repair of the check job's failing gate ended, empty
+	// when none ran; its run time is DurationsMS[PhaseGateRepair].
+	GateRepair RebaseRepairOutcome `firestore:"gate_repair"`
 	// PriorSettledProviderCostMicros and PriorSettledRunnerMinutes are what the
 	// run's earlier attempts settled, already counted in the settled totals above.
 	PriorSettledProviderCostMicros money.Micros `firestore:"prior_settled_provider_cost_micros"`
@@ -611,6 +625,10 @@ type FinalizeInput struct {
 	// rebase needed none, and RebaseRepairDuration how long the round ran.
 	RebaseRepair         RebaseRepairOutcome
 	RebaseRepairDuration time.Duration
+	// GateRepair is how the repair of the check job's failing gate ended, empty
+	// when none ran, and GateRepairDuration how long it ran.
+	GateRepair         RebaseRepairOutcome
+	GateRepairDuration time.Duration
 	// AutoMerge is whether the pr job marked the PR eligible for auto-merge.
 	AutoMerge bool
 	// CheckReport is the check job's failed_gate output, or empty when it did not run.
@@ -734,13 +752,14 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 		rec.PRURL = in.PRURL
 		rec.Phase = PhasePR
 	}
-	rec.FailedGate = FailedGate(in.CheckReport)
+	rec.FailedGate = in.GateRepair.GateAfter(FailedGate(in.CheckReport))
 	rec.Sampled, rec.AutoMerge = Sampled(in.RunID), in.AutoMerge
 	rec.RunURL = in.RunURL
 	if in.PRDuration > 0 {
 		rec.DurationsMS[string(PhasePR)] = in.PRDuration.Milliseconds()
 	}
-	applyRebaseRepair(&rec, in.RebaseRepair, in.RebaseRepairDuration)
+	rec.RebaseRepair = applyRepair(&rec, PhaseRebase, in.RebaseRepair, in.RebaseRepairDuration)
+	rec.GateRepair = applyRepair(&rec, PhaseGateRepair, in.GateRepair, in.GateRepairDuration)
 	rec.UpdatedAt = now
 	// Settle only a run that reached an agent — one with no Steps never had
 	// the chance to incur cost (identity/ticket/projection stops all happen
@@ -779,18 +798,19 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 	return rec, nil
 }
 
-// applyRebaseRepair writes a run's rebase-repair round onto rec: its outcome,
-// and its run time when the round could have taken it. An outcome outside the
-// closed set is no round, so neither is written; a time at or below zero or past
-// the repair job's own timeout is left off while the outcome is kept.
-func applyRebaseRepair(rec *Record, outcome RebaseRepairOutcome, took time.Duration) {
+// applyRepair writes a repair's run time onto rec, under phase, when the repair
+// could have taken it, and returns the outcome to record. An outcome outside the
+// closed set is no repair, so it is empty and its time is not written; a time at
+// or below zero or past the repair job's own timeout is left off while the
+// outcome is kept.
+func applyRepair(rec *Record, phase Phase, outcome RebaseRepairOutcome, took time.Duration) RebaseRepairOutcome {
 	if !outcome.Valid() {
-		return
+		return ""
 	}
-	rec.RebaseRepair = outcome
 	if took > 0 && took <= rebaseRepairJobTimeout {
-		rec.DurationsMS[string(PhaseRebase)] = took.Milliseconds()
+		rec.DurationsMS[string(phase)] = took.Milliseconds()
 	}
+	return outcome
 }
 
 // branchesWith returns branches with branch added, in the order the attempts

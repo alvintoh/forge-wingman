@@ -589,6 +589,29 @@ func TestGateRepairFixesTheGateInASecondRound(t *testing.T) {
 	fix.wantNoWorktree(t)
 }
 
+// A run's repair reads the starting commit from its own checkout, which holds no
+// credential to fetch another, and the checks fetch the repaired branch into a
+// shallow one.
+func TestGateRepairStartsFromItsOwnCheckoutAndReachesAShallowOne(t *testing.T) {
+	fix := newGateRepairFixture(t, &fakeAgent{edit: edit("app.go", gateRepaired)})
+	t.Chdir(fix.repo)
+	fix.cfg.Repo, fix.in.Remote, fix.in.Base = ".", ".", "HEAD"
+	fix.deps.Checks = func(context.Context, string, []string) (string, string, error) { return "", "", nil }
+	git := repairGit(t)
+	start := git(fix.repo, "rev-parse", "HEAD")
+	git(fix.repo, "remote", "remove", "origin")
+	res, err := fix.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	git(fix.repo, "clone", "-q", "--depth", "1", "file://"+fix.repo, shallow)
+	git(shallow, "fetch", "-q", res.Bundle, "refs/heads/"+repairBranch+":refs/heads/"+repairBranch)
+	if got := git(shallow, "merge-base", "HEAD", repairBranch); strings.TrimSpace(got) != strings.TrimSpace(start) {
+		t.Fatalf("the repaired branch starts from %s, want %s", got, start)
+	}
+}
+
 // TestGateRepairBundlesABranchWhoseGatePassesUnchanged is a gate that failed once
 // for no reason in the code.
 func TestGateRepairBundlesABranchWhoseGatePassesUnchanged(t *testing.T) {

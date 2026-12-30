@@ -2049,8 +2049,8 @@ func TestPrePRLoopGivesUpAfterThreeRoundsStillFailing(t *testing.T) {
 		t.Fatalf("build agent ran %d times, want %d", agent.calls, checkLoopMaxRounds)
 	}
 	rec := reported.last(t)
-	if rec.Ready {
-		t.Fatal("ready = true, want false: the checks never passed")
+	if rec.Ready || !rec.ChecksFailed {
+		t.Fatalf("ready = %v, checks failed = %v, want only the second: the checks never passed", rec.Ready, rec.ChecksFailed)
 	}
 	if !strings.Contains(rec.LoopDetail, checkTest) || !strings.Contains(rec.LoopDetail, "still failing") {
 		t.Fatalf("loop detail = %q, want it to name the failing gate", rec.LoopDetail)
@@ -4999,12 +4999,15 @@ func TestBuildReportsAPanicThenRepanics(t *testing.T) {
 // pattern the runner's own check (ValidBranch) applies before git is handed a
 // branch name from the model job.
 func TestRunWorkflowChecksTheBranchPattern(t *testing.T) {
-	yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "run.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != 5 {
-		t.Fatalf("run.yml checks the branch pattern %d times, want 5 (check, pr-meta twice, shots and pr)", n)
+	// run.yml's are pr-meta's two, shots' and pr's.
+	for file, want := range map[string]int{"run.yml": 4, "check.yml": 1} {
+		yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(yml), `[[ "$BRANCH" =~ `+branchPattern); n != want {
+			t.Errorf("%s checks the branch pattern %d times, want %d", file, n, want)
+		}
 	}
 }
 
@@ -6566,6 +6569,24 @@ func TestFixPromptBoundsTheGatesOutput(t *testing.T) {
 	}
 }
 
+// TestAStopClearsChecksFailed: a build whose checks never passed and whose commit
+// then stopped carries the stop alone.
+func TestAStopClearsChecksFailed(t *testing.T) {
+	const secret = "sk-test-0123456789"
+	deps, _, reported := testDeps(validObjects(), &fakeAgent{edit: edit("version.go", "package x\nconst k = \""+secret+"\"\n")})
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		return checkTest, "still failing", nil
+	}
+	c := testConfig(t, initRepo(t))
+	c.Secrets = []string{secret}
+	_, _ = Build(context.Background(), deps, c)
+	sum := reported.last(t)
+	if sum.StopReason != StopSecretInBranch || sum.ChecksFailed {
+		t.Fatalf("stop = %q, checks failed = %v, want the stop alone", sum.StopReason, sum.ChecksFailed)
+	}
+	assertRecordable(t, c, sum)
+}
+
 // TestPrePRLoopClearsNeedsOwnerForAStopAndKeepsItForAnOutOfPlanEdit holds that
 // a stop clears the owner flag a failing gate set, while an edit outside the
 // plan leaves it set so the PR opens ready marked for the owner.
@@ -6605,7 +6626,7 @@ func TestPrePRLoopClearsNeedsOwnerForAStopAndKeepsItForAnOutOfPlanEdit(t *testin
 
 			_, _ = Build(context.Background(), deps, c)
 			sum := reported.last(t)
-			if sum.NeedsOwner != tt.wantNeedsOwner || sum.Ready || sum.StopReason != tt.wantStop {
+			if sum.NeedsOwner != tt.wantNeedsOwner || sum.ChecksFailed || sum.Ready || sum.StopReason != tt.wantStop {
 				t.Fatalf("needs owner = %v, ready = %v, stop = %q, want needs owner %v beside stop %q",
 					sum.NeedsOwner, sum.Ready, sum.StopReason, tt.wantNeedsOwner, tt.wantStop)
 			}

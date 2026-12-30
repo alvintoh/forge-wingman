@@ -90,8 +90,13 @@ type Summary struct {
 	// red for the owner: a gate still failing once the fix rounds stopped, on
 	// their limit, on the review stage's time or on the run's. The PR then opens ready and pr-meta marks it for the owner.
 	// It never travels with Ready, FindingsOnly or a stop reason.
-	NeedsOwner bool   `json:"needs_owner,omitempty"`
-	LoopDetail string `json:"loop_detail,omitempty"`
+	NeedsOwner bool `json:"needs_owner,omitempty"`
+	// ChecksFailed is set when a run that is not ready stopped with a gate still
+	// failing before its review, so no review ran. The PR opens as a draft unless a
+	// gate repair resolves it. It never travels with Ready, FindingsOnly,
+	// NeedsOwner or a stop reason.
+	ChecksFailed bool   `json:"checks_failed,omitempty"`
+	LoopDetail   string `json:"loop_detail,omitempty"`
 	// CommitSubject is the subject the build committed with, and the PR's title.
 	CommitSubject string `json:"commit_subject,omitempty"`
 	// CommitBody is the commit message after its subject.
@@ -515,10 +520,9 @@ func mergePaths(paths, add []string) []string {
 	return paths
 }
 
-// ParseSummary decodes and validates a summary written by attempt attemptID's build
-// of ticket t. The build shares a machine with the model, so every field is checked
-// against what this run could have produced.
-func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, error) {
+// decodeSummary decodes raw without checking it against the run it came from.
+// Open findings it does not grade count as high.
+func decodeSummary(raw string) (Summary, error) {
 	if raw == "" {
 		return Summary{}, ErrSummaryMissing
 	}
@@ -536,6 +540,17 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	}
 	if s.ReviewFindingsOpenByGrade == (GradeCounts{}) {
 		s.ReviewFindingsOpenByGrade.High = s.ReviewFindingsOpen
+	}
+	return s, nil
+}
+
+// ParseSummary decodes and validates a summary written by attempt attemptID's build
+// of ticket t. The build shares a machine with the model, so every field is checked
+// against what this run could have produced.
+func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, error) {
+	s, err := decodeSummary(raw)
+	if err != nil {
+		return Summary{}, err
 	}
 	if err := s.validate(attemptID, t, now); err != nil {
 		return Summary{}, err
@@ -679,6 +694,9 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 		case s.StopReason != "":
 			return errors.New("a needs-owner summary also carries a stop reason")
 		}
+	}
+	if s.ChecksFailed && (s.Ready || s.FindingsOnly || s.NeedsOwner || s.StopReason != "") {
+		return errors.New("a checks-failed summary also carries a verdict or a stop reason")
 	}
 	for _, n := range []int64{s.DiffLines.Added, s.DiffLines.Removed} {
 		if n < 0 || n > maxCount {

@@ -43,10 +43,12 @@ type CheckGatesInput struct {
 }
 
 // CheckGatesResult is what a check-gates run reports: the mode and the first
-// failing gate, "none" when every gate passed.
+// failing gate, "none" when every gate passed. Output is what a gate that ran
+// and failed printed, empty for any other failure.
 type CheckGatesResult struct {
 	Mode       string
 	FailedGate string
+	Output     string
 }
 
 // CheckGates checks the branch at its local ref with the repository's own
@@ -139,7 +141,7 @@ func CheckGates(ctx context.Context, logger *slog.Logger, now func() time.Time, 
 		case gate != "":
 			// A failed generate names itself; a timed-out package fetch keeps
 			// the name the build gives it.
-			res.FailedGate = gate
+			res.FailedGate, res.Output = gate, output
 			checkGatesLogGate(logger, gate, output)
 			return res
 		case gerr != nil:
@@ -165,7 +167,7 @@ func CheckGates(ctx context.Context, logger *slog.Logger, now func() time.Time, 
 		return checkGatesFail(logger, res, "gates", checkGatesStopCause(runCtx, err))
 	}
 	if gate != "" {
-		res.FailedGate = gate
+		res.FailedGate, res.Output = gate, output
 		checkGatesLogGate(logger, gate, output)
 		return res
 	}

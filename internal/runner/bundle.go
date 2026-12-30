@@ -70,9 +70,14 @@ func (b Bundle) ChangedFiles(ctx context.Context) ([]string, error) {
 	if _, err := runGit(ctx, bin, b.Repo, nil, fetch...); err != nil {
 		return nil, fmt.Errorf("fetching the branch from the bundle: %s", detail(err))
 	}
-	out, err := runGit(ctx, bin, b.Repo, nil, "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", b.Base+"..."+b.Branch)
+	return branchFiles(ctx, bin, b.Repo, b.Base, b.Branch)
+}
+
+// branchFiles are the files branch changes in repo since its merge base with base.
+func branchFiles(ctx context.Context, bin, repo, base, branch string) ([]string, error) {
+	out, err := runGit(ctx, bin, repo, nil, "diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base+"..."+branch)
 	if err != nil {
-		return nil, fmt.Errorf("diffing the branch against %s: %s", b.Base, detail(err))
+		return nil, fmt.Errorf("diffing the branch against %s: %s", base, detail(err))
 	}
 	files := splitNUL(out)
 	slices.Sort(files)

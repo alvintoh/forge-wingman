@@ -5,19 +5,35 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The sums of timeout-minutes across each stage's workflow chain, with the
-// check job allowed 45 minutes.
-const (
-	buildChainTimeout = 205 * time.Minute
-	planChainTimeout  = 140 * time.Minute
-)
+// planChainTimeout is the sum of timeout-minutes across the plan stage's jobs.
+const planChainTimeout = 140 * time.Minute
 
 func TestAbandonWindowsOutlastTheWholeWorkflowChain(t *testing.T) {
+	// The jobs a build with one failing gate and a clash runs one after another.
+	var buildChainTimeout time.Duration
+	for _, job := range []string{"run.yml ticket", "model.yml build", "check.yml gates", "rebase-repair.yml repair", "check.yml gates",
+		"run.yml pr-meta", "rebase-repair.yml repair", "run.yml pr", "run.yml record"} {
+		file, name, _ := strings.Cut(job, " ")
+		yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`\n  ` + name + `:\n(?:(?:    .*)?\n)*?    timeout-minutes: (\d+)\n`).FindSubmatch(yml)
+		if m == nil {
+			t.Fatalf("%s has no timeout", job)
+		}
+		minutes, _ := strconv.Atoi(string(m[1]))
+		buildChainTimeout += time.Duration(minutes) * time.Minute
+	}
 	if buildAbandonWindow <= buildChainTimeout {
 		t.Fatalf("build window %v must exceed the build chain's %v", buildAbandonWindow, buildChainTimeout)
 	}

@@ -707,6 +707,7 @@ func TestLeavingRepositoriesOutStagesNone(t *testing.T) {
 func TestACommitThatLeavesARepositoryOutIsADraft(t *testing.T) {
 	for name, sum := range map[string]Summary{
 		"ready": {Ready: true}, "findings only": {FindingsOnly: true}, "needs the owner": {NeedsOwner: true},
+		"checks failed": {ChecksFailed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := nestedBase(t)
@@ -719,7 +720,7 @@ func TestACommitThatLeavesARepositoryOutIsADraft(t *testing.T) {
 			if _, err := commitWork(context.Background(), deps, c, w, &sum, CommitMessage{}, "wingman/pushed"); err != nil {
 				t.Fatal(err)
 			}
-			if sum.Ready || sum.FindingsOnly || sum.NeedsOwner || sum.leftOut != 1 {
+			if sum.Ready || sum.FindingsOnly || sum.NeedsOwner || sum.ChecksFailed || sum.leftOut != 1 {
 				t.Fatalf("summary = %+v, want a draft with one repository left out", sum)
 			}
 		})

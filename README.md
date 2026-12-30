@@ -263,7 +263,9 @@ A repository names its own gates in `.wingman/checks.json`, which replace those 
   command, generate command and gates run as in a build: those of the checks file in the
   `main` commit the branch started from, or the default gates without one. It writes the
   bundle only when every gate passes, and otherwise says whether its rounds or a time limit
-  ran out: 22 minutes in all, of which each round keeps at least 5 for its gates. It refuses
+  ran out: 22 minutes in all, of which each round keeps at least 5 for its gates, or the time
+  the gates before it took. Gates of about 11 minutes, as this repository's are, leave room for
+  one round. It refuses
   an empty flag, a repair that touches a file the build did not, a protected path, the checks
   file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
   a round leaves before the gates run. Cut the output to under 128 KiB, the most Linux passes
@@ -338,6 +340,26 @@ The run's `check` job runs the same file once more on the finished branch, servi
 40 minutes for all of it. There `generate` fails if it changes any file, a listed one too, since the
 branch must already hold what it writes, and `format` never runs, so a badly formatted branch
 fails its format gate.
+
+When that job names a failing gate and nothing else is wrong with the build, the run asks for one
+gate repair before it opens the pull request. That covers a build whose own checks never passed,
+which opens as a draft without a repair. A red build does not qualify when:
+
+- the check job named no gate, or the gate ran out of time or printed nothing;
+- the build stopped on an error, its review errored, or its commit left a repository out;
+- a high review finding is open;
+- the build or its branch touched a workflow, the checks file or a protected path;
+- only the build's own checks failed and the check job then passed. Nothing is left to repair, and
+  the pull request opens as a draft.
+
+A second check then runs every gate on the repaired branch. If all pass, the pull request opens
+ready with that branch; otherwise it opens with the build's own branch, its failing gate named. No
+review has read a repair, so a repaired pull request carries `wingman:needs-owner` from the start:
+its review takes the label off when it grades nothing high, and the merge then follows as usual, but
+a review with no verdict leaves it waiting for the owner. Each job that reads a branch checks its
+bundle against the checksum its writer reported. Either way the pull request says a repair ran, and
+the run record keeps `gate_repair` (`resolved`, `rejected` when the second check
+failed, `failed` when the repair wrote no branch) and its time in `durations_ms`.
 
 `setup` runs in a hardened container of the checks image on Docker's default network, over a
 read-only copy of the starting commit's files, as committed: a submodule is an empty directory

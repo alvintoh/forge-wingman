@@ -119,6 +119,9 @@ repository, 4 vCPU / 16 GB on a public one, with a 6-hour job ceiling against
   may spend one rebase-repair round after the cap. That round runs in its own job,
   bounded by that job's 35-minute timeout, and is not counted in the 120 minutes, so
   such a run can bill up to about 35 minutes more than the cap.)*
+  *(Updated 2026-12-30: a build with one failing gate may also spend a gate repair, at
+  most 35 minutes, and a second check, at most 45. With a clash as well, a run can bill up
+  to about 115 minutes more than the cap in repairs and their check.)*
 
 - ⚠️ **Run VOLUME is unresolved and is deliberately recorded as a range.** This
   record and `prd-v1`'s constraints say ~100 runs/month; `adr/0004` says ~300. They
