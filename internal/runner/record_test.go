@@ -855,6 +855,20 @@ func TestFinalizeCarriesTheDecisionModeTheRunWasClaimedWith(t *testing.T) {
 	}
 }
 
+func TestFinalizeCarriesWhyTheRunWasBuiltAgain(t *testing.T) {
+	store := seeded(t)
+	rec := store[testRunID]
+	rec.ResumeNote = "built again"
+	store[testRunID] = rec
+	in := FinalizeInput{Identity: testIdentity, RunID: testRunID, AttemptID: "1-1", RunResult: "failure", PRResult: "skipped"}
+	if _, err := Finalize(context.Background(), store, &fakeLedger{}, nil, in, finalizeNow); err != nil {
+		t.Fatal(err)
+	}
+	if got := store[testRunID].ResumeNote; got != "built again" {
+		t.Fatalf("resume note = %q, want it carried through finalize", got)
+	}
+}
+
 func TestFinalizeKeepsTheWaitReasonAndTheOwnersMerge(t *testing.T) {
 	store := seeded(t)
 	rec := store[testRunID]

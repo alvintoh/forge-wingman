@@ -43,6 +43,9 @@ const (
 	// tell is still delegated, or whose withdrawal failed. It records no hold,
 	// as ConditionModelsUnchecked records none.
 	ConditionDelegationUnread = "delegation-unread"
+	// ConditionGitHubMinutes withholds a private candidate while its account's
+	// GitHub Actions minutes are used up.
+	ConditionGitHubMinutes = "github-minutes"
 )
 
 // largeSize is the ticket size whose concurrent runs are capped separately.

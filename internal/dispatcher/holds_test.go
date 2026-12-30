@@ -50,6 +50,7 @@ func TestHoldReasonCountsEachConditionUnderItsReason(t *testing.T) {
 		{CeilingProviderHalted, HoldProviderDown},
 		{ConditionEstimateFailed, HoldNoEstimate},
 		{ConditionPrivateOptIn, HoldPrivateOptIn},
+		{ConditionGitHubMinutes, HoldGitHubMinutes},
 		// A name no condition carries counts nothing.
 		{"a-window-of-another-plan", ""},
 	} {

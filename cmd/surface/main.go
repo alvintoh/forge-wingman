@@ -79,6 +79,7 @@ func run(logger *slog.Logger) error {
 	var plans PlanReader
 	var shapes RequestShapeReader
 	var recheck Recheck
+	var githubMinutes GitHubMinutesReader
 	var rates *providers.Loader
 	if project := os.Getenv("GOOGLE_CLOUD_PROJECT"); project != "" {
 		fsc, err := store.OpenFirestore(context.Background(), project)
@@ -90,6 +91,7 @@ func run(logger *slog.Logger) error {
 		comparison, inbox, runs, history, success = records, records, records, records, records
 		cancels, shapes = records, records
 		plans = store.NewPlans(fsc)
+		githubMinutes = store.NewGitHubMinutes(fsc)
 		rates = providers.NewLoader(store.NewModelRates(fsc), logger)
 		measured = store.NewRewrites(fsc)
 		openRewrites = store.NewOpenRewrites(fsc)
@@ -171,6 +173,8 @@ func run(logger *slog.Logger) error {
 		Plans:        plans,
 		Shapes:       shapes,
 		Recheck:      recheck,
+		// The pause on private builds while Actions minutes are used up.
+		GitHubMinutes: githubMinutes,
 	}
 
 	handler, err := gate(context.Background(), logger, withRates(rates, newMux(deps)))
@@ -252,7 +256,10 @@ type Deps struct {
 	Plans   PlanReader
 	Shapes  RequestShapeReader
 	Recheck Recheck
-	Getenv  func(string) string
+	// GitHubMinutes reads the pauses on private-repository dispatch after
+	// GitHub Actions minutes ran out.
+	GitHubMinutes GitHubMinutesReader
+	Getenv        func(string) string
 }
 
 // newMux claims /api/ explicitly so an unknown endpoint 404s instead of
@@ -294,6 +301,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/projects/settings", d.clearsMarkers(d.setProjectSettings))
 	mux.HandleFunc("POST /api/projects/recheck", d.recheckProjects)
 	mux.HandleFunc("GET /api/projects/options", d.projectOptions)
+	mux.HandleFunc("GET /api/github-minutes", d.githubMinutes)
 	var inboxFlight singleflight.Group
 	mux.HandleFunc("GET /api/inbox", d.inbox(&inboxFlight))
 	mux.HandleFunc("POST /api/runs/{run}/merge", d.mergeRun)

@@ -51,6 +51,8 @@ func TestStuckRunsReturnsEachStuckRowShapeAndSkipsTheRest(t *testing.T) {
 	ids := stuckRows(t, client, map[string]map[string]any{
 		"queued":       {stateField: stateQueued, queuedAtField: stuckInside, waitingOnField: dispatcher.ConditionBlocked},
 		"planned":      {stateField: statePlanned, queuedAtField: stuckInside},
+		"no-minutes":   {stateField: stateQueued, queuedAtField: stuckInside, waitingOnField: dispatcher.ConditionGitHubMinutes},
+		"min-refused":  {stateField: stateClaimed, outcomeField: "stopped", stopReasonField: "github-minutes", settledAtField: stuckInside},
 		"too-new":      {stateField: stateQueued, queuedAtField: stuckBefore},
 		"long-queued":  {stateField: stateQueued, queuedAtField: stuckSince.Add(-time.Hour)},
 		"just-settled": {stateField: stateClaimed, outcomeField: "agent-failed", settledAtField: stuckBefore},

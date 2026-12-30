@@ -636,6 +636,8 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				Reverts:      gh,
 				Checks:       dispatcher.ChecksDeps{Runs: store.NewChecks(fsc), GitHub: gh, Branch: runBranch},
 				RulesetMarks: store.NewRulesetMarks(fsc),
+				Runs:         gh,
+				Minutes:      store.NewGitHubMinutes(fsc),
 				Decisions:    queue,
 				Elicit:       webhook.Linear{Tokens: tokens},
 				Teller:       webhook.Linear{Tokens: tokens},

@@ -667,6 +667,23 @@ func TestAnOutOfPlanEditOpensReadyListingTheFileInTheBody(t *testing.T) {
 	}
 }
 
+func TestRenderPRSaysWhyTheRunWasBuiltAgain(t *testing.T) {
+	now := time.Now()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sum := buildSummary(logger, encodedSummary(t, "42-1", now), "42-1", prRecord.Ticket(), now)
+	rec := prRecord
+	for note, want := range map[string]bool{"": false, "the saved result was gone": true} {
+		rec.ResumeNote = note
+		_, body, err := renderPR(prTemplate(t), rec, sum, "", "https://example.test/run", "", prCheck{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(body, "**Built again:** the saved result was gone") != want || strings.Contains(body, "Built again") != want {
+			t.Fatalf("note %q: body says built again, want %v:\n%s", note, want, body)
+		}
+	}
+}
+
 // The body names what holds auto-merge, so a reader sees why a PR that could
 // have merged itself did not (AC2, AC8). The words themselves are the hold's;
 // prbody escapes punctuation, so this checks the note and its prefix.

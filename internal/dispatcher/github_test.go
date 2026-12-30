@@ -1098,6 +1098,8 @@ func TestGitHubChecksOutcomeWaitsForEveryRequiredCheck(t *testing.T) {
 					_, _ = io.WriteString(w, tt.runs)
 				case "/repos/octo/scratch/commits/abc123/status":
 					_, _ = io.WriteString(w, tt.status)
+				case "/repos/octo/scratch/check-runs/1/annotations":
+					_, _ = io.WriteString(w, `[{"message":"Process completed with exit code 1."}]`)
 				default:
 					t.Errorf("path = %q", r.URL.Path)
 				}
