@@ -319,10 +319,10 @@ commands instead.
 
 A front-end runner PR while its project's Front-end changes switch is off, one whose
 review graded a finding high, one that changes `.wingman/checks.json`, a path it
-protects (the cloud setup and the code that decides what may merge) or a migration that
-removes or rewrites existing data (or is already on the default branch), and one that
-changes anything under `.github/` wait for the owner's merge. The last holds in every
-repository, with or without a checks file. Findings graded med
+protects (the cloud setup and the code that decides what may merge) or a migration that is
+already on the default branch or not known to only add things, and one that changes
+anything under `.github/` wait for the owner's merge. The last holds in every repository,
+with or without a checks file. Findings graded med
 or low, a finding that disputes the ticket, size L and the review sample merge themselves once go
 and web pass; a failing check, a changed ticket and an unconfirmed decision still hold,
 because none can merge safely. Of the review's own reporting only a high finding

@@ -256,7 +256,7 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	if err != nil {
 		return refuse(FixPushProtectedPath, "the protected paths and migrations could not be read: %v", err)
 	}
-	if paths := cfg.ProtectedChanged(changed); len(paths) > 0 {
+	if paths := cfg.RepairLocked(changed); len(paths) > 0 {
 		return refuse(FixPushProtectedPath, "the commit changes protected paths or migrations: %q", paths)
 	}
 	who, err := runGit(ctx, bin, in.Repo, nil, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", incomingRef)

@@ -296,22 +296,26 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `merge_che
   means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
   leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
   and `?` are refused; `[` is allowed.
-- `"migrations": "db/migrations"`, with or without `gates`, names the folder holding the
-  repository's migrations. It must be a folder inside the repository, not `.`. A pull request
-  that adds a migration there waits for the owner when its deploy section drops a table, column,
-  schema or type, runs `DELETE`, `TRUNCATE`, `UPDATE` or `REPLACE` on existing rows (including a
-  `MERGE` that deletes), or changes a column's type; one that only adds things keeps the rules
-  it has without the field. A rollback section is not judged: a line-leading comment reading
-  `Down` alone, or `Down` after a `goose`, `migrate` or `dbmate` prefix (for example `-- Down`,
-  `-- +goose Down`, `-- +migrate Down`, `-- migrate:down`, or a block comment), ends the deploy
-  part once an `Up` marker or deploy content came before it; a `Down` marker before any deploy
-  content is a stray comment and hides nothing. Comments, quoted text, letter case and line
-  breaks do not hide a statement, and a migration that cannot be read or judged waits (a `#`
-  outside quotes waits too, since MySQL reads it as a comment and Postgres as an operator). A change
-  to a migration already on the default branch always waits. The PR names each waiting file and
-  the statement it waits for. A fix round or repair may not change a migration, so it cannot
-  remove the wait. A file without `migrations` behaves as today. The folder is a plain relative
-  path under `protected`'s rules.
+- `"migrations": "db/migrations"`, with or without `gates`, names the folder of the repository's
+  Postgres migrations. The path follows `protected`'s rules and cannot be `.`. A pull request
+  waits for the owner when it changes a migration `main` already has, or adds one that is not
+  known to only add things, and it names the file and the statement:
+  - These pass: `CREATE TABLE` with its columns written out, `CREATE [UNIQUE] INDEX`, `SEQUENCE`,
+    `TYPE`, `SCHEMA`, `EXTENSION` and `VIEW`; `ALTER TABLE` where every action is an `ADD` or
+    `ALTER COLUMN … SET DEFAULT`; `ALTER TYPE … ADD VALUE`; `INSERT … VALUES`, with at most
+    `ON CONFLICT DO NOTHING`; `COMMENT ON`; `BEGIN`, `COMMIT`; and setting `lock_timeout` or
+    `statement_timeout`.
+  - Everything else waits, harmless or not: `DROP`, `DELETE`, `UPDATE`, a type change, dropping a
+    constraint, `CREATE OR REPLACE`, `DO` and functions, rows inserted from a query, a foreign key
+    added to an existing table with `ON DELETE CASCADE` or `SET NULL`, and an `INSERT` or
+    `ALTER TABLE` that calls a function outside a short list of built-in ones.
+  - So does what cannot be read for certain: `$`, `#`, a backslash or a letter outside ASCII
+    outside quotes, an `E''` string, a quote or comment left open, a file over 512 KiB, a symlink,
+    and any file in the folder that is not SQL.
+  - A rollback is not judged. It is what follows `-- +goose Down` or `-- migrate:down` (dbmate),
+    spelled exactly so at the start of a line, below the same tool's `Up` marker, or a new
+    golang-migrate `.down.sql` file. Any other `Down` comment hides nothing.
+  - A fix round or a repair may not change any migration, so neither can remove the wait.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
@@ -371,7 +375,7 @@ which opens as a draft without a repair. A red build does not qualify when:
 - the check job named no gate, or the gate ran out of time or printed nothing;
 - the build stopped on an error, its review errored, or its commit left a repository out;
 - a high review finding is open;
-- the build or its branch touched a workflow, the checks file, a protected path or a migration;
+- the build or its branch touched a workflow, the checks file or a protected path;
 - only the build's own checks failed and the check job then passed. Nothing is left to repair, and
   the pull request opens as a draft.
 

@@ -9,325 +9,213 @@ import (
 	"testing"
 )
 
-func TestMigrationDangerJudgesDeployStatements(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		sql  string
-		want bool
-		stmt string
-	}{
-		{"create table", "CREATE TABLE users (id int);", false, ""},
-		{"add column", "ALTER TABLE users ADD COLUMN name text;", false, ""},
-		{"create index", "CREATE INDEX users_name ON users (name);", false, ""},
-		{"insert row", "INSERT INTO users (id, name) VALUES (1, 'a');", false, ""},
-		{"foreign key cascade", "CREATE TABLE orders (user_id int REFERENCES users (id) ON DELETE CASCADE ON UPDATE SET NULL);", false, ""},
-		{"comment only", "-- DROP TABLE users;\nCREATE TABLE a (id int);", false, ""},
-		{"block comment only", "/* DELETE FROM users; */ CREATE TABLE a (id int);", false, ""},
-		{"drop table", "DROP TABLE users;", true, "DROP TABLE users"},
-		{"drop column", "ALTER TABLE users DROP COLUMN name;", true, "ALTER TABLE users DROP COLUMN name"},
-		{"drop column shorthand", "ALTER TABLE users DROP name;", true, "ALTER TABLE users DROP name"},
-		{"drop constraint is safe", "ALTER TABLE users DROP CONSTRAINT users_name;", false, ""},
-		{"drop schema", "DROP SCHEMA private;", true, "DROP SCHEMA private"},
-		{"drop type", "DROP TYPE mood;", true, "DROP TYPE mood"},
-		{"delete from", "DELETE FROM users;", true, "DELETE FROM users"},
-		{"truncate", "TRUNCATE TABLE users;", true, "TRUNCATE TABLE users"},
-		{"update rows", "UPDATE users SET name = 'x';", true, "UPDATE users SET name = 'x'"},
-		{"update after a long join", "WITH x AS (SELECT 1) UPDATE users JOIN a ON a.id = users.id JOIN b ON b.id = a.id JOIN c ON c.id = b.id JOIN d ON d.id = c.id JOIN e ON e.id = d.id JOIN f ON f.id = e.id JOIN g ON g.id = f.id JOIN h ON h.id = g.id JOIN i ON i.id = h.id JOIN j ON j.id = i.id JOIN k ON k.id = j.id JOIN l ON l.id = k.id JOIN m ON m.id = l.id JOIN n ON n.id = m.id SET users.name = 'x';", true, ""},
-		{"upsert update", "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = 'x';", true, ""},
-		{"mysql upsert update", "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE name = 'x';", true, ""},
-		{"mysql replace", "REPLACE INTO users (id) VALUES (1);", true, ""},
-		{"merge delete", "MERGE INTO users t USING incoming s ON t.id = s.id WHEN MATCHED THEN DELETE;", true, ""},
-		{"with delete", "WITH gone AS (DELETE FROM users RETURNING id) SELECT count(*) FROM gone;", true, ""},
-		{"column type", "ALTER TABLE users ALTER COLUMN id TYPE bigint;", true, ""},
-		{"column type without column keyword", "ALTER TABLE users ALTER id SET DATA TYPE bigint;", true, ""},
-		{"column type tsql", "ALTER TABLE users ALTER COLUMN id bigint NOT NULL;", true, ""},
-		{"column type mysql", "ALTER TABLE users MODIFY COLUMN id bigint;", true, ""},
-		{"set default is safe", "ALTER TABLE users ALTER COLUMN id SET DEFAULT 1;", false, ""},
-		{"drop default is safe", "ALTER TABLE users ALTER COLUMN id DROP DEFAULT;", false, ""},
-		{"comment hides nothing", "dRoP/* x */tAbLe\nusers;", true, ""},
-		{"executable mysql comment", "/*!50000 DROP TABLE users */;", true, ""},
-		{"delete across lines", "dElEtE\nFROM users;", true, ""},
-		{"quoted identifier", `DELETE FROM "users";`, true, ""},
-		{"execute quoted delete", "EXECUTE 'DELETE FROM users';", true, ""},
-		{"execute concatenated fragments", "EXECUTE 'DR'||'OP TABLE users';", true, "EXECUTE 'DR'||'OP TABLE users'"},
-		{"execute concatenated across comment", "EXECUTE 'DR' || -- gap\n 'OP TABLE users';", true, ""},
-		{"execute adjacent quoted literals", "EXECUTE 'DR'\n'OP TABLE users';", true, ""},
-		{"execute chr fragments", "EXECUTE chr(68)||chr(82)||chr(79)||chr(80)||' TABLE users';", true, ""},
-		{"execute concat function", "EXECUTE concat('DR','OP TABLE users');", true, ""},
-		{"static chr in safe insert", "INSERT INTO t VALUES (chr(10));", false, ""},
-		{"quoted alter type", "EXECUTE 'ALTER TABLE users ALTER COLUMN id TYPE bigint';", true, ""},
-		{"go exec quoted delete", "package migrations\nfunc up(db DB) { db.Exec(\"DELETE FROM users\") }", true, ""},
-		{"dollar quote body", "DO $$ BEGIN UPDATE users SET name = 'x'; END $$;", true, ""},
-		{"select quoted statement is judged", "SELECT 'DROP TABLE users';", true, ""},
-		{"down line", "CREATE TABLE a (id int);\n-- Down\nDROP TABLE a;", false, ""},
-		{"goose down", "-- +goose Up\nCREATE TABLE a (id int);\n-- +goose Down\nDELETE FROM a;", false, ""},
-		{"goose empty up then down", "-- +goose Up\n-- +goose Down\nDROP TABLE a;", false, ""},
-		{"migrate down", "-- +migrate Up\nCREATE TABLE a (id int);\n-- +migrate Down\nDROP TABLE a;", false, ""},
-		{"dbmate down", "-- migrate:up\nCREATE TABLE a (id int);\n-- migrate:down\nUPDATE a SET id = 1;", false, ""},
-		{"down case and block", "CREATE TABLE a (id int);\n/*\n * DOWN\n */\nDROP TABLE a;", false, ""},
-		{"leading down line does not hide", "-- Down\nDROP TABLE a;", true, ""},
-		{"leading down block does not hide", "/* Down */\nDROP TABLE a;", true, ""},
-		{"leading goose down does not hide", "-- +goose Down\nDROP TABLE a;", true, ""},
-		{"trailing down comment does not end deploy", "CREATE TABLE a (id int); -- Down\nDROP TABLE a;", true, ""},
+func TestAMigrationThatOnlyAddsThingsDoesNotWait(t *testing.T) {
+	for name, sql := range map[string]string{
+		"nothing":                  "",
+		"comments only":            "-- DROP TABLE a;\n/* DELETE FROM a; /* nested */ DROP TABLE a; */",
+		"table":                    "CREATE TABLE a (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n numeric(10, 2) NOT NULL DEFAULT 0, u bigint REFERENCES app.users (id) ON DELETE CASCADE);",
+		"table if missing":         `create table if not exists app."A b" (id int);`,
+		"index":                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON a USING gin (lower(n)) WHERE n IS NOT NULL;",
+		"unique index":             "CREATE UNIQUE INDEX i ON a (n);",
+		"sequence, type, schema":   "CREATE SEQUENCE s OWNED BY a.id; CREATE TYPE mood AS ENUM ('sad', 'ok'); CREATE SCHEMA IF NOT EXISTS app;",
+		"extension":                "CREATE EXTENSION IF NOT EXISTS vector;",
+		"view":                     "CREATE VIEW v AS SELECT id, count(*) FROM a GROUP BY id;",
+		"comment on":               "COMMENT ON TABLE a IS 'it''s; DROP TABLE a;';",
+		"enum value":               "ALTER TYPE app.mood ADD VALUE IF NOT EXISTS 'happy';",
+		"columns":                  "ALTER TABLE IF EXISTS ONLY a ADD COLUMN IF NOT EXISTS b varchar(20) DEFAULT 'x, y', ADD c int[] DEFAULT ARRAY[1, 2], ADD COLUMN d timestamptz NOT NULL DEFAULT now();",
+		"constraints":              "ALTER TABLE a ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES app.b (id) ON DELETE RESTRICT NOT VALID, ADD CHECK (length(n) > 0 AND (n <> '')), ADD UNIQUE (n);",
+		"default":                  `ALTER TABLE a ALTER COLUMN b SET DEFAULT now(), ALTER "c" SET DEFAULT 1;`,
+		"rows":                     "INSERT INTO a (id, n, at) VALUES (1, 'DELETE FROM a;', now()), (2, NULL, DEFAULT);",
+		"rows with a no-op clash":  "INSERT INTO app.a VALUES (1) ON CONFLICT (id) DO NOTHING;",
+		"timeouts and transaction": "BEGIN; SET LOCAL lock_timeout = '3s'; SET statement_timeout TO 0; CREATE TABLE a (id int); COMMIT;",
+		"no last semicolon":        "CREATE TABLE a (id int)",
+		"windows line ends":        "-- +goose Up\r\nCREATE TABLE a (id int);\r\n-- +goose Down\r\nDROP TABLE a;\r\n",
+		"goose down":               "-- +goose Up\nCREATE TABLE a (id int);\n-- +goose Down\nDELETE FROM a;",
+		"goose blocks":             "-- +goose NO TRANSACTION\n-- +goose Up\n-- +goose StatementBegin\nCREATE TABLE a (id int)\n-- +goose StatementEnd\n",
+		"dbmate down":              "-- migrate:up transaction:false\nCREATE TABLE a (id int);\n\n-- migrate:down\nUPDATE a SET id = 1;",
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			stmt, dangerous, err := migrationDanger([]byte(tt.sql))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dangerous != tt.want {
-				t.Fatalf("migrationDanger(%q) = %q, %v; want dangerous=%v", tt.sql, stmt, dangerous, tt.want)
-			}
-			if tt.stmt != "" && stmt != tt.stmt {
-				t.Fatalf("statement = %q, want %q", stmt, tt.stmt)
+		t.Run(name, func(t *testing.T) {
+			if w := JudgeMigration(MigrationFile{Path: "m/1.sql", Regular: true, SQL: []byte(sql)}); w != nil {
+				t.Fatalf("waits for %q, want it to pass", w.Why)
 			}
 		})
 	}
 }
 
-func TestMigrationDangerRefusesWhatItCannotJudge(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		raw  []byte
-	}{
-		{"unterminated string", []byte("INSERT INTO t VALUES ('x);")},
-		{"unterminated block comment", []byte("DELETE FROM t; /*")},
-		{"unterminated dollar quote", []byte("DO $$ BEGIN DELETE FROM t;")},
-		{"unterminated quoted identifier", []byte(`DELETE FROM "t;`)},
-		{"invalid utf-8", []byte("DELETE FROM t;\xff")},
-		{"NUL byte", []byte("DELETE FROM t;\x00")},
-		{"wordless quoted identifier", []byte(`"";`)},
-		{"digit quoted identifier", []byte(`"123";`)},
-		{"hash comment or operator", []byte("SELECT 1 # 2;")},
-		{"dynamic chr argument", []byte("EXECUTE chr(68 + 0);")},
-		{"dynamic concat argument", []byte("EXECUTE concat('DR', col);")},
-		{"dynamic pipe operand", []byte("EXECUTE 'DR' || col;")},
-		{"unresolved pipe expression", []byte("SELECT a || b FROM t;")},
+func TestAMigrationThatMayLoseOrRewriteDataWaits(t *testing.T) {
+	for name, tt := range map[string]struct{ sql, why string }{
+		"drop table":                      {"CREATE TABLE b (id int);\nDROP TABLE a;", "DROP TABLE a"},
+		"drop schema":                     {"DROP SCHEMA app;", "DROP SCHEMA app"},
+		"drop type":                       {"DROP TYPE mood;", "DROP TYPE mood"},
+		"drop column":                     {"ALTER TABLE a DROP COLUMN b;", "ALTER TABLE a DROP COLUMN b"},
+		"drop after an add":               {"ALTER TABLE a ADD COLUMN c numeric(3, 1), DROP b;", "ALTER TABLE a ADD COLUMN c numeric(3, 1), DROP b"},
+		"column type":                     {"ALTER TABLE a ALTER COLUMN b TYPE bigint;", "ALTER TABLE a ALTER COLUMN b TYPE bigint"},
+		"column type, long form":          {"ALTER TABLE a ALTER b SET DATA TYPE bigint;", "ALTER TABLE a ALTER b SET DATA TYPE bigint"},
+		"drop constraint":                 {"ALTER TABLE a DROP CONSTRAINT k;", "ALTER TABLE a DROP CONSTRAINT k"},
+		"rename":                          {"ALTER TABLE a RENAME TO b;", "ALTER TABLE a RENAME TO b"},
+		"key whose deletes cascade":       {"ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id) ON DELETE CASCADE;", "ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id) ON DELETE CASCADE"},
+		"key whose deletes clear":         {"ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id) ON DELETE SET NULL;", "ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES b (id) ON DELETE SET NULL"},
+		"enum value renamed":              {"ALTER TYPE mood RENAME VALUE 'a' TO 'b';", "ALTER TYPE mood RENAME VALUE 'a' TO 'b'"},
+		"delete":                          {"DELETE FROM a;", "DELETE FROM a"},
+		"truncate":                        {"TRUNCATE a;", "TRUNCATE a"},
+		"update":                          {"UPDATE a SET b = 1;", "UPDATE a SET b = 1"},
+		"merge":                           {"MERGE INTO a USING b ON a.id = b.id WHEN MATCHED THEN DELETE;", "MERGE INTO a USING b ON a.id = b.id WHEN MATCHED THEN DELETE"},
+		"delete in a WITH":                {"WITH g AS (DELETE FROM a RETURNING id) SELECT 1;", "WITH g AS (DELETE FROM a RETURNING id) SELECT 1"},
+		"upsert":                          {"INSERT INTO a VALUES (1) ON CONFLICT (id) DO UPDATE SET b = 1;", "INSERT INTO a VALUES (1) ON CONFLICT (id) DO UPDATE SET b = 1"},
+		"upsert after a no-op":            {"INSERT INTO a VALUES (1) ON CONFLICT DO NOTHING RETURNING wipe();", "INSERT INTO a VALUES (1) ON CONFLICT DO NOTHING RETURNING wipe()"},
+		"rows from a query":               {"INSERT INTO a WITH g AS (DELETE FROM b RETURNING id) SELECT id FROM g;", "INSERT INTO a WITH g AS (DELETE FROM b RETURNING id) SELECT id FROM g"},
+		"rows calling a function":         {"INSERT INTO a (id) VALUES (wipe());", "INSERT INTO a (id) VALUES (wipe())"},
+		"rows calling a quoted function":  {`INSERT INTO a VALUES ("now"());`, `INSERT INTO a VALUES ("now"())`},
+		"rows calling a schema's own now": {"INSERT INTO a VALUES (app.now());", "INSERT INTO a VALUES (app.now())"},
+		"default calling a function":      {"ALTER TABLE a ADD COLUMN b int DEFAULT wipe();", "ALTER TABLE a ADD COLUMN b int DEFAULT wipe()"},
+		"a function called after a name":  {"ALTER TABLE a ADD CHECK (app.wipe(b));", "ALTER TABLE a ADD CHECK (app.wipe(b))"},
+		"select":                          {"SELECT wipe();", "SELECT wipe()"},
+		"table from a query":              {"CREATE TABLE b AS SELECT 1;", "CREATE TABLE b AS SELECT 1"},
+		"table with columns from a query": {"CREATE TABLE b (id) AS SELECT wipe();", "CREATE TABLE b (id) AS SELECT wipe()"},
+		"schema with contents":            {"CREATE SCHEMA s CREATE TABLE a (id int);", "CREATE SCHEMA s CREATE TABLE a (id int)"},
+		"replaced view":                   {"CREATE OR REPLACE VIEW v AS SELECT 1;", "CREATE OR REPLACE VIEW v AS SELECT 1"},
+		"execute":                         {"EXECUTE 'DR' || 'OP TABLE a';", "EXECUTE 'DR' || 'OP TABLE a'"},
+		"another setting":                 {"SET standard_conforming_strings = off;", "SET standard_conforming_strings = off"},
+		"a quoted keyword":                {`"CREATE" TABLE a (id int);`, `"CREATE" TABLE a (id int)`},
+		"unbalanced":                      {"CREATE TABLE a (id int;", "CREATE TABLE a (id int"},
+		"comment, case and lines":         {"dRoP/* x */tAbLe\n\ta;", "dRoP/* x */tAbLe a"},
+		"after a comment that nests":      {"/* /* */ */ DROP TABLE a;", "DROP TABLE a"},
+		"after a quote in a name":         {`CREATE TABLE "a""; --" (id int); DROP TABLE a;`, "DROP TABLE a"},
+
+		"down marker alone":            {"-- +goose Down\nDROP TABLE a;", "DROP TABLE a"},
+		"bare down comment":            {"-- +goose Up\nCREATE TABLE a (id int);\n-- Down\nDROP TABLE a;", "DROP TABLE a"},
+		"another tool's down":          {"-- +goose Up\nCREATE TABLE a (id int);\n-- migrate:down\nDROP TABLE a;", "DROP TABLE a"},
+		"down spelled another way":     {"-- +goose Up\n-- +goose down\nDROP TABLE a;", "DROP TABLE a"},
+		"indented down":                {"-- migrate:up\n -- migrate:down\nDROP TABLE a;", "DROP TABLE a"},
+		"down in a block comment":      {"-- migrate:up\n/* -- migrate:down */ DROP TABLE a;", "DROP TABLE a"},
+		"statement open at the down":   {"-- migrate:up\nDROP TABLE a\n-- migrate:down\n", "DROP TABLE a"},
+		"goose block, no semicolon":    {"-- +goose Up\n-- +goose StatementBegin\nCREATE INDEX i ON a (b)\n-- +goose StatementEnd\n-- +goose StatementBegin\nDROP TABLE a\n-- +goose StatementEnd\n", "DROP TABLE a"},
+		"two tools' up":                {"-- migrate:up\n-- +goose Up\n-- migrate:down\nDROP TABLE a;", "could not be judged: line 2: more than one Up marker"},
+		"up again below the down":      {"-- +goose Up\n-- +goose Down\n-- +goose Up\nDROP TABLE a;", "could not be judged: line 2: an Up marker follows the Down marker"},
+		"goose filling in the values":  {"-- +goose Up\n-- +goose ENVSUB ON\nCOMMENT ON TABLE a IS '${X}';", "could not be judged: line 2: goose fills in environment variables"},
+		"dollar quotes":                {"DO $$ BEGIN DELETE FROM a; END $$;", "could not be judged: line 1: '$' outside quotes"},
+		"a statement before a doubt":   {"DROP TABLE a;\nDO $$ $$;", "DROP TABLE a"},
+		"hash":                         {"CREATE TABLE a (id int); # DROP TABLE a;", "could not be judged: line 1: '#' outside quotes"},
+		"psql command":                 {"\\i other.sql", "could not be judged: line 1: '\\\\' outside quotes"},
+		"a space that is not a space":  {"DROP\u00a0TABLE a;", "could not be judged: line 1: '\\u00a0' outside quotes"},
+		"escape string":                {`COMMENT ON TABLE a IS E'\'; DROP TABLE a; --';`, "could not be judged: line 1: a string with a prefix, such as E''"},
+		"backslash before a quote":     {`COMMENT ON TABLE a IS '\'; DROP TABLE a; --';`, "could not be judged: line 1: a backslash before a quote"},
+		"open string":                  {"INSERT INTO a VALUES ('x);", "could not be judged: line 1: a quote that never ends"},
+		"open name":                    {`CREATE TABLE "a (id int);`, "could not be judged: line 1: a quote that never ends"},
+		"open comment":                 {"CREATE TABLE a (id int); /* /* */", "could not be judged: line 1: a block comment that never ends"},
+		"comment line in a string":     {"COMMENT ON TABLE a IS '\n-- +goose Down\n';", "could not be judged: line 1: a line starting with -- inside quoted text"},
+		"comment line in a comment":    {"/*\n-- migrate:up */", "could not be judged: line 1: a line starting with -- inside a block comment"},
+		"lone carriage return":         {"-- x\rDROP TABLE a;", "could not be judged: holds a NUL or a lone carriage return"},
+		"NUL":                          {"CREATE TABLE a (id int);\x00", "could not be judged: holds a NUL or a lone carriage return"},
+		"not UTF-8":                    {"-- \xff", "could not be judged: not valid UTF-8"},
+		"too long to have been cut":    {strings.Repeat(" ", maxMigrationBytes+1), "could not be judged: over 524288 bytes"},
+		"a Go migration, not SQL text": {"package migrations", "package migrations"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, _, err := migrationDanger(tt.raw); err == nil {
-				t.Fatalf("migrationDanger(%q) = nil error, want it refused", tt.raw)
+		t.Run(name, func(t *testing.T) {
+			w := JudgeMigration(MigrationFile{Path: "m/1.sql", Regular: true, SQL: []byte(tt.sql)})
+			if w == nil || *w != (MigrationWait{"m/1.sql", tt.why}) {
+				t.Fatalf("got %+v, want it to wait for %q", w, tt.why)
 			}
 		})
 	}
 }
 
-func TestChangedMigrationsJudgesNewAndExistingFiles(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		base      map[string]string
-		branch    map[string]string
-		remove    []string
-		changed   []string
-		wantWaits []MigrationWait
-		unread    bool
+func TestALongAlterTableNamesTheActionThatWaits(t *testing.T) {
+	sql := "ALTER TABLE accounts " + strings.Repeat("ADD COLUMN a_long_column_name text, ", 10) + "DROP COLUMN email;"
+	w := JudgeMigration(MigrationFile{Path: "m/1.sql", Regular: true, SQL: []byte(sql)})
+	if w == nil || !strings.HasPrefix(w.Why, "ALTER TABLE accounts ADD") || !strings.HasSuffix(w.Why, "… DROP COLUMN email") {
+		t.Fatalf("got %+v, want the table and the dropped column named", w)
+	}
+	w = JudgeMigration(MigrationFile{Path: "m/1.sql", Regular: true, SQL: []byte("ALTER TABLE a DROP b" + strings.Repeat(", ADD COLUMN a_long_column_name text", 10))})
+	if w == nil || strings.Count(w.Why, "DROP b") != 1 || len(w.Why) > maxMigrationWhy+len("…") {
+		t.Fatalf("got %+v, want the statement once, cut to length", w)
+	}
+}
+
+func TestGolangMigrateKeepsItsRollbackInItsOwnFile(t *testing.T) {
+	const add, drop = "CREATE TABLE a (id int);", "DROP TABLE a;"
+	for name, tt := range map[string]struct {
+		path, sql string
+		waits     bool
 	}{
-		{
-			name:    "new safe migration",
-			branch:  map[string]string{"db/migrations/002.sql": "CREATE TABLE a (id int);\n"},
-			changed: []string{"db/migrations/002.sql"},
-		},
-		{
-			name:      "new dangerous migration",
-			branch:    map[string]string{"db/migrations/002.sql": "DROP TABLE a;\n"},
-			changed:   []string{"db/migrations/002.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/002.sql", Statement: "DROP TABLE a"}},
-		},
-		{
-			name:      "existing migration always waits",
-			base:      map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\n"},
-			branch:    map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\nALTER TABLE a ADD COLUMN b text;\n"},
-			changed:   []string{"db/migrations/001.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/001.sql", Statement: "changes a migration already on the default branch"}},
-		},
-		{
-			name:      "deleted existing migration waits",
-			base:      map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\n"},
-			remove:    []string{"db/migrations/001.sql"},
-			changed:   []string{"db/migrations/001.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/001.sql", Statement: "changes a migration already on the default branch"}},
-		},
-		{
-			name:      "existing migration names a dangerous statement",
-			base:      map[string]string{"db/migrations/001.sql": "CREATE TABLE a (id int);\n"},
-			branch:    map[string]string{"db/migrations/001.sql": "DROP TABLE a;\n"},
-			changed:   []string{"db/migrations/001.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/001.sql", Statement: "DROP TABLE a"}},
-		},
-		{
-			name:      "unterminated migration waits",
-			branch:    map[string]string{"db/migrations/002.sql": "INSERT INTO a VALUES ('x);\n"},
-			changed:   []string{"db/migrations/002.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/002.sql", Statement: "could not be judged: unterminated quoted text"}},
-		},
-		{
-			name:      "wordless quoted identifier waits",
-			branch:    map[string]string{"db/migrations/002.sql": "\"\"\n"},
-			changed:   []string{"db/migrations/002.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/002.sql", Statement: "could not be judged: quoted identifier holds no words"}},
-		},
-		{
-			name:      "invalid utf-8 waits",
-			branch:    map[string]string{"db/migrations/002.sql": "DELETE FROM a;\xff"},
-			changed:   []string{"db/migrations/002.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/002.sql", Statement: "could not be judged: the file is not valid UTF-8"}},
-		},
-		{
-			name:    "path absent from both branches is ignored",
-			branch:  map[string]string{"README.md": "branch\n"},
-			changed: []string{"db/migrations/ghost.sql"},
-		},
-		{
-			name:    "file outside folder is ignored",
-			branch:  map[string]string{"other/002.sql": "DROP TABLE a;\n"},
-			changed: []string{"other/002.sql"},
-		},
-		{
-			name:    "down only dangerous migration is safe",
-			branch:  map[string]string{"db/migrations/002.sql": "CREATE TABLE a (id int);\n-- Down\nDROP TABLE a;\n"},
-			changed: []string{"db/migrations/002.sql"},
-		},
-		{
-			name:      "down file is judged",
-			branch:    map[string]string{"db/migrations/002.down.sql": "DROP TABLE a;\n"},
-			changed:   []string{"db/migrations/002.down.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/002.down.sql", Statement: "DROP TABLE a"}},
-		},
-		{
-			name:      "down.sql file is judged",
-			branch:    map[string]string{"db/migrations/down.sql": "DELETE FROM a;\n"},
-			changed:   []string{"db/migrations/down.sql"},
-			wantWaits: []MigrationWait{{Path: "db/migrations/down.sql", Statement: "DELETE FROM a"}},
-		},
+		"up file":                       {"m/1_a.up.sql", add, false},
+		"up file that drops":            {"m/1_a.up.sql", drop, true},
+		"up file with another's marker": {"m/1_a.up.sql", "-- +goose Up\n" + add + "\n-- +goose Down\n" + drop, true},
+		"down file":                     {"m/1_a.down.sql", drop, false},
+		"down file goose would run":     {"m/1_a.down.sql", "-- +goose Up\n" + drop, true},
+		"down file dbmate would run":    {"m/1_a.down.sql", "-- migrate:up\n" + drop, true},
+		"file only named down":          {"m/down.sql", drop, true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			repo := initRepo(t)
-			for p, body := range tt.base {
-				writeRepoFile(t, repo, p, body)
-			}
-			if len(tt.base) > 0 {
-				commitAs(t, repo, "t", "t@example.com", "base migrations")
-			}
-			mustGit(t, repo, "checkout", "-q", "-b", "branch")
-			for p, body := range tt.branch {
-				writeRepoFile(t, repo, p, body)
-			}
-			for _, p := range tt.remove {
-				if err := os.RemoveAll(filepath.Join(repo, p)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			commitAs(t, repo, "t", "t@example.com", "branch migrations")
-			cfg := &ChecksConfig{Migrations: "db/migrations"}
-			got, err := cfg.ChangedMigrations(context.Background(), repo, "main", "branch", tt.changed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Unread != tt.unread || !slices.Equal(got.Waits, tt.wantWaits) {
-				t.Fatalf("ChangedMigrations = %+v, want waits %+v unread=%v", got, tt.wantWaits, tt.unread)
+		t.Run(name, func(t *testing.T) {
+			if w := JudgeMigration(MigrationFile{Path: tt.path, Regular: true, SQL: []byte(tt.sql)}); (w != nil) != tt.waits {
+				t.Fatalf("got %+v, want waits = %v", w, tt.waits)
 			}
 		})
 	}
 }
 
-func TestChangedMigrationsSkipsWithoutAConfiguredFolder(t *testing.T) {
-	cfg := &ChecksConfig{}
-	got, err := cfg.ChangedMigrations(context.Background(), t.TempDir(), "main", "branch", []string{"db/migrations/001.sql"})
-	if err != nil || got.Held() {
-		t.Fatalf("ChangedMigrations without migrations = %+v, %v; want nothing", got, err)
-	}
-}
-
-func TestChangedMigrationsAvoidsGitForNonMigrationChanges(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), t.TempDir(), "main", "branch", []string{"other/b.go"})
-	if err != nil || got.Held() {
-		t.Fatalf("ChangedMigrations for a non-migration = %+v, %v; want nothing without git", got, err)
-	}
-}
-
-func TestChangedMigrationsReportsMissingGit(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), t.TempDir(), "main", "branch", []string{"db/migrations/001.sql"})
-	if err == nil || !strings.Contains(err.Error(), "finding git") || !got.Unread || len(got.Waits) != 0 {
-		t.Fatalf("ChangedMigrations without git = %+v, %v; want Unread and finding git", got, err)
-	}
-}
-
-func TestChangedMigrationsWaitsOnBranchReadFailure(t *testing.T) {
+func TestChangedMigrationsReadsBothBranches(t *testing.T) {
+	const add = "CREATE TABLE a (id int);\n"
 	repo := initRepo(t)
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), repo, "main", "no-such-branch", []string{"db/migrations/001.sql"})
-	if err != nil {
+	writeRepoFile(t, repo, "db/m/1.sql", add)
+	writeRepoFile(t, repo, "db/m/2.sql", add)
+	commitAs(t, repo, "t", "t@example.com", "base")
+	mustGit(t, repo, "checkout", "-q", "-b", "branch")
+	writeRepoFile(t, repo, "db/m/1.sql", add+add)
+	writeRepoFile(t, repo, "db/m/3.sql", add)
+	writeRepoFile(t, repo, "db/m/4.sql", "DROP TABLE a;\n")
+	writeRepoFile(t, repo, "db/m/[5].sql", "TRUNCATE a;\n")
+	writeRepoFile(t, repo, "db/more/7.sql", "DROP TABLE a;\n")
+	if err := os.Remove(filepath.Join(repo, "db/m/2.sql")); err != nil {
 		t.Fatal(err)
 	}
-	want := []MigrationWait{{Path: "db/migrations/001.sql", Statement: "could not be read from the branch"}}
-	if !slices.Equal(got.Waits, want) {
+	if err := os.Symlink("3.sql", filepath.Join(repo, "db/m/6.sql")); err != nil {
+		t.Fatal(err)
+	}
+	commitAs(t, repo, "t", "t@example.com", "branch")
+	changed := []string{"db/more/7.sql", "db/m/6.sql", "db/m/gone.sql", "db/m/1.sql", "db/m/2.sql", "db/m/3.sql", "db/m/4.sql", "db/m/4.sql", "db/m/[5].sql"}
+	const onMain = "changes a migration already on the default branch"
+
+	got := (&ChecksConfig{Migrations: "db/m"}).ChangedMigrations(context.Background(), repo, "main", "branch", changed)
+	want := []MigrationWait{{"db/m/1.sql", onMain}, {"db/m/2.sql", onMain}, {"db/m/4.sql", "DROP TABLE a"},
+		{"db/m/6.sql", "could not be judged: not a regular file"}, {"db/m/[5].sql", "TRUNCATE a"}}
+	if !slices.Equal(got, want) {
 		t.Fatalf("ChangedMigrations = %+v, want %+v", got, want)
 	}
-}
-
-func TestChangedMigrationsWaitsOnSymlinkMigration(t *testing.T) {
-	repo := initRepo(t)
-	mustGit(t, repo, "checkout", "-q", "-b", "branch")
-	mustGit(t, repo, "config", "core.symlinks", "true")
-	if err := os.MkdirAll(filepath.Join(repo, "db/migrations"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, c := range []*ChecksConfig{nil, {}} {
+		if got := c.ChangedMigrations(context.Background(), repo, "main", "branch", changed); got != nil {
+			t.Fatalf("with no folder named, ChangedMigrations = %+v, want none", got)
+		}
 	}
-	if err := os.Symlink("target.sql", filepath.Join(repo, "db/migrations/001.sql")); err != nil {
-		t.Fatal(err)
+	for name, revs := range map[string][2]string{"base": {"no-such", "branch"}, "branch": {"main", "no-such"}} {
+		got := (&ChecksConfig{Migrations: "db/m"}).ChangedMigrations(context.Background(), repo, revs[0], revs[1], []string{"db/m/3.sql"})
+		if len(got) != 1 || !strings.HasPrefix(got[0].Why, "could not be read: ") {
+			t.Fatalf("with an unreadable %s, ChangedMigrations = %+v, want the file to wait", name, got)
+		}
 	}
-	commitAs(t, repo, "t", "t@example.com", "branch")
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), repo, "main", "branch", []string{"db/migrations/001.sql"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []MigrationWait{{Path: "db/migrations/001.sql", Statement: "could not be read: not a regular file on the branch"}}
-	if !slices.Equal(got.Waits, want) {
-		t.Fatalf("ChangedMigrations = %+v, want %+v", got, want)
+	t.Setenv("PATH", t.TempDir())
+	got = (&ChecksConfig{Migrations: "db/m"}).ChangedMigrations(context.Background(), repo, "main", "branch", []string{"db/m/3.sql"})
+	if len(got) != 1 || !strings.HasPrefix(got[0].Why, "could not be read: finding git") {
+		t.Fatalf("with no git, ChangedMigrations = %+v, want the file to wait", got)
 	}
 }
 
-func TestChangedMigrationsWaitsOnOversizeMigration(t *testing.T) {
-	repo := initRepo(t)
-	mustGit(t, repo, "checkout", "-q", "-b", "branch")
-	writeRepoFile(t, repo, "db/migrations/001.sql", strings.Repeat("a", maxMigrationBytes+1))
-	commitAs(t, repo, "t", "t@example.com", "branch")
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), repo, "main", "branch", []string{"db/migrations/001.sql"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Waits) != 1 || !strings.Contains(got.Waits[0].Statement, "over the 1048576-byte limit") {
-		t.Fatalf("ChangedMigrations = %+v, want the size limit named", got)
+func TestMigrationPathsHoldAFolderReplacedAboveThem(t *testing.T) {
+	got := (&ChecksConfig{Migrations: "db/m"}).MigrationPaths([]string{"dbx", "db", "db/m", "db/m2/1.sql"})
+	if !slices.Equal(got, []string{"db", "db/m"}) {
+		t.Fatalf("MigrationPaths = %q, want the folder and the one above it", got)
 	}
 }
 
-func TestGitBlobReadError(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "git")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
+func TestMigrationNotesNameEveryWait(t *testing.T) {
+	if got := migrationNotes(nil); got != nil {
+		t.Fatalf("migrationNotes with nothing waiting = %q, want none", got)
 	}
-	if _, err := gitBlob(context.Background(), bin, t.TempDir(), "rev", "p.sql"); err == nil || !strings.Contains(err.Error(), "reading p.sql") {
-		t.Fatalf("gitBlob = %v, want a read error naming p.sql", err)
-	}
-}
-
-func TestChangedMigrationsWaitsWhenTheBaseCannotBeRead(t *testing.T) {
-	repo := initRepo(t)
-	mustGit(t, repo, "checkout", "-q", "-b", "branch")
-	writeRepoFile(t, repo, "db/migrations/001.sql", "CREATE TABLE a (id int);\n")
-	commitAs(t, repo, "t", "t@example.com", "branch")
-	cfg := &ChecksConfig{Migrations: "db/migrations"}
-	got, err := cfg.ChangedMigrations(context.Background(), repo, "no-such-base", "branch", []string{"db/migrations/001.sql"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.Unread || len(got.Waits) != 1 || got.Waits[0].Path != "db/migrations/001.sql" {
-		t.Fatalf("ChangedMigrations with an unreadable base = %+v, want the changed file named", got)
+	got := strings.Join(migrationNotes([]MigrationWait{{"m/1.sql", "DROP TABLE a"}, {"m/2.sql", "DELETE FROM `b`"}}), "\n")
+	for _, want := range []string{"**Migration waits for the owner:**", "- `m/1.sql`: `DROP TABLE a`", "- `m/2.sql`: `` DELETE FROM `b` ``"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("migrationNotes = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -336,12 +224,9 @@ func TestParseChecksConfigReadsTheMigrationsFolder(t *testing.T) {
 	if err != nil || cfg.Migrations != "db/migrations" {
 		t.Fatalf("cfg = %+v, %v; want migrations db/migrations", cfg, err)
 	}
-	for _, bad := range []string{`{"migrations":""}`, `{"migrations":"/db"}`, `{"migrations":"../db"}`, `{"migrations":"db/*"}`, `{"migrations":null}`, `{"migrations":"."}`, `{"migrations":{}}`} {
-		if _, err := ParseChecksConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), "migrations") {
-			t.Errorf("ParseChecksConfig(%s) = %v, want a migrations error", bad, err)
+	for _, bad := range []string{`""`, `"/db"`, `"../db"`, `"db/*"`, `null`, `"."`, `{}`} {
+		if _, err := ParseChecksConfig([]byte(`{"migrations":` + bad + `}`)); err == nil || !strings.Contains(err.Error(), "migrations") {
+			t.Errorf("migrations %s: err = %v, want a migrations error", bad, err)
 		}
-	}
-	if _, err := ParseChecksConfig([]byte(`{"migrations":{}}`)); err == nil || !strings.Contains(err.Error(), "cannot unmarshal") {
-		t.Errorf("ParseChecksConfig(object) = %v, want the JSON unmarshal error", err)
 	}
 }

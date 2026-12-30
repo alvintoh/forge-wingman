@@ -179,6 +179,7 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 				notes = append(notes, "", "**GitHub folder changed:** the branch changes "+githubFiles+
 					", so this waits for the owner — every change there does, whatever "+codeSpan(ChecksConfigPath)+" protects")
 			}
+			notes = append(notes, migrationNotes(protected.Migrations)...)
 			notes = append(notes, workflowNote...)
 			if noPlan {
 				note := "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run"

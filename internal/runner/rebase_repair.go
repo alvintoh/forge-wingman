@@ -427,7 +427,7 @@ func checkGateRepair(ctx context.Context, d BuildDeps, wt Worktree, built []stri
 	if touchesPath(changed, workflowsDir) {
 		return errors.New("the repair changed a file under " + workflowsDir)
 	}
-	if paths := d.ChecksConfig.ProtectedChanged(changed); len(paths) > 0 {
+	if paths := d.ChecksConfig.RepairLocked(changed); len(paths) > 0 {
 		return fmt.Errorf("the repair changed protected paths or migrations: %s", namedFiles(paths))
 	}
 	outside := slices.DeleteFunc(changed, func(p string) bool { return slices.Contains(built, p) })

@@ -48,9 +48,8 @@ const (
 	prReviewCommentAuthor  = "github-actions[bot]"
 	autoMergeEligibleLabel = dispatcher.AutoMergeEligibleLabel
 	// needsOwnerLabel marks a run's pull request the owner must look at. A review
-	// adds it for a finding graded high, a protected path or a waiting migration,
-	// and takes it off a PR pr-meta marked eligible once a review of a newer head
-	// finds none.
+	// adds it for a finding graded high or a protected path, and takes it off a PR
+	// pr-meta marked eligible once a review of a newer head finds neither.
 	needsOwnerLabel      = "wingman:needs-owner"
 	maxStatusDescription = 140
 	// costFooterScale rounds a footer's summed cost to millionths of a dollar.
@@ -530,21 +529,19 @@ func highHeld(p pull, reviewedSHA string, g reviewGrades) bool {
 
 // needsOwnerAction is what a review does to p's needs-owner label. A finding
 // graded high on a run's pull request at the reviewed head adds it, and so does a
-// change to a protected path, a waiting migration or .github/, whatever the review
-// graded, unless p carries it already. Otherwise a review that graded its findings
-// at that head takes it off one pr-meta marked eligible, except while what p
-// changes of the protected paths is unknown, a migration waits or generated files
-// were left out of the diff, since the finding that added it may be in one of
-// them. A pull request without the eligible label keeps it, so a front-end PR
-// waiting for the owner keeps it.
+// change to a protected path or .github/, whatever the review graded, unless p carries it
+// already. Otherwise a review that graded its findings at that head takes it off
+// one pr-meta marked eligible, except while what p changes of the protected paths
+// is unknown or generated files were left out of the diff, since the finding that
+// added it may be in one of them. A pull request without the eligible label keeps
+// it, so a front-end PR waiting for the owner keeps it.
 func needsOwnerAction(p pull, reviewedSHA string, g reviewGrades, gate mainGate, generatedLeftOut int) labelAction {
-	waits := len(gate.Protected) > 0 || gate.Migrations.Held()
 	switch {
 	case highHeld(p, reviewedSHA, g):
 		return labelAdd
-	case waits && !p.hasLabel(needsOwnerLabel):
+	case len(gate.Protected) > 0 && !p.hasLabel(needsOwnerLabel):
 		return labelAdd
-	case waits || gate.ProtectedUnread || generatedLeftOut > 0:
+	case len(gate.Protected) > 0 || gate.ProtectedUnread || generatedLeftOut > 0:
 		return labelKeep
 	case g.graded && g.High == 0 && p.Head.SHA == reviewedSHA && p.hasLabel(autoMergeEligibleLabel) && p.hasLabel(needsOwnerLabel):
 		return labelRemove
@@ -600,7 +597,7 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	}
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
-		gate = readMainGate(ctx, gh, number, p.ChangedFiles, p.Head.SHA)
+		gate = readMainGate(ctx, gh, number, p.ChangedFiles, reviewedSHA)
 		// A fix round can add a front-end file after the body was written.
 		if note.FrontEndOff && len(frontEnd(logger, false, gh.Repo, frontEndPaths, gate.Changed)) > 0 {
 			gate.Holds = append(gate.Holds, frontEndHold())

@@ -31,7 +31,6 @@ const (
 	rulesUnreadReason         = "rules-unread"
 	checksNotRequiredReason   = "checks-not-required"
 	baseNotMainReason         = "base-not-main"
-	migrationWaitReason       = "migration-wait"
 )
 
 // mainGate is what main's checks file and rules say about merging a pull
@@ -39,14 +38,11 @@ const (
 type mainGate struct {
 	// Checks are the checks a merge waits for.
 	Checks []string
-	// Protected are the protected entries and the files under .github/ the pull
-	// request changes.
+	// Protected are the protected entries, the files under .github/ and the
+	// migrations that wait which the pull request changes.
 	Protected []string
 	// ProtectedUnread is set when what it changes of them is not all known.
 	ProtectedUnread bool
-	// Migrations are the migrations the pull request changes that wait for the
-	// owner.
-	Migrations runner.MigrationChange
 	// Changed are the files the pull request changes, a renamed one under both its
 	// names, and empty when they are not all known, which is itself a hold.
 	Changed []string
@@ -84,8 +80,8 @@ func (m mainGate) apply(note mergeNote, autoMergeRequested bool) mergeNote {
 }
 
 // readMainGate reads main's checks file, main's rules and the files pull request
-// number changes, all within mainGateTimeout. A read that fails is a hold.
-func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int, headSHA string) mainGate {
+// number changes at head, all within mainGateTimeout. A read that fails is a hold.
+func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int, head string) mainGate {
 	ctx, cancel := context.WithTimeout(ctx, mainGateTimeout)
 	defer cancel()
 	cfg, cfgErr := mainChecksConfig(ctx, gh)
@@ -94,9 +90,7 @@ func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int
 
 	var m mainGate
 	m.judgeFiles(cfg, files, filesErr, changedFiles)
-	if cfgErr == nil && cfg != nil && cfg.Migrations != "" {
-		m.judgeMigrations(ctx, gh, cfg, m.Changed, headSHA)
-	}
+	m.judgeMigrations(ctx, gh, cfg, head)
 	switch {
 	case errors.Is(cfgErr, runner.ErrChecksConfigInvalid):
 		m.hold(checksConfigInvalidReason, "main's `"+runner.ChecksConfigPath+"` is invalid", cfgErr)
@@ -111,86 +105,6 @@ func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int
 		m.judgeRules(cfg, required)
 	}
 	return m
-}
-
-// judgeMigrations holds a pull request whose changed migrations wait at the
-// reviewed head, reading both the default branch and the head from GitHub.
-func (m *mainGate) judgeMigrations(ctx context.Context, gh pullRequests, cfg *runner.ChecksConfig, changed []string, headSHA string) {
-	paths := cfg.MigrationPaths(changed)
-	if len(paths) == 0 {
-		return
-	}
-	var mc runner.MigrationChange
-	for _, p := range paths {
-		baseEntry, baseErr := pathEntry(ctx, gh, mainBranchRef, p)
-		headEntry, headErr := pathEntry(ctx, gh, headSHA, p)
-		base := runner.MigrationFileState{}
-		if baseEntry != nil {
-			base.Exists, base.Mode, base.Type = true, baseEntry.Mode, baseEntry.Type
-		}
-		branch := runner.MigrationFileState{}
-		if headErr != nil {
-			branch.Err = headErr
-		} else if headEntry != nil {
-			branch.Exists, branch.Mode, branch.Type = true, headEntry.Mode, headEntry.Type
-			if headEntry.Type == "blob" && headEntry.Mode != "120000" {
-				content, err := gh.blob(ctx, headEntry.SHA)
-				if err != nil {
-					branch.ReadErr = err
-				} else {
-					branch.Content = content
-				}
-			}
-		}
-		if w := runner.MigrationWaitFor(p, base, baseErr, branch); w != nil {
-			mc.Waits = append(mc.Waits, *w)
-			if baseErr != nil {
-				mc.Unread = true
-			}
-		}
-	}
-	m.Migrations = mc
-	if mc.Held() {
-		m.hold(migrationWaitReason, migrationHoldWords(mc), nil)
-	}
-}
-
-// pathEntry walks ref's tree to the entry at p, absent when any part is absent.
-func pathEntry(ctx context.Context, gh pullRequests, ref, p string) (*treeEntry, error) {
-	parts := strings.Split(p, "/")
-	cur := ref
-	var entry *treeEntry
-	for i, part := range parts {
-		e, err := treeEntryAt(ctx, gh, cur, part)
-		if err != nil || e == nil {
-			return e, err
-		}
-		entry = e
-		if i < len(parts)-1 {
-			if e.Type != "tree" {
-				return nil, nil
-			}
-			cur = e.SHA
-		}
-	}
-	return entry, nil
-}
-
-// migrationHoldWords are the review comment's words for the migrations a pull
-// request changes that wait for the owner.
-func migrationHoldWords(c runner.MigrationChange) string {
-	var parts []string
-	if c.Unread {
-		parts = append(parts, "its migrations could not be checked")
-	}
-	for _, w := range c.Waits {
-		s := "it changes migration " + codeSpan(w.Path)
-		if w.Statement != "" {
-			s += " — " + codeSpan(w.Statement)
-		}
-		parts = append(parts, s)
-	}
-	return strings.Join(parts, "; ")
 }
 
 // judgeFiles holds a pull request that changes a path cfg protects, a file under

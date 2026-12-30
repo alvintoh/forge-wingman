@@ -174,7 +174,11 @@ func TestRepositoryChecksConfigProtectsTheProtectedPaths(t *testing.T) {
 		"cmd/runner/pr_meta.go",
 		"cmd/runner/pr_review.go",
 		"cmd/runner/pr_review_main_gate.go",
+		"cmd/runner/pr_review_migrations.go",
 		"internal/dispatcher/auto_merge.go",
+		"internal/runner/migration_additive.go",
+		"internal/runner/migration_statements.go",
+		"internal/runner/migrations.go",
 		"internal/runner/protected_paths.go",
 	}
 	for _, file := range files {
@@ -292,20 +296,6 @@ func TestChangesChecksConfigCoversADirectoryInTheFilesPlace(t *testing.T) {
 	}
 }
 
-func TestProtectedChangedIncludesMigrationsAndOwnerPathsExcludesThem(t *testing.T) {
-	cfg := &ChecksConfig{Protected: []string{"infra"}, Migrations: "db/migrations"}
-	changed := []string{"db/migrations/001.sql", "a.go"}
-	if got := cfg.ProtectedChanged(changed); !slices.Equal(got, []string{"db/migrations/001.sql"}) {
-		t.Fatalf("ProtectedChanged = %q, want the migration file", got)
-	}
-	if got := cfg.OwnerPaths(changed); len(got) != 0 {
-		t.Fatalf("OwnerPaths = %q, want nothing: migrations are judged by statement", got)
-	}
-	if got := (*ChecksConfig)(nil).ProtectedChanged(changed); got != nil {
-		t.Fatalf("nil config ProtectedChanged = %q, want none", got)
-	}
-}
-
 func TestFixPushRefusesACommitThatChangesAMigration(t *testing.T) {
 	f := protectedPushFixture(t, `{`+oneGate+`,"migrations":"db/migrations"}`)
 	bundle := f.round(t, f.expected, pushBranch, func() {
@@ -320,7 +310,7 @@ func TestFixPushRefusesACommitThatChangesAMigration(t *testing.T) {
 	}
 }
 
-func TestCheckRepairableRefusesABranchThatChangesAMigration(t *testing.T) {
+func TestCheckRepairableAllowsABranchThatAddsAMigration(t *testing.T) {
 	repo := initRepo(t)
 	commitChecksFile(t, repo, `{`+oneGate+`,"migrations":"db/migrations"}`)
 	base := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
@@ -332,10 +322,10 @@ func TestCheckRepairableRefusesABranchThatChangesAMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = CheckRepairable(t.Context(), CheckRepairableInput{Reported: "test", Output: "--- FAIL: TestX\n",
+	gate, _, err := CheckRepairable(t.Context(), CheckRepairableInput{Reported: "test", Output: "--- FAIL: TestX\n",
 		Summary: string(raw), Repo: repo, Base: base, Branch: "wingman/x"})
-	if err == nil || !strings.Contains(err.Error(), "a migration") {
-		t.Fatalf("CheckRepairable = %v, want the branch refused naming a migration", err)
+	if err != nil || gate != "test" {
+		t.Fatalf("CheckRepairable = %q, %v, want the test gate repairable", gate, err)
 	}
 }
 

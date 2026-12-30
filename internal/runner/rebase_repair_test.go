@@ -108,6 +108,7 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	origin, work := filepath.Join(dir, "origin"), filepath.Join(dir, "work")
 	repo, other := filepath.Join(dir, "repo"), filepath.Join(dir, "other")
 	git(dir, "init", "-q", "--bare", "-b", "main", origin)
+	git(origin, "config", "maintenance.auto", "false")
 	git(dir, "clone", "-q", origin, work)
 	writeFile(t, filepath.Join(work, "go.mod"), repairGoMod)
 	writeFile(t, filepath.Join(work, "app.go"), repairGoSource)
@@ -155,7 +156,7 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	bundle := filepath.Join(dir, "run.bundle")
 	git(work, "bundle", "create", bundle, repairBranch)
 
-	git(dir, "clone", "-q", origin, repo)
+	git(dir, "clone", "-q", "-c", "maintenance.auto=false", origin, repo)
 	git(dir, "clone", "-q", origin, other)
 	writeFile(t, filepath.Join(other, "app.go"), repairMainSource)
 	if setup.deletedGenerated {
@@ -228,12 +229,13 @@ func (f repairFixture) worktree(t *testing.T) (Worktree, string) {
 }
 
 // repairGit is the fixture's own git, with an identity and no host configuration,
-// so a commit works on a machine with none.
+// so a commit works on a machine with none. It runs no automatic maintenance, which
+// outlives a fetch and races the removal of a test's directory.
 func repairGit(t *testing.T) func(dir string, args ...string) string {
 	t.Helper()
 	return func(dir string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "user.name=setup", "-c", "user.email=setup@example.com"}, args...)...)
+		cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "user.name=setup", "-c", "user.email=setup@example.com"}, args...)...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 		out, err := cmd.CombinedOutput()
@@ -816,7 +818,7 @@ func TestGateRepairPromptBoundsItsFileList(t *testing.T) {
 }
 
 func TestGateRepairRefusesWhatItMayNotChange(t *testing.T) {
-	const checks = `{"gates":[{"name":"g","argv":["true"]}],"protected":["notes.txt"]}`
+	const checks = `{"gates":[{"name":"g","argv":["true"]}],"protected":["notes.txt"],"migrations":"m"}`
 	write := func(name, content string) func(string) error {
 		return func(dir string) error {
 			if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700); err != nil {
@@ -843,6 +845,7 @@ func TestGateRepairRefusesWhatItMayNotChange(t *testing.T) {
 		{"a file the gates wrote", nil, write("extra.go", "package x\n"), `the gates changed: "extra.go"`},
 		{"a built file the gates rewrote", repair, write("app.go", repairBranchSource), `the gates changed: "app.go"`},
 		{"a protected path the build changed too", write("notes.txt", "again\n"), nil, `protected paths or migrations: "notes.txt"`},
+		{"a migration", write("m/1.sql", "SELECT 1;\n"), nil, `protected paths or migrations: "m/1.sql"`},
 		{"the checks file the build changed too", write(ChecksConfigPath, `{}`), nil, "the repair changed " + ChecksConfigPath},
 		{"a workflow", write(".github/workflows/ci.yml", "on: push\n"), nil, "a file under .github/workflows"},
 		{"a commit of its own", func(dir string) error { return errors.Join(repair(dir), commit(dir)) }, nil, "moved the branch's head"},
@@ -1072,6 +1075,7 @@ func TestReadConflictsReportsADeletedSide(t *testing.T) {
 	origin, work, repo, other := filepath.Join(dir, "origin"), filepath.Join(dir, "work"),
 		filepath.Join(dir, "repo"), filepath.Join(dir, "other")
 	git(dir, "init", "-q", "--bare", "-b", "main", origin)
+	git(origin, "config", "maintenance.auto", "false")
 	git(dir, "clone", "-q", origin, work)
 	writeFile(t, filepath.Join(work, "gone.txt"), "base\n")
 	writeFile(t, filepath.Join(work, "kept.txt"), "base\n")
@@ -1084,7 +1088,7 @@ func TestReadConflictsReportsADeletedSide(t *testing.T) {
 	git(work, "commit", "-q", "-am", "the branch deletes one and changes the other")
 	git(work, "bundle", "create", filepath.Join(dir, "run.bundle"), repairBranch)
 
-	git(dir, "clone", "-q", origin, repo)
+	git(dir, "clone", "-q", "-c", "maintenance.auto=false", origin, repo)
 	git(dir, "clone", "-q", origin, other)
 	writeFile(t, filepath.Join(other, "gone.txt"), "main\n")
 	writeFile(t, filepath.Join(other, "kept.txt"), "main\n")
