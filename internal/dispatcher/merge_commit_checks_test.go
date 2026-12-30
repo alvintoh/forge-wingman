@@ -32,9 +32,18 @@ func (g mergeChecksGitHub) mergedPulls(ctx context.Context, repo string) ([]chec
 	return g.client.mergedPulls(ctx, repo)
 }
 
+func (*fakeChecksGitHub) refusedForMinutes(context.Context, string, int64) (bool, error) {
+	return false, nil
+}
+
+func (g mergeChecksGitHub) refusedForMinutes(ctx context.Context, repo string, id int64) (bool, error) {
+	return g.client.refusedForMinutes(ctx, repo, id)
+}
+
 // mergeChecksServer is GitHub's GraphQL endpoint answering each repository with
 // its reply, 200 unless status says otherwise. A repository in hang is answered
-// only once its request ends.
+// only once its request ends. Check run 9 was refused for want of minutes, the
+// annotations of 8 cannot be read, and any other check failed by itself.
 type mergeChecksServer struct {
 	replies map[string]string
 	status  int
@@ -44,6 +53,17 @@ type mergeChecksServer struct {
 }
 
 func (s *mergeChecksServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if id, ok := strings.CutPrefix(r.URL.Path, "/repos/octo/scratch/check-runs/"); ok {
+		switch id {
+		case "9/annotations":
+			_, _ = io.WriteString(w, refusal)
+		case "8/annotations":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+		return
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer app-token" {
 		http.Error(w, `{"message":"unexpected request"}`, http.StatusTeapot)
 		return
@@ -139,6 +159,16 @@ func TestPollTellsOfAFailedMergeCheckOnce(t *testing.T) {
 	}
 }
 
+func TestPollTellsNothingOfAMergeCheckRefusedForMinutes(t *testing.T) {
+	d, poster, logs := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: mergedReply(false,
+		mergedPullJSON(7, runBranch, time.Hour, checkRunJSON(9, "ci", "go", "FAILURE"), checkRunJSON(8, "ci", "web", "FAILURE")))}})
+	pollRepos(t, d, scratch)
+	want := []string{"merge-check-failed:octo/scratch#7 check `ci / web` failed on the merge commit https://github.com/octo/scratch/pull/7"}
+	if got := postedTexts(poster); !slices.Equal(got, want) || !strings.Contains(logs.String(), "mergeCheckRefusalUnread") {
+		t.Fatalf("posted %q, want only the check that could not be told apart", got)
+	}
+}
+
 func TestPollPostsAMergeCheckNoticeSlackRefusedOnTheNextPoll(t *testing.T) {
 	d, poster, _ := mergeChecksPoll(t, &mergeChecksServer{replies: map[string]string{scratch: failedMerge()}})
 	id := "merge-check-failed-octo%2Fscratch-merge7-release%20%2F%20deploy"
@@ -210,7 +240,11 @@ func TestFailedMergeChecks(t *testing.T) {
 			if err := json.Unmarshal([]byte("["+strings.Join(tt.checks, ",")+"]"), &checks); err != nil {
 				t.Fatal(err)
 			}
-			if got := failedMergeChecks(checks); !slices.Equal(got, tt.want) {
+			var got []string
+			for _, check := range failedMergeChecks(checks) {
+				got = append(got, check.title())
+			}
+			if !slices.Equal(got, tt.want) {
 				t.Fatalf("failed = %q, want %q", got, tt.want)
 			}
 		})

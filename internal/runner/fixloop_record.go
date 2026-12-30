@@ -104,14 +104,14 @@ var stopReasons = []string{
 	string(StopAgentContainer), string(StopAgentExit), string(StopAgentNoProgress), string(StopAgentTimeout),
 	string(StopAllowanceExhausted), string(StopBranchMismatch), string(StopChecksConfigInvalid),
 	string(StopChecksRun), string(StopCommit), string(StopCompletions), string(StopCredentialAbsent),
-	string(StopFormatterOutsideDiff), string(StopGateRepair), string(StopGitTampered), string(StopHeadMoved), string(StopIdentityMismatch),
+	string(StopFormatterOutsideDiff), string(StopGateRepair), string(StopGitHubMinutes), string(StopGitTampered), string(StopHeadMoved), string(StopIdentityMismatch),
 	string(StopModelInvalid), string(StopModelRefused), string(StopModelUnavailable), string(StopNoBuildRecord),
 	string(StopPRJob), string(StopPanic), string(StopPlanInvalid), string(StopPlanStageFailed),
 	string(StopProjectionInvalid), string(StopProjectionMissing), string(StopProjectionRead), string(StopProviderSetting),
 	string(StopRebaseConflict), string(StopRecordMissing), string(StopReviewInvalid), string(StopRunBudget),
 	string(StopSecretInBranch), string(StopSetup), string(StopSummaryInvalid), string(StopSummaryUnreadable),
 	string(StopTicketMissing), string(StopTicketNotDelivered), string(StopWaitingOnOwner), string(StopWorkflowChange),
-	string(StopWorkflowPushRefused), string(StopWorktree),
+	string(StopWorkflowEnded), string(StopWorkflowPushRefused), string(StopWorktree),
 }
 
 // knownOr is v when known lists it, and fallback otherwise.

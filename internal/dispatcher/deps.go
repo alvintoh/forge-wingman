@@ -117,6 +117,11 @@ type Deps struct {
 	// RulesetMarks remembers the repositories whose rules were seen to require
 	// the merge checks; it is required, as without it no drift is noticed.
 	RulesetMarks RulesetMarks
+	// Runs reads workflow runs and their artifacts from GitHub, for settling a
+	// claimed run whose run ended and for resuming one whose model result stands.
+	Runs RunReader
+	// Minutes keeps the per-account GitHub Actions minutes pauses.
+	Minutes GitHubMinutesStore
 }
 
 // missing names the first dependency left unset, or "" when all are wired.
@@ -153,6 +158,8 @@ func (d Deps) missing() string {
 		{"Elicit", d.Elicit != nil},
 		{"Decisions", d.Decisions != nil},
 		{"Teller", d.Teller != nil},
+		{"Runs", d.Runs != nil},
+		{"Minutes", d.Minutes != nil},
 	} {
 		if !dep.set {
 			return dep.name
@@ -318,6 +325,7 @@ type Queue interface {
 	TransientRequeuer
 	Withdrawer
 	StageRunURLRecorder
+	MinuteRunStore
 	// RecordDeferralTold records, on a run row, the deferral condition its
 	// ticket's agent session was last told, so a later poll tells it no more.
 	RecordDeferralTold(ctx context.Context, runID, condition string) error
@@ -327,6 +335,29 @@ type Queue interface {
 	// SettledHistory reads the settled run history at or after since: the one
 	// read a poll's budget ceilings are summed from, whatever it walks (AC1).
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)
+}
+
+// MinuteRunStore is the queue's part in settling workflow runs that ended and
+// resuming the runs a minutes pause stopped.
+type MinuteRunStore interface {
+	// ClaimedRuns lists the claimed runs with no outcome whose Actions run is
+	// known.
+	ClaimedRuns(ctx context.Context) ([]StageRun, error)
+	// SettleWorkflowEnded ends run's claim with reason and detail, keeping its
+	// Actions run and stage, dropping its reservations, and returning the Linear
+	// state its ticket held before the claim and whether it settled. A row that
+	// changed since the read, or already recorded an outcome, is left alone.
+	SettleWorkflowEnded(ctx context.Context, run StageRun, reason runner.StopReason, detail string, at time.Time) (ticketState string, settled bool, err error)
+	// MinutesStoppedRuns lists every run stopped with the GitHub minutes reason
+	// and not yet resumed.
+	MinutesStoppedRuns(ctx context.Context) ([]StageRun, error)
+	// ResumeMinutesStopped returns runID to the queue and returns its attempt:
+	// the same one, to continue rerunURL, when that is non-empty, else the next
+	// one, recording note.
+	ResumeMinutesStopped(ctx context.Context, runID string, at time.Time, rerunURL, note string) (attempt int, err error)
+	// RebuildClaim moves a claimed run whose rerun was refused to its next
+	// attempt, rebooking its reservation there and recording note.
+	RebuildClaim(ctx context.Context, runID string, attempt int, note string, at time.Time) (int, error)
 }
 
 // StageRunURLRecorder records the Actions run a claim's dispatch started on that

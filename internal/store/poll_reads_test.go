@@ -125,6 +125,8 @@ func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
 		Reverts:      pollReverts{},
 		Checks:       dispatcher.ChecksDeps{Runs: pollChecksRuns{}, GitHub: pollChecksGitHub{}, Branch: "main"},
 		RulesetMarks: pollRulesetMarks{},
+		Runs:         pollRuns{},
+		Minutes:      NewGitHubMinutes(q.client),
 		Workflow:     pollWorkflow{},
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:          func() time.Time { return pollAt },
@@ -136,6 +138,17 @@ func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
 		Decisions:    q,
 		Teller:       pollTeller{},
 	}
+}
+
+// pollRuns reads every workflow run as still queued.
+type pollRuns struct{}
+
+func (pollRuns) InspectRun(context.Context, string, string, string) (dispatcher.RunInfo, error) {
+	return dispatcher.RunInfo{Status: "queued"}, nil
+}
+
+func (pollRuns) RunArtifacts(context.Context, string, string) ([]dispatcher.RunArtifact, error) {
+	return nil, nil
 }
 
 // pollTeller posts nothing: this file asserts the poll's reads, not its posts.

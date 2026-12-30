@@ -87,6 +87,7 @@ func (c mergeCheck) title() string {
 // part of the read.
 type mergeChecksReader interface {
 	mergedPulls(ctx context.Context, repo string) (pulls []checkedMerge, more bool, err error)
+	refusedForMinutes(ctx context.Context, repo string, checkRunID int64) (bool, error)
 }
 
 var _ mergeChecksReader = GitHub{}
@@ -129,7 +130,16 @@ func noticeFailedMergeChecks(ctx context.Context, d Deps, repos []string) error 
 				d.Logger.Warn("mergeChecksUnread", "reason", "too-many-checks", "repo", repo, "pr", pull.Number, "checks", contexts.Total)
 			}
 			for _, check := range failedMergeChecks(contexts.Nodes) {
-				if err := d.Notices.Raise(ctx, mergeCheckNotice(repo, pull, check), d.Now()); err != nil {
+				// The pause's own notice tells of a check that never started. One
+				// that cannot be told apart is raised, so no failure is hidden.
+				refused, err := reader.refusedForMinutes(ctx, repo, check.ID)
+				if err != nil {
+					d.Logger.Warn("mergeCheckRefusalUnread", "repo", repo, "check", check.title(), "err", err.Error())
+				}
+				if refused {
+					continue
+				}
+				if err := d.Notices.Raise(ctx, mergeCheckNotice(repo, pull, check.title()), d.Now()); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -138,22 +148,21 @@ func noticeFailedMergeChecks(ctx context.Context, d Deps, repos []string) error 
 	return errors.Join(errs...)
 }
 
-// failedMergeChecks returns the title of each check whose newest run failed, in
-// order. A rerun that is running, or that passed, takes the failed run's place.
-func failedMergeChecks(checks []mergeCheck) []string {
+// failedMergeChecks returns each check whose newest run failed, in title order. A rerun that is running, or that passed, takes the failed run's place.
+func failedMergeChecks(checks []mergeCheck) []mergeCheck {
 	newest := make(map[string]mergeCheck, len(checks))
 	for _, check := range checks {
 		if check.ID >= newest[check.title()].ID {
 			newest[check.title()] = check
 		}
 	}
-	var failed []string
-	for title, check := range newest {
+	var failed []mergeCheck
+	for _, check := range newest {
 		if slices.Contains(failedConclusions, check.Conclusion) {
-			failed = append(failed, title)
+			failed = append(failed, check)
 		}
 	}
-	slices.Sort(failed)
+	slices.SortFunc(failed, func(a, b mergeCheck) int { return strings.Compare(a.title(), b.title()) })
 	return failed
 }
 

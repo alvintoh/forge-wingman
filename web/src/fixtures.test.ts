@@ -7,6 +7,7 @@ import { isRunsAtOnceView } from "./config/runs-at-once";
 import { isConfigView, isPeakView, isPollIntervalView, isRunsPerRepoView } from "./config/types";
 import { isInbox } from "./inbox/run";
 import { isPlansView } from "./plans/view";
+import { isGitHubMinutes } from "./running/minutes";
 import { isRunning } from "./running/run";
 import { isConcurrency } from "./stats/concurrency";
 import { isNoTouch } from "./stats/no-touch";
@@ -84,6 +85,10 @@ describe("the fixtures' shapes", () => {
 
   test("inbox passes its guard", () => {
     expect(isInbox(fixture("inbox"))).toBe(true);
+  });
+
+  test("github-minutes passes its guard", () => {
+    expect(isGitHubMinutes(fixture("github-minutes"))).toBe(true);
   });
 
   test("running passes its guard", () => {

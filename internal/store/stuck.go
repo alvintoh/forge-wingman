@@ -44,6 +44,9 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 		if at.IsZero() || !at.Before(before) {
 			return
 		}
+		if str(row, waitingOnField) == dispatcher.ConditionGitHubMinutes {
+			return
+		}
 		state := dispatcher.StuckQueued
 		if str(row, stateField) == statePlanned {
 			state = dispatcher.StuckPlanned
@@ -57,7 +60,7 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	finished := runs.Where(outcomeField, "in", noPROutcomes).
 		Select(ticketIDField, stateField, outcomeField, stopReasonField, prURLField, settledAtField, claimedAtField, cancelledByOwnerAtField).Documents(ctx)
 	err = eachRow(finished, func(id string, row map[string]any) {
-		if reason, at, ok := finishedClaim(row); ok && !cancelledRow(row) {
+		if reason, at, ok := finishedClaim(row); ok && !cancelledRow(row) && reason != string(runner.StopGitHubMinutes) {
 			addEnded(id, row, dispatcher.StuckStopped, reason, at)
 		}
 	})

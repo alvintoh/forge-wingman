@@ -211,6 +211,9 @@ type Candidate struct {
 	// DeferralTold is the deferral condition the run's row records as already
 	// told to its ticket's agent session, empty when it was told none.
 	DeferralTold string
+	// ResumeURL is the Actions run whose failed jobs this claim continues,
+	// empty for an ordinary dispatch.
+	ResumeURL string
 }
 
 // Deferral is a queued run's claim withheld this poll by a budget ceiling or an
