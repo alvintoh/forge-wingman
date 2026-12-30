@@ -317,8 +317,10 @@ commands instead.
 
 ## What waits for the owner
 
-A front-end runner PR while its project's Front-end changes switch is off, and one
-whose review graded a finding high, wait for the owner's merge. Findings graded med
+A front-end runner PR while its project's Front-end changes switch is off, one whose
+review graded a finding high, and one that changes `.wingman/checks.json` or a path it
+protects (the cloud setup and the code that decides what may merge) wait for the owner's
+merge. Findings graded med
 or low, a finding that disputes the ticket, size L, the review sample and a workflow
 edit merge themselves once go and web
 pass; a failing check, a changed ticket and an unconfirmed decision still hold,

@@ -168,26 +168,20 @@ type WebBunRunner func(ctx context.Context, dir string, args ...string) (stdout,
 // It returns ("", "", nil) when every gate passes; otherwise the failing gate's
 // name — one of gates in record.go, or one of the web gates — and its output.
 // An error reports a gate that could not be run at all, never a gate that ran
-// and failed. When the context carries the starting commit's checks file with
-// gates, only they run, in its order, with argv executed as a list and no
-// shell; a file that leaves gates out runs these defaults.
+// and failed. When the context carries a starting commit's checks file that names
+// gates, only they run, in its order, with argv executed as a list and no shell.
 //
 // This in-job pass and run.yml's separate check job run the same gates:
 // deliberately, not redundantly — this one gives the pre-PR loop fast, cheap
 // feedback to rebuild against, while the separate job (no secrets, its own
-// runner) stays the trusted, final gate before merge. In both, a starting
-// commit whose .wingman/checks.json names gates has those gates run instead of
-// the defaults here; a file that leaves gates out runs these defaults. The web
-// job's steps are this pass's alone: run.yml's check job does not run them, so
-// a web failure caught here is one the PR's own CI would otherwise be the
-// first to report.
+// runner) stays the trusted, final gate before merge. In both, a starting commit
+// whose .wingman/checks.json names gates has those run instead of the defaults
+// here. The web job's steps are this pass's alone: run.yml's check job does
+// not run them, so a web failure caught here is one the PR's own CI would
+// otherwise be the first to report.
 func RunChecks(ctx context.Context, dir string, changed []string) (string, string, error) {
 	if cfg := checksConfigFrom(ctx); hasConfiguredGates(cfg) {
 		return runConfiguredGates(ctx, dir, cfg)
-	} else if cfg != nil {
-		if err := cfg.hostUnsupported(); err != nil {
-			return "", "", err
-		}
 	}
 	if failed, output, err := runGofmt(ctx, dir); err != nil {
 		return "", "", err
@@ -216,8 +210,17 @@ func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (str
 	if err := cfg.runnable(); err != nil {
 		return "", "", err
 	}
-	if err := cfg.hostUnsupported(); err != nil {
-		return "", "", err
+	if len(cfg.Services) > 0 {
+		return "", "", fmt.Errorf("the checks file lists %s, which only the checks container can start", strings.Join(cfg.Services, ", "))
+	}
+	if cfg.Setup != nil {
+		return "", "", errors.New("the checks file has a setup command, which only the checks container can run")
+	}
+	if cfg.Format != nil {
+		return "", "", errors.New("the checks file has a format command, which only the checks container can run")
+	}
+	if cfg.Generate != nil {
+		return "", "", errors.New("the checks file has a generate command, which only the checks container can run")
 	}
 	for _, g := range cfg.Gates {
 		workDir, err := safeGateDir(dir, g.Dir)
@@ -236,24 +239,6 @@ func runConfiguredGates(ctx context.Context, dir string, cfg *ChecksConfig) (str
 		}
 	}
 	return "", "", nil
-}
-
-// hostUnsupported reports configured commands only the checks container can
-// run, which a host check refuses.
-func (c *ChecksConfig) hostUnsupported() error {
-	if len(c.Services) > 0 {
-		return fmt.Errorf("the checks file lists %s, which only the checks container can start", strings.Join(c.Services, ", "))
-	}
-	if c.Setup != nil {
-		return errors.New("the checks file has a setup command, which only the checks container can run")
-	}
-	if c.Format != nil {
-		return errors.New("the checks file has a format command, which only the checks container can run")
-	}
-	if c.Generate != nil {
-		return errors.New("the checks file has a generate command, which only the checks container can run")
-	}
-	return nil
 }
 
 // lookPath finds a binary on PATH; a test replaces it to make bun missing.

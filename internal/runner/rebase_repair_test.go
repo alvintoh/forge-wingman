@@ -2503,30 +2503,6 @@ func TestRebaseRepairFailsClosedWhenTheTotalLimitIsSpentBeforeGates(t *testing.T
 	fix.wantNoWorktree(t)
 }
 
-// TestRebaseRepairRefusesGenerateWithoutChecksRunner keeps the early refusal
-// for a generate-only checks file with no checks runner.
-func TestRebaseRepairRefusesGenerateWithoutChecksRunner(t *testing.T) {
-	agent := &fakeAgent{}
-	const checks = `{"generate":{"argv":["gen-cmd"]},"generated":["app.go"]}`
-	fix := newRepairFixture(t, agent, repairSetup{checks: checks})
-	fix.deps.Checks = nil
-	_, err := fix.run()
-	var stop *StopError
-	if !errors.As(err, &stop) || stop.Reason != StopRebaseConflict {
-		t.Fatalf("err = %v, want the rebase-conflict stop", err)
-	}
-	if !strings.Contains(err.Error(), "generate command, but no checks runner") {
-		t.Fatalf("err = %v, want the missing checks runner named", err)
-	}
-	if agent.calls != 0 {
-		t.Fatalf("agent calls = %d, want none", agent.calls)
-	}
-	if _, err := os.Stat(fix.bundlePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bundle stat = %v, want no bundle written", err)
-	}
-	fix.wantNoWorktree(t)
-}
-
 // TestRebaseRepairRunsTheChecksFilesGatesAndPostgres is AC1: a resolved rebase
 // runs the checks file's configured gate in a container joined to the Postgres
 // service it lists, not the fixed Go repair gates.
@@ -2830,6 +2806,30 @@ func TestRebaseRepairRefusesAChecksFileWithoutAChecksRunner(t *testing.T) {
 		t.Fatalf("bundle stat = %v, want no bundle written", err)
 	}
 	fix.wantNoWorktree(t)
+}
+
+// TestRebaseRepairRunsTheRepairGatesForAGatelessChecksFile: a base whose file
+// names no gates repairs as one with no file, through the fixed repair gates and
+// with no checks runner, and is refused without them.
+func TestRebaseRepairRunsTheRepairGatesForAGatelessChecksFile(t *testing.T) {
+	const checks = `{"protected":["infra"]}`
+	fix := newRepairFixture(t, &fakeAgent{edit: edit("app.go", repairResolved)}, repairSetup{checks: checks})
+	fix.deps.Checks = nil
+	ran := false
+	fix.deps.RepairGates = func(context.Context, string) (string, string, error) {
+		ran = true
+		return "", "", nil
+	}
+	if _, err := fix.run(); err != nil || !ran {
+		t.Fatalf("repair = %v, repair gates ran = %v; want both", err, ran)
+	}
+
+	agent := &fakeAgent{}
+	fix = newRepairFixture(t, agent, repairSetup{checks: checks})
+	fix.deps.RepairGates = nil
+	if _, err := fix.run(); err == nil || !strings.Contains(err.Error(), "no repair gates") || agent.calls != 0 {
+		t.Fatalf("repair = %v after %d agent calls, want it refused before any", err, agent.calls)
+	}
 }
 
 // TestRebaseRepairRunsChecksFileGatesWithoutRepairGates keeps a checks-file

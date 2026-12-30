@@ -212,6 +212,29 @@ func TestPRBodyCapsTheOutOfPlanFileList(t *testing.T) {
 	}
 }
 
+// TestPRBodySaysWhosePlanAFileIsOutsideWhenNoneWasRecorded: the two notes stand
+// side by side, so the missing plan's one says where the list came from.
+func TestPRBodySaysWhosePlanAFileIsOutsideWhenNoneWasRecorded(t *testing.T) {
+	const source = "The plan the files above are missing from is the one the build itself reported"
+	for name, tt := range map[string]struct {
+		outOfPlan, generated []string
+		noPlan, want         bool
+	}{
+		"an unplanned file":           {[]string{"a.go"}, nil, true, true},
+		"an unplanned generated file": {nil, []string{"a_templ.go"}, true, true},
+		"no file listed":              {nil, nil, true, false},
+		"a recorded plan":             {[]string{"a.go"}, nil, false, false},
+	} {
+		body, err := PRBody(repoTemplate(t), testTicket, "", "", testRunURL, "", false, "", tt.outOfPlan, false, nil, tt.noPlan, nil, 0, nil, 0, 0, nil, 0, false, "", "", nil, false, ProtectedChange{}, tt.generated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(body, source) != tt.want || strings.Contains(body, "**No recorded plan:**") != tt.noPlan {
+			t.Errorf("%s: body names the plan's source = %v, want %v:\n%s", name, !tt.want, tt.want, body)
+		}
+	}
+}
+
 func TestPRBodyNamesTheUnplannedGeneratedFiles(t *testing.T) {
 	const note = "\n\n**Generated files the plan does not name**, matched by file name only: "
 	many := make([]string, maxGeneratedNamed+2)

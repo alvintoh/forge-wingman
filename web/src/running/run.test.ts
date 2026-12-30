@@ -168,7 +168,7 @@ describe("progressWords", () => {
     expect(progressWords({ ...REPORT, age_seconds: 3720 }, NOW).age).toBe("no update for 1h");
   });
 
-  it("reads a handed-off report as checks running, stale past 125 whole minutes", () => {
+  it("reads a handed-off report as checks running, stale past 190 whole minutes", () => {
     const h = { ...REPORT, phase: "handoff" };
     expect(progressWords({ ...h, age_seconds: 30 }, NOW)).toEqual({
       lead: "Build finished",
@@ -177,16 +177,16 @@ describe("progressWords", () => {
       full: "Build finished · checks running",
     });
     expect(progressWords({ ...h, age_seconds: 240 }, NOW).age).toBe("checks running for 4m");
-    expect(progressWords({ ...h, age_seconds: 7500 }, NOW)).toMatchObject({
-      age: "checks running for 2h",
+    expect(progressWords({ ...h, age_seconds: 11400 }, NOW)).toMatchObject({
+      age: "checks running for 3h",
       stale: false,
     });
-    expect(progressWords({ ...h, age_seconds: 7560 }, NOW)).toMatchObject({
-      age: "checks still running after 2h",
+    expect(progressWords({ ...h, age_seconds: 11460 }, NOW)).toMatchObject({
+      age: "checks still running after 3h",
       stale: true,
     });
-    expect(progressWords({ ...h, age_seconds: 7860 }, NOW).full).toBe(
-      "Build finished · checks still running after 2h",
+    expect(progressWords({ ...h, age_seconds: 11760 }, NOW).full).toBe(
+      "Build finished · checks still running after 3h",
     );
   });
 
@@ -194,7 +194,7 @@ describe("progressWords", () => {
     const h = { ...REPORT, phase: "handoff" };
     expect(progressWords({ ...h, age_seconds: 59 }, NOW).age).toBe("checks running");
     expect(progressWords({ ...h, age_seconds: 60 }, NOW).age).toBe("checks running for 1m");
-    expect(progressWords({ ...h, age_seconds: 7559 }, NOW).stale).toBe(false);
+    expect(progressWords({ ...h, age_seconds: 11459 }, NOW).stale).toBe(false);
   });
 
   it("reads any other phase as a build report", () => {

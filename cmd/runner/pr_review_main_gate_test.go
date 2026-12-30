@@ -99,6 +99,8 @@ func TestAMergeWaitsForTheChecksMainNames(t *testing.T) {
 			"main's rules do not require the `go` check."},
 		"a file naming none, web not required": {mainWith(`{`+oneGate+`}`, map[string]mainReply{rulesURI: requiring("go")}), "merge=false",
 			"main's rules do not require the `web` check."},
+		"a file with no gates, both defaults required": {mainWith(`{"protected":["infra"]}`, nil), "merge=true",
+			"set to merge once the `go` and `web` checks pass at this head."},
 		"rules that require no check": {map[string]mainReply{rulesURI: {body: `[{"type":"deletion"}]`}}, "merge=false",
 			"main's rules do not require the `go` and `web` checks."},
 	} {
@@ -199,6 +201,7 @@ func TestAProtectedPathHoldsThePullRequestForTheOwner(t *testing.T) {
 		wantReason string
 	}{
 		"a clean review":           {clean, switchedOn, nil, protectsInfra, infra, []string{addNeedsOwner}, "owner: " + words, protectedPathReason},
+		"a list with no gates":     {clean, switchedOn, nil, `{"protected":["infra"]}`, infra, []string{addNeedsOwner}, "owner: " + words, protectedPathReason},
 		"a rename out of the path": {clean, switchedOn, nil, protectsInfra, changing(changedFile{Name: "main.tf", Previous: "infra/main.tf"}), []string{addNeedsOwner}, "owner: " + words, protectedPathReason},
 		"a rename into the path":   {clean, switchedOn, nil, protectsInfra, changing(changedFile{Name: "infra/main.tf", Previous: "main.tf"}), []string{addNeedsOwner}, "owner: " + words, protectedPathReason},
 		"two entries": {clean, switchedOn, nil, protectsInfra, changing(changedFile{Name: "infra/a"}, changedFile{Name: "docs/adr/1.md"}), []string{addNeedsOwner},
