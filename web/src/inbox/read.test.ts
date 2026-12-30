@@ -31,11 +31,13 @@ const OLDER = listed({ run: "run-2", ticket: "DEMO-2", updated_at: "2026-12-30T0
 
 type Answer = { after: number; status: number; body?: unknown } | { after: number; lost: true };
 
-// What the surface holds: the runs it lists, whether each it no longer lists was merged, and how it
-// answers the next action.
+// What the surface holds: the runs it lists, whether each was merged (not, for one listed, unless
+// said), and how it answers the next action.
 let runs: InboxRun[] = [];
 let merged: Record<string, boolean> = {};
 let readable = true;
+// How many of the next asks whether a run was merged fail.
+let unasked = 0;
 let answer: Answer = { after: 0, status: 200 };
 let posts: { path: string; body: unknown; keepalive: boolean | undefined; signal: unknown }[] = [];
 let reads: string[] = [];
@@ -66,7 +68,10 @@ async function surface(path: string, init: RequestInit = {}): Promise<Response> 
   if (run === null) {
     return json({ runs });
   }
-  const known = merged[run];
+  const known =
+    unasked-- > 0
+      ? undefined
+      : (merged[run] ?? (runs.some((r) => r.run === run) ? false : undefined));
   return known === undefined ? new Response("", { status: 502 }) : json({ merged: known });
 }
 
@@ -109,6 +114,7 @@ beforeEach(async () => {
   runs = [NEWER, listed(), OLDER];
   merged = {};
   readable = true;
+  unasked = 0;
   answer = { after: 4_000, status: 200, body: { status: "merged" } };
   posts = [];
   reads = [];
@@ -255,6 +261,30 @@ describe("a merge that was made", () => {
     await pass(0);
     expect(row()?.status).toBe("merged");
   });
+
+  it.each(["github-refused", "no-pull-request"])(
+    "is shown as merged after a %s refusal though a read begun before it still lists the run",
+    async (reason) => {
+      answer = { after: 0, status: 409, body: { reason } };
+      merged = { "run-1": true };
+      void inbox.merge(listed(), "abc123");
+      await pass(0);
+      expect(row()?.status).toBe("merged");
+    },
+  );
+
+  it("still says Merged when the first ask whether it was fails", async () => {
+    void inbox.merge(listed(), "abc123");
+    await pass(1_000);
+    await load();
+    runs = [NEWER, OLDER];
+    merged = { "run-1": true };
+    unasked = 1;
+    await pass(3_000);
+    expect(row()?.status).toBe("merging");
+    await pass(3_000);
+    expect(row()?.status).toBe("merged");
+  });
 });
 
 describe("a merge that was not made", () => {
@@ -275,25 +305,64 @@ describe("a merge that was not made", () => {
     expect(remembered()).toEqual([]);
   });
 
-  it("says so to a screen reader when its run left the list unmerged", async () => {
+  it("says at once why the server refused it, whatever GitHub answers, and reads the list again", async () => {
     answer = { after: 0, status: 409, body: { reason: "not-open" } };
+    readable = false;
+    const before = reads.length;
+    void inbox.merge(listed(), "abc123");
+    await pass(0);
+    expect(row()).toMatchObject({
+      status: "failed",
+      words: "The pull request is no longer open.",
+      retry: false,
+    });
+    expect(inbox.announcement).toBe(
+      "DEMO-1 in acme/widgets was not merged. The pull request is no longer open.",
+    );
+    expect(reads.slice(before)).toEqual(["/api/inbox"]);
+  });
+
+  it("says so to a screen reader when its run left the list unmerged", async () => {
+    answer = { after: 0, status: 409, body: { reason: "github-refused" } };
     runs = [NEWER, OLDER];
     merged = { "run-1": false };
     void inbox.merge(listed(), "abc123");
     await pass(0);
     expect(row()).toBeUndefined();
-    expect(inbox.announcement).toBe(
-      "DEMO-1 in acme/widgets was not merged. The pull request is no longer open.",
-    );
+    expect(inbox.announcement).toBe("DEMO-1 in acme/widgets was not merged.");
   });
 
   it("claims no failure of a refused merge nothing can say was not made", async () => {
     answer = { after: 0, status: 409, body: { reason: "github-refused" } };
     runs = [NEWER, OLDER];
     void inbox.merge(listed(), "abc123");
-    await pass(0);
+    await pass(3_000);
     expect(row()).toBeUndefined();
-    expect(inbox.announcement).toBe("Merging DEMO-1 in acme/widgets.");
+    expect(inbox.announcement).toBe("Whether DEMO-1 in acme/widgets was merged could not be read.");
+  });
+
+  it("says so at once when the server failed before it asked GitHub", async () => {
+    answer = { after: 0, status: 500 };
+    void inbox.merge(listed(), "abc123");
+    await pass(0);
+    expect(row()).toMatchObject({
+      status: "failed",
+      words: "The merge was not made. Try again.",
+      retry: true,
+    });
+  });
+
+  it("says GitHub could not be asked once a read begun after the answer still lists it", async () => {
+    answer = { after: 0, status: 502 };
+    void inbox.merge(listed(), "abc123");
+    await pass(9_500);
+    expect(row()?.status).toBe("merging");
+    await pass(3_000);
+    expect(row()).toMatchObject({
+      status: "failed",
+      words: "GitHub could not be asked. Try again.",
+      retry: true,
+    });
   });
 
   it("says at once when the surface has no merging set up", async () => {
@@ -316,11 +385,8 @@ describe("a merge that was not made", () => {
     expect(row()).toBeUndefined();
   });
 
-  it.each([
-    { after: 0, lost: true as const },
-    { after: 0, status: 502 },
-  ])("with no answer, says so only once no server can be making it: %p", async (none) => {
-    answer = none;
+  it("with no answer, says so only once no server can be making it", async () => {
+    answer = { after: 0, lost: true };
     void inbox.merge(listed(), "abc123");
     await pass(40_000);
     expect(row()?.status).toBe("merging");
@@ -360,14 +426,14 @@ describe("a remembered merge", () => {
     expect(remembered()).toEqual([]);
   });
 
-  it("is dropped without a word when nothing can say whether it was merged", async () => {
+  it("is dropped, saying so, when nothing can say whether it was merged", async () => {
     void inbox.merge(listed(), "abc123");
     await pass(1_000);
     await load();
     runs = [NEWER, OLDER];
-    await pass(3_000);
+    await pass(6_000);
     expect(row()).toBeUndefined();
-    expect(inbox.announcement).toBe("");
+    expect(inbox.announcement).toBe("Whether DEMO-1 in acme/widgets was merged could not be read.");
   });
 
   it("gives its row back after 2 minutes with no result", async () => {
@@ -379,11 +445,24 @@ describe("a remembered merge", () => {
     await pass(1_500);
     expect(row()).toBeUndefined();
     expect(shown()).toContain("DEMO-1");
+    expect(inbox.announcement).toBe("Whether DEMO-1 in acme/widgets was merged could not be read.");
     expect(remembered()).toEqual([]);
     await pass(3_000);
     const before = reads.length;
     await pass(10_000);
     expect(reads).toHaveLength(before);
+  });
+
+  it("counts its 2 minutes from the press, not from a reload", async () => {
+    void inbox.merge(listed(), "abc123");
+    await pass(1_000);
+    readable = false;
+    await pass(59_000);
+    await load();
+    await pass(58_000);
+    expect(row()?.status).toBe("merging");
+    await pass(3_000);
+    expect(row()).toBeUndefined();
   });
 
   it("never shows on a later attempt of its run", async () => {
@@ -462,8 +541,19 @@ describe("a cancel", () => {
     expect(cancelOf()).toBeUndefined();
   });
 
-  it("says why it was refused", async () => {
+  it("says at once that the surface could not record it", async () => {
+    answer = { after: 0, status: 500 };
+    void inbox.cancel(listed());
+    await pass(0);
+    expect(cancelOf()).toEqual({
+      status: "failed",
+      words: "The surface could not record it. Try again.",
+    });
+  });
+
+  it("says at once why it was refused, though the list cannot be read", async () => {
     answer = { after: 0, status: 409, body: { reason: "not-waiting" } };
+    readable = false;
     void inbox.cancel(listed());
     await pass(0);
     expect(cancelOf()).toEqual({
@@ -481,12 +571,23 @@ describe("a cancel", () => {
     expect(inbox.announcement).toBe("");
   });
 
-  it("refused for a run that then left says so and leaves nothing behind", async () => {
+  it("says at once that cancelling is not set up", async () => {
+    answer = { after: 0, status: 503 };
+    readable = false;
+    void inbox.cancel(listed());
+    await pass(0);
+    expect(cancelOf()).toEqual({
+      status: "failed",
+      words: "Cancelling is not set up on this surface.",
+    });
+  });
+
+  it("refused for a run that has left says so and reads the list again", async () => {
     answer = { after: 0, status: 404 };
     runs = [];
     void inbox.cancel(listed());
     await pass(0);
-    expect(cancelOf()).toBeUndefined();
+    expect(shown()).toEqual([]);
     expect(inbox.announcement).toContain("was not cancelled. The run is no longer listed.");
   });
 
@@ -546,13 +647,22 @@ describe("a retry", () => {
     answer = { after: 0, status: 500 };
     inbox.setDraft("run-1", "Try it another way");
     const sent = inbox.sendRetry(listed(), "Try it another way");
-    await pass(48_000);
+    await pass(0);
     expect(await sent).toBe(false);
     expect(retryOf()).toEqual({
       status: "failed",
       words: "The retry could not be sent. Your note is kept.",
     });
     expect(inbox.draftOf("run-1")).toBe("Try it another way");
+  });
+
+  it("whose server failed was queued all the same if its attempt left the list", async () => {
+    answer = { after: 0, status: 500 };
+    runs = [];
+    const sent = inbox.sendRetry(listed(), "Try it another way");
+    await pass(0);
+    expect(await sent).toBe(true);
+    expect(retryOf()).toBeUndefined();
   });
 
   it("that is queued stays under way until its attempt leaves, so it is not sent twice", async () => {

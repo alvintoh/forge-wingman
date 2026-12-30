@@ -109,9 +109,9 @@ type InboxProviderProps = {
 export function InboxProvider({ children }: InboxProviderProps) {
   const read = useInboxRead();
   const fateOf = useFates(read);
-  const { showMerged, ...merges } = useMerges(fateOf);
+  const { showMerged, ...merges } = useMerges(fateOf, read.refresh);
   const retries = useRetries(fateOf, read.refresh, merges.announce);
-  const cancels = useCancels(fateOf, merges.announce, showMerged);
+  const cancels = useCancels(fateOf, read.refresh, merges.announce, showMerged);
   const state = { ...read.state, runs: withHeldRuns(read.state.runs, merges.rows) };
   return (
     <InboxContext value={{ ...read, state, ...merges, ...retries, ...cancels }}>

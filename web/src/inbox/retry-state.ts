@@ -1,6 +1,15 @@
 import { useCallback, useRef } from "react";
 import { isRefusal } from "./merge-state";
-import { type FateOf, leaving, sendAction, unanswered, useActions, useResumed } from "./remembered";
+import {
+  type FateOf,
+  answered,
+  isServerFault,
+  leaving,
+  sendAction,
+  unanswered,
+  useActions,
+  useResumed,
+} from "./remembered";
 import { type InboxRun, attemptKey } from "./run";
 
 // Why a retry the server refused with 409 (or 503) cannot go ahead; sending it again cannot change them.
@@ -77,8 +86,8 @@ export function useRetries(
   );
 
   // sendRetry posts the note and the attempt the owner saw; the server queues the run only if it is
-  // still on it. A refusal means the list is stale, so it is read again; with no answer, the retry
-  // counts as not sent only if its attempt is still listed.
+  // still on it. A refusal means the list is stale, so it is read again; with no answer, or a
+  // server that failed, the retry counts as not sent only if its attempt is still listed.
   const sendRetry = useCallback(
     async (run: InboxRun, note: string) => {
       const at = Date.now();
@@ -95,14 +104,15 @@ export function useRetries(
         void fateOf(run, leaving(at)).then(() => end(run));
         return true;
       }
-      if (response !== null) {
+      if (response !== null && !isServerFault(response)) {
         end(run, { status: "failed", words: await failureOf(response) });
         if (response.status === 409) {
           refresh();
         }
         return false;
       }
-      if ((await fateOf(run, unanswered(at))) === "left") {
+      const sent = response === null ? unanswered(at) : answered(at);
+      if ((await fateOf(run, sent)) === "left") {
         end(run);
         return true;
       }

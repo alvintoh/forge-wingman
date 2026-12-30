@@ -5,8 +5,10 @@ import { type InboxRun, attemptKey, isInboxRun } from "./run";
 const STORAGE_KEY = "forge-wingman.inbox.actions";
 // How long an action with no outcome is remembered, before its row goes back to what the list says.
 const REMEMBERED_MS = 120_000;
-// The server gives up on a merge or a retry at 30 seconds, and a list read can join one begun 10
-// earlier; a read asked for later than both shows whether an action with no answer was made.
+/** How long before it was asked for the server may have begun the list read a request is given. */
+export const JOINED_READ_MS = 10_000;
+// The server gives up on a merge or a retry at 30 seconds; a read asked for later than that and
+// JOINED_READ_MS shows whether an action with no answer was made.
 const ANSWERED_BY_MS = 45_000;
 const REREAD_MS = 3_000;
 
@@ -125,8 +127,7 @@ export function useResumed(action: ActionName, resume: (run: InboxRun, at: numbe
 
 /**
  * sendAction posts an action on run. The request outlives the page, so leaving it never cuts a
- * merge short on the server. Null is no answer: none came in time, or the server failed, which
- * says nothing of whether the action was made. A 503 is the surface's own refusal.
+ * merge short on the server. Null is no answer: the request was lost, or none came in time.
  */
 export async function sendAction(
   run: InboxRun,
@@ -134,13 +135,12 @@ export async function sendAction(
   body: Record<string, unknown>,
 ): Promise<Response | null> {
   try {
-    const response = await postJSON(
+    return await postJSON(
       `/api/runs/${encodeURIComponent(run.run)}/${action}`,
       body,
       AbortSignal.timeout(ANSWERED_BY_MS),
       true,
     );
-    return response.status < 500 || response.status === 503 ? response : null;
   } catch (err: unknown) {
     console.error("actionNotAnswered", action, err);
     return null;
@@ -154,7 +154,7 @@ export async function sendAction(
 type Fate = "left" | "listed" | "unknown";
 
 /** When the action was sent, and the time a read must be asked after for "listed" to be its answer. */
-type Sent = { at: number; settledBy: number };
+export type Sent = { at: number; settledBy: number };
 
 /**
  * FateOf reads the list again until it tells what became of an action on run. A row that vouches
@@ -166,14 +166,19 @@ export type FateOf = (
   vouches?: (listed: InboxRun) => boolean,
 ) => Promise<Fate>;
 
+/** isServerFault is an answer from a surface that failed; a 503 is a refusal of its own. */
+export function isServerFault(response: Response): boolean {
+  return response.status >= 500 && response.status !== 503;
+}
+
 /** unanswered is an action with no answer: a read tells its fate once no server works on it. */
 export function unanswered(at: number): Sent {
   return { at, settledBy: at + ANSWERED_BY_MS };
 }
 
-/** answered is one the server answered just now, so the next read tells its fate. */
-export function answered(at: number): Sent {
-  return { at, settledBy: Date.now() };
+/** answered is one the server answered just now, so a read asked for after wait tells its fate. */
+export function answered(at: number, wait = 0): Sent {
+  return { at, settledBy: Date.now() + wait };
 }
 
 /** leaving is one that was made, whose attempt only has to leave the list. */

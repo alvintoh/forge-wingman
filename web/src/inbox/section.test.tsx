@@ -91,6 +91,26 @@ describe("the inbox section", () => {
     const helps = opened({ rows: { [KEY]: { ...failed, retry: true } } });
     expect(helps.html).toContain("RETRY MERGE");
     expect(helps.busy).toBe(false);
+    const drawn = (run: Partial<InboxRun>) =>
+      renderToStaticMarkup(
+        <InboxRow
+          run={{ ...RUN, ...run }}
+          now={0}
+          state={{ status: "failed", words: "The merge was not made.", sha: "abc123", retry: true }}
+          cancel={undefined}
+          stop={undefined}
+          onOpen={() => {}}
+          onMerge={() => {}}
+          onRetry={() => {}}
+          onCompose={() => {}}
+        />,
+      );
+    const moved = drawn({ head_sha: "def456" });
+    expect(moved).toContain(">MERGE PR<");
+    expect(moved).not.toContain('aria-disabled="true"');
+    const blocked = drawn({ draft: true });
+    expect(blocked).not.toContain("RETRY MERGE");
+    expect(blocked).toContain('aria-disabled="true"');
     const draft = renderToStaticMarkup(
       <InboxRow
         run={{ ...RUN, draft: true }}
