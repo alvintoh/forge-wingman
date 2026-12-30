@@ -40,7 +40,7 @@ function isChecks(value: unknown): value is Checks {
   );
 }
 
-function isInboxRun(row: unknown): row is InboxRun {
+export function isInboxRun(row: unknown): row is InboxRun {
   if (typeof row !== "object" || row === null) {
     return false;
   }
@@ -62,6 +62,11 @@ function isInboxRun(row: unknown): row is InboxRun {
     optional("stopped", "boolean") &&
     (!fields.has("checks") || isChecks(fields.get("checks")))
   );
+}
+
+/** attemptKey is where an action on a run is kept: its own attempt's, never an earlier one's. */
+export function attemptKey(run: InboxRun): string {
+  return `${run.run}#${run.attempt ?? 0}`;
 }
 
 export function isInbox(body: unknown): body is { runs: InboxRun[] } {

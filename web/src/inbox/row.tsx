@@ -67,6 +67,9 @@ export function InboxRow({
   const draft = run.draft === true;
   const blocked = wait?.blocks === true || draft;
   const unread = run.head_sha === undefined;
+  // A failed merge is retried only on a row that could still be merged at the commit it was made for.
+  const retriable =
+    state?.status === "failed" && state.retry && !blocked && run.head_sha === state.sha;
   const title = titleOf(run);
   const stopped = isStopped(run);
   const kind = kindOf(run);
@@ -101,7 +104,7 @@ export function InboxRow({
     const { sha } = state;
     reason = `Not merged. ${state.words}`;
     tone = "text-stop";
-    if (state.retry) {
+    if (retriable) {
       pillLabel = "RETRY MERGE";
       pillName = `Retry merge ${run.ticket} in ${run.repo}`;
       onPill = () => onRetry(run, sha);
@@ -111,7 +114,7 @@ export function InboxRow({
   const cancelHeld = isCancelHeld(cancel);
   // A row with no merge under way, or whose refusal a retry cannot change, has its normal control,
   // computed from the row as last read.
-  const normal = state === undefined || (state.status === "failed" && !state.retry);
+  const normal = state === undefined || (state.status === "failed" && !retriable);
   const blockedControl = normal && (blocked || unread);
   // A merging, cancelled or blocked pill is aria-disabled, not disabled, so it keeps the focus through a
   // re-read and its reason is read as its description. The arrow keys pass over it.
