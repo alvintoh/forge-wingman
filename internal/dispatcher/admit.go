@@ -169,9 +169,6 @@ type Facts struct {
 	// OwnerPaused is set while the owner holds the candidate's project, for a claim
 	// that is not a planned ticket's build.
 	OwnerPaused bool
-	// GitHubMinutesPaused is set while the candidate's private repository belongs
-	// to an account whose Actions minutes are used up.
-	GitHubMinutesPaused bool
 	// PeakHeld is set when the run would run in its model's peak-price hours.
 	PeakHeld bool
 	// Model is the run's build model — the model its ticket named, or the run's
@@ -256,8 +253,6 @@ func HeldBeforeBudget(in AdmitInput) string {
 		return ConditionCircuitBreaker
 	case in.Facts.OwnerPaused:
 		return ConditionOwnerPaused
-	case in.Facts.GitHubMinutesPaused:
-		return ConditionGitHubMinutes
 	case in.Facts.ProviderHalted:
 		return CeilingProviderHalted
 	case in.Facts.GoUsageHeld != "":

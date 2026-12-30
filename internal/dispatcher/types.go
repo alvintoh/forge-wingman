@@ -108,8 +108,8 @@ type Claim struct {
 	// ResumeURL is the Actions run whose failed jobs continue instead of a fresh
 	// workflow dispatch, empty for a normal claim.
 	ResumeURL string
-	// ProbeAccount is the GitHub account this claim is the paused pause's one
-	// daily probe for, empty for any other claim.
+	// ProbeAccount is the GitHub account this claim tries the day's one
+	// build for during its minutes pause, empty for any other claim.
 	ProbeAccount string
 }
 

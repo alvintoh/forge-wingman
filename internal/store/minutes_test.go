@@ -25,7 +25,7 @@ func TestClaimedRunsListsTheActionsRunOfEachOpenClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(got, func(r dispatcher.ClaimedRun) bool { return r.RunID == id })
+	i := slices.IndexFunc(got, func(r dispatcher.StageRun) bool { return r.RunID == id })
 	if i < 0 {
 		t.Fatalf("claimed runs = %+v, want %s", got, id)
 	}
@@ -50,12 +50,15 @@ func TestSettleWorkflowEndedRecordsTheStopAndFreesTheReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := sweepClaimedAt.Add(time.Minute)
-	settled, ok, err := q.SettleWorkflowEnded(ctx, id, 0, runner.StopGitHubMinutes, "GitHub Actions minutes are used up", runURL, dispatcher.StageBuild, at)
+	if _, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Attempt: 1, Stage: dispatcher.StageBuild, WorkflowRunURL: runURL}, runner.StopGitHubMinutes, "another attempt", at); err != nil || ok {
+		t.Fatalf("settling another attempt = %v, %v, want the row left alone", ok, err)
+	}
+	ticketState, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Stage: dispatcher.StageBuild, WorkflowRunURL: runURL}, runner.StopGitHubMinutes, "GitHub Actions minutes are used up", at)
 	if err != nil || !ok {
 		t.Fatalf("SettleWorkflowEnded = %v, %v, want settled", ok, err)
 	}
-	if settled.TicketState != "state-started" || settled.Repo != "octo/scratch" || settled.Stage != dispatcher.StageBuild {
-		t.Fatalf("settled = %+v", settled)
+	if ticketState != "state-started" {
+		t.Fatalf("ticket state = %q, want the one before the claim", ticketState)
 	}
 	row := readRow(t, client, id)
 	if row[stateField] != stateClaimed || str(row, outcomeField) != string(runner.OutcomeStopped) ||
@@ -69,7 +72,7 @@ func TestSettleWorkflowEndedRecordsTheStopAndFreesTheReservation(t *testing.T) {
 	if _, exists := readLedgerDoc(t, client).Reservations[reservationKey(id, 0, dispatcher.StageBuild)]; exists {
 		t.Fatal("the reservation was not freed")
 	}
-	if _, ok, err := q.SettleWorkflowEnded(ctx, id, 0, runner.StopGitHubMinutes, "again", runURL, dispatcher.StageBuild, at); err != nil || ok {
+	if _, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Stage: dispatcher.StageBuild, WorkflowRunURL: runURL}, runner.StopGitHubMinutes, "again", at); err != nil || ok {
 		t.Fatalf("second settle = %v, %v, want the ended run left alone", ok, err)
 	}
 }
@@ -84,14 +87,14 @@ func TestMinutesStoppedRunsListsWaitingRunsAndSkipsMergedOrCancelled(t *testing.
 	if err := q.RecordStageRunURL(ctx, dispatcher.Claim{RunID: id, Attempt: 0, Stage: dispatcher.StageBuild, ClaimedAt: sweepClaimedAt}, runURL); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := q.SettleWorkflowEnded(ctx, id, 0, runner.StopGitHubMinutes, "minutes", runURL, dispatcher.StageBuild, queueAt); err != nil || !ok {
+	if _, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Stage: dispatcher.StageBuild, WorkflowRunURL: runURL}, runner.StopGitHubMinutes, "minutes", queueAt); err != nil || !ok {
 		t.Fatalf("settle = %v, %v", ok, err)
 	}
 	got, err := q.MinutesStoppedRuns(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(got, func(r dispatcher.MinutesStoppedRun) bool { return r.RunID == id })
+	i := slices.IndexFunc(got, func(r dispatcher.StageRun) bool { return r.RunID == id })
 	if i < 0 {
 		t.Fatalf("stopped = %+v, want %s", got, id)
 	}
@@ -106,7 +109,7 @@ func TestMinutesStoppedRunsListsWaitingRunsAndSkipsMergedOrCancelled(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(got, func(r dispatcher.MinutesStoppedRun) bool { return r.RunID == cancelled }) {
+	if slices.ContainsFunc(got, func(r dispatcher.StageRun) bool { return r.RunID == cancelled }) {
 		t.Fatalf("stopped = %+v, want a cancelled run left out", got)
 	}
 }
@@ -117,24 +120,24 @@ func TestResumeMinutesStoppedRebuildsAsTheNextAttemptWithItsNote(t *testing.T) {
 	id := fresh("minutes-rebuild")
 	resetLedger(t, client, 2)
 	claimAt(t, q, client, id, dispatcher.StageBuild)
-	if _, ok, err := q.SettleWorkflowEnded(ctx, id, 0, runner.StopGitHubMinutes, "minutes", "https://github.com/octo/scratch/actions/runs/45", dispatcher.StageBuild, queueAt); err != nil || !ok {
+	if _, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Stage: dispatcher.StageBuild, WorkflowRunURL: "https://github.com/octo/scratch/actions/runs/45"}, runner.StopGitHubMinutes, "minutes", queueAt); err != nil || !ok {
 		t.Fatalf("settle = %v, %v", ok, err)
 	}
 	at := queueAt.Add(time.Hour)
-	res, err := q.ResumeMinutesStopped(ctx, id, at, "", "the saved result was gone")
+	attempt, err := q.ResumeMinutesStopped(ctx, id, at, "", "the saved result was gone")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != stateQueued || res.Attempt != 1 {
-		t.Fatalf("resumed = %+v, want queued as attempt 1", res)
+	if attempt != 1 {
+		t.Fatalf("attempt = %d, want 1", attempt)
 	}
 	row := readRow(t, client, id)
 	if row[stateField] != stateQueued || str(row, resumeNoteField) != "the saved result was gone" ||
 		str(row, stopReasonField) != "" || str(row, outcomeField) != "" || str(row, resumeURLField) != "" {
 		t.Fatalf("row = %v, want queued with the rebuild note and no stop", row)
 	}
-	if attempt := rowAttempt(row); attempt != 1 {
-		t.Fatalf("attempt = %d, want 1", attempt)
+	if got := rowAttempt(row); got != 1 {
+		t.Fatalf("row's attempt = %d, want 1", got)
 	}
 }
 
@@ -145,15 +148,15 @@ func TestResumeMinutesStoppedKeepsTheAttemptForARerunAndCarriesItToTheClaim(t *t
 	resetLedger(t, client, 2)
 	claimAt(t, q, client, id, dispatcher.StageBuild)
 	const runURL = "https://github.com/octo/scratch/actions/runs/46"
-	if _, ok, err := q.SettleWorkflowEnded(ctx, id, 0, runner.StopGitHubMinutes, "minutes", runURL, dispatcher.StageBuild, queueAt); err != nil || !ok {
+	if _, ok, err := q.SettleWorkflowEnded(ctx, dispatcher.StageRun{RunID: id, Stage: dispatcher.StageBuild, WorkflowRunURL: runURL}, runner.StopGitHubMinutes, "minutes", queueAt); err != nil || !ok {
 		t.Fatalf("settle = %v, %v", ok, err)
 	}
-	res, err := q.ResumeMinutesStopped(ctx, id, queueAt.Add(time.Hour), runURL, "")
+	attempt, err := q.ResumeMinutesStopped(ctx, id, queueAt.Add(time.Hour), runURL, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.State != stateQueued || res.Attempt != 0 {
-		t.Fatalf("resumed = %+v, want queued on the same attempt", res)
+	if attempt != 0 {
+		t.Fatalf("attempt = %d, want the same one", attempt)
 	}
 	row := readRow(t, client, id)
 	if str(row, resumeURLField) != runURL || str(row, stopReasonField) != "" || row[stateField] != stateQueued {

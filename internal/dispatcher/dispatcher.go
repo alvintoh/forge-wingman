@@ -222,7 +222,7 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 			continue
 		}
 		if claim.ProbeAccount != "" {
-			if err := d.Minutes.RecordProbe(ctx, claim.ProbeAccount, claim.Repo, claim.RunID, stageURL, d.Now()); err != nil {
+			if err := d.Minutes.RecordProbe(ctx, claim.ProbeAccount, claim.Repo, claim.RunID, stageURL, claim.ClaimedAt); err != nil {
 				d.Logger.Warn("githubMinutesProbeNotRecorded", "run", claim.RunID, "account", claim.ProbeAccount, "err", err.Error())
 			} else {
 				d.Logger.Info("githubMinutesProbeDispatched", "run", claim.RunID, "account", claim.ProbeAccount)

@@ -12,19 +12,25 @@ import (
 	"time"
 )
 
-// minutesRefusalAnnotation is GitHub's check-run annotation on a job it did not
-// start because the account's Actions minutes were used up.
+// minutesRefusalAnnotation is GitHub's check-run annotation, lower-cased, on a job
+// it did not start because the account's Actions minutes were used up or a
+// payment failed. GitHub writes the same text for both.
 const minutesRefusalAnnotation = "the job was not started because recent account payments have failed or your spending limit needs to be increased"
 
-// RunInfo is what a workflow run and its jobs say at one read.
+// RunInfo is what a workflow run and its latest attempt's jobs say at one read.
 type RunInfo struct {
-	Repo           string
-	Status         string
-	Conclusion     string
-	Started        bool
+	Status     string
+	Conclusion string
+	// LastJobStart is when the newest job after the ticket job began to run, zero
+	// when none has. A rerun keeps the start times of the jobs it did not repeat.
+	LastJobStart time.Time
+	// MinutesRefused is set when GitHub refused to start one of the jobs, and
+	// RefusedAt is when.
 	MinutesRefused bool
+	RefusedAt      time.Time
 	ModelSucceeded bool
 	CheckSkipped   bool
+	PROpened       bool
 }
 
 // RunArtifact is one artifact a workflow run holds.
@@ -49,11 +55,11 @@ func parseWorkflowRunURL(raw, repo string) (workflowRunRef, error) {
 		return workflowRunRef{}, fmt.Errorf("%q is not a GitHub Actions run address", raw)
 	}
 	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
-	if len(parts) != 5 || parts[0] == "" || parts[1] == "" || parts[2] != "actions" || parts[3] != "runs" || !allDigits(parts[4]) {
+	if len(parts) != 5 || parts[0] == "" || parts[1] == "" || parts[2] != "actions" || parts[3] != "runs" {
 		return workflowRunRef{}, fmt.Errorf("%q is not a GitHub Actions run address", raw)
 	}
 	gotRepo := parts[0] + "/" + parts[1]
-	if repo != "" && !strings.EqualFold(gotRepo, repo) {
+	if !strings.EqualFold(gotRepo, repo) {
 		return workflowRunRef{}, fmt.Errorf("%q is not a run of %s", raw, repo)
 	}
 	id, err := strconv.ParseInt(parts[4], 10, 64)
@@ -63,24 +69,11 @@ func parseWorkflowRunURL(raw, repo string) (workflowRunRef, error) {
 	return workflowRunRef{Repo: gotRepo, ID: id}, nil
 }
 
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// InspectRun reads a workflow run and its latest attempt's jobs: whether it
-// has started, whether it completed, whether a refused job carries GitHub's
-// minutes annotation, whether the model job succeeded, and whether the check
-// job was skipped. A read GitHub refuses or that does not decode is an error,
-// so the caller leaves the run alone rather than guessing at its ending.
-func (g GitHub) InspectRun(ctx context.Context, repo, runURL string) (RunInfo, error) {
+// InspectRun reads the workflow run that builds runID, and its latest attempt's
+// jobs once it has left the queue. A read GitHub refuses or that does not decode
+// is an error, so the caller leaves the run alone rather than guessing at its
+// ending.
+func (g GitHub) InspectRun(ctx context.Context, repo, runURL, runID string) (RunInfo, error) {
 	ref, err := parseWorkflowRunURL(runURL, repo)
 	if err != nil {
 		return RunInfo{}, err
@@ -98,50 +91,53 @@ func (g GitHub) InspectRun(ctx context.Context, repo, runURL string) (RunInfo, e
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxPullsResponseBytes)).Decode(&run); err != nil {
 		return RunInfo{}, fmt.Errorf("decoding workflow run %d of %s: %w", ref.ID, ref.Repo, err)
 	}
-	info := RunInfo{Repo: ref.Repo, Status: run.Status, Conclusion: run.Conclusion}
-	if run.Status != "completed" {
-		info.Started = run.Status == "in_progress"
+	info := RunInfo{Status: run.Status, Conclusion: run.Conclusion}
+	if run.Status != "completed" && run.Status != "in_progress" {
 		return info, nil
 	}
 	jobs, err := g.workflowJobs(ctx, ref)
 	if err != nil {
 		return RunInfo{}, err
 	}
-	type refusedJob struct {
-		id  int64
-		url string
-	}
-	var candidates []refusedJob
 	for _, job := range jobs {
-		name := strings.ToLower(strings.TrimSpace(job.Name))
-		isTicket := name == "ticket" || strings.HasPrefix(name, "ticket ")
-		if !isTicket && (len(job.Steps) > 0 || job.Status == "in_progress") {
-			info.Started = true
+		name := runnerJob(job.Name, runID)
+		if name != "" && name != "ticket" && (len(job.Steps) > 0 || job.Status == "in_progress") && job.StartedAt.After(info.LastJobStart) {
+			info.LastJobStart = job.StartedAt
 		}
-		if strings.HasPrefix(name, "model ") && job.Conclusion == "success" {
+		switch {
+		case name == "model" && job.Conclusion == "success":
 			info.ModelSucceeded = true
-			info.Started = true
-		}
-		if strings.HasPrefix(name, "check ") && job.Conclusion == "skipped" {
+		case name == "check" && job.Conclusion == "skipped":
 			info.CheckSkipped = true
+		case name == "pr" && job.Conclusion == "success":
+			info.PROpened = true
 		}
-		if job.Conclusion == "failure" && len(job.Steps) == 0 {
-			candidates = append(candidates, refusedJob{id: job.ID, url: job.CheckRunURL})
+		if info.MinutesRefused || run.Status != "completed" || job.Conclusion != "failure" || len(job.Steps) > 0 {
+			continue
 		}
-	}
-	for _, job := range candidates {
-		messages, err := g.checkRunAnnotations(ctx, ref.Repo, job.url, job.id)
+		// A job is its own check run, under the same id.
+		refused, err := g.refusedForMinutes(ctx, ref.Repo, job.ID)
 		if err != nil {
 			return RunInfo{}, err
 		}
-		for _, message := range messages {
-			if strings.Contains(strings.ToLower(message), minutesRefusalAnnotation) {
-				info.MinutesRefused = true
-				return info, nil
-			}
+		if refused {
+			info.MinutesRefused, info.RefusedAt = true, job.CompletedAt
 		}
 	}
 	return info, nil
+}
+
+// runnerJob is which of the run workflow's jobs name is for runID, or "" when it
+// is none of them. GitHub joins the names of nested reusable workflows, so the
+// build is "model <run id> / build", with the caller's own job before it in a
+// repository that calls the workflow.
+func runnerJob(name, runID string) string {
+	for part := range strings.SplitSeq(name, " / ") {
+		if job, ok := strings.CutSuffix(part, " "+runID); ok {
+			return job
+		}
+	}
+	return ""
 }
 
 type workflowJob struct {
@@ -149,7 +145,8 @@ type workflowJob struct {
 	Name        string            `json:"name"`
 	Status      string            `json:"status"`
 	Conclusion  string            `json:"conclusion"`
-	CheckRunURL string            `json:"check_run_url"`
+	StartedAt   time.Time         `json:"started_at"`
+	CompletedAt time.Time         `json:"completed_at"`
 	Steps       []json.RawMessage `json:"steps"`
 }
 
@@ -176,52 +173,28 @@ func (g GitHub) workflowJobs(ctx context.Context, ref workflowRunRef) ([]workflo
 	return body.Jobs, nil
 }
 
-// checkRunAnnotations reads one job's check-run annotations.
-func (g GitHub) checkRunAnnotations(ctx context.Context, repo, checkRunURL string, jobID int64) ([]string, error) {
-	id := checkRunIDFromURL(checkRunURL)
-	if id == 0 {
-		id = jobID
-	}
-	if id <= 0 {
-		return nil, fmt.Errorf("job of %s names no check run to read annotations from", repo)
-	}
-	endpoint := fmt.Sprintf("%s/repos/%s/check-runs/%d/annotations?per_page=%d", g.endpoint(), repo, id, checkRunsPerPage)
-	res, err := g.do(ctx, http.MethodGet, endpoint, nil, fmt.Sprintf("read the annotations of check run %d in %s", id, repo))
+// refusedForMinutes reports whether GitHub's annotations on a check run say it
+// refused to start the job because the account's Actions minutes are used up or a
+// payment failed.
+func (g GitHub) refusedForMinutes(ctx context.Context, repo string, checkRunID int64) (bool, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/check-runs/%d/annotations?per_page=%d", g.endpoint(), repo, checkRunID, checkRunsPerPage)
+	res, err := g.do(ctx, http.MethodGet, endpoint, nil, fmt.Sprintf("read the annotations of check run %d in %s", checkRunID, repo))
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	var annotations []struct {
 		Message string `json:"message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxPullsResponseBytes)).Decode(&annotations); err != nil {
-		return nil, fmt.Errorf("decoding the annotations of check run %d in %s: %w", id, repo, err)
+		return false, fmt.Errorf("decoding the annotations of check run %d in %s: %w", checkRunID, repo, err)
 	}
-	messages := make([]string, 0, len(annotations))
 	for _, a := range annotations {
-		messages = append(messages, a.Message)
+		if strings.Contains(strings.ToLower(a.Message), minutesRefusalAnnotation) {
+			return true, nil
+		}
 	}
-	return messages, nil
-}
-
-// checkRunIDFromURL reads the numeric id at the end of a check run's API url.
-func checkRunIDFromURL(raw string) int64 {
-	if raw == "" {
-		return 0
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return 0
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) == 0 || !allDigits(parts[len(parts)-1]) {
-		return 0
-	}
-	id, err := strconv.ParseInt(parts[len(parts)-1], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return id
+	return false, nil
 }
 
 // RunArtifacts lists a workflow run's artifacts. More than one page holds is an

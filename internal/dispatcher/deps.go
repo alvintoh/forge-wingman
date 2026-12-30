@@ -340,20 +340,21 @@ type Queue interface {
 // MinuteRunStore is the queue's part in settling workflow runs that ended and
 // resuming the runs a minutes pause stopped.
 type MinuteRunStore interface {
-	// ClaimedRuns lists claimed runs with no outcome and the Actions run their
-	// claim dispatched, empty when the dispatch reply carried none.
-	ClaimedRuns(ctx context.Context) ([]ClaimedRun, error)
-	// SettleWorkflowEnded ends runID's claim at attempt with reason and detail,
-	// saving the workflow run URL and stage, dropping its reservations, and
-	// reporting whether it settled. A row that changed since the read, or already
-	// recorded an outcome, is left alone.
-	SettleWorkflowEnded(ctx context.Context, runID string, attempt int, reason runner.StopReason, detail, workflowRunURL, stage string, at time.Time) (WorkflowSettled, bool, error)
+	// ClaimedRuns lists the claimed runs with no outcome whose Actions run is
+	// known.
+	ClaimedRuns(ctx context.Context) ([]StageRun, error)
+	// SettleWorkflowEnded ends run's claim with reason and detail, keeping its
+	// Actions run and stage, dropping its reservations, and returning the Linear
+	// state its ticket held before the claim and whether it settled. A row that
+	// changed since the read, or already recorded an outcome, is left alone.
+	SettleWorkflowEnded(ctx context.Context, run StageRun, reason runner.StopReason, detail string, at time.Time) (ticketState string, settled bool, err error)
 	// MinutesStoppedRuns lists every run stopped with the GitHub minutes reason
 	// and not yet resumed.
-	MinutesStoppedRuns(ctx context.Context) ([]MinutesStoppedRun, error)
-	// ResumeMinutesStopped returns runID to the queue: keeping its attempt and
-	// recording rerunURL when non-empty, else as the next attempt recording note.
-	ResumeMinutesStopped(ctx context.Context, runID string, at time.Time, rerunURL, note string) (MinutesResumed, error)
+	MinutesStoppedRuns(ctx context.Context) ([]StageRun, error)
+	// ResumeMinutesStopped returns runID to the queue and returns its attempt:
+	// the same one, to continue rerunURL, when that is non-empty, else the next
+	// one, recording note.
+	ResumeMinutesStopped(ctx context.Context, runID string, at time.Time, rerunURL, note string) (attempt int, err error)
 	// RebuildClaim moves a claimed run whose rerun was refused to its next
 	// attempt, rebooking its reservation there and recording note.
 	RebuildClaim(ctx context.Context, runID string, attempt int, note string, at time.Time) (int, error)

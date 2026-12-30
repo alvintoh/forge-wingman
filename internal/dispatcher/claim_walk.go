@@ -178,23 +178,20 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			deferClaim(cand, stage, ConditionModelsUnchecked, c.Budget, "")
 			continue
 		}
-		minutesHeld := minutes.holds(cand.Repo, cand.Private)
+		// One private candidate of a paused account may be tried a day; the
+		// pause itself is brought up to date only once the try is dispatched.
 		probe := false
-		if minutesHeld && !minutes.unreadable && !probeUsed {
-			if p, ok := minutes.active[minutesAccount(cand.Repo)]; ok && p.MayProbe(d.Now()) {
-				probe = true
+		if minutes.holds(cand.Repo, cand.Private) {
+			probe = !probeUsed && minutes.active[minutesAccount(cand.Repo)].MayProbe(d.Now())
+			if !probe {
+				d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionGitHubMinutes)
+				if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionGitHubMinutes); err != nil {
+					d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
+				}
+				deferClaim(cand, stage, ConditionGitHubMinutes, c.Budget, "")
+				continue
 			}
 		}
-		if minutesHeld && !probe {
-			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ConditionGitHubMinutes)
-			if err := d.Queue.RecordWaitingOn(ctx, cand.RunID, ConditionGitHubMinutes); err != nil {
-				d.Logger.Warn("waitingOnNotRecorded", "run", cand.RunID, "err", err.Error())
-			}
-			deferClaim(cand, stage, ConditionGitHubMinutes, c.Budget,
-				deferralBody(ConditionGitHubMinutes, claimTier{}, relations[cand.RunID], "", d.Now(), 0))
-			continue
-		}
-		minutesHeld = minutesHeld && !probe
 		est, err := estimateOf(cand.Size)
 		if err != nil {
 			// A failed estimate withholds only this candidate, not the whole
@@ -253,7 +250,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 		facts := Facts{Limits: limits, Tuning: c.Tuning.OrDefault(), History: history, ProviderHalted: halted(candPlan), BreakerTripped: tripped,
 			OpenPRs: reviewWIPFor(ctx, d, cand, prs), OpenPRsKnown: prs.known, Relations: relations[cand.RunID], Model: candModel,
 			PeakHeld: PeakHeld(mode, candModel, d.Now(), est.Minutes), DecisionMode: c.DecisionMode, GoUsageHeld: goHeld,
-			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild, GitHubMinutesPaused: minutesHeld}
+			OwnerPaused: paused.holds(cand.Repo) && stage != StageBuild}
 		claimVerdict := verdictOf(candPlan)
 		at := d.Now()
 		ok, binding, err := d.Queue.TryClaim(ctx, cand.RunID, at, budget, facts, reservation)

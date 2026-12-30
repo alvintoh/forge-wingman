@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +19,6 @@ type githubMinutesPauseDoc struct {
 	Account     string    `firestore:"account"`
 	PausedAt    time.Time `firestore:"paused_at"`
 	Until       time.Time `firestore:"until"`
-	Reason      string    `firestore:"reason"`
 	LastProbeAt time.Time `firestore:"last_probe_at"`
 	ProbeRepo   string    `firestore:"probe_repo"`
 	ProbeRunID  string    `firestore:"probe_run_id"`
@@ -60,31 +58,20 @@ func (g *GitHubMinutes) Pauses(ctx context.Context) ([]dispatcher.GitHubMinutesP
 		if err := snap.DataTo(&doc); err != nil {
 			return nil, fmt.Errorf("decoding the GitHub minutes pause %s: %w", snap.Ref.ID, err)
 		}
-		if doc.Account == "" {
-			doc.Account = snap.Ref.ID
-		}
 		out = append(out, dispatcher.GitHubMinutesPause{
-			Account: doc.Account, PausedAt: doc.PausedAt, Until: doc.Until, Reason: doc.Reason,
+			Account: doc.Account, PausedAt: doc.PausedAt, Until: doc.Until,
 			LastProbeAt: doc.LastProbeAt, ProbeRepo: doc.ProbeRepo, ProbeRunID: doc.ProbeRunID, ProbeRunURL: doc.ProbeRunURL,
 		})
 	}
-	slices.SortFunc(out, func(a, b dispatcher.GitHubMinutesPause) int {
-		return strings.Compare(strings.ToLower(a.Account), strings.ToLower(b.Account))
-	})
 	return out, nil
 }
 
 // StartPause records p unless an active pause already exists for its account,
-// reporting whether it created one. The pause's account is stored lower-cased,
-// and a pause with no probe time gets at so the refused build counts as that
-// UTC day's one try.
+// reporting whether it created one.
 func (g *GitHubMinutes) StartPause(ctx context.Context, p dispatcher.GitHubMinutesPause, at time.Time) (bool, error) {
 	p.Account = strings.ToLower(strings.TrimSpace(p.Account))
 	if p.Account == "" || p.Until.IsZero() {
 		return false, errors.New("a GitHub minutes pause needs an account and a reset time")
-	}
-	if p.LastProbeAt.IsZero() {
-		p.LastProbeAt = at
 	}
 	doc := g.doc(p.Account)
 	var created bool
@@ -105,7 +92,7 @@ func (g *GitHubMinutes) StartPause(ctx context.Context, p dispatcher.GitHubMinut
 			}
 		}
 		if err := tx.Set(doc, githubMinutesPauseDoc{
-			Account: p.Account, PausedAt: p.PausedAt, Until: p.Until, Reason: p.Reason, LastProbeAt: p.LastProbeAt,
+			Account: p.Account, PausedAt: p.PausedAt, Until: p.Until, LastProbeAt: p.LastProbeAt,
 		}); err != nil {
 			return err
 		}

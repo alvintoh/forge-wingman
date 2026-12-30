@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,139 +11,147 @@ import (
 	"time"
 )
 
-func TestInspectRunDetectsMinutesRefusalStartedModelAndSkippedCheck(t *testing.T) {
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.Method+" "+r.URL.Path)
-		switch r.URL.Path {
-		case "/repos/octo/private/actions/runs/42":
-			_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
-		case "/repos/octo/private/actions/runs/42/jobs":
-			_, _ = io.WriteString(w, `{"total_count":2,"jobs":[`+
-				`{"id":1,"name":"model FRG-1","status":"completed","conclusion":"success","steps":[{"name":"Build"}]},`+
-				`{"id":2,"name":"check FRG-1","status":"completed","conclusion":"failure","steps":[],"check_run_url":"https://api.github.com/repos/octo/private/check-runs/22"}]}`)
-		case "/repos/octo/private/check-runs/22/annotations":
-			_, _ = io.WriteString(w, `[{"message":"The job was not started because recent account payments have failed or your spending limit needs to be increased."}]`)
-		default:
-			http.NotFound(w, r)
+// refusal is GitHub's annotation on a job it did not start.
+const refusal = `[{"message":"The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings"}]`
+
+// The jobs of a run as GitHub lists them, one name to a job.
+const (
+	jobRan     = `{"id":%d,"name":%q,"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,"steps":[{"name":"Set up job"}]}`
+	jobRunning = `{"id":%d,"name":%q,"status":"in_progress","conclusion":null,"started_at":%q,"completed_at":null,"steps":[{"name":"Set up job"}]}`
+	jobQueued  = `{"id":%d,"name":%q,"status":"queued","conclusion":null,"started_at":%q,"completed_at":null,"steps":[]}`
+	jobRefused = `{"id":%d,"name":%q,"status":"completed","conclusion":"failure","started_at":%q,"completed_at":%q,"steps":[]}`
+	jobSkipped = `{"id":%d,"name":%q,"status":"completed","conclusion":"skipped","started_at":%q,"completed_at":%q,"steps":[]}`
+)
+
+func TestInspectRunReadsTheRunnersJobsWhoeverCallsTheWorkflow(t *testing.T) {
+	type job struct{ shape, name string }
+	start := time.Date(2026, 9, 27, 8, 0, 0, 0, time.UTC)
+	// Job i starts i minutes after start and ends 30 seconds later.
+	at := func(i int) time.Time { return start.Add(time.Duration(i) * time.Minute) }
+	for _, caller := range []string{"", "run / ", "Build tickets / "} {
+		for name, tt := range map[string]struct {
+			status string
+			jobs   []job
+			want   RunInfo
+		}{
+			"refused after the model job": {"completed", []job{
+				{jobRan, "ticket FRG-1"}, {jobRan, "model FRG-1 / build"}, {jobRefused, "check FRG-1 / gates"}, {jobRefused, "record FRG-1"},
+			}, RunInfo{LastJobStart: at(1), ModelSucceeded: true, MinutesRefused: true, RefusedAt: at(2).Add(30 * time.Second)}},
+			"refused before the model job": {"completed", []job{
+				{jobRan, "ticket FRG-1"}, {jobRefused, "model FRG-1 / build"}, {jobSkipped, "check FRG-1"},
+			}, RunInfo{CheckSkipped: true, MinutesRefused: true, RefusedAt: at(1).Add(30 * time.Second)}},
+			"only the record refused": {"completed", []job{
+				{jobRan, "ticket FRG-1"}, {jobRan, "model FRG-1 / build"}, {jobRan, "check FRG-1 / gates"}, {jobRan, "pr FRG-1"}, {jobRefused, "record FRG-1"},
+			}, RunInfo{LastJobStart: at(3), ModelSucceeded: true, PROpened: true, MinutesRefused: true, RefusedAt: at(4).Add(30 * time.Second)}},
+			"a build that changed nothing": {"completed", []job{
+				{jobRan, "model FRG-1 / build"}, {jobSkipped, "check FRG-1"}, {jobSkipped, "pr FRG-1"},
+			}, RunInfo{LastJobStart: at(0), ModelSucceeded: true, CheckSkipped: true}},
+			"model still queued": {"in_progress", []job{
+				{jobRan, "ticket FRG-1"}, {jobQueued, "model FRG-1 / build"},
+			}, RunInfo{}},
+			"model running": {"in_progress", []job{
+				{jobRan, "ticket FRG-1"}, {jobRunning, "model FRG-1 / build"},
+			}, RunInfo{LastJobStart: at(1)}},
+			"another run's jobs": {"completed", []job{
+				{jobRan, "model FRG-12 / build"}, {jobRan, "pr FRG-12"},
+			}, RunInfo{}},
+		} {
+			t.Run(caller+name, func(t *testing.T) {
+				var jobs []string
+				for i, j := range tt.jobs {
+					args := []any{i + 1, caller + j.name, at(i).Format(time.RFC3339), at(i).Add(30 * time.Second).Format(time.RFC3339)}
+					jobs = append(jobs, fmt.Sprintf(j.shape, args[:strings.Count(j.shape, "%")]...))
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch path, refused := r.URL.Path, strings.HasSuffix(r.URL.Path, "/annotations"); {
+					case path == "/repos/octo/private/actions/runs/42":
+						_, _ = fmt.Fprintf(w, `{"status":%q,"conclusion":"failure"}`, tt.status)
+					case path == "/repos/octo/private/actions/runs/42/jobs" && r.URL.Query().Get("filter") == "latest":
+						_, _ = fmt.Fprintf(w, `{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(jobs, ","))
+					case refused && strings.HasPrefix(path, "/repos/octo/private/check-runs/"):
+						_, _ = io.WriteString(w, refusal)
+					default:
+						t.Errorf("request = %s", r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+				tt.want.Status, tt.want.Conclusion = tt.status, "failure"
+				got, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+					InspectRun(context.Background(), "octo/private", minutesRunURL, "FRG-1")
+				if err != nil || got != tt.want {
+					t.Fatalf("InspectRun = %+v, %v\nwant %+v", got, err, tt.want)
+				}
+			})
 		}
-	}))
-	defer srv.Close()
-	info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		InspectRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42")
-	if err != nil {
-		t.Fatal(err)
 	}
-	if info.Status != "completed" || info.Conclusion != "failure" || !info.Started || !info.ModelSucceeded || !info.MinutesRefused || info.CheckSkipped {
-		t.Fatalf("info = %+v", info)
-	}
-	for _, want := range []string{
-		"GET /repos/octo/private/actions/runs/42",
-		"GET /repos/octo/private/actions/runs/42/jobs",
-		"GET /repos/octo/private/check-runs/22/annotations",
+}
+
+func TestInspectRunTellsAnotherFailureFromARefusalAndFailsWhenItCannot(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status  int
+		body    string
+		wantErr bool
+	}{
+		"another annotation":  {http.StatusOK, `[{"message":"The self-hosted runner lost communication with the server."}]`, false},
+		"annotations refused": {http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, true},
 	} {
-		found := false
-		for _, path := range paths {
-			if path == want {
-				found = true
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/octo/private/actions/runs/42":
+					_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
+				case "/repos/octo/private/actions/runs/42/jobs":
+					_, _ = io.WriteString(w, `{"total_count":1,"jobs":[{"id":22,"name":"check FRG-1 / gates","status":"completed","conclusion":"failure","steps":[]}]}`)
+				case "/repos/octo/private/check-runs/22/annotations":
+					w.WriteHeader(tt.status)
+					_, _ = io.WriteString(w, tt.body)
+				}
+			}))
+			defer srv.Close()
+			info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+				InspectRun(context.Background(), "octo/private", minutesRunURL, "FRG-1")
+			if (err != nil) != tt.wantErr || info.MinutesRefused {
+				t.Fatalf("InspectRun = %+v, %v, want error %v and no refusal", info, err, tt.wantErr)
 			}
-		}
-		if !found {
-			t.Errorf("requests = %v, want %s", paths, want)
-		}
+		})
 	}
 }
 
-func TestInspectRunReadsUnfinishedRunAsStartedOnlyWhenInProgress(t *testing.T) {
-	for status, wantStarted := range map[string]bool{"queued": false, "in_progress": true} {
-		var jobsAsked bool
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/jobs") {
-				jobsAsked = true
+func TestChecksOutcomeReadsACheckRefusedForMinutesAsUnknown(t *testing.T) {
+	for name, tt := range map[string]struct {
+		required []string
+		status   int
+		want     string
+		wantErr  bool
+	}{
+		"only a refused check":            {[]string{"go"}, http.StatusOK, CheckPending, false},
+		"a refused and a failing check":   {[]string{"go", "web"}, http.StatusOK, CheckFailing, false},
+		"annotations that cannot be read": {[]string{"go"}, http.StatusForbidden, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/octo/private/commits/abc123/check-runs":
+					_, _ = io.WriteString(w, `{"total_count":2,"check_runs":[
+						{"id":7,"name":"go","status":"completed","conclusion":"failure"},
+						{"id":8,"name":"web","status":"completed","conclusion":"failure"}]}`)
+				case "/repos/octo/private/check-runs/7/annotations":
+					w.WriteHeader(tt.status)
+					_, _ = io.WriteString(w, refusal)
+				case "/repos/octo/private/check-runs/8/annotations":
+					_, _ = io.WriteString(w, `[{"message":"Process completed with exit code 1."}]`)
+				default:
+					t.Errorf("request = %s", r.URL)
+				}
+			}))
+			defer srv.Close()
+			got, err := (GitHub{Endpoint: srv.URL, Token: "t", Client: srv.Client()}).
+				ChecksOutcome(context.Background(), "octo/private", "abc123", tt.required)
+			if (err != nil) != tt.wantErr || got != tt.want {
+				t.Fatalf("outcome = %q, %v, want %q, error %v", got, err, tt.want, tt.wantErr)
 			}
-			_, _ = io.WriteString(w, `{"status":"`+status+`","conclusion":null}`)
-		}))
-		info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-			InspectRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42")
-		srv.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Status != status || info.Started != wantStarted || jobsAsked {
-			t.Fatalf("status %s: info %+v jobsAsked %v", status, info, jobsAsked)
-		}
-	}
-}
-
-func TestInspectRunTreatsATicketJobOnlyRunAsNotStarted(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/octo/private/actions/runs/42":
-			_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
-		case "/repos/octo/private/actions/runs/42/jobs":
-			_, _ = io.WriteString(w, `{"total_count":2,"jobs":[`+
-				`{"id":1,"name":"ticket FRG-1","status":"completed","conclusion":"success","steps":[{"name":"Pack"}]},`+
-				`{"id":2,"name":"model FRG-1","status":"completed","conclusion":"failure","steps":[],"check_run_url":"https://api.github.com/repos/octo/private/check-runs/22"}]}`)
-		case "/repos/octo/private/check-runs/22/annotations":
-			_, _ = io.WriteString(w, `[{"message":"The job was not started because recent account payments have failed or your spending limit needs to be increased."}]`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		InspectRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Started || !info.MinutesRefused || info.ModelSucceeded {
-		t.Fatalf("info = %+v, want only the ticket job to have run", info)
-	}
-}
-
-func TestInspectRunReadsASkippedCheckWithoutMinutes(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/octo/private/actions/runs/42":
-			_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
-		case "/repos/octo/private/actions/runs/42/jobs":
-			_, _ = io.WriteString(w, `{"total_count":2,"jobs":[`+
-				`{"id":1,"name":"model FRG-1","status":"completed","conclusion":"success","steps":[{"name":"Build"}]},`+
-				`{"id":2,"name":"check FRG-1","status":"completed","conclusion":"skipped","steps":[]}]}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		InspectRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.MinutesRefused || !info.CheckSkipped || !info.ModelSucceeded || !info.Started {
-		t.Fatalf("info = %+v", info)
-	}
-}
-
-func TestInspectRunReturnsAnAnnotationReadErrorSoTheRunIsLeftAlone(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/octo/private/actions/runs/42":
-			_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
-		case "/repos/octo/private/actions/runs/42/jobs":
-			_, _ = io.WriteString(w, `{"total_count":1,"jobs":[`+
-				`{"id":1,"name":"check FRG-1","status":"completed","conclusion":"failure","steps":[],"check_run_url":"https://api.github.com/repos/octo/private/check-runs/22"}]}`)
-		case "/repos/octo/private/check-runs/22/annotations":
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"message":"Resource not accessible by integration"}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
-		InspectRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42"); err == nil {
-		t.Fatal("InspectRun hid an unreadable annotation, want the run left alone")
+		})
 	}
 }
 

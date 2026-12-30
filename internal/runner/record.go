@@ -206,8 +206,8 @@ const (
 	// StopChecksConfigInvalid reports a .wingman/checks.json at the starting
 	// commit that broke one of the checks file's rules.
 	StopChecksConfigInvalid StopReason = "checks-config-invalid"
-	// StopGitHubMinutes reports a workflow run whose job GitHub refused because
-	// the account's Actions minutes were used up, so the job never started.
+	// StopGitHubMinutes reports a workflow run with a job GitHub refused to start
+	// because the account's Actions minutes were used up or a payment failed.
 	StopGitHubMinutes StopReason = "github-minutes"
 	// StopWorkflowEnded reports a workflow run that ended with no outcome
 	// recorded and was not refused for Actions minutes.

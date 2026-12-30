@@ -18,10 +18,9 @@ type githubMinutesResponse struct {
 }
 
 type githubMinutesPause struct {
-	Account  string    `json:"account"`
-	Reason   string    `json:"reason"`
-	PausedAt time.Time `json:"paused_at"`
-	Until    time.Time `json:"until"`
+	Account string    `json:"account"`
+	Reason  string    `json:"reason"`
+	Until   time.Time `json:"until"`
 }
 
 // githubMinutes serves GET /api/github-minutes: every pause that still holds,
@@ -40,16 +39,9 @@ func (d Deps) githubMinutes(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	out := githubMinutesResponse{Pauses: []githubMinutesPause{}}
 	for _, p := range pauses {
-		if !p.Active(now) {
-			continue
+		if p.Active(now) {
+			out.Pauses = append(out.Pauses, githubMinutesPause{Account: p.Account, Reason: dispatcher.GitHubMinutesReason, Until: p.Until})
 		}
-		reason := p.Reason
-		if reason == "" {
-			reason = "GitHub Actions minutes are used up"
-		}
-		out.Pauses = append(out.Pauses, githubMinutesPause{
-			Account: p.Account, Reason: reason, PausedAt: p.PausedAt, Until: p.Until,
-		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

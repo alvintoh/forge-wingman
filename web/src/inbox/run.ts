@@ -113,7 +113,7 @@ const stopWords: Record<string, string> = {
   "formatter-outside-diff": "Stopped, the formatter changed files outside the change",
   "model-refused": "Stopped, the ticket's model was refused",
   "provider-setting": "Stopped, a provider setting refused the model",
-  "github-minutes": "Stopped, GitHub Actions minutes ran out",
+  "github-minutes": "Stopped, GitHub minutes used up or a payment failed",
   "workflow-ended": "Stopped, its GitHub workflow ended without recording an outcome",
 };
 

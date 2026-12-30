@@ -230,32 +230,24 @@ type fakeQueue struct {
 	stageURLErr error
 
 	// claimedRuns is what ClaimedRuns reports; settledEnded records each
-	// workflow-ended settlement and settledTickets its returned run.
-	claimedRuns       []ClaimedRun
-	claimedRunsErr    error
-	settledEnded      []settleEndedCall
-	settledTickets    map[string]WorkflowSettled
-	settleEndedErr    error
-	minutesStopped    []MinutesStoppedRun
-	minutesStoppedErr error
-	resumed           []resumeMinutesCall
-	resumeMinutesErr  error
-	resumeNotes       map[string]string
-	resumeNoteErr     error
+	// workflow-ended settlement, which returns ticketState.
+	claimedRuns    []StageRun
+	settledEnded   []settleEndedCall
+	ticketState    string
+	minutesStopped []StageRun
+	resumed        []resumeMinutesCall
+	rebuilt        []string
+	rebuildErr     error
 }
 
 type settleEndedCall struct {
-	runID, workflowRunURL, stage, detail string
-	attempt                              int
-	reason                               runner.StopReason
-	at                                   time.Time
+	run    StageRun
+	reason runner.StopReason
+	detail string
 }
 
 type resumeMinutesCall struct {
-	runID    string
-	at       time.Time
-	rerunURL string
-	note     string
+	runID, rerunURL, note string
 }
 
 // stageRunURLCall is one address a poll recorded for a claim's dispatch.
@@ -412,51 +404,37 @@ func (q *fakeQueue) RecordWaitingOn(_ context.Context, runID, condition string) 
 }
 
 // ClaimedRuns reports the claimed runs a poll may ask GitHub about.
-func (q *fakeQueue) ClaimedRuns(context.Context) ([]ClaimedRun, error) {
-	return q.claimedRuns, q.claimedRunsErr
-}
+func (q *fakeQueue) ClaimedRuns(context.Context) ([]StageRun, error) { return q.claimedRuns, nil }
 
-// SettleWorkflowEnded records the settlement and returns the run it closed.
-func (q *fakeQueue) SettleWorkflowEnded(_ context.Context, runID string, attempt int, reason runner.StopReason, detail, workflowRunURL, stage string, at time.Time) (WorkflowSettled, bool, error) {
-	if q.settleEndedErr != nil {
-		return WorkflowSettled{}, false, q.settleEndedErr
-	}
-	q.settledEnded = append(q.settledEnded, settleEndedCall{runID: runID, attempt: attempt, reason: reason, detail: detail, workflowRunURL: workflowRunURL, stage: stage, at: at})
-	out, ok := q.settledTickets[runID]
-	if !ok {
-		out = WorkflowSettled{RunID: runID, Ticket: runID, Attempt: attempt, Stage: stage}
-	}
-	return out, true, nil
+// SettleWorkflowEnded records the settlement.
+func (q *fakeQueue) SettleWorkflowEnded(_ context.Context, run StageRun, reason runner.StopReason, detail string, _ time.Time) (string, bool, error) {
+	q.settledEnded = append(q.settledEnded, settleEndedCall{run: run, reason: reason, detail: detail})
+	return q.ticketState, true, nil
 }
 
 // MinutesStoppedRuns reports the runs stopped for GitHub minutes.
-func (q *fakeQueue) MinutesStoppedRuns(context.Context) ([]MinutesStoppedRun, error) {
-	return q.minutesStopped, q.minutesStoppedErr
+func (q *fakeQueue) MinutesStoppedRuns(context.Context) ([]StageRun, error) {
+	return q.minutesStopped, nil
 }
 
-// ResumeMinutesStopped records the resume and returns the state the run takes.
-func (q *fakeQueue) ResumeMinutesStopped(_ context.Context, runID string, at time.Time, rerunURL, note string) (MinutesResumed, error) {
-	if q.resumeMinutesErr != nil {
-		return MinutesResumed{}, q.resumeMinutesErr
-	}
-	q.resumed = append(q.resumed, resumeMinutesCall{runID: runID, at: at, rerunURL: rerunURL, note: note})
-	attempt := 1
+// ResumeMinutesStopped records the resume and queues the run as a private candidate.
+func (q *fakeQueue) ResumeMinutesStopped(_ context.Context, runID string, _ time.Time, rerunURL, note string) (int, error) {
+	q.resumed = append(q.resumed, resumeMinutesCall{runID: runID, rerunURL: rerunURL, note: note})
+	i := slices.IndexFunc(q.minutesStopped, func(r StageRun) bool { return r.RunID == runID })
+	run := q.minutesStopped[i]
 	if rerunURL == "" {
-		attempt = 2
+		run.Attempt++
 	}
-	return MinutesResumed{State: "queued", Attempt: attempt}, nil
+	q.candidates = append(q.candidates, Candidate{RunID: runID, Repo: run.Repo, Size: "S", Private: true, Attempt: run.Attempt, ResumeURL: rerunURL})
+	return run.Attempt, nil
 }
 
-// RebuildClaim records the rebuild note and the next attempt a refused rerun
-// moves the claimed run to.
-func (q *fakeQueue) RebuildClaim(_ context.Context, runID string, attempt int, note string, _ time.Time) (int, error) {
-	if q.resumeNoteErr != nil {
-		return 0, q.resumeNoteErr
+// RebuildClaim records the note a refused rerun is built again with.
+func (q *fakeQueue) RebuildClaim(_ context.Context, _ string, attempt int, note string, _ time.Time) (int, error) {
+	if q.rebuildErr != nil {
+		return 0, q.rebuildErr
 	}
-	if q.resumeNotes == nil {
-		q.resumeNotes = map[string]string{}
-	}
-	q.resumeNotes[runID] = note
+	q.rebuilt = append(q.rebuilt, note)
 	return attempt + 1, nil
 }
 
@@ -777,103 +755,61 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 	}
 }
 
-// fakeWorkflowRuns answers InspectRun and RunArtifacts from maps keyed by workflow run
-// URL, recording each read.
+// fakeWorkflowRuns answers InspectRun and RunArtifacts from maps keyed by workflow
+// run URL; a URL no map holds is a queued run.
 type fakeWorkflowRuns struct {
-	infos         map[string]RunInfo
-	infoErr       map[string]error
-	artifacts     map[string][]RunArtifact
-	artifactsErr  map[string]error
-	inspected     []string
-	artifactCalls []string
+	infos     map[string]RunInfo
+	infoErr   map[string]error
+	artifacts map[string][]RunArtifact
 }
 
-func (r *fakeWorkflowRuns) InspectRun(_ context.Context, repo, runURL string) (RunInfo, error) {
-	r.inspected = append(r.inspected, runURL)
+func (r *fakeWorkflowRuns) InspectRun(_ context.Context, _, runURL, _ string) (RunInfo, error) {
 	if err := r.infoErr[runURL]; err != nil {
 		return RunInfo{}, err
 	}
-	info, ok := r.infos[runURL]
-	if !ok {
-		return RunInfo{Repo: repo, Status: "queued"}, nil
+	if info, ok := r.infos[runURL]; ok {
+		return info, nil
 	}
-	if info.Repo == "" {
-		info.Repo = repo
-	}
-	return info, nil
+	return RunInfo{Status: "queued"}, nil
 }
 
-func (r *fakeWorkflowRuns) RunArtifacts(_ context.Context, repo, runURL string) ([]RunArtifact, error) {
-	r.artifactCalls = append(r.artifactCalls, runURL)
-	if err := r.artifactsErr[runURL]; err != nil {
-		return nil, err
-	}
+func (r *fakeWorkflowRuns) RunArtifacts(_ context.Context, _, runURL string) ([]RunArtifact, error) {
 	return r.artifacts[runURL], nil
 }
 
 // fakeMinutes holds the pauses a poll reads and writes.
 type fakeMinutes struct {
-	pauses   []GitHubMinutesPause
-	readErr  error
-	startErr error
-	probeErr error
-	clearErr error
-	started  []GitHubMinutesPause
-	probes   []probeCall
-	cleared  []string
-}
-
-type probeCall struct {
-	account, repo, runID, runURL string
-	at                           time.Time
+	pauses  []GitHubMinutesPause
+	readErr error
+	started int
+	probes  []GitHubMinutesPause
 }
 
 func (m *fakeMinutes) Pauses(context.Context) ([]GitHubMinutesPause, error) {
-	if m.readErr != nil {
-		return nil, m.readErr
-	}
-	return slices.Clone(m.pauses), nil
+	return slices.Clone(m.pauses), m.readErr
 }
 
 func (m *fakeMinutes) StartPause(_ context.Context, p GitHubMinutesPause, at time.Time) (bool, error) {
-	if m.startErr != nil {
-		return false, m.startErr
+	if slices.ContainsFunc(m.pauses, func(q GitHubMinutesPause) bool { return q.Account == p.Account && q.Active(at) }) {
+		return false, nil
 	}
-	for _, existing := range m.pauses {
-		if existing.Account == p.Account && existing.Active(at) {
-			return false, nil
-		}
-	}
-	m.started = append(m.started, p)
+	m.started++
 	m.pauses = append(m.pauses, p)
 	return true, nil
 }
 
 func (m *fakeMinutes) RecordProbe(_ context.Context, account, repo, runID, runURL string, at time.Time) error {
-	if m.probeErr != nil {
-		return m.probeErr
-	}
-	m.probes = append(m.probes, probeCall{account: account, repo: repo, runID: runID, runURL: runURL, at: at})
 	for i := range m.pauses {
-		if m.pauses[i].Account == account && m.pauses[i].Active(at) {
-			m.pauses[i].LastProbeAt, m.pauses[i].ProbeRepo, m.pauses[i].ProbeRunID, m.pauses[i].ProbeRunURL = at, repo, runID, runURL
+		if p := &m.pauses[i]; p.Account == account {
+			p.LastProbeAt, p.ProbeRepo, p.ProbeRunID, p.ProbeRunURL = at, repo, runID, runURL
+			m.probes = append(m.probes, *p)
 		}
 	}
 	return nil
 }
 
 func (m *fakeMinutes) ClearPause(_ context.Context, account string) error {
-	if m.clearErr != nil {
-		return m.clearErr
-	}
-	m.cleared = append(m.cleared, account)
-	kept := m.pauses[:0]
-	for _, p := range m.pauses {
-		if p.Account != account {
-			kept = append(kept, p)
-		}
-	}
-	m.pauses = kept
+	m.pauses = slices.DeleteFunc(m.pauses, func(p GitHubMinutesPause) bool { return p.Account == account })
 	return nil
 }
 

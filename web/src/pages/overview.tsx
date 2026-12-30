@@ -50,15 +50,19 @@ export function Inbox() {
   const read = { ...listRead, state: projects };
   const { known, choose } = useKnownProject(projects.projects, projects.status === "ready");
   const running = useRunning();
-  const minutes = useRead("/api/github-minutes", isGitHubMinutes, "githubMinutesNotRead");
+  const { reload: reloadMinutes, ...minutes } = useRead(
+    "/api/github-minutes",
+    isGitHubMinutes,
+    "githubMinutesNotRead",
+  );
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { state: inFlight, refresh: refreshRunning, fetching: runningFetching } = running;
   const refresh = useCallback(() => {
     refreshInbox();
     refreshProjects();
     refreshRunning();
-    minutes.reload();
-  }, [refreshInbox, refreshProjects, refreshRunning, minutes.reload]);
+    reloadMinutes();
+  }, [refreshInbox, refreshProjects, refreshRunning, reloadMinutes]);
 
   // The oldest read the page draws once the inbox and the projects have landed: the clock's age, and
   // the age a failed re-read names. The runs in flight join it once their read has landed, so a

@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,355 +14,388 @@ import (
 
 const minutesRunURL = "https://github.com/octo/private/actions/runs/42"
 
+// refusedAt is a refusal earlier on pollAt's day, and minutesReset its month's end.
+var (
+	refusedAt    = pollAt.Add(-time.Hour)
+	minutesReset = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+)
+
 func minutesConfig(repos ...string) Config {
 	c := buildConfig
 	c.Repos = repos
 	return c
 }
 
-func TestGitHubMinutesResetIsTheFirstOfNextMonthUTCAndProbesRunDaily(t *testing.T) {
-	at := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
-	reset := GitHubMinutesReset(at)
-	if want := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC); !reset.Equal(want) {
-		t.Fatalf("reset = %v, want %v", reset, want)
-	}
-	p := GitHubMinutesPause{Account: "octo", Until: time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), LastProbeAt: at}
-	if p.MayProbe(at.Add(time.Hour)) {
-		t.Fatal("MayProbe allowed a second probe on the same UTC day")
-	}
-	if !p.MayProbe(time.Date(2027, 1, 1, 0, 1, 0, 0, time.UTC)) {
-		t.Fatal("MayProbe withheld the next UTC day's probe")
-	}
-	if p.MayProbe(p.Until) {
-		t.Fatal("MayProbe allowed a probe after the pause ended")
-	}
+// refusedRun is a completed workflow run GitHub refused a job of.
+func refusedRun() RunInfo {
+	return RunInfo{Status: "completed", Conclusion: "failure", MinutesRefused: true, RefusedAt: refusedAt}
 }
 
-func TestPollSettlesAnEndedRunRefusedForMinutesAndPausesItsAccount(t *testing.T) {
-	q := &fakeQueue{
-		claimedRuns:    []ClaimedRun{{RunID: "FRG-1", Ticket: "FRG-1", Repo: "octo/private", Attempt: 2, WorkflowRunURL: minutesRunURL}},
-		settledTickets: map[string]WorkflowSettled{
-			"FRG-1": {RunID: "FRG-1", Ticket: "FRG-1", Attempt: 2, TicketState: "state-1"},
-		},
-	}
-	runs := &fakeWorkflowRuns{infos: map[string]RunInfo{
-		minutesRunURL: {Status: "completed", Conclusion: "failure", Started: true, MinutesRefused: true, ModelSucceeded: true},
-	}}
-	minutes := &fakeMinutes{}
-	notices := &fakeNotices{}
-	tickets := &fakeTicketStates{}
-	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes, d.Notices, d.TicketStates = runs, minutes, notices, tickets
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(q.settledEnded) != 1 {
-		t.Fatalf("settled %+v, want one", q.settledEnded)
-	}
-	got := q.settledEnded[0]
-	if got.reason != runner.StopGitHubMinutes || got.attempt != 2 || got.workflowRunURL != minutesRunURL || got.stage != "" {
-		t.Fatalf("settled call = %+v", got)
-	}
-	if !strings.Contains(got.detail, "GitHub Actions minutes are used up") {
-		t.Fatalf("detail = %q, want it to say minutes were used up", got.detail)
-	}
-	if len(tickets.restored) != 1 || tickets.restored[0].ticket != "FRG-1" || tickets.restored[0].state != "state-1" {
-		t.Fatalf("restored = %+v, want the claimed ticket put back", tickets.restored)
-	}
-	if len(minutes.started) != 1 {
-		t.Fatalf("pauses started = %+v, want one", minutes.started)
-	}
-	started := minutes.started[0]
-	if started.Account != "octo" || !started.Until.Equal(GitHubMinutesReset(pollAt)) || !started.LastProbeAt.Equal(pollAt) {
-		t.Fatalf("pause = %+v, want octo until %v with no probe before the next UTC day", started, GitHubMinutesReset(pollAt))
-	}
-	if len(notices.raised) != 1 || notices.raised[0].ID != githubMinutesNoticeID("octo", GitHubMinutesReset(pollAt)) {
-		t.Fatalf("notices = %+v, want one pause notice", notices.raised)
-	}
-	if !strings.Contains(notices.raised[0].Detail, "GitHub Actions minutes are used up") ||
-		!strings.Contains(notices.raised[0].Detail, "2026-10-01") {
-		t.Fatalf("notice = %+v, want why and expected end", notices.raised[0])
-	}
+// octoPause is an active pause last tried at triedAt.
+func octoPause(triedAt time.Time) GitHubMinutesPause {
+	return GitHubMinutesPause{Account: "octo", PausedAt: triedAt, Until: minutesReset, LastProbeAt: triedAt}
 }
 
-func TestPollSettlesANonMinutesWorkflowEndingWithItsOwnReason(t *testing.T) {
-	const url = "https://github.com/octo/private/actions/runs/43"
-	q := &fakeQueue{claimedRuns: []ClaimedRun{{RunID: "FRG-1", Ticket: "FRG-1", Repo: "octo/private", WorkflowRunURL: url}}}
-	runs := &fakeWorkflowRuns{infos: map[string]RunInfo{url: {Status: "completed", Conclusion: "cancelled"}}}
-	minutes := &fakeMinutes{}
-	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes = runs, minutes
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(q.settledEnded) != 1 || q.settledEnded[0].reason != runner.StopWorkflowEnded {
-		t.Fatalf("settled = %+v, want workflow-ended", q.settledEnded)
-	}
-	if len(minutes.started) != 0 {
-		t.Fatalf("pauses = %+v, want none for a non-minutes ending", minutes.started)
-	}
+func minutesRun(id string) StageRun {
+	return StageRun{RunID: id, Ticket: id, Repo: "octo/private", WorkflowRunURL: minutesRunURL}
 }
 
-func TestPollLeavesRunsGitHubSaysAreUnfinishedOrCannotBeAskedAbout(t *testing.T) {
-	const (
-		queuedURL     = "https://github.com/octo/private/actions/runs/44"
-		inProgressURL = "https://github.com/octo/private/actions/runs/45"
-		errorURL      = "https://github.com/octo/private/actions/runs/46"
-	)
-	q := &fakeQueue{claimedRuns: []ClaimedRun{
-		{RunID: "FRG-q", Repo: "octo/private", WorkflowRunURL: queuedURL},
-		{RunID: "FRG-i", Repo: "octo/private", WorkflowRunURL: inProgressURL},
-		{RunID: "FRG-e", Repo: "octo/private", WorkflowRunURL: errorURL},
-		{RunID: "FRG-no-url", Repo: "octo/private"},
-	}}
-	runs := &fakeWorkflowRuns{
-		infos: map[string]RunInfo{
-			queuedURL:     {Status: "queued"},
-			inProgressURL: {Status: "in_progress", Started: true},
-		},
-		infoErr: map[string]error{errorURL: errors.New("forbidden")},
-	}
-	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.Runs = runs
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(q.settledEnded) != 0 {
-		t.Fatalf("settled = %+v, want every unfinished or unreadable run left alone", q.settledEnded)
-	}
-	if slices.Contains(runs.inspected, "") {
-		t.Fatalf("inspected = %v, want the run with no address never asked about", runs.inspected)
-	}
-}
-
-func TestPollHoldsPrivateRepositoriesWhileMinutesPausedAndLetsPublicCarryOn(t *testing.T) {
-	until := GitHubMinutesReset(pollAt)
-	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{{
-		Account: "octo", PausedAt: pollAt.Add(-time.Hour), Until: until, LastProbeAt: pollAt, Reason: minutesReasonText,
-	}}}
-	q := &fakeQueue{candidates: []Candidate{
-		{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true, Priority: 1},
-		{RunID: "FRG-2", Repo: "octo/public", Size: "S", Private: false, Priority: 2},
-		{RunID: "FRG-3", Repo: "other/private", Size: "S", Private: true, Priority: 3},
-	}}
-	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.Minutes = minutes
+func pollMinutes(t *testing.T, d Deps) {
+	t.Helper()
 	if _, err := Poll(context.Background(), d, minutesConfig("octo/private", "octo/public", "other/private")); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(q.claimed, []string{"FRG-2", "FRG-3"}) {
-		t.Fatalf("claimed = %v, want the public run and the other account's private run", q.claimed)
-	}
-	for _, call := range q.tryClaims {
-		if call.runID == "FRG-1" {
-			t.Fatalf("tried to claim the paused private run")
+}
+
+func TestMayProbeAllowsOneTryPerUTCDayUntilTheReset(t *testing.T) {
+	late := time.Date(2026, 9, 27, 23, 50, 0, 0, time.UTC)
+	p := octoPause(late)
+	for name, tt := range map[string]struct {
+		at   time.Time
+		want bool
+	}{
+		"the same UTC day":  {late.Add(5 * time.Minute), false},
+		"the next UTC day":  {late.Add(10 * time.Minute), true},
+		"the reset":         {minutesReset, false},
+		"a year on the day": {late.AddDate(1, 0, 0), false},
+	} {
+		if got := p.MayProbe(tt.at); got != tt.want {
+			t.Errorf("%s: MayProbe = %v, want %v", name, got, tt.want)
 		}
 	}
 }
 
-func TestPollAllowsOnePrivateProbePerUTCDayAndRecordsIt(t *testing.T) {
-	until := GitHubMinutesReset(pollAt)
-	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{{
-		Account: "octo", PausedAt: pollAt.Add(-48 * time.Hour), Until: until,
-		LastProbeAt: pollAt.Add(-24 * time.Hour), Reason: minutesReasonText,
-	}}}
-	candidates := []Candidate{
-		{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true, Priority: 1},
-		{RunID: "FRG-2", Repo: "octo/private", Size: "S", Private: true, Priority: 2},
-		{RunID: "FRG-3", Repo: "octo/public", Size: "S", Private: false, Priority: 3},
-	}
-	q := &fakeQueue{candidates: candidates}
-	w := &fakeWorkflow{url: "https://github.com/octo/private/actions/runs/7"}
-	d := pollDeps(fakeSource{}, q, w)
-	d.Minutes = minutes
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private", "octo/public")); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(q.claimed, []string{"FRG-1", "FRG-3"}) {
-		t.Fatalf("claimed = %v, want one private probe and the public run", q.claimed)
-	}
-	if len(w.claims) != 2 || w.claims[0].ProbeAccount != "octo" || w.claims[1].ProbeAccount != "" {
-		t.Fatalf("claims = %+v, want the private claim marked as the probe", w.claims)
-	}
-	if len(minutes.probes) != 1 || minutes.probes[0].account != "octo" || minutes.probes[0].runID != "FRG-1" {
-		t.Fatalf("probes = %+v, want FRG-1 recorded", minutes.probes)
-	}
-
-	q2 := &fakeQueue{candidates: candidates}
-	d2 := pollDeps(fakeSource{}, q2, &fakeWorkflow{})
-	d2.Minutes = minutes
-	if _, err := Poll(context.Background(), d2, minutesConfig("octo/private", "octo/public")); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(q2.claimed, []string{"FRG-3"}) {
-		t.Fatalf("second poll claimed = %v, want no second private probe the same UTC day", q2.claimed)
-	}
-}
-
-func TestPollClearsAPauseWhenItsProbeStartsAndResumesSavedResults(t *testing.T) {
-	const (
-		oldURL   = "https://github.com/octo/private/actions/runs/50"
-		probeURL = "https://github.com/octo/private/actions/runs/51"
-	)
-	until := GitHubMinutesReset(pollAt)
-	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{{
-		Account: "octo", PausedAt: pollAt.Add(-24 * time.Hour), Until: until,
-		LastProbeAt: pollAt.Add(-time.Hour), ProbeRepo: "octo/private", ProbeRunID: "FRG-p", ProbeRunURL: probeURL,
-	}}}
-	runs := &fakeWorkflowRuns{
-		infos: map[string]RunInfo{
-			probeURL: {Status: "in_progress", Started: true},
-			oldURL:   {Status: "completed", ModelSucceeded: true},
-		},
-		artifacts: map[string][]RunArtifact{
-			oldURL: {{Name: "ticket"}, {Name: "runner"}, {Name: "bundle"}},
-		},
-	}
-	q := &fakeQueue{minutesStopped: []MinutesStoppedRun{{
-		RunID: "FRG-2", Ticket: "FRG-2", Repo: "octo/private", Attempt: 1, WorkflowRunURL: oldURL,
-	}}}
-	notices := &fakeNotices{}
-	d := pollDeps(fakeSource{issues: []Issue{{ID: "FRG-2", StateType: "started"}}}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes, d.Notices = runs, minutes, notices
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(minutes.cleared, []string{"octo"}) {
-		t.Fatalf("cleared = %v, want the pause cleared", minutes.cleared)
-	}
-	if len(q.resumed) != 1 || q.resumed[0].rerunURL != oldURL || q.resumed[0].note != "" {
-		t.Fatalf("resumed = %+v, want the saved result continued", q.resumed)
-	}
-	if !slices.Contains(notices.cleared, githubMinutesNoticeID("octo", until)) {
-		t.Fatalf("cleared notices = %v, want the pause notice cleared", notices.cleared)
-	}
-}
-
-func TestPollResumesExpiredPauseAndRebuildsWhenTheSavedResultIsGone(t *testing.T) {
-	const oldURL = "https://github.com/octo/private/actions/runs/60"
-	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{{
-		Account: "octo", PausedAt: pollAt.Add(-40 * 24 * time.Hour), Until: pollAt.Add(-time.Hour), Reason: minutesReasonText,
-	}}}
-	runs := &fakeWorkflowRuns{
-		infos:     map[string]RunInfo{oldURL: {Status: "completed", ModelSucceeded: true}},
-		artifacts: map[string][]RunArtifact{oldURL: {{Name: "bundle", Expired: true}}},
-	}
-	q := &fakeQueue{minutesStopped: []MinutesStoppedRun{{
-		RunID: "FRG-2", Ticket: "FRG-2", Repo: "octo/private", Attempt: 1, WorkflowRunURL: oldURL,
-	}}}
-	d := pollDeps(fakeSource{issues: []Issue{{ID: "FRG-2", StateType: "started"}}}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes = runs, minutes
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(minutes.cleared, []string{"octo"}) {
-		t.Fatalf("cleared = %v, want the expired pause cleared", minutes.cleared)
-	}
-	if len(q.resumed) != 1 || q.resumed[0].rerunURL != "" || q.resumed[0].note != minutesRebuildUnavailable {
-		t.Fatalf("resumed = %+v, want a fresh build saying why", q.resumed)
-	}
-}
-
-func TestPollNeverRestartsAHeldTicketWhenAPauseEnds(t *testing.T) {
-	const oldURL = "https://github.com/octo/private/actions/runs/70"
-	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{{
-		Account: "octo", PausedAt: pollAt.Add(-time.Hour), Until: pollAt.Add(-time.Minute),
-	}}}
-	q := &fakeQueue{minutesStopped: []MinutesStoppedRun{{
-		RunID: "FRG-2", Ticket: "FRG-2", Repo: "octo/private", Attempt: 1, WorkflowRunURL: oldURL,
-	}}}
-	d := pollDeps(fakeSource{issues: []Issue{{ID: "FRG-2", StateType: "started", Labels: []string{holdTicketLabel}}}}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes = &fakeWorkflowRuns{}, minutes
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(q.resumed) != 0 {
-		t.Fatalf("resumed = %+v, want a wingman:hold ticket never restarted", q.resumed)
-	}
-}
-
-func TestPollRaisesOnePauseNoticeForSeveralRefusedRuns(t *testing.T) {
-	const secondURL = "https://github.com/octo/private/actions/runs/81"
-	q := &fakeQueue{claimedRuns: []ClaimedRun{
-		{RunID: "FRG-1", Ticket: "FRG-1", Repo: "octo/private", WorkflowRunURL: minutesRunURL},
-		{RunID: "FRG-2", Ticket: "FRG-2", Repo: "octo/private", WorkflowRunURL: secondURL},
-	}}
-	runs := &fakeWorkflowRuns{infos: map[string]RunInfo{
-		minutesRunURL: {Status: "completed", MinutesRefused: true},
-		secondURL:     {Status: "completed", MinutesRefused: true},
-	}}
-	minutes := &fakeMinutes{}
-	notices := &fakeNotices{}
+func TestPollSettlesRefusedRunsAndPausesTheirAccountWithOneNotice(t *testing.T) {
+	one, two := minutesRun("FRG-1"), minutesRun("FRG-2")
+	q := &fakeQueue{claimedRuns: []StageRun{one, two}, ticketState: "state-1"}
+	minutes, notices, tickets := &fakeMinutes{}, &fakeNotices{}, &fakeTicketStates{}
 	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
-	d.Runs, d.Minutes, d.Notices = runs, minutes, notices
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
+	d.Runs = &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: refusedRun()}}
+	d.Minutes, d.Notices, d.TicketStates = minutes, notices, tickets
+	pollMinutes(t, d)
+	if len(q.settledEnded) != 2 || q.settledEnded[0].run != one || q.settledEnded[0].reason != runner.StopGitHubMinutes ||
+		!strings.Contains(q.settledEnded[0].detail, "minutes are used up or a payment failed") {
+		t.Fatalf("settled = %+v, want both runs stopped for minutes", q.settledEnded)
 	}
-	if len(q.settledEnded) != 2 {
-		t.Fatalf("settled = %+v, want both", q.settledEnded)
+	if len(tickets.restored) != 2 || tickets.restored[0].ticket != "FRG-1" || tickets.restored[0].state != "state-1" {
+		t.Fatalf("restored = %+v, want each ticket put back", tickets.restored)
 	}
-	if len(minutes.started) != 1 {
-		t.Fatalf("pauses = %+v, want one account pause", minutes.started)
+	want := GitHubMinutesPause{Account: "octo", PausedAt: pollAt, Until: minutesReset, LastProbeAt: refusedAt}
+	if !reflect.DeepEqual(minutes.pauses, []GitHubMinutesPause{want}) {
+		t.Fatalf("pauses = %+v, want %+v", minutes.pauses, want)
 	}
-	if len(notices.raised) != 1 {
-		t.Fatalf("notices = %+v, want one message for the pause, not one per ticket", notices.raised)
-	}
-}
-
-func TestPollCarriesTheResumeURLIntoTheClaimAndFallsBackWhenRerunFails(t *testing.T) {
-	const oldURL = "https://github.com/octo/private/actions/runs/90"
-	q := &fakeQueue{candidates: []Candidate{{
-		RunID: "FRG-1", Repo: "octo/private", Size: "S", Priority: 1, ResumeURL: oldURL,
-	}}}
-	w := &fakeWorkflow{errOnResume: true, url: "https://github.com/octo/private/actions/runs/91"}
-	d := pollDeps(fakeSource{}, q, w)
-	if _, err := Poll(context.Background(), d, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(w.claims) != 1 || w.claims[0].ResumeURL != "" || w.claims[0].Attempt != 1 {
-		t.Fatalf("claims = %+v, want the fresh fallback claim on the next attempt", w.claims)
-	}
-	if q.resumeNotes["FRG-1"] != minutesRebuildRerunFailed {
-		t.Fatalf("resume notes = %v, want the rebuild reason recorded", q.resumeNotes)
-	}
-
-	q2 := &fakeQueue{candidates: []Candidate{{
-		RunID: "FRG-1", Repo: "octo/private", Size: "S", Priority: 1, ResumeURL: oldURL,
-	}}}
-	w2 := &fakeWorkflow{url: oldURL}
-	d2 := pollDeps(fakeSource{}, q2, w2)
-	if _, err := Poll(context.Background(), d2, minutesConfig("octo/private")); err != nil {
-		t.Fatal(err)
-	}
-	if len(w2.claims) != 1 || w2.claims[0].ResumeURL != oldURL {
-		t.Fatalf("claims = %+v, want the claim to continue the saved result", w2.claims)
+	if len(notices.raised) != 1 || !notices.raised[0].Until.Equal(minutesReset) ||
+		!strings.Contains(notices.raised[0].Detail, "minutes are used up or a payment failed for octo") ||
+		!strings.Contains(notices.raised[0].Detail, "2026-10-01") {
+		t.Fatalf("notices = %+v, want one saying why and until when", notices.raised)
 	}
 }
 
-func TestSavedResultAvailableNeedsTheModelResultAndItsArtifacts(t *testing.T) {
-	const url = "https://github.com/octo/private/actions/runs/95"
+func TestPollPausesFromTheRefusalNotFromThePollThatReadsIt(t *testing.T) {
+	endOfMonth := time.Date(2026, 10, 31, 23, 58, 0, 0, time.UTC)
 	for name, tt := range map[string]struct {
-		info      RunInfo
-		artifacts []RunArtifact
-		stage     string
-		want      bool
+		now       time.Time
+		refusedAt time.Time
+		want      time.Time
 	}{
-		"bundle kept":          {RunInfo{Status: "completed", ModelSucceeded: true}, []RunArtifact{{Name: "ticket"}, {Name: "bundle"}}, "", true},
-		"plan kept":            {RunInfo{Status: "completed", ModelSucceeded: true}, []RunArtifact{{Name: "ticket"}, {Name: "plan"}}, StagePlan, true},
-		"plan missing":         {RunInfo{Status: "completed", ModelSucceeded: true}, []RunArtifact{{Name: "ticket"}}, StagePlan, false},
-		"no change":            {RunInfo{Status: "completed", ModelSucceeded: true, CheckSkipped: true}, []RunArtifact{{Name: "ticket"}}, "", true},
-		"model did not finish": {RunInfo{Status: "completed"}, []RunArtifact{{Name: "bundle"}}, "", false},
-		"artifact expired":     {RunInfo{Status: "completed", ModelSucceeded: true}, []RunArtifact{{Name: "bundle", Expired: true}}, "", false},
-		"no artifacts":         {RunInfo{Status: "completed", ModelSucceeded: true}, nil, "", false},
+		"read before the reset":         {endOfMonth.Add(time.Minute), endOfMonth, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		"read after the reset":          {endOfMonth.Add(7 * time.Minute), endOfMonth, time.Time{}},
+		"no refusal time given":         {endOfMonth, time.Time{}, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		"a refusal time in the future":  {endOfMonth, endOfMonth.AddDate(1, 0, 0), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		"december resets in next year":  {time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"the reset instant is not held": {time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), endOfMonth, time.Time{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			runs := &fakeWorkflowRuns{
-				infos:     map[string]RunInfo{url: tt.info},
-				artifacts: map[string][]RunArtifact{url: tt.artifacts},
+			info := refusedRun()
+			info.RefusedAt = tt.refusedAt
+			q, minutes := &fakeQueue{claimedRuns: []StageRun{minutesRun("FRG-1")}}, &fakeMinutes{}
+			d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+			d.Now = func() time.Time { return tt.now }
+			d.Runs, d.Minutes = &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: info}}, minutes
+			pollMinutes(t, d)
+			if len(q.settledEnded) != 1 || q.settledEnded[0].reason != runner.StopGitHubMinutes {
+				t.Fatalf("settled = %+v, want the run stopped for minutes either way", q.settledEnded)
 			}
-			got, err := savedResultAvailable(context.Background(), runs, "octo/private", url, tt.stage, pollAt)
-			if err != nil || got != tt.want {
-				t.Fatalf("savedResultAvailable = %v, %v, want %v", got, err, tt.want)
+			if tt.want.IsZero() {
+				if minutes.started != 0 {
+					t.Fatalf("pauses started = %d, want none once the reset passed", minutes.started)
+				}
+				return
+			}
+			if len(minutes.pauses) != 1 || !minutes.pauses[0].Until.Equal(tt.want) {
+				t.Fatalf("pauses = %+v, want one until %v", minutes.pauses, tt.want)
+			}
+		})
+	}
+}
+
+func TestPollSettlesAnotherEndingWithItsOwnReasonAndPausesNothing(t *testing.T) {
+	q, minutes := &fakeQueue{claimedRuns: []StageRun{minutesRun("FRG-1")}}, &fakeMinutes{}
+	d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+	d.Runs = &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: {Status: "completed", Conclusion: "cancelled", PROpened: true}}}
+	d.Minutes = minutes
+	pollMinutes(t, d)
+	if len(q.settledEnded) != 1 || q.settledEnded[0].reason != runner.StopWorkflowEnded ||
+		!strings.Contains(q.settledEnded[0].detail, "ended as cancelled") || !strings.Contains(q.settledEnded[0].detail, "pull request is open") {
+		t.Fatalf("settled = %+v, want workflow-ended naming the ending and the pull request", q.settledEnded)
+	}
+	if len(minutes.pauses) != 0 {
+		t.Fatalf("pauses = %+v, want none", minutes.pauses)
+	}
+}
+
+func TestPollLeavesAnUnfinishedOrUnreadableRunAlone(t *testing.T) {
+	for name, runs := range map[string]*fakeWorkflowRuns{
+		"queued":      {infos: map[string]RunInfo{minutesRunURL: {Status: "queued"}}},
+		"in progress": {infos: map[string]RunInfo{minutesRunURL: {Status: "in_progress"}}},
+		"unreadable":  {infoErr: map[string]error{minutesRunURL: errors.New("forbidden")}},
+	} {
+		q := &fakeQueue{claimedRuns: []StageRun{minutesRun("FRG-1")}}
+		d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+		d.Runs = runs
+		pollMinutes(t, d)
+		if len(q.settledEnded) != 0 {
+			t.Errorf("%s: settled = %+v, want the run left alone", name, q.settledEnded)
+		}
+	}
+}
+
+func TestPollHoldsOnlyThePausedAccountsPrivateRepositories(t *testing.T) {
+	candidates := []Candidate{
+		{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true},
+		{RunID: "FRG-2", Repo: "octo/public", Size: "S"},
+		{RunID: "FRG-3", Repo: "other/private", Size: "S", Private: true},
+	}
+	for name, tt := range map[string]struct {
+		minutes *fakeMinutes
+		want    []string
+	}{
+		"one account paused": {&fakeMinutes{pauses: []GitHubMinutesPause{octoPause(refusedAt)}}, []string{"FRG-2", "FRG-3"}},
+		"unreadable pauses":  {&fakeMinutes{readErr: errors.New("unavailable")}, []string{"FRG-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := &fakeQueue{candidates: slices.Clone(candidates)}
+			d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+			d.Minutes = tt.minutes
+			pollMinutes(t, d)
+			if !slices.Equal(q.claimed, tt.want) {
+				t.Fatalf("claimed = %v, want %v", q.claimed, tt.want)
+			}
+		})
+	}
+}
+
+func TestPollTriesOnePrivateBuildADay(t *testing.T) {
+	const tryURL = "https://github.com/octo/private/actions/runs/7"
+	candidates := []Candidate{
+		{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true},
+		{RunID: "FRG-2", Repo: "octo/private", Size: "S", Private: true},
+	}
+	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{octoPause(pollAt.Add(-24 * time.Hour))}}
+	for i, want := range [][]string{{"FRG-1"}, nil} {
+		q := &fakeQueue{candidates: slices.Clone(candidates)}
+		d := pollDeps(fakeSource{}, q, &fakeWorkflow{url: tryURL})
+		d.Minutes = minutes
+		pollMinutes(t, d)
+		if !slices.Equal(q.claimed, want) {
+			t.Fatalf("poll %d claimed %v, want %v", i+1, q.claimed, want)
+		}
+	}
+	want := octoPause(pollAt)
+	want.PausedAt, want.ProbeRepo, want.ProbeRunID, want.ProbeRunURL = pollAt.Add(-24*time.Hour), "octo/private", "FRG-1", tryURL
+	if !reflect.DeepEqual(minutes.probes, []GitHubMinutesPause{want}) {
+		t.Fatalf("tries recorded = %+v, want %+v", minutes.probes, want)
+	}
+}
+
+func TestPollRecordsATryAtItsClaimSoAJobStartedDuringTheDispatchCounts(t *testing.T) {
+	minutes := &fakeMinutes{pauses: []GitHubMinutesPause{octoPause(pollAt.Add(-24 * time.Hour))}}
+	w := &fakeWorkflow{url: minutesRunURL}
+	d := pollDeps(fakeSource{}, &fakeQueue{candidates: []Candidate{{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true}}}, w)
+	now := pollAt
+	d.Now = func() time.Time { now = now.Add(time.Second); return now }
+	d.Minutes = minutes
+	pollMinutes(t, d)
+	if len(w.claims) != 1 || len(minutes.probes) != 1 || !minutes.probes[0].LastProbeAt.Equal(w.claims[0].ClaimedAt) {
+		t.Fatalf("claims %+v, tries %+v, want the try recorded at its claim", w.claims, minutes.probes)
+	}
+}
+
+func TestPollTriesAStoppedRunWhenItIsTheOnlyPrivateTicket(t *testing.T) {
+	open := Issue{StateType: "started"}
+	held := Issue{StateType: "started", Labels: []string{holdTicketLabel}}
+	for name, tt := range map[string]struct {
+		first   Issue
+		triedAt time.Time
+		want    []string
+	}{
+		"the first of two":           {open, pollAt.Add(-24 * time.Hour), []string{"FRG-1"}},
+		"held, so the next":          {held, pollAt.Add(-24 * time.Hour), []string{"FRG-2"}},
+		"completed, so the next":     {Issue{StateType: stateTypeCompleted}, pollAt.Add(-24 * time.Hour), []string{"FRG-2"}},
+		"cancelled, so the next":     {Issue{StateType: stateTypeCanceled}, pollAt.Add(-24 * time.Hour), []string{"FRG-2"}},
+		"already tried today, so no": {open, refusedAt, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.first.ID = "FRG-1"
+			q := &fakeQueue{minutesStopped: []StageRun{minutesRun("FRG-1"), minutesRun("FRG-2")}}
+			minutes := &fakeMinutes{pauses: []GitHubMinutesPause{octoPause(tt.triedAt)}}
+			d := pollDeps(fakeSource{issues: []Issue{tt.first, {ID: "FRG-2", StateType: "started"}}}, q, &fakeWorkflow{})
+			d.Runs, d.Minutes = &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: refusedRun()}}, minutes
+			pollMinutes(t, d)
+			var resumed []string
+			for _, call := range q.resumed {
+				resumed = append(resumed, call.runID)
+			}
+			if !slices.Equal(resumed, tt.want) || !slices.Equal(q.claimed, tt.want) || len(minutes.probes) != len(tt.want) {
+				t.Fatalf("resumed %v, claimed %v, tries %+v, want %v", resumed, q.claimed, minutes.probes, tt.want)
+			}
+		})
+	}
+}
+
+func TestPollEndsAPauseOnlyOnceAJobOfItsTryStarted(t *testing.T) {
+	tried := pollAt.Add(-20 * time.Minute)
+	for name, tt := range map[string]struct {
+		info RunInfo
+		err  error
+		ends bool
+	}{
+		"a job started":                       {RunInfo{Status: "in_progress", LastJobStart: tried.Add(time.Minute)}, nil, true},
+		"in progress, no job past the ticket": {RunInfo{Status: "in_progress"}, nil, false},
+		"only jobs kept from before the try":  {RunInfo{Status: "in_progress", LastJobStart: tried.Add(-time.Hour)}, nil, false},
+		"refused after a job started":         {RunInfo{Status: "completed", LastJobStart: tried.Add(time.Minute), MinutesRefused: true}, nil, false},
+		"unreadable":                          {RunInfo{}, errors.New("forbidden"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := octoPause(tried)
+			p.ProbeRepo, p.ProbeRunID, p.ProbeRunURL = "octo/private", "FRG-1", minutesRunURL
+			minutes, notices := &fakeMinutes{pauses: []GitHubMinutesPause{p}}, &fakeNotices{}
+			runs := &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: tt.info}}
+			if tt.err != nil {
+				runs.infoErr = map[string]error{minutesRunURL: tt.err}
+			}
+			q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-2", Repo: "octo/private", Size: "S", Private: true}}}
+			d := pollDeps(fakeSource{}, q, &fakeWorkflow{})
+			d.Runs, d.Minutes, d.Notices = runs, minutes, notices
+			pollMinutes(t, d)
+			if ended := len(minutes.pauses) == 0; ended != tt.ends || slices.Contains(notices.cleared, "github-minutes-octo") != tt.ends || (len(q.claimed) == 1) != tt.ends {
+				t.Fatalf("pauses %+v, notices cleared %v, claimed %v, want ended %v", minutes.pauses, notices.cleared, q.claimed, tt.ends)
+			}
+		})
+	}
+}
+
+func TestPollResumesEveryStoppedRunOnceThePauseExpired(t *testing.T) {
+	const saved = "https://github.com/octo/private/actions/runs/50"
+	expired := octoPause(pollAt.Add(-48 * time.Hour))
+	expired.Until = pollAt
+	minutes, notices := &fakeMinutes{pauses: []GitHubMinutesPause{expired}}, &fakeNotices{}
+	one, two, held := minutesRun("FRG-1"), minutesRun("FRG-2"), minutesRun("FRG-3")
+	one.WorkflowRunURL = saved
+	q := &fakeQueue{minutesStopped: []StageRun{one, two, held, minutesRun("FRG-undelegated")}}
+	w := &fakeWorkflow{}
+	d := pollDeps(fakeSource{issues: []Issue{
+		{ID: "FRG-1", StateType: "started"}, {ID: "FRG-2", StateType: "started"},
+		{ID: "FRG-3", StateType: "started", Labels: []string{holdTicketLabel}},
+	}}, q, w)
+	later := pollAt.Add(time.Hour)
+	d.Runs = &fakeWorkflowRuns{
+		infos: map[string]RunInfo{saved: {Status: "completed", MinutesRefused: true, ModelSucceeded: true}, minutesRunURL: refusedRun()},
+		artifacts: map[string][]RunArtifact{
+			saved: {{Name: "runner", ExpiresAt: later}, {Name: "bundle", ExpiresAt: later}},
+		},
+	}
+	d.Minutes, d.Notices = minutes, notices
+	pollMinutes(t, d)
+	if len(minutes.pauses) != 0 || !slices.Contains(notices.cleared, "github-minutes-octo") {
+		t.Fatalf("pauses %+v, notices cleared %v, want the expired pause gone", minutes.pauses, notices.cleared)
+	}
+	want := []resumeMinutesCall{{runID: "FRG-1", rerunURL: saved}, {runID: "FRG-2", note: minutesRebuildNotBuilt}}
+	if !slices.Equal(q.resumed, want) {
+		t.Fatalf("resumed = %+v, want %+v", q.resumed, want)
+	}
+	if len(w.claims) != 2 || w.claims[0].ResumeURL != saved || w.claims[1].ResumeURL != "" {
+		t.Fatalf("dispatched = %+v, want the first continued and the second built", w.claims)
+	}
+}
+
+func TestRebuildNoteSaysWhyARunCannotContinue(t *testing.T) {
+	later := pollAt.Add(time.Hour)
+	built := RunInfo{Status: "completed", ModelSucceeded: true}
+	artifacts := func(expires time.Time, names ...string) []RunArtifact {
+		var out []RunArtifact
+		for _, name := range names {
+			out = append(out, RunArtifact{Name: name, ExpiresAt: expires})
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		info      RunInfo
+		err       error
+		artifacts []RunArtifact
+		stage     string
+		want      string
+	}{
+		"bundle kept":                      {built, nil, artifacts(later, "runner", "bundle"), "", ""},
+		"plan kept":                        {built, nil, artifacts(later, "runner", "plan"), StagePlan, ""},
+		"plan missing":                     {built, nil, artifacts(later, "runner", "bundle"), StagePlan, minutesRebuildUnavailable},
+		"bundle missing":                   {built, nil, artifacts(later, "runner"), "", minutesRebuildUnavailable},
+		"nothing changed":                  {RunInfo{ModelSucceeded: true, CheckSkipped: true}, nil, artifacts(later, "runner"), "", ""},
+		"runner missing":                   {built, nil, artifacts(later, "bundle"), "", minutesRebuildUnavailable},
+		"past its expiry":                  {built, nil, artifacts(pollAt, "runner", "bundle"), "", minutesRebuildUnavailable},
+		"marked expired":                   {built, nil, []RunArtifact{{Name: "runner", ExpiresAt: later}, {Name: "bundle", ExpiresAt: later, Expired: true}}, "", minutesRebuildUnavailable},
+		"refused before a build":           {RunInfo{Status: "completed"}, nil, artifacts(later, "runner"), "", minutesRebuildNotBuilt},
+		"pull request open, nothing saved": {RunInfo{ModelSucceeded: true, PROpened: true}, nil, nil, "", ""},
+		"unreadable":                       {RunInfo{}, errors.New("forbidden"), nil, "", minutesRebuildUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs := &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: tt.info}, artifacts: map[string][]RunArtifact{minutesRunURL: tt.artifacts}}
+			if tt.err != nil {
+				runs.infoErr = map[string]error{minutesRunURL: tt.err}
+			}
+			d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
+			d.Runs = runs
+			run := minutesRun("FRG-1")
+			run.Stage = tt.stage
+			if got := rebuildNote(context.Background(), d, run, pollAt); got != tt.want {
+				t.Fatalf("note = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDispatchOfARefusedRerunBuildsAgainUnlessItsPullRequestIsOpen(t *testing.T) {
+	for name, tt := range map[string]struct {
+		info       RunInfo
+		readErr    error
+		rebuildErr error
+		rebuilt    bool
+		settled    runner.StopReason
+	}{
+		"built again":         {info: RunInfo{ModelSucceeded: true}, rebuilt: true},
+		"pull request open":   {info: RunInfo{ModelSucceeded: true, PROpened: true}, settled: runner.StopWorkflowEnded},
+		"run unreadable":      {readErr: errors.New("unavailable"), settled: runner.StopGitHubMinutes},
+		"attempt not renewed": {rebuildErr: errors.New("unavailable"), settled: runner.StopGitHubMinutes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, w := &fakeQueue{rebuildErr: tt.rebuildErr}, &fakeWorkflow{errOnResume: true}
+			runs := &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: tt.info}}
+			if tt.readErr != nil {
+				runs.infoErr = map[string]error{minutesRunURL: tt.readErr}
+			}
+			d := pollDeps(fakeSource{}, q, w)
+			d.Runs = runs
+			_, err := dispatch(context.Background(), d, Claim{RunID: "FRG-1", Repo: "octo/private", ResumeURL: minutesRunURL})
+			if tt.rebuilt {
+				if err != nil || len(w.claims) != 1 || w.claims[0].ResumeURL != "" || w.claims[0].Attempt != 1 ||
+					!slices.Equal(q.rebuilt, []string{minutesRebuildRerunFailed}) || len(q.settledEnded) != 0 {
+					t.Fatalf("err %v, dispatched %+v, rebuilt %v, settled %+v, want one fresh next attempt", err, w.claims, q.rebuilt, q.settledEnded)
+				}
+				return
+			}
+			if err == nil || len(w.claims) != 0 || len(q.released) != 0 || len(q.settledEnded) != 1 || q.settledEnded[0].reason != tt.settled ||
+				q.settledEnded[0].run != minutesRun("FRG-1") {
+				t.Fatalf("err %v, dispatched %+v, released %v, settled %+v, want only a %s stop", err, w.claims, q.released, q.settledEnded, tt.settled)
 			}
 		})
 	}

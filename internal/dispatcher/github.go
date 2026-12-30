@@ -568,6 +568,8 @@ func (g GitHub) RequiredChecks(ctx context.Context, repo, branch string) ([]stri
 // until every required context has finished, then CheckFailing if any finished
 // outside greenConclusions, else CheckGreen. A context takes its newest check
 // run; one with no run takes its legacy status, and one with neither is pending.
+// A run GitHub refused to start for want of Actions minutes says nothing about
+// the commit, so it is pending unless another required context failed.
 // An empty required list is an error rather than green.
 func (g GitHub) ChecksOutcome(ctx context.Context, repo, sha string, required []string) (string, error) {
 	if len(required) == 0 {
@@ -577,7 +579,7 @@ func (g GitHub) ChecksOutcome(ctx context.Context, repo, sha string, required []
 	if err != nil {
 		return "", err
 	}
-	states := newestRunStates(runs)
+	states, ids := newestRunStates(runs)
 	var unrun []string
 	for _, name := range required {
 		if _, ok := states[name]; !ok {
@@ -598,24 +600,37 @@ func (g GitHub) ChecksOutcome(ctx context.Context, repo, sha string, required []
 			}
 		}
 	}
-	outcome := CheckGreen
+	var failing []string
 	for _, name := range required {
 		state, ok := states[name]
-		if !ok {
+		if !ok || state == CheckPending {
 			return CheckPending, nil
 		}
-		switch state {
-		case CheckPending:
-			return CheckPending, nil
-		case CheckFailing:
-			outcome = CheckFailing
+		if state == CheckFailing {
+			failing = append(failing, name)
 		}
 	}
-	return outcome, nil
+	for _, name := range failing {
+		id, hasRun := ids[name]
+		if !hasRun {
+			return CheckFailing, nil
+		}
+		refused, err := g.refusedForMinutes(ctx, repo, id)
+		if err != nil {
+			return "", err
+		}
+		if !refused {
+			return CheckFailing, nil
+		}
+	}
+	if len(failing) > 0 {
+		return CheckPending, nil
+	}
+	return CheckGreen, nil
 }
 
-// newestRunStates is the state of each name's newest check run.
-func newestRunStates(runs []checkRun) map[string]string {
+// newestRunStates is the state and the id of each name's newest check run.
+func newestRunStates(runs []checkRun) (map[string]string, map[string]int64) {
 	newest := make(map[string]int64, len(runs))
 	states := make(map[string]string, len(runs))
 	for _, run := range runs {
@@ -632,7 +647,7 @@ func newestRunStates(runs []checkRun) map[string]string {
 			states[run.Name] = CheckFailing
 		}
 	}
-	return states
+	return states, newest
 }
 
 // Merge squash-merges pull request number of repo if its head is still at sha,

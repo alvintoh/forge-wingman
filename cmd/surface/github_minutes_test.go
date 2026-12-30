@@ -30,8 +30,8 @@ func TestGitHubMinutesServesOnlyActivePauses(t *testing.T) {
 	future := now.Add(24 * time.Hour)
 	past := now.Add(-time.Hour)
 	reader := &stubGitHubMinutes{pauses: []dispatcher.GitHubMinutesPause{
-		{Account: "octo", Reason: "GitHub Actions minutes are used up", PausedAt: now.Add(-time.Hour), Until: future},
-		{Account: "old", Reason: "GitHub Actions minutes are used up", PausedAt: now.Add(-48 * time.Hour), Until: past},
+		{Account: "octo", PausedAt: now.Add(-time.Hour), Until: future},
+		{Account: "old", PausedAt: now.Add(-48 * time.Hour), Until: past},
 	}}
 	mux := newMux(Deps{SPA: fstest.MapFS{}, Logger: discardLogger(), GitHubMinutes: reader})
 	rec := httptest.NewRecorder()
@@ -44,7 +44,7 @@ func TestGitHubMinutesServesOnlyActivePauses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got.Pauses) != 1 || got.Pauses[0].Account != "octo" ||
-		got.Pauses[0].Reason != "GitHub Actions minutes are used up" ||
+		got.Pauses[0].Reason != "GitHub Actions minutes are used up or a payment failed" ||
 		!got.Pauses[0].Until.Equal(future) {
 		t.Fatalf("response = %+v, want only the active pause", got)
 	}
@@ -52,7 +52,7 @@ func TestGitHubMinutesServesOnlyActivePauses(t *testing.T) {
 
 func TestGitHubMinutesAnswers503WithoutAStoreAnd500OnReadFailure(t *testing.T) {
 	for name, deps := range map[string]Deps{
-		"no store":    {SPA: fstest.MapFS{}, Logger: discardLogger()},
+		"no store": {SPA: fstest.MapFS{}, Logger: discardLogger()},
 		"failed read": {
 			SPA: fstest.MapFS{}, Logger: discardLogger(),
 			GitHubMinutes: &stubGitHubMinutes{err: errors.New("firestore unavailable")},

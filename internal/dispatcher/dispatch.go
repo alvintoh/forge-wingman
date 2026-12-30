@@ -5,28 +5,22 @@ import (
 	"errors"
 )
 
-// dispatch starts the claimed run, returning the Actions run address, and
-// returns the run to the queue if GitHub refused it. A rerun of a saved model
-// result that GitHub refuses falls back to a fresh dispatch and records why the
-// run was built again. A release that fails too is joined to the dispatch error
-// rather than replacing it, so the run is not silently left claimed.
+// dispatch starts the claimed run and returns its Actions address, returning the
+// run to the queue if GitHub refused it. A run GitHub would not continue is
+// settled or dispatched afresh by rerunRefused. A release that fails too is
+// joined to the dispatch error rather than replacing it, so the run is not
+// silently left claimed.
 func dispatch(ctx context.Context, d Deps, claim Claim) (string, error) {
 	recordVerdict(ctx, d, claim)
 	stageURL, err := d.Workflow.Dispatch(ctx, claim)
 	if err != nil && claim.ResumeURL != "" {
-		d.Logger.Warn("runRerunFailed", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
-		fallback := claim
-		fallback.ResumeURL = ""
-		next, rerr := d.Queue.RebuildClaim(ctx, claim.RunID, claim.Attempt, minutesRebuildRerunFailed, d.Now())
-		if rerr != nil {
-			d.Logger.Warn("runRebuildAttemptFailed", "run", claim.RunID, "err", rerr.Error())
-		} else {
-			fallback.Attempt = next
-			stageURL, err = d.Workflow.Dispatch(ctx, fallback)
-			if err == nil {
-				claim = fallback
-			}
+		d.Logger.Warn("runRerunRefused", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
+		fresh, ok := rerunRefused(ctx, d, claim)
+		if !ok {
+			return "", err
 		}
+		claim = fresh
+		stageURL, err = d.Workflow.Dispatch(ctx, claim)
 	}
 	if err == nil {
 		d.Logger.Info("runDispatched", "run", claim.RunID, "repo", claim.Repo, "priority", claim.Priority, "verdict", string(claim.Verdict))

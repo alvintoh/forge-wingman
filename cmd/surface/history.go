@@ -133,7 +133,7 @@ func runKind(run store.SettledRun) (kind, words string) {
 	case run.StopReason == runner.StopProviderSetting:
 		return kindFailed, "stopped, a provider setting refused the model"
 	case run.StopReason == runner.StopGitHubMinutes:
-		return kindFailed, "stopped, GitHub Actions minutes ran out"
+		return kindFailed, "stopped, GitHub minutes used up or a payment failed"
 	case run.StopReason == runner.StopWaitingOnOwner:
 		return kindDecision, "stopped at an unconfirmed decision"
 	case run.Outcome == runner.OutcomeNoChanges:

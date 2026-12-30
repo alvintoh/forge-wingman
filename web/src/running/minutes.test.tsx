@@ -1,76 +1,56 @@
 import { describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { isGitHubMinutes, pauseWords, utcDate } from "./minutes";
+import type { Read } from "../stats/use-read";
+import { type GitHubMinutes, isGitHubMinutes, pauseWords } from "./minutes";
 import { GitHubMinutesBanner } from "./minutes-banner";
 
 const PAUSE = {
   account: "octo",
-  reason: "GitHub Actions minutes are used up",
-  paused_at: "2026-10-15T09:00:00Z",
+  reason: "GitHub Actions minutes are used up or a payment failed",
   until: "2026-11-01T00:00:00Z",
 };
+const WORDS =
+  "GitHub Actions minutes are used up or a payment failed for octo. Private builds are paused until 1 Nov 2026 (UTC), or until the one tried each day starts. Public builds continue.";
 
 describe("isGitHubMinutes", () => {
-  it("accepts the endpoint's pause list", () => {
+  it("accepts a list of pauses, empty or not", () => {
     expect(isGitHubMinutes({ pauses: [PAUSE] })).toBe(true);
     expect(isGitHubMinutes({ pauses: [] })).toBe(true);
   });
 
-  it("rejects a malformed pause or timestamp", () => {
-    expect(isGitHubMinutes({ pauses: [{ ...PAUSE, until: "not a date" }] })).toBe(false);
-    expect(
-      isGitHubMinutes({
-        pauses: [{ account: 7, reason: "x", paused_at: PAUSE.paused_at, until: PAUSE.until }],
-      }),
-    ).toBe(false);
-    expect(isGitHubMinutes({})).toBe(false);
+  it.each([
+    ["no list", {}],
+    ["no account", { pauses: [{ ...PAUSE, account: 7 }] }],
+    ["no reason", { pauses: [{ ...PAUSE, reason: null }] }],
+    ["an end that is no instant", { pauses: [{ ...PAUSE, until: "not a date" }] }],
+  ])("rejects %s", (_name, body) => {
+    expect(isGitHubMinutes(body)).toBe(false);
   });
 });
 
-describe("minutes words", () => {
-  it("prints the first of the next month in UTC", () => {
-    expect(utcDate("2026-11-01T00:00:00Z")).toBe("1 Nov 2026");
-    expect(utcDate("2026-11-01T00:00:00Z")).not.toBe("31 Oct 2026");
+describe("the pause", () => {
+  it("says why, until which UTC day, and what carries on", () => {
+    expect(pauseWords(PAUSE)).toBe(WORDS);
   });
 
-  it("says why private builds are paused and when they resume", () => {
-    const words = pauseWords(PAUSE);
-    expect(words).toContain("GitHub Actions minutes are used up for octo");
-    expect(words).toContain("Private builds are paused until 1 Nov 2026 (UTC)");
-    expect(words).toContain("Public builds continue");
-  });
-});
+  const draw = (read: Read<GitHubMinutes>) =>
+    renderToStaticMarkup(createElement(GitHubMinutesBanner, { read }));
+  const url = "/api/github-minutes";
 
-describe("GitHubMinutesBanner", () => {
-  it("shows the pause, why and expected end", () => {
-    const html = renderToStaticMarkup(
-      createElement(GitHubMinutesBanner, {
-        read: { status: "ready", body: { pauses: [PAUSE] }, url: "/api/github-minutes" },
-      }),
-    );
-    expect(html).toContain("GitHub Actions minutes are used up for octo");
-    expect(html).toContain("1 Nov 2026 (UTC)");
-    expect(html).toContain("Public builds continue");
+  it("is drawn for each paused account", () => {
+    const html = draw({
+      status: "ready",
+      body: { pauses: [PAUSE, { ...PAUSE, account: "acme" }] },
+      url,
+    });
+    expect(html).toContain(WORDS);
+    expect(html).toContain("failed for acme.");
   });
 
-  it("draws nothing while loading, on failure, or with no pause", () => {
-    expect(
-      renderToStaticMarkup(createElement(GitHubMinutesBanner, { read: { status: "loading" } })),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(
-        createElement(GitHubMinutesBanner, {
-          read: { status: "error", url: "/api/github-minutes" },
-        }),
-      ),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(
-        createElement(GitHubMinutesBanner, {
-          read: { status: "ready", body: { pauses: [] }, url: "/api/github-minutes" },
-        }),
-      ),
-    ).toBe("");
+  it("draws nothing while loading, after a failed read, or with no pause", () => {
+    expect(draw({ status: "loading" })).toBe("");
+    expect(draw({ status: "error", url })).toBe("");
+    expect(draw({ status: "ready", body: { pauses: [] }, url })).toBe("");
   });
 });

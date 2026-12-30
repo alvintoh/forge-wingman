@@ -15,12 +15,11 @@ func TestGitHubMinutesStoresAndReadsBackAnActivePause(t *testing.T) {
 	ctx := context.Background()
 	store := NewGitHubMinutes(client)
 	account := strings.ToLower(fresh("Acct"))
-	cleanup := func() { _ = store.doc(account).Delete(context.Background()) }
-	t.Cleanup(cleanup)
+	t.Cleanup(func() { _ = store.ClearPause(context.Background(), account) })
 	until := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
 	created, err := store.StartPause(ctx, dispatcher.GitHubMinutesPause{
-		Account: strings.ToUpper(account), PausedAt: at, Until: until, Reason: "GitHub Actions minutes are used up",
+		Account: strings.ToUpper(account), PausedAt: at, Until: until, LastProbeAt: at,
 	}, at)
 	if err != nil || !created {
 		t.Fatalf("StartPause = %v, %v, want created", created, err)
@@ -34,12 +33,12 @@ func TestGitHubMinutesStoresAndReadsBackAnActivePause(t *testing.T) {
 		t.Fatalf("pauses = %+v, want %s", pauses, account)
 	}
 	got := pauses[i]
-	if !got.PausedAt.Equal(at) || !got.Until.Equal(until) || got.Reason == "" || !got.LastProbeAt.Equal(at) {
-		t.Fatalf("pause = %+v, want the stored pause with the refused build counted as today's try", got)
+	if !got.PausedAt.Equal(at) || !got.Until.Equal(until) || !got.LastProbeAt.Equal(at) {
+		t.Fatalf("pause = %+v, want it as stored", got)
 	}
 
 	again, err := store.StartPause(ctx, dispatcher.GitHubMinutesPause{
-		Account: account, PausedAt: at.Add(time.Hour), Until: until.AddDate(0, 1, 0), Reason: "other",
+		Account: account, PausedAt: at.Add(time.Hour), Until: until.AddDate(0, 1, 0),
 	}, at.Add(time.Hour))
 	if err != nil || again {
 		t.Fatalf("second StartPause = %v, %v, want no replacement while active", again, err)
@@ -80,8 +79,8 @@ func TestGitHubMinutesKeepsAccountsSeparateAndReplacesAnExpiredPause(t *testing.
 	store := NewGitHubMinutes(client)
 	one, two := strings.ToLower(fresh("one")), strings.ToLower(fresh("two"))
 	t.Cleanup(func() {
-		_ = store.doc(one).Delete(context.Background())
-		_ = store.doc(two).Delete(context.Background())
+		_ = store.ClearPause(context.Background(), one)
+		_ = store.ClearPause(context.Background(), two)
 	})
 	at := time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC)
 	expired := at.Add(-time.Hour)
@@ -92,7 +91,7 @@ func TestGitHubMinutesKeepsAccountsSeparateAndReplacesAnExpiredPause(t *testing.
 		t.Fatal(err)
 	}
 	replaced := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	created, err := store.StartPause(ctx, dispatcher.GitHubMinutesPause{Account: one, PausedAt: at, Until: replaced, Reason: "new"}, at)
+	created, err := store.StartPause(ctx, dispatcher.GitHubMinutesPause{Account: one, PausedAt: at, Until: replaced}, at)
 	if err != nil || !created {
 		t.Fatalf("replace = %v, %v, want created", created, err)
 	}
