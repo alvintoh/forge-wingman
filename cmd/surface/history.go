@@ -114,7 +114,10 @@ func runKind(run store.SettledRun) (kind, words string) {
 		return kindMerged, "merged"
 	}
 	if run.Cancelled {
-		return kindCancelled, "cancelled by you"
+		return kindCancelled, "removed by you"
+	}
+	if run.Removed && !removedKeepsResult(run) {
+		return kindCancelled, "removed by you"
 	}
 	if run.Outcome == runner.OutcomePROpened {
 		if run.WaitReason == runner.WaitUnconfirmedDecision {
@@ -142,4 +145,27 @@ func runKind(run store.SettledRun) (kind, words string) {
 		return kindFailed, "failed"
 	}
 	return kindOther, "ended without a PR"
+}
+
+// removedKeepsResult reports whether a run removed from the list already
+// carried a real result that its history keeps: a merge, a pull request, a
+// finished build or a real stop. A stop the cancellation itself produced is
+// drawn as removed by you instead.
+func removedKeepsResult(run store.SettledRun) bool {
+	if run.Merged {
+		return true
+	}
+	switch run.Outcome {
+	case runner.OutcomePROpened, runner.OutcomeNoChanges, runner.OutcomeBuilt,
+		runner.OutcomeAgentFailed, runner.OutcomeBudgetStop:
+		return true
+	case runner.OutcomeStopped, runner.OutcomeInfraFailure:
+		switch run.StopReason {
+		case "", runner.StopWorkflowEnded, runner.StopSummaryInvalid,
+			runner.StopSummaryUnreadable, runner.StopNoBuildRecord, runner.StopPRJob:
+			return false
+		}
+		return true
+	}
+	return false
 }

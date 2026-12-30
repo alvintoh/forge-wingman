@@ -57,6 +57,9 @@ func (q *Queue) ClaimedRuns(ctx context.Context) ([]dispatcher.StageRun, error) 
 		if str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" || rowAttempt(row) != entry.Attempt {
 			continue
 		}
+		if removeActive(row) {
+			continue
+		}
 		out = append(out, dispatcher.StageRun{
 			RunID: snap.Ref.ID, Ticket: str(row, ticketIDField), Repo: str(row, repoField),
 			Stage: entry.Stage, Attempt: entry.Attempt, WorkflowRunURL: entry.StageRunURL,
@@ -85,7 +88,7 @@ func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun
 			return err
 		}
 		row := snap.Data()
-		if str(row, stateField) != stateClaimed || hasEnded(row) || rowAttempt(row) != run.Attempt {
+		if str(row, stateField) != stateClaimed || hasEnded(row) || rowAttempt(row) != run.Attempt || removeActive(row) {
 			return nil
 		}
 		ledger, err := q.readLedger(tx, ledgerRef)

@@ -17,6 +17,7 @@ import (
 // has no write method — the view reads what the claims already recorded.
 type RunningReader interface {
 	Running(ctx context.Context) ([]store.Running, error)
+	Removed(ctx context.Context, since time.Time) ([]store.RemovedRun, error)
 }
 
 // ProgressReader reads the newest progress of each run in flight. It never
@@ -29,9 +30,17 @@ type ProgressReader interface {
 // oldest claim first. It carries no cost, write set or run body.
 type runningResponse struct {
 	Runs []runningRun `json:"runs"`
+	// Removed names the runs recently taken off the list, for the line under
+	// the running heading, absent when none were.
+	Removed []runningRemoved `json:"removed,omitempty"`
+}
+
+type runningRemoved struct {
+	Ticket string `json:"ticket"`
 }
 
 type runningRun struct {
+	Run          string `json:"run"`
 	Ticket       string `json:"ticket"`
 	TicketURL    string `json:"ticket_url"`
 	Repo         string `json:"repo"`
@@ -42,6 +51,12 @@ type runningRun struct {
 	LimitMinutes int    `json:"limit_minutes"`
 	// Progress is the run's newest progress report, null when none was read.
 	Progress *runningProgress `json:"progress"`
+	// Remove is the owner's removal request as the row draws it: "removing"
+	// while it is requested or stopping, "failed" when it could not be stopped.
+	Remove string `json:"remove,omitempty"`
+	// StageEnded is true when the dispatcher recorded the stage's GitHub run
+	// already ended.
+	StageEnded bool `json:"stage_ended,omitempty"`
 }
 
 // runningProgress is a run's newest progress report: its phase, empty where
@@ -67,17 +82,24 @@ func (d Deps) running(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reading the runs in flight", http.StatusInternalServerError)
 		return
 	}
+	now := time.Now()
+	removed, err := d.Running.Removed(r.Context(), now.Add(-store.RemovedNoticeWindow))
+	if err != nil {
+		d.Logger.Error("runningRemovedNotRead", "err", err.Error())
+		http.Error(w, "reading the runs in flight", http.StatusInternalServerError)
+		return
+	}
 	var progress map[progressKey]*store.Progress
 	if d.Progress != nil {
 		progress = d.Progress.Progress(r.Context(), runs)
 	}
-	writeJSON(w, http.StatusOK, renderRunning(runs, progress, time.Now()))
+	writeJSON(w, http.StatusOK, renderRunning(runs, progress, now, removed))
 }
 
 // renderRunning orders the runs oldest claim first and renders each as the view
 // draws it, with its progress as of now. A tie on the claim time breaks on the
 // ticket and then the stage, so every read answers in the same order.
-func renderRunning(runs []store.Running, progress map[progressKey]*store.Progress, now time.Time) runningResponse {
+func renderRunning(runs []store.Running, progress map[progressKey]*store.Progress, now time.Time, removed ...[]store.RemovedRun) runningResponse {
 	sorted := slices.Clone(runs)
 	slices.SortFunc(sorted, func(a, b store.Running) int {
 		if c := a.ClaimedAt.Compare(b.ClaimedAt); c != 0 {
@@ -92,6 +114,7 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 	for _, run := range sorted {
 		stage := dispatcher.PhaseStage(run.Stage)
 		out.Runs = append(out.Runs, runningRun{
+			Run:          run.RunID,
 			Ticket:       run.Ticket,
 			TicketURL:    ticketURL(run.TicketURL, run.Ticket),
 			Repo:         run.Repo,
@@ -101,9 +124,34 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 			Title:        run.Title,
 			LimitMinutes: runner.RunLimitMinutes(stage),
 			Progress:     renderProgress(progress[progressKeyOf(run)], now),
+			Remove:       removeWords(run, now),
+			StageEnded:   run.StageEnded,
 		})
 	}
+	if len(removed) > 0 {
+		for _, r := range removed[0] {
+			out.Removed = append(out.Removed, runningRemoved{Ticket: r.Ticket})
+		}
+	}
 	return out
+}
+
+// removeWords is how the row draws the owner's removal request: "removing"
+// while it is requested or stopping, "failed" once the dispatcher failed it or
+// did not act on it within RemoveActTimeout, and "" with no request.
+func removeWords(run store.Running, now time.Time) string {
+	switch run.RemoveState {
+	case store.RemoveStateFailed:
+		return "failed"
+	case store.RemoveStateStopping:
+		return "removing"
+	case store.RemoveStateRequested:
+		if run.RemoveActedAt.IsZero() && !run.RemoveRequestedAt.IsZero() && now.Sub(run.RemoveRequestedAt) > store.RemoveActTimeout {
+			return "failed"
+		}
+		return "removing"
+	}
+	return ""
 }
 
 // ticketURL returns raw when it is the Linear issue of ticket —

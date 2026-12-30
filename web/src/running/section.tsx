@@ -12,6 +12,7 @@ import {
   DEFER_FROM_PERCENT,
   type ColumnChars,
   type QueueCounts,
+  type RunRemoveState,
   type RunningRun,
   barWords,
   columnChars,
@@ -25,6 +26,7 @@ import {
   ticketLink,
   timeWords,
 } from "./run";
+import { RemoveDialog } from "./remove-dialog";
 import { useWrapped } from "./use-wrapped";
 
 // The section lists this many runs before the row that opens the rest.
@@ -121,6 +123,48 @@ function TicketId({ run }: { run: RunningRun }) {
   );
 }
 
+// RemoveButton is the grey bin at a running row's right edge: a 32px control inside a 44px hit
+// area, named and titled for the ticket it removes.
+function RemoveButton({
+  run,
+  onRemove,
+}: {
+  run: RunningRun;
+  onRemove?: (run: RunningRun) => void;
+}) {
+  const name = `Remove ${run.ticket}`;
+  return (
+    <button
+      type="button"
+      aria-label={name}
+      title={name}
+      onClick={() => onRemove?.(run)}
+      className="group inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-control focus-visible:outline-none!"
+    >
+      <span
+        className={`flex size-8 items-center justify-center rounded-control border border-control-edge bg-control text-control-icon transition-colors duration-150 hover:bg-control-hover ${labelFocusRing}`}
+      >
+        <svg
+          aria-hidden="true"
+          width="12"
+          height="14"
+          viewBox="0 0 12 14"
+          className="overflow-visible"
+        >
+          <path
+            d="M1 3h10M4.5 1h3M2.5 3l.6 9.1a1 1 0 001 .9h3.8a1 1 0 001-.9L9.5 3M4.75 5.5v5M7.25 5.5v5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+    </button>
+  );
+}
+
 type RowProps = {
   run: RunningRun;
   // The instant the list was read, so every bar measures one clock.
@@ -130,13 +174,26 @@ type RowProps = {
   projects: readonly Project[];
   // The card's widest figure and time, so every row sizes its columns alike.
   chars: ColumnChars;
+  // The removal request as this row draws it, when there is one.
+  remove?: RunRemoveState;
+  onRemove?: (run: RunningRun) => void;
+  onRetryRemove?: (run: RunningRun) => void;
 };
 
 // RunningRow is one run in flight: its stage, ticket and project over its title, then the bar of the
 // time its stage has used, and under that bar the caption of its newest progress, whose age turns
 // defer once the report is stale. The row itself goes nowhere: a run in flight has no PR, and the bar
 // is time, never work done; only its stage chip and ticket id open elsewhere.
-function RunningRow({ run, now, named, projects, chars }: RowProps) {
+function RunningRow({
+  run,
+  now,
+  named,
+  projects,
+  chars,
+  remove,
+  onRemove,
+  onRetryRemove,
+}: RowProps) {
   const minutes = minutesOf(run.claimed_at, now);
   const limit = run.limit_minutes;
   const percent = percentOf(minutes, limit);
@@ -145,15 +202,18 @@ function RunningRow({ run, now, named, projects, chars }: RowProps) {
   const { ref: lineRef, wrapped } = useWrapped<HTMLDivElement>();
   return (
     <li className="border-t border-hair py-3 first:border-t-0">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-        <StageChip run={run} />
-        <TicketId run={run} />
-        {/* Past the line's room the project name takes a line of its own, and truncates there. */}
-        {named && (
-          <span className="max-w-full shrink-0 truncate font-mono text-micro tracking-[0.4px] text-muted">
-            {displayName(run.repo, projects)}
-          </span>
-        )}
+      <div className="flex items-start gap-x-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <StageChip run={run} />
+          <TicketId run={run} />
+          {/* Past the line's room the project name takes a line of its own, and truncates there. */}
+          {named && (
+            <span className="max-w-full shrink-0 truncate font-mono text-micro tracking-[0.4px] text-muted">
+              {displayName(run.repo, projects)}
+            </span>
+          )}
+        </div>
+        {remove !== "removing" && <RemoveButton run={run} onRemove={onRemove} />}
       </div>
       {/* 8px, not 4: a link's 44px area centred on the 22px chip ends 11px under it, and at 4px it
           reached 1.5px into the title's capitals; at 6px its tall lowercase letters still met it. */}
@@ -188,16 +248,29 @@ function RunningRow({ run, now, named, projects, chars }: RowProps) {
           </span>
         </div>
       </div>
-      {/* One line, cut at the row's width; the tooltip carries the words the cut hides. */}
-      <p title={caption.full} className="mt-1 truncate text-cap leading-4 text-muted">
-        {caption.lead}
-        {caption.age !== "" && (
-          <>
-            {" · "}
-            <span className={caption.stale ? "text-defer" : undefined}>{caption.age}</span>
-          </>
-        )}
-      </p>
+      {remove === "removing" && (
+        <p className="mt-1 text-cap leading-4 text-muted">Removing…</p>
+      )}
+      {remove === "failed" && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="min-w-0 text-cap leading-4 text-stop">
+            Not removed. The build could not be stopped.
+          </p>
+          <TryAgainPill onClick={() => onRetryRemove?.(run)} />
+        </div>
+      )}
+      {remove === undefined && (
+        /* One line, cut at the row's width; the tooltip carries the words the cut hides. */
+        <p title={caption.full} className="mt-1 truncate text-cap leading-4 text-muted">
+          {caption.lead}
+          {caption.age !== "" && (
+            <>
+              {" · "}
+              <span className={caption.stale ? "text-defer" : undefined}>{caption.age}</span>
+            </>
+          )}
+        </p>
+      )}
     </li>
   );
 }
@@ -210,11 +283,24 @@ type ListProps = {
   now: number;
   named: boolean;
   projects: readonly Project[];
+  // The removal request as each row draws it and the actions it offers.
+  removalOf?: (run: RunningRun) => RunRemoveState | undefined;
+  onRemove?: (run: RunningRun) => void;
+  onRetryRemove?: (run: RunningRun) => void;
 };
 
 // RunningList is the rows of the runs the card draws, their figure and time columns sized from
 // every run in scope.
-export function RunningList({ runs, count, now, named, projects }: ListProps) {
+export function RunningList({
+  runs,
+  count,
+  now,
+  named,
+  projects,
+  removalOf,
+  onRemove,
+  onRetryRemove,
+}: ListProps) {
   const chars = columnChars(runs, now);
   return (
     <ul>
@@ -226,6 +312,9 @@ export function RunningList({ runs, count, now, named, projects }: ListProps) {
           named={named}
           projects={projects}
           chars={chars}
+          remove={removalOf?.(run)}
+          onRemove={onRemove}
+          onRetryRemove={onRetryRemove}
         />
       ))}
     </ul>
@@ -279,10 +368,17 @@ type SectionProps = {
  * at once, and its rows drop the project name.
  */
 export function RunningSection({ read, projects, refresh, className }: SectionProps) {
-  const { state, retry } = read;
+  const { state, retry, removeRun } = read;
+  const pendingRemove = read.pendingRemove ?? {};
+  const removed = state.removed ?? [];
   const { project } = useProjectFilter();
   const headingId = useId();
   const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState<RunningRun | null>(null);
+  const removalOf = (run: RunningRun) =>
+    pendingRemove[run.run] === "removing"
+      ? "removing"
+      : (run.remove ?? pendingRemove[run.run]);
 
   const runs =
     state.status === "ready"
@@ -324,6 +420,15 @@ export function RunningSection({ read, projects, refresh, className }: SectionPr
         </div>
         <RefreshNotice refresh={refresh} />
       </div>
+      {state.status === "ready" && removed.length > 0 && (
+        <div role="status" className="mt-2">
+          {removed.map((entry) => (
+            <p key={entry.ticket} className="text-cap leading-4 text-muted wrap-break-word">
+              {entry.ticket} was removed. Its ticket is on hold.
+            </p>
+          ))}
+        </div>
+      )}
       {/* Everything under the heading and its notice, as one child. */}
       <div>
         {state.status === "loading" && <LoadingRows />}
@@ -350,6 +455,9 @@ export function RunningSection({ read, projects, refresh, className }: SectionPr
                 now={state.readAt}
                 named={project === null}
                 projects={projects.projects}
+                removalOf={removalOf}
+                onRemove={setConfirming}
+                onRetryRemove={removeRun}
               />
             )}
             {folds && (
@@ -372,6 +480,14 @@ export function RunningSection({ read, projects, refresh, className }: SectionPr
           </p>
         )}
       </div>
+      <RemoveDialog
+        run={confirming}
+        onClose={() => setConfirming(null)}
+        onConfirm={(run) => {
+          removeRun(run);
+          setConfirming(null);
+        }}
+      />
     </section>
   );
 }

@@ -43,6 +43,9 @@ type fakeTicketStates struct {
 	// started and restored name the tickets moved each way, in order.
 	started  []string
 	restored []restoreCall
+	// held names each ticket the hold label was added to, and holdErr fails it.
+	held    []string
+	holdErr error
 	// startErr and restoreErr fail the write they belong to.
 	startErr   error
 	restoreErr error
@@ -82,6 +85,14 @@ func (s *fakeTicketStates) RestoreTicket(_ context.Context, ticketID, stateID st
 		return s.restoreErr
 	}
 	s.restored = append(s.restored, restoreCall{ticket: ticketID, state: stateID})
+	return nil
+}
+
+func (s *fakeTicketStates) HoldTicket(_ context.Context, ticketID string) error {
+	if s.holdErr != nil {
+		return s.holdErr
+	}
+	s.held = append(s.held, ticketID)
 	return nil
 }
 
@@ -238,6 +249,30 @@ type fakeQueue struct {
 	resumed        []resumeMinutesCall
 	rebuilt        []string
 	rebuildErr     error
+
+	// removals is what Removals reports, removalErr fails it, and the records
+	// below capture each step the removal sweep takes.
+	removals         []Removal
+	removalsErr      error
+	removalHeld      []string
+	removalCancelled []string
+	removalFailed    []removalFailureCall
+	removalCompleted []string
+	removalPreserved bool
+	removalErr       error
+	stageStates      []stageRunStateCall
+}
+
+type removalFailureCall struct {
+	runID  string
+	reason string
+}
+
+type stageRunStateCall struct {
+	runID   string
+	stage   string
+	state   string
+	attempt int
 }
 
 type settleEndedCall struct {
@@ -755,6 +790,50 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 	}
 }
 
+func (q *fakeQueue) Removals(context.Context) ([]Removal, error) {
+	return q.removals, q.removalsErr
+}
+
+func (q *fakeQueue) RecordRemovalHeld(_ context.Context, runID string, _ time.Time) error {
+	if q.removalErr != nil {
+		return q.removalErr
+	}
+	q.removalHeld = append(q.removalHeld, runID)
+	return nil
+}
+
+func (q *fakeQueue) RecordRemovalCancelled(_ context.Context, runID string, _ time.Time) error {
+	if q.removalErr != nil {
+		return q.removalErr
+	}
+	q.removalCancelled = append(q.removalCancelled, runID)
+	return nil
+}
+
+func (q *fakeQueue) FailRemoval(_ context.Context, runID, reason string, _ time.Time) error {
+	if q.removalErr != nil {
+		return q.removalErr
+	}
+	q.removalFailed = append(q.removalFailed, removalFailureCall{runID: runID, reason: reason})
+	return nil
+}
+
+func (q *fakeQueue) CompleteRemoval(_ context.Context, runID string, _ time.Time) (bool, error) {
+	if q.removalErr != nil {
+		return false, q.removalErr
+	}
+	q.removalCompleted = append(q.removalCompleted, runID)
+	return q.removalPreserved, nil
+}
+
+func (q *fakeQueue) RecordStageRunState(_ context.Context, runID string, attempt int, stage, state string) error {
+	if q.removalErr != nil {
+		return q.removalErr
+	}
+	q.stageStates = append(q.stageStates, stageRunStateCall{runID: runID, attempt: attempt, stage: stage, state: state})
+	return nil
+}
+
 // fakeWorkflowRuns answers InspectRun and RunArtifacts from maps keyed by workflow
 // run URL; a URL no map holds is a queued run.
 type fakeWorkflowRuns struct {
@@ -762,6 +841,13 @@ type fakeWorkflowRuns struct {
 	infoErr     map[string]error
 	artifacts   map[string][]RunArtifact
 	artifactErr error
+	cancels     []string
+	cancelErr   map[string]error
+}
+
+func (r *fakeWorkflowRuns) CancelRun(_ context.Context, repo, runURL string) error {
+	r.cancels = append(r.cancels, repo+" "+runURL)
+	return r.cancelErr[runURL]
 }
 
 func (r *fakeWorkflowRuns) InspectRun(_ context.Context, _, runURL, _ string) (RunInfo, error) {

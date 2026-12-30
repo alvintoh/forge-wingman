@@ -70,6 +70,7 @@ func minutesAccount(repo string) string {
 type RunReader interface {
 	InspectRun(ctx context.Context, repo, runURL, runID string) (RunInfo, error)
 	RunArtifacts(ctx context.Context, repo, runURL string) ([]RunArtifact, error)
+	CancelRun(ctx context.Context, repo, runURL string) error
 }
 
 // GitHubMinutesStore keeps the per-account pauses the dispatcher and surface

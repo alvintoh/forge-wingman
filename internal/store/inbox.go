@@ -106,6 +106,9 @@ func inboxRun(id string, row map[string]any) (InboxRun, bool) {
 	if cancelledRow(row) || ticketClosedRow(row) {
 		return run, false
 	}
+	if removedRow(row) && !removalKeepsResult(row) {
+		return run, false
+	}
 	if stoppedRun(row) {
 		run.Stopped = true
 		run.Title = str(row, ticketTitleField)

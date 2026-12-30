@@ -186,8 +186,8 @@ export function RowSheet({ opened, onClose, onRetry, onCancel, busy }: SheetProp
                   className={`w-full cursor-pointer text-left ${sheetActionClass}`}
                 >
                   <SheetActionBody
-                    label="Cancel run"
-                    detail="Stop and record, no partial action"
+                    label="Remove"
+                    detail="Take it off this list; nothing else changes"
                     tone="text-stop"
                   />
                 </button>

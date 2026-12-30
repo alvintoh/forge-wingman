@@ -127,6 +127,23 @@ func (g GitHub) InspectRun(ctx context.Context, repo, runURL, runID string) (Run
 	return info, nil
 }
 
+// CancelRun asks GitHub to cancel the workflow run at runURL of repo. A run
+// GitHub has already completed answers a conflict, which the caller tells from
+// a refusal by reading the run again.
+func (g GitHub) CancelRun(ctx context.Context, repo, runURL string) error {
+	ref, err := parseWorkflowRunURL(runURL, repo)
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/actions/runs/%d/cancel", g.endpoint(), ref.Repo, ref.ID)
+	res, err := g.do(ctx, http.MethodPost, endpoint, nil, fmt.Sprintf("cancel workflow run %d of %s", ref.ID, ref.Repo))
+	if err != nil {
+		return err
+	}
+	_ = res.Body.Close()
+	return nil
+}
+
 // runnerJob is which of the run workflow's jobs name is for runID, or "" when it
 // is none of them. GitHub joins the names of nested reusable workflows, so the
 // build is "model <run id> / build", with the caller's own job before it in a

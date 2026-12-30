@@ -1,6 +1,7 @@
 {
   "runs": [
     {
+      "run": "DEMO-242",
       "ticket": "DEMO-242",
       "ticket_url": "https://linear.app/acme/issue/DEMO-242",
       "repo": "acme/gadgets",
@@ -17,6 +18,7 @@
       }
     },
     {
+      "run": "DEMO-240",
       "ticket": "DEMO-240",
       "ticket_url": "https://linear.app/acme/issue/DEMO-240",
       "repo": "acme/widgets",
@@ -33,6 +35,7 @@
       }
     },
     {
+      "run": "DEMO-243",
       "ticket": "DEMO-243",
       "ticket_url": "https://linear.app/acme/issue/DEMO-243",
       "repo": "acme/widgets",
@@ -49,6 +52,7 @@
       }
     },
     {
+      "run": "DEMO-241",
       "ticket": "DEMO-241",
       "ticket_url": "https://linear.app/acme/issue/DEMO-241",
       "repo": "acme/widgets",
@@ -60,6 +64,7 @@
       "progress": null
     },
     {
+      "run": "DEMO-244",
       "ticket": "DEMO-244",
       "ticket_url": "https://linear.app/acme/issue/DEMO-244",
       "repo": "acme/gadgets",
@@ -76,6 +81,7 @@
       }
     },
     {
+      "run": "DEMO-245",
       "ticket": "DEMO-245",
       "ticket_url": "https://linear.app/acme/issue/DEMO-245",
       "repo": "acme/widgets",
@@ -92,6 +98,7 @@
       }
     },
     {
+      "run": "DEMO-246",
       "ticket": "DEMO-246",
       "ticket_url": "https://linear.app/acme/issue/DEMO-246",
       "repo": "acme/widgets",
@@ -108,6 +115,7 @@
       }
     },
     {
+      "run": "DEMO-247",
       "ticket": "DEMO-247",
       "ticket_url": "https://linear.app/acme/issue/DEMO-247",
       "repo": "acme/widgets",
@@ -122,6 +130,11 @@
         "lines": 150,
         "age_seconds": 2460
       }
+    }
+  ],
+  "removed": [
+    {
+      "ticket": "DEMO-239"
     }
   ]
 }

@@ -79,6 +79,9 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	sweepErr := sweepAbandoned(ctx, d)
 	LogPhase(d.Logger, "sweep", start, d.Now())
 	start = d.Now()
+	removalErr := sweepRemovals(ctx, d)
+	LogPhase(d.Logger, "removals", start, d.Now())
+	start = d.Now()
 	rewriteErr := errors.Join(
 		measureRewrites(ctx, d, c),
 		measureOpenRewrites(ctx, d, c.Repos, res.openPulls, res.openPullsAt, openRewriteTimeout),
@@ -113,7 +116,7 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	bringBehindUpToDate(updateCtx, d, c.Repos, res.openPulls)
 	cancelUpdate()
 	LogPhase(d.Logger, "pullUpdates", start, d.Now())
-	return res, errors.Join(err, sweepErr, rewriteErr, checksErr, mergeChecksErr, rulesetErr, decideErr, stuckErr, noticeErr)
+	return res, errors.Join(err, sweepErr, removalErr, rewriteErr, checksErr, mergeChecksErr, rulesetErr, decideErr, stuckErr, noticeErr)
 }
 
 // LogPhase logs how long one phase of a poll took, so a slow poll can be traced

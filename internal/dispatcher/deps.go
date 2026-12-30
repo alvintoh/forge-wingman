@@ -213,6 +213,9 @@ type TicketStates interface {
 	StartTicket(ctx context.Context, ticketID string) (string, error)
 	// RestoreTicket returns the ticket to the state it held before its claim.
 	RestoreTicket(ctx context.Context, ticketID, stateID string) error
+	// HoldTicket adds the owner's hold label to the ticket, so it does not
+	// start again by itself.
+	HoldTicket(ctx context.Context, ticketID string) error
 }
 
 // Candidater lists queued runs a poll may claim, in Linear priority order
@@ -335,6 +338,20 @@ type Queue interface {
 	// SettledHistory reads the settled run history at or after since: the one
 	// read a poll's budget ceilings are summed from, whatever it walks (AC1).
 	SettledHistory(ctx context.Context, since time.Time) (SettledHistory, error)
+	RemovalStore
+}
+
+// RemovalStore is the queue's part in acting on the owner's requests to remove
+// a running build: the requests still to act on, the steps that record the hold
+// and the cancellation, failure without freeing the slot, and completion that
+// frees it only after the hold is recorded.
+type RemovalStore interface {
+	Removals(ctx context.Context) ([]Removal, error)
+	RecordRemovalHeld(ctx context.Context, runID string, at time.Time) error
+	RecordRemovalCancelled(ctx context.Context, runID string, at time.Time) error
+	FailRemoval(ctx context.Context, runID, reason string, at time.Time) error
+	CompleteRemoval(ctx context.Context, runID string, at time.Time) (bool, error)
+	RecordStageRunState(ctx context.Context, runID string, attempt int, stage, state string) error
 }
 
 // MinuteRunStore is the queue's part in settling workflow runs that ended and

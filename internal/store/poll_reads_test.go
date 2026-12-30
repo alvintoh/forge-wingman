@@ -103,6 +103,8 @@ func (pollTicketStates) StartTicket(context.Context, string) (string, error) { r
 
 func (pollTicketStates) RestoreTicket(context.Context, string, string) error { return nil }
 
+func (pollTicketStates) HoldTicket(context.Context, string) error { return nil }
+
 // pollReadDeps is a poll over the store's queue and estimator, with every other
 // dependency stubbed: the reads it makes are the queue's own.
 func pollReadDeps(q *Queue, openPRs int) dispatcher.Deps {
@@ -150,6 +152,8 @@ func (pollRuns) InspectRun(context.Context, string, string, string) (dispatcher.
 func (pollRuns) RunArtifacts(context.Context, string, string) ([]dispatcher.RunArtifact, error) {
 	return nil, nil
 }
+
+func (pollRuns) CancelRun(context.Context, string, string) error { return nil }
 
 // pollTeller posts nothing: this file asserts the poll's reads, not its posts.
 type pollTeller struct{}

@@ -50,7 +50,7 @@ function failureOf(response: Response): string {
     return "The run is no longer waiting on you.";
   }
   if (response.status === 503) {
-    return "Cancelling is not set up on this surface.";
+    return "Removing is not set up on this surface.";
   }
   if (response.status >= 500) {
     return NOT_RECORDED_WORDS;
@@ -111,7 +111,7 @@ export function useCancels(
   const fail = useCallback(
     (run: InboxRun, words: string) => {
       end(run, { status: "failed", words });
-      announce(`${run.ticket} in ${run.repo} was not cancelled. ${words}`);
+      announce(`${run.ticket} in ${run.repo} was not removed. ${words}`);
     },
     [end, announce],
   );
@@ -152,10 +152,10 @@ export function useCancels(
           showMerged(run);
           return;
         case "already-cancelled":
-          announce(`${where} was already cancelled.`);
+          announce(`${where} was already removed.`);
           break;
         case "cancelled":
-          announce(`Cancelled ${where}.`);
+          announce(`Removed ${where}.`);
           break;
       }
       show(run, { status: "cancelled" });

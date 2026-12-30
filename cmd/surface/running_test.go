@@ -24,8 +24,10 @@ import (
 // stubRunning is a RunningReader answering with the runs it holds, or the error
 // it was given.
 type stubRunning struct {
-	runs []store.Running
-	err  error
+	runs       []store.Running
+	err        error
+	removed    []store.RemovedRun
+	removedErr error
 }
 
 func (s *stubRunning) Running(context.Context) ([]store.Running, error) {
@@ -33,6 +35,13 @@ func (s *stubRunning) Running(context.Context) ([]store.Running, error) {
 		return nil, s.err
 	}
 	return s.runs, nil
+}
+
+func (s *stubRunning) Removed(context.Context, time.Time) ([]store.RemovedRun, error) {
+	if s.removedErr != nil {
+		return nil, s.removedErr
+	}
+	return s.removed, nil
 }
 
 // claimedAt is when an entry of the running view was claimed: minute past 09:00
@@ -134,6 +143,38 @@ func TestRunningServesTheClaimTimeInUTC(t *testing.T) {
 	}
 }
 
+func TestRunningServesRemovalStateAndEndedFlag(t *testing.T) {
+	now := time.Now()
+	got, _ := servedRunning(t, &stubRunning{
+		runs: []store.Running{
+			{Ticket: "FRG-1", RunID: "run-1", Repo: "octo/scratch", Stage: dispatcher.StageBuild,
+				ClaimedAt: claimedAt(10), RemoveState: store.RemoveStateRequested, RemoveRequestedAt: now},
+			{Ticket: "FRG-2", RunID: "run-2", Repo: "octo/scratch", Stage: dispatcher.StageBuild,
+				ClaimedAt: claimedAt(20), RemoveState: store.RemoveStateRequested,
+				RemoveRequestedAt: now.Add(-31 * time.Minute)},
+			{Ticket: "FRG-3", RunID: "run-3", Repo: "octo/scratch", Stage: dispatcher.StageBuild,
+				ClaimedAt: claimedAt(30), RemoveState: store.RemoveStateFailed, StageEnded: true},
+		},
+		removed: []store.RemovedRun{{Ticket: "FRG-9", At: now}},
+	})
+	byTicket := map[string]runningRun{}
+	for _, run := range got.Runs {
+		byTicket[run.Ticket] = run
+	}
+	if byTicket["FRG-1"].Remove != "removing" || byTicket["FRG-1"].StageEnded {
+		t.Fatalf("FRG-1 = %+v, want removing and not ended", byTicket["FRG-1"])
+	}
+	if byTicket["FRG-2"].Remove != "failed" {
+		t.Fatalf("FRG-2 = %+v, want a request nobody acted on within the timeout failed", byTicket["FRG-2"])
+	}
+	if byTicket["FRG-3"].Remove != "failed" || !byTicket["FRG-3"].StageEnded {
+		t.Fatalf("FRG-3 = %+v, want failed and the dispatcher-recorded end", byTicket["FRG-3"])
+	}
+	if len(got.Removed) != 1 || got.Removed[0].Ticket != "FRG-9" {
+		t.Fatalf("removed = %+v, want FRG-9 named", got.Removed)
+	}
+}
+
 func TestRunningServesAnEmptyTitleForARowWithoutOne(t *testing.T) {
 	// A run row that holds no title serves an empty one.
 	got, _ := servedRunning(t, &stubRunning{runs: []store.Running{{
@@ -177,7 +218,7 @@ func TestRunningAnswersNoCostOrWriteSet(t *testing.T) {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		if want := []string{"claimed_at", "limit_minutes", "progress", "repo", "stage", "stage_run_url", "ticket", "ticket_url", "title"}; !slices.Equal(keys, want) {
+		if want := []string{"claimed_at", "limit_minutes", "progress", "repo", "run", "stage", "stage_run_url", "ticket", "ticket_url", "title"}; !slices.Equal(keys, want) {
 			t.Fatalf("an entry carries %v, want %v", keys, want)
 		}
 		if limit, ok := entry["limit_minutes"].(float64); !ok || limit != math.Trunc(limit) {

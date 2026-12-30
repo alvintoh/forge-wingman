@@ -17,6 +17,7 @@ const NOW = Date.UTC(2026, 2, 1, 12, 0, 0);
 
 function run(minutes: number, limit: number): RunningRun {
   return {
+    run: "DEMO-1",
     ticket: "DEMO-1",
     repo: "acme/widgets",
     stage: "building",
@@ -29,6 +30,23 @@ function run(minutes: number, limit: number): RunningRun {
 describe("isRunning", () => {
   it("accepts a run that carries a whole limit", () => {
     expect(isRunning({ runs: [run(5, 60)] })).toBe(true);
+  });
+
+  it("reads the removal state and gone notices, refusing a malformed one", () => {
+    const removed = {
+      ...run(5, 60),
+      remove: "removing",
+      stage_ended: true,
+    };
+    expect(isRunning({ runs: [removed], removed: [{ ticket: "DEMO-2" }] })).toBe(true);
+    expect(isRunning({ runs: [{ ...run(5, 60), remove: "unknown" }] })).toBe(false);
+    expect(isRunning({ runs: [{ ...run(5, 60), stage_ended: "yes" }] })).toBe(false);
+    expect(isRunning({ runs: [run(5, 60)], removed: [{ ticket: 7 }] })).toBe(false);
+  });
+
+  it("rejects a run without its id", () => {
+    const { run: _run, ...bare } = run(5, 60);
+    expect(isRunning({ runs: [bare] })).toBe(false);
   });
 
   it("rejects the whole read for one run without a limit, with zero, a fraction or a string", () => {

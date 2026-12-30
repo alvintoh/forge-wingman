@@ -205,7 +205,7 @@ func (q *Queue) releaseIfSettled(ctx context.Context, key string, now time.Time,
 		if !settled {
 			row := snap.Data()
 			settled = str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" ||
-				entry.Attempt < rowAttempt(row)
+				entry.Attempt < rowAttempt(row) || removeActive(row)
 		}
 		if !settled {
 			return nil

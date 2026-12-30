@@ -58,8 +58,11 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	}
 
 	finished := runs.Where(outcomeField, "in", noPROutcomes).
-		Select(ticketIDField, stateField, outcomeField, stopReasonField, prURLField, settledAtField, claimedAtField, cancelledByOwnerAtField).Documents(ctx)
+		Select(ticketIDField, stateField, outcomeField, stopReasonField, prURLField, settledAtField, claimedAtField, cancelledByOwnerAtField, removedAtField).Documents(ctx)
 	err = eachRow(finished, func(id string, row map[string]any) {
+		if removedRow(row) {
+			return
+		}
 		if reason, at, ok := finishedClaim(row); ok && !cancelledRow(row) && reason != string(runner.StopGitHubMinutes) {
 			addEnded(id, row, dispatcher.StuckStopped, reason, at)
 		}
@@ -69,9 +72,9 @@ func (q *Queue) StuckRuns(ctx context.Context, before, since time.Time) ([]dispa
 	}
 
 	ended := runs.Where(stateField, "in", []string{stateStopped, stateAbandoned}).
-		Select(ticketIDField, stateField, stopReasonField, abandonedReasonField, abandonedAtField, settledAtField, updatedAtField, cancelledByOwnerAtField).Documents(ctx)
+		Select(ticketIDField, stateField, stopReasonField, abandonedReasonField, abandonedAtField, settledAtField, updatedAtField, cancelledByOwnerAtField, removedAtField).Documents(ctx)
 	err = eachRow(ended, func(id string, row map[string]any) {
-		if cancelledRow(row) {
+		if cancelledRow(row) || removedRow(row) {
 			return
 		}
 		state, reason := dispatcher.StuckStopped, str(row, stopReasonField)

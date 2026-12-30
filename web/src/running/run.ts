@@ -1,7 +1,14 @@
 import { ago } from "../ago";
 
+/** How a row draws the owner's request to remove it: under way, or not stopped. */
+export type RunRemoveState = "removing" | "failed";
+
+/** One run recently removed from the list, named under the heading. */
+export type RemovedRun = { ticket: string };
+
 /** One run in flight, as GET /api/running serves it. */
 export type RunningRun = {
+  run: string;
   ticket: string;
   repo: string;
   stage: string;
@@ -18,6 +25,11 @@ export type RunningRun = {
   // where the endpoint has none, and whatever it sent where the address is malformed.
   ticket_url?: unknown;
   stage_run_url?: unknown;
+  // The owner's removal request as the row draws it, absent when there is none or the endpoint sent
+  // something unknown.
+  remove?: RunRemoveState;
+  // Whether the dispatcher recorded the stage's Actions run already ended.
+  stage_ended?: boolean;
 };
 
 // The percentage a bar turns defer at: the stage is close to the run limit.
@@ -48,15 +60,24 @@ function isRunningRun(row: unknown): row is RunningRun {
   if (typeof row !== "object" || row === null) {
     return false;
   }
+  const fields = row as Record<string, unknown>;
   const {
+    run,
     ticket,
     repo,
     stage,
     claimed_at: claimedAt,
     title,
     limit_minutes: limit,
-  } = row as Record<string, unknown>;
+  } = fields;
+  if ("remove" in fields && fields.remove !== "removing" && fields.remove !== "failed") {
+    return false;
+  }
+  if ("stage_ended" in fields && typeof fields.stage_ended !== "boolean") {
+    return false;
+  }
   return (
+    typeof run === "string" &&
     typeof ticket === "string" &&
     typeof repo === "string" &&
     typeof stage === "string" &&
@@ -69,15 +90,30 @@ function isRunningRun(row: unknown): row is RunningRun {
   );
 }
 
+function isRemovedRun(value: unknown): value is RemovedRun {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "ticket" in value &&
+    typeof value.ticket === "string"
+  );
+}
+
 /**
  * isRunning is the guard for the running endpoint's answer: every entry carries every field, so a
  * row the page cannot draw never reaches it.
  */
-export function isRunning(body: unknown): body is { runs: RunningRun[] } {
+export function isRunning(
+  body: unknown,
+): body is { runs: RunningRun[]; removed?: RemovedRun[] } {
   if (typeof body !== "object" || body === null || !("runs" in body)) {
     return false;
   }
-  return Array.isArray(body.runs) && body.runs.every(isRunningRun);
+  if (!Array.isArray(body.runs) || !body.runs.every(isRunningRun)) {
+    return false;
+  }
+  const removed = "removed" in body ? body.removed : undefined;
+  return removed === undefined || (Array.isArray(removed) && removed.every(isRemovedRun));
 }
 
 // linkOn is the address when it is a string on the site the link names, and null otherwise, so a

@@ -796,6 +796,9 @@ type reservationEntry struct {
 	// once the dispatch is answered with its address; empty until then and for a
 	// reply that carried none.
 	StageRunURL string `firestore:"stage_run_url"`
+	// StageRunState is what the dispatcher last recorded of the Actions run:
+	// "ended" once GitHub reported it completed, empty when unknown or running.
+	StageRunState string `firestore:"stage_run_state"`
 }
 
 // inFlight lists the runs the ledger holds a reservation for, with the stage
@@ -861,6 +864,16 @@ type Running struct {
 	// StageRunURL is the Actions run this claim's dispatch started, empty until
 	// that dispatch is answered with its address.
 	StageRunURL string
+	// RemoveState is the owner's removal request as the row holds it: empty, or
+	// requested, stopping or failed.
+	RemoveState string
+	// RemoveRequestedAt and RemoveActedAt are when the owner asked and when the
+	// dispatcher first acted on it, zero before each.
+	RemoveRequestedAt time.Time
+	RemoveActedAt     time.Time
+	// StageEnded is true when the dispatcher or the run's record says the stage
+	// has already ended.
+	StageEnded bool
 }
 
 // Running reads the runs in flight: one entry per reservation, with the title
@@ -885,17 +898,36 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the runs in flight: %w", err)
 	}
-	titles := make(map[string]string, len(snaps))
-	urls := make(map[string]string, len(snaps))
+	type rowView struct {
+		title       string
+		url         string
+		removeState string
+		requestedAt time.Time
+		actedAt     time.Time
+		ended       bool
+	}
+	views := make(map[string]rowView, len(snaps))
 	for _, snap := range snaps {
-		titles[snap.Ref.ID] = str(snap.Data(), ticketTitleField)
-		urls[snap.Ref.ID] = str(snap.Data(), ticketURLField)
+		data := snap.Data()
+		requestedAt, _ := data[removeRequestedAtField].(time.Time)
+		actedAt, _ := data[removeActedAtField].(time.Time)
+		views[snap.Ref.ID] = rowView{
+			title:       str(data, ticketTitleField),
+			url:         str(data, ticketURLField),
+			removeState: str(data, removeStateField),
+			requestedAt: requestedAt,
+			actedAt:     actedAt,
+			ended:       hasEnded(data),
+		}
 	}
 	for key, r := range ledger.Reservations {
 		runID := reservationRunID(key)
+		view := views[runID]
 		out = append(out, Running{
 			Ticket: r.TicketID, Repo: r.Repo, RunID: runID, Attempt: r.Attempt, Stage: r.Stage,
-			ClaimedAt: r.ClaimedAt, Title: titles[runID], TicketURL: urls[runID], StageRunURL: r.StageRunURL,
+			ClaimedAt: r.ClaimedAt, Title: view.title, TicketURL: view.url, StageRunURL: r.StageRunURL,
+			RemoveState: view.removeState, RemoveRequestedAt: view.requestedAt, RemoveActedAt: view.actedAt,
+			StageEnded: view.ended || r.StageRunState == "ended",
 		})
 	}
 	return out, nil
@@ -1821,6 +1853,16 @@ func (q *Queue) requeue(ctx context.Context, runID string, at time.Time, opts re
 			{Path: cancelledByOwnerAtField, Value: firestore.Delete},
 			{Path: cancelledByField, Value: firestore.Delete},
 			{Path: ticketClosedAtField, Value: firestore.Delete},
+			{Path: removeStateField, Value: firestore.Delete},
+			{Path: removeRequestedAtField, Value: firestore.Delete},
+			{Path: removeRequestedByField, Value: firestore.Delete},
+			{Path: removeActedAtField, Value: firestore.Delete},
+			{Path: removeHeldAtField, Value: firestore.Delete},
+			{Path: removeCancelledAtField, Value: firestore.Delete},
+			{Path: removeFailedAtField, Value: firestore.Delete},
+			{Path: removeFailureField, Value: firestore.Delete},
+			{Path: removedAtField, Value: firestore.Delete},
+			{Path: removedByField, Value: firestore.Delete},
 			{Path: retriedAtField, Value: at},
 			{Path: abandonedReasonField, Value: firestore.Delete},
 			{Path: abandonedAtField, Value: firestore.Delete},

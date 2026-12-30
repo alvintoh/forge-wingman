@@ -2,10 +2,10 @@ import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ActionButton, ButtonPair } from "../action-button";
 import { type Opened, listDialog } from "./keyboard";
-import { type InboxRun, isStopped } from "./run";
+import { type InboxRun, parsePull } from "./run";
 
-const WAITING_WORDS = "The pull request is left as it is.";
-const STOPPED_WORDS = "The run is left as it is.";
+const WITH_PR_WORDS = "It leaves this list. Its pull request stays open on GitHub, unchanged.";
+const WITHOUT_PR_WORDS = "It leaves this list. Nothing else changes.";
 
 type DialogProps = {
   opened: Opened | null;
@@ -13,8 +13,8 @@ type DialogProps = {
   onConfirm: (run: InboxRun) => void;
 };
 
-// CancelDialog confirms one cancel. It opens when `opened` is set; CANCEL RUN hands the run to
-// onConfirm and closes it, and Escape and BACK close it without one.
+// CancelDialog confirms one removal from the inbox. It opens when `opened` is set; REMOVE hands the
+// run to onConfirm and closes it, and Escape and BACK close it without one.
 export function CancelDialog({ opened, onClose, onConfirm }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -37,7 +37,7 @@ export function CancelDialog({ opened, onClose, onConfirm }: DialogProps) {
     if (!dialog.open) {
       dialog.showModal();
     }
-    // Under 600px the pair stacks with the action first, so the browser's pick would be CANCEL RUN.
+    // Under 600px the pair stacks with the action first, so the browser's pick would be REMOVE.
     backRef.current?.focus();
   }, [opened]);
 
@@ -73,7 +73,7 @@ export function CancelDialog({ opened, onClose, onConfirm }: DialogProps) {
       {run !== null && (
         <>
           <h2 id={titleId} className="text-head leading-6 font-semibold">
-            Cancel this run?
+            Remove this run?
           </h2>
           <p id={whoId} className="mt-1.75 text-label leading-5 font-semibold wrap-break-word">
             {run.repo} · {run.ticket}
@@ -82,11 +82,11 @@ export function CancelDialog({ opened, onClose, onConfirm }: DialogProps) {
             id={wordsId}
             className="mt-3.5 border-t border-hair pt-3 text-label leading-4.5 wrap-break-word text-ink2"
           >
-            {isStopped(run) ? STOPPED_WORDS : WAITING_WORDS}
+            {parsePull(run.pr_url) === null ? WITHOUT_PR_WORDS : WITH_PR_WORDS}
           </p>
           <ButtonPair
             back={<ActionButton ref={backRef} kind="secondary" label="BACK" onClick={back} />}
-            action={<ActionButton kind="destructive" label="CANCEL RUN" onClick={confirm} />}
+            action={<ActionButton kind="destructive" label="REMOVE" onClick={confirm} />}
           />
         </>
       )}
