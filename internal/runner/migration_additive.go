@@ -72,10 +72,10 @@ func (s *sqlStatement) adds() bool {
 			return false
 		}
 		from := s.at
-		return s.group() && !s.callsUnknown(from) && s.done()
+		return s.group() && !s.callsUnknown(from) && !s.copiesTable(from) && s.done()
 	case s.take("CREATE", "INDEX"), s.take("CREATE", "UNIQUE", "INDEX"):
 		return s.addsIndex()
-	case s.take("CREATE", "SEQUENCE"), s.take("CREATE", "TYPE"), s.take("CREATE", "EXTENSION"), s.take("CREATE", "VIEW"), s.take("COMMENT", "ON"):
+	case s.take("CREATE", "SEQUENCE"), s.take("CREATE", "TYPE"), s.take("COMMENT", "ON"):
 		return !s.done()
 	case s.take("ALTER", "TYPE"):
 		return s.name() && s.take("ADD", "VALUE") && s.addsEnumValue()
@@ -83,6 +83,17 @@ func (s *sqlStatement) adds() bool {
 		return s.addsRows()
 	case s.take("ALTER", "TABLE"):
 		return s.addsToTable()
+	}
+	return false
+}
+
+// copiesTable reports whether a new table's columns, from from to here, take in
+// another table's with LIKE, whose defaults and checks may call any function.
+func (s *sqlStatement) copiesTable(from int) bool {
+	for i := from + 1; i < s.at; i++ {
+		if before := s.toks[i-1].text; s.toks[i].text == "LIKE" && (before == "(" || before == ",") {
+			return true
+		}
 	}
 	return false
 }
@@ -208,15 +219,16 @@ func (s *sqlStatement) callsUnknown(from int) bool {
 // sqlCalls are the keywords, types and built-in functions that may stand before a
 // parenthesis in a value, a default or a constraint. None changes any data.
 var sqlCalls = strings.Fields(`
-	AND ANY AS CHECK DEFAULT DISTINCT IN NOT OR UNIQUE VALUES WHERE WITH
-	BIT CHAR CHARACTER DECIMAL INTERVAL NUMERIC TIME TIMESTAMP TIMESTAMPTZ VARCHAR VECTOR
-	ABS BTRIM CARDINALITY CHAR_LENGTH COALESCE CURRENT_TIMESTAMP GEN_RANDOM_UUID GREATEST JSONB_TYPEOF
-	LEAST LENGTH LOWER NOW NULLIF NUM_NONNULLS NUM_NULLS OCTET_LENGTH ROUND TO_TSVECTOR TRIM UPPER`)
+	AND ANY AS BETWEEN CHECK DEFAULT DISTINCT ELSE IN NOT NULL OR THEN UNIQUE VALUES WHEN WHERE WITH
+	BIT CHAR CHARACTER DECIMAL FLOAT INTERVAL NUMERIC TIME TIMESTAMP TIMESTAMPTZ VARCHAR VECTOR
+	ABS ARRAY_LENGTH BTRIM CARDINALITY CHAR_LENGTH CLOCK_TIMESTAMP COALESCE CURRENT_TIMESTAMP DATE_TRUNC
+	EXTRACT GEN_RANDOM_UUID GREATEST JSONB_TYPEOF LEAST LENGTH LOWER MD5 NOW NULLIF NUM_NONNULLS NUM_NULLS OCTET_LENGTH ROUND TO_TSVECTOR TRIM UPPER UUIDV7`)
 
 // sqlPairs are the words that are a keyword only after one of these, and may name a
 // function anywhere else.
 var sqlPairs = map[string][]string{
 	"IDENTITY": {"AS"},
+	"INCLUDE":  {")"},
 	"KEY":      {"FOREIGN", "PRIMARY"},
 	"VARYING":  {"BIT", "CHAR", "CHARACTER"},
 }
