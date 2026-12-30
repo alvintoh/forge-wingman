@@ -833,9 +833,12 @@ func TestGitHubPullSummariesTellsAFailedMergeCheckFromAFailedReview(t *testing.T
 		contexts string
 		want     bool
 	}{
-		"go failed":                {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE"}`, true},
-		"go still runs":            {`{"__typename":"CheckRun","name":"go","status":"IN_PROGRESS"}`, false},
-		"the review found defects": {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"wingman-review","state":"FAILURE"}`, false},
+		"go failed":                               {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"FAILURE"}`, true},
+		"the owner has not approved":              {`{"__typename":"CheckRun","name":"owner-paths","status":"COMPLETED","conclusion":"FAILURE"}`, true},
+		"the owner has not approved, in a caller": {`{"__typename":"CheckRun","name":"owner-paths / owner-paths","status":"COMPLETED","conclusion":"FAILURE"}`, true},
+		"the owner approved":                      {`{"__typename":"CheckRun","name":"owner-paths","status":"COMPLETED","conclusion":"SUCCESS"}`, false},
+		"go still runs":                           {`{"__typename":"CheckRun","name":"go","status":"IN_PROGRESS"}`, false},
+		"the review found defects":                {`{"__typename":"CheckRun","name":"go","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"StatusContext","context":"wingman-review","state":"FAILURE"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := summaryOf(t, tt.contexts)
