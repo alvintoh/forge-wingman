@@ -499,8 +499,8 @@ To merge a PR that it holds:
 
 On the owner's own PR, a bot's push turns the check red, and the owner's next push or branch update
 stays red, so the bot's commit is never passed unread. Read every commit, close the PR and reopen
-it, then check that its newest commit is still the one you read. The surface judges the newest run of
-each check, so the old red one does not hold **MERGE PR**.
+it, then check that its newest commit is still the one you read. The old red check stays on that
+commit and the surface's **MERGE PR** refuses while any check is red, so merge this one on GitHub.
 
 A private repository that calls this workflow does so from its own `owner-paths.yml`, in a job that
 grants `actions: read`, `contents: read` and `pull-requests: read`.

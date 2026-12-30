@@ -431,8 +431,8 @@ func (g GitHub) RevertPull(ctx context.Context, pr ClosedPR, title, body string)
 }
 
 // ChecksGreen reports whether commit sha of repo passes everything that gates
-// a merge: the newest check run of each name completed green, and the combined
-// commit status, when the commit has any status, is success.
+// a merge: every check run completed green, and the combined commit status,
+// when the commit has any status, is success.
 // A commit with no check run is not green.
 func (g GitHub) ChecksGreen(ctx context.Context, repo, sha string) (bool, error) {
 	runsGreen, err := g.checkRunsGreen(ctx, repo, sha)
@@ -442,16 +442,15 @@ func (g GitHub) ChecksGreen(ctx context.Context, repo, sha string) (bool, error)
 	return g.statusGreen(ctx, repo, sha)
 }
 
-// checkRunsGreen reports whether the commit has check runs and the newest of each
-// name has concluded green. A reopened pull request keeps its older runs.
+// checkRunsGreen reports whether the commit has check runs and every one has
+// concluded green.
 func (g GitHub) checkRunsGreen(ctx context.Context, repo, sha string) (bool, error) {
 	runs, err := g.checkRuns(ctx, repo, sha)
 	if err != nil || len(runs) == 0 {
 		return false, err
 	}
-	states, _ := newestRunStates(runs)
-	for _, state := range states {
-		if state != CheckGreen {
+	for _, run := range runs {
+		if !slices.Contains(greenConclusions, run.Conclusion) {
 			return false, nil
 		}
 	}
@@ -758,9 +757,9 @@ const (
 
 // pullSummaryFields is read from every pull request of a batched read.
 var pullSummaryFields = fmt.Sprintf(`title state isDraft headRefOid mergeStateStatus autoMergeRequest { enabledAt }
-commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: %d) { totalCount nodes {
+commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: %d) { nodes {
 __typename
-... on CheckRun { databaseId name status conclusion }
+... on CheckRun { name status conclusion }
 ... on StatusContext { context state }
 } } } } } }`, summaryContexts)
 
@@ -810,7 +809,6 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 							Rollup *struct {
 								State    string `json:"state"`
 								Contexts struct {
-									Total int              `json:"totalCount"`
 									Nodes []summaryContext `json:"nodes"`
 								} `json:"contexts"`
 							} `json:"statusCheckRollup"`
@@ -840,14 +838,9 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 			AutoMergeRequested: pr.AutoMergeRequest != nil, Checks: CheckPending, ChecksSummary: "no checks yet"}
 		if len(pr.Commits.Nodes) > 0 && pr.Commits.Nodes[0].Commit.Rollup != nil {
 			rollup := pr.Commits.Nodes[0].Commit.Rollup
-			contexts := newestContexts(rollup.Contexts.Nodes)
 			sum.Checks = rollupChecks(rollup.State)
-			// GitHub's own state still counts a failed run that a newer one replaced.
-			if replaced := len(rollup.Contexts.Nodes) - len(contexts); sum.Checks == CheckFailing && replaced > 0 && rollup.Contexts.Total <= len(rollup.Contexts.Nodes) {
-				sum.Checks = contextsState(contexts)
-			}
-			sum.ChecksSummary = namesInState(contexts, sum.Checks)
-			sum.MergeCheckFailed = slices.ContainsFunc(contexts, func(c summaryContext) bool {
+			sum.ChecksSummary = namesInState(rollup.Contexts.Nodes, sum.Checks)
+			sum.MergeCheckFailed = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
 				return c.state() == CheckFailing && (slices.Contains(MergeChecks(), c.name()) || isOwnerPathsCheck(c.name()))
 			})
 			sum.ReviewRunning = slices.ContainsFunc(rollup.Contexts.Nodes, func(c summaryContext) bool {
@@ -861,7 +854,6 @@ func (g GitHub) PullSummaries(ctx context.Context, refs []PullRef) (map[PullRef]
 
 // summaryContext is one check run or commit status of a head commit.
 type summaryContext struct {
-	ID         int64  `json:"databaseId"`
 	Type       string `json:"__typename"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
@@ -890,31 +882,6 @@ func (c summaryContext) name() string {
 		return c.Context
 	}
 	return c.Name
-}
-
-// newestContexts is contexts without each check run that a newer one of its name
-// replaced.
-func newestContexts(contexts []summaryContext) []summaryContext {
-	newest := make(map[string]int64, len(contexts))
-	for _, c := range contexts {
-		newest[c.Name] = max(newest[c.Name], c.ID)
-	}
-	return slices.DeleteFunc(slices.Clone(contexts), func(c summaryContext) bool { return c.ID < newest[c.Name] })
-}
-
-// contextsState is failing when any of contexts failed, else pending when any is
-// unfinished, else green.
-func contextsState(contexts []summaryContext) string {
-	state := CheckGreen
-	for _, c := range contexts {
-		switch c.state() {
-		case CheckFailing:
-			return CheckFailing
-		case CheckPending:
-			state = CheckPending
-		}
-	}
-	return state
 }
 
 // rollupChecks maps GitHub's StatusState onto the three check states; a state
