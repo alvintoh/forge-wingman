@@ -49,7 +49,7 @@ func TestPRBodyQuotesEachDroppedWorkflowFileInItsOwnFence(t *testing.T) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
 		}
 	}
-	for _, risk := range []string{"with `contents: write` the job can start other workflows", "spotted only by a checkout or a common fetch command"} {
+	for _, risk := range []string{"a pull request from a branch of this repository does not count as outside", "make a required check test less", "spotted only by a checkout or a common fetch command"} {
 		if !strings.Contains(ordinaryNote, risk) {
 			t.Fatalf("the note lacks %q", risk)
 		}
@@ -402,7 +402,7 @@ func TestBuildDropsAWorkflowChangeAfterEveryAgentRound(t *testing.T) {
 	if agent.calls != 4 || len(checked) != 4 {
 		t.Fatalf("%d agent rounds, gates after %v, want build, rebuild, fix and repair rounds each checked", agent.calls, checked)
 	}
-	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}, Class: WorkflowUnclassified}}
+	want := []WorkflowChange{{Path: ".github/workflows/ci.yml", Lines: []string{"+on: push"}, Class: WorkflowFileShape}}
 	if got := reported.last(t).WorkflowChanges; !reflect.DeepEqual(got, want) {
 		t.Fatalf("dropped %+v, want the repeated edit named once: %+v", got, want)
 	}
@@ -757,9 +757,9 @@ func TestDroppedWorkflowChangesNameTheirClass(t *testing.T) {
 		got[strings.TrimSuffix(filepath.Base(c.Path), ".yml")] = c.Class
 	}
 	for name, want := range map[string]WorkflowClass{
-		"added-to": WorkflowOrdinary, "guarded": WorkflowRequiredCheck, "signed": WorkflowCloudSignIn, "new": WorkflowAction,
+		"added-to": WorkflowOrdinary, "guarded": WorkflowRequiredCheck, "signed": WorkflowCloudSignIn, "new": WorkflowFileShape,
 		"mode": WorkflowFileShape, "removed": WorkflowFileShape, "linked": WorkflowFileShape,
-		"z00": WorkflowAction, "z19": WorkflowUnclassified,
+		"z00": WorkflowFileShape, "z19": WorkflowUnclassified,
 	} {
 		if got[name] != want {
 			t.Errorf("%s: class = %q, want %q", name, got[name], want)

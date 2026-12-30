@@ -465,23 +465,26 @@ permission is removed too.
 
 The PR names a class for each edit it put back, which says what the edit touches. No class lets
 an edit through: every one is still put back. `ordinary` means no rule holds the edit for the owner,
-not that it is safe. The owner accepts these risks in an ordinary edit:
+not that it is safe. What an ordinary edit may do, and the risk the owner accepts for each:
 
-- Scripts are not judged, so a script can misuse any key its job holds.
-- In a workflow no outsider can start, code from outside the repository is spotted only by a
-  checkout or a common fetch command. A script that fetches it another way is missed.
-- A job's token can gain permissions. With `contents: write` the job can start other workflows.
-- A secret the file already names can reach another of its steps or jobs.
-- A job that no required check depends on, a deploy included, can lose its `if`, `needs` or queue.
-- The workflow can start more often.
+| Allowed | Risk accepted |
+|---|---|
+| Change or add a script | Scripts are not judged: one can misuse any key its job holds. Outside code is spotted only by a checkout or a common fetch command |
+| Edit jobs that only a pull request from a branch of this repository can start | Whoever can push a branch can put its text in front of those jobs' keys |
+| Edit the steps of a local action (`.github/actions/*/action.yml`), judged by the jobs here that use it | Another repository that uses the action gets the edit too |
+| Put the base branch's name, or the head before a push, in a variable | A script that does not quote it can be broken by a branch name |
+| Move a job into an environment `main` already uses | The job can then read what that environment holds |
+| Give a secret `main` already uses to another script, or to an action `main` uses at that commit, in a file no outsider, pull request or caller starts | The secret reaches more code |
+| Add steps to a required job, or reword its scripts and inputs, with every step kept in order and no line that can hide a failure | The check may test less. This depends on `main`'s own copy of the checks also running on the edit, so a push of one must be refused without it |
+| Take off a job no required check needs, a deploy included, its queue, its `needs`, or an `if` that asks nothing about the run; run a schedule more often | It runs when it did not before |
 
-An edit waits for the owner when, among other things, it lets a branch nobody has read run with a
-key or a token that can write, touches a required check, gives a token `actions`, `checks` or
-`statuses` write, adds a cloud sign-in, an environment, a publisher or a secret the file did not
-name, or cannot be read. Every edit to the jobs of a file waits, a script line included, when one of
-its jobs has a key or a token that can write and someone outside the repository can start the file
-(a comment, an issue, `pull_request_target`, `workflow_run`) or it fetches outside code. Comments and
-layout do not wait. The rules are in `internal/runner/workflow_rules.go`.
+These always wait: a new or wider permission; a cloud sign-in; a secret `main` does not already use, or
+all of them at once; a publisher; a new trigger; any edit to the jobs of a file when someone outside can
+start one that has a key or a token that can write, or when the file fetches outside code; a change to an
+`if` that asks for `main`, this repository or a person; a required check removed, renamed or copied; an
+action `main` does not use at that commit; a file added, moved or linked; a file a branch nobody has read
+can run with a key; and anything that cannot be read. The rules are in
+`internal/runner/workflow_rules.go` and `internal/runner/workflow_action.go`.
 
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.

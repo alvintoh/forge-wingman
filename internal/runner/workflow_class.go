@@ -31,8 +31,7 @@ type WorkflowClass string
 
 // The classes of an edit to a workflow file.
 const (
-	// WorkflowPermissions is a token given a permission that can control workflow
-	// runs or report a check as passed, one GitHub does not list, or every one.
+	// WorkflowPermissions is a token given a permission it did not have.
 	WorkflowPermissions WorkflowClass = "permissions"
 	// WorkflowSecrets is a secret the file did not name, or a key sent to code from
 	// another repository.
@@ -43,7 +42,8 @@ const (
 	WorkflowEnvironment WorkflowClass = "environment"
 	// WorkflowPublisher is a new or changed action that publishes something.
 	WorkflowPublisher WorkflowClass = "publisher"
-	// WorkflowTrigger is a new event an outsider can cause, or one that fires more often.
+	// WorkflowTrigger is a new event, one an outsider can cause that fires more often,
+	// or one that fires for more branches.
 	WorkflowTrigger WorkflowClass = "trigger"
 	// WorkflowRequiredCheck is a change to a job main requires, or may require.
 	WorkflowRequiredCheck WorkflowClass = "required-check"
@@ -53,18 +53,19 @@ const (
 	// WorkflowOutsiderCode is any edit to the jobs of a file where one has power, when
 	// an outsider can start the file or it fetches code an outsider wrote.
 	WorkflowOutsiderCode WorkflowClass = "outsider-code"
-	// WorkflowGuard is a guard taken off or changed: the if of a job with power that
-	// another workflow can start, or what kept a checkout from keeping its token.
+	// WorkflowGuard is a guard taken off or changed: an if that asks who or what started
+	// the run, that of a job with power in a workflow another can start, or what kept a
+	// checkout from keeping its token.
 	WorkflowGuard WorkflowClass = "guard"
 	// WorkflowReusable is a call of another workflow, new outside this repository
 	// or pointed somewhere else.
 	WorkflowReusable WorkflowClass = "reusable-workflow"
-	// WorkflowComposite is an edit under .github/actions.
+	// WorkflowComposite is an edit of a local action whose users cannot be told, or of
+	// another file beside one.
 	WorkflowComposite WorkflowClass = "composite-action"
-	// WorkflowFileShape is a file removed, renamed, linked or given a mode.
+	// WorkflowFileShape is a file added, removed, renamed, linked or given a mode.
 	WorkflowFileShape WorkflowClass = "file-shape"
-	// WorkflowAction is a new action or image, or a version that cannot be shown to
-	// be a later release of the same action.
+	// WorkflowAction is a new image, or an action main does not use at that commit.
 	WorkflowAction WorkflowClass = "action"
 	// WorkflowExpression is a ${{ }} expression that could put someone else's text
 	// into a script, or that the classifier cannot follow.
@@ -114,19 +115,40 @@ type repoFacts struct {
 	KeysOnMainOnly bool
 	// Actions is every action, with its version, that main's workflows use.
 	Actions []string
+	// Secrets is every secret main's workflows name, and Environments every
+	// environment.
+	Secrets, Environments []string
+	// Files is every workflow and every local action's file, by path, as they are
+	// with the whole change made.
+	Files map[string][]byte
 }
 
 // classifyWorkflowEdit names what the edit of the file at p from before to after
-// touches. The edit is WorkflowOrdinary only when the edited file gives no power to
-// a run from an unread branch, and every difference is one a rule allows. In a file
-// with power that an outsider can start, no difference in a job is. The owner
-// accepts these risks in an ordinary edit: a script is not judged, so it can misuse
-// any key its job holds; in a file only insiders start, an outsider's code is
-// spotted only by a checkout or a common fetch command; a job's token can gain read
-// or write, and with contents it can start other workflows; a secret the file names
-// can reach another of its steps or jobs; a job that no required check depends on
-// can lose its if, its needs or its queue, a deploy's included; and a workflow can
-// start more often.
+// touches. The edit is WorkflowOrdinary only when every difference is one a rule
+// allows. These never are: a new or wider permission; a cloud sign-in; a secret main
+// does not name, or all of them; a publisher; a new trigger; an outsider's way to a
+// job with power; an if that asks who or what started the run, changed; a required
+// check removed, renamed or copied; an action main does not use at that commit; a
+// file added, moved or linked; and what is not read. The owner accepts these risks
+// in an ordinary edit:
+//
+//   - A script is not judged, so it can misuse any key its job holds, and in a file
+//     only insiders start, outside code is spotted only by a checkout or a common
+//     fetch command.
+//   - Jobs that only a pull request from this repository can start count as
+//     insiders', so whoever can push a branch can reach their keys with its text.
+//   - A local action's steps are judged by the jobs here that use it, and a
+//     repository elsewhere that uses it gets the edit unseen.
+//   - An env may hold the base branch's name, or the head before a push.
+//   - A job may move into an environment main uses, and read what is kept there.
+//   - A secret main names may reach another script, or an action main uses, in a file
+//     no outsider, pull request or caller starts.
+//   - A required job may gain steps and reword its scripts and inputs, so its check
+//     may test less. This depends on main's own copy of the checks also running on
+//     the edit: whoever lets an ordinary edit through must run it, and must refuse
+//     the edit where it cannot.
+//   - A job no required check needs may lose an if that asks nothing about the run,
+//     its needs or its queue, a deploy's included, and a schedule may run more often.
 func classifyWorkflowEdit(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
 	return unlessPanic(func() WorkflowClass { return workflowEditClass(p, before, after, repo) })
 }
@@ -142,21 +164,20 @@ func unlessPanic(classify func() WorkflowClass) (class WorkflowClass) {
 }
 
 func workflowEditClass(p string, before, after workflowVersion, repo repoFacts) WorkflowClass {
-	added := before.Mode == absentFileMode
 	switch {
 	case strings.HasPrefix(p, compositeActionsDir+"/"):
-		return WorkflowComposite
+		if before.Mode != regularFileMode || after.Mode != regularFileMode {
+			return WorkflowFileShape
+		}
+		return localActionClass(p, before.Content, after.Content, repo)
 	case path.Dir(p) != workflowsDir || path.Ext(p) != ".yml" && path.Ext(p) != ".yaml":
 		return WorkflowUnclassified
-	case !added && before.Mode != regularFileMode || after.Mode != regularFileMode:
+	case before.Mode != regularFileMode || after.Mode != regularFileMode:
 		return WorkflowFileShape
 	}
-	var old workflow
-	if !added {
-		var err error
-		if old, err = parseWorkflow(before.Content); err != nil {
-			return WorkflowUnclassified
-		}
+	old, err := parseWorkflow(before.Content)
+	if err != nil {
+		return WorkflowUnclassified
 	}
 	edited, err := parseWorkflow(after.Content)
 	if err != nil {
@@ -170,6 +191,11 @@ func workflowEditClass(p string, before, after workflowVersion, repo repoFacts) 
 	if edited.givesABranchPower(repo.KeysOnMainOnly) {
 		classes = append(classes, WorkflowBranchPower)
 	}
+	return namedClass(classes, repo)
+}
+
+// namedClass is the class of classes to name for an edit in repo.
+func namedClass(classes []WorkflowClass, repo repoFacts) WorkflowClass {
 	if len(repo.Required) == 0 {
 		// Every job counts as required, so a reason of the edit's own comes first.
 		known := slices.DeleteFunc(slices.Clone(classes), func(c WorkflowClass) bool {
@@ -213,27 +239,11 @@ var (
 // parseWorkflow reads b as a workflow, refusing every form that another YAML
 // reader might read differently.
 func parseWorkflow(b []byte) (workflow, error) {
-	if len(b) > maxWorkflowBytes {
-		return workflow{}, fmt.Errorf("the file is over %d bytes", maxWorkflowBytes)
-	}
-	if bytes.ContainsFunc(b, ambiguousRune) {
-		return workflow{}, errors.New("the file holds a character YAML readers disagree on")
-	}
-	for line := range bytes.Lines(b) {
-		if bytes.HasPrefix(line, []byte("%")) {
-			return workflow{}, errors.New("the file holds a directive")
-		}
-	}
-	// Load fails unless the file is UTF-8 and exactly one document.
-	var doc yaml.Node
-	if err := yaml.Load(b, &doc); err != nil {
+	root, err := parseYAML(b)
+	if err != nil {
 		return workflow{}, err
 	}
-	w := workflow{root: doc.Content[0], jobs: map[string]workflowJob{}}
-	if err := checkNode(w.root, 0); err != nil {
-		return workflow{}, err
-	}
-	var err error
+	w := workflow{root: root, jobs: map[string]workflowJob{}}
 	if w.top, err = fieldsOf(w.root, workflowKeys); err != nil {
 		return workflow{}, err
 	}
@@ -254,6 +264,27 @@ func parseWorkflow(b []byte) (workflow, error) {
 	return w, nil
 }
 
+// parseYAML reads b as one document of plain mappings, lists and values.
+func parseYAML(b []byte) (*yaml.Node, error) {
+	if len(b) > maxWorkflowBytes {
+		return nil, fmt.Errorf("the file is over %d bytes", maxWorkflowBytes)
+	}
+	if bytes.ContainsFunc(b, ambiguousRune) {
+		return nil, errors.New("the file holds a character YAML readers disagree on")
+	}
+	for line := range bytes.Lines(b) {
+		if bytes.HasPrefix(line, []byte("%")) {
+			return nil, errors.New("the file holds a directive")
+		}
+	}
+	// Load fails unless the file is UTF-8 and exactly one document.
+	var doc yaml.Node
+	if err := yaml.Load(b, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Content[0], checkNode(doc.Content[0], 0)
+}
+
 var jobID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 func parseJob(n *yaml.Node) (workflowJob, error) {
@@ -266,20 +297,27 @@ func parseJob(n *yaml.Node) (workflowJob, error) {
 	if steps == nil && fields["uses"] != nil {
 		return job, nil
 	}
-	if steps == nil || steps.Kind != yaml.SequenceNode {
-		return workflowJob{}, errors.New("a job has no list of steps")
+	job.steps, err = parseSteps(steps, stepKeys)
+	return job, err
+}
+
+// parseSteps is the fields of each step in n, refusing a key outside known.
+func parseSteps(n *yaml.Node, known []string) ([]yamlFields, error) {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return nil, errors.New("a job has no list of steps")
 	}
-	for _, s := range steps.Content {
-		step, err := fieldsOf(s, stepKeys)
+	var steps []yamlFields
+	for _, s := range n.Content {
+		step, err := fieldsOf(s, known)
 		if err != nil {
-			return workflowJob{}, err
+			return nil, err
 		}
 		if (step["run"] == nil) == (step["uses"] == nil) {
-			return workflowJob{}, errors.New("a step does not have exactly one of run and uses")
+			return nil, errors.New("a step does not have exactly one of run and uses")
 		}
-		job.steps = append(job.steps, step)
+		steps = append(steps, step)
 	}
-	return job, nil
+	return steps, nil
 }
 
 // ambiguousRune reports a character that some YAML readers take as a line break
