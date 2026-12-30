@@ -228,8 +228,6 @@ func repairRebase(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepa
 		return RebaseRepairResult{}, failf("no checks runner is configured, so the gate could not be run again")
 	case d.Checks == nil && hasConfiguredGates(cfg):
 		return RebaseRepairResult{}, failf("the checks file names gates, but no checks runner is configured")
-	case d.Checks == nil && cfg != nil && cfg.Generate != nil:
-		return RebaseRepairResult{}, failf("the checks file names a generate command, but no checks runner is configured")
 	case d.RepairGates == nil && !hasConfiguredGates(cfg) && !in.repairsGate():
 		return RebaseRepairResult{}, failf("no repair gates are configured, so a resolution could not be verified")
 	}

@@ -250,8 +250,9 @@ A run checks its own work before its pull request opens. By default it runs thos
 gates and, when its diff touches `web/`, the frontend check after them, so it fails
 wherever CI's `web` job would.
 
-A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults;
-leaving `gates` out runs the defaults exactly as with no file:
+A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults.
+A file may leave `gates` out and hold only `protected`, `merge_checks` or `generated`, and the
+defaults then run exactly as with no file:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
   stops the plan, build or rebase repair before any model runs, and the log names
@@ -281,7 +282,7 @@ leaving `gates` out runs the defaults exactly as with no file:
   place, that gate fails.
 - A configured gate gets no formatter pass unless the file has a `format` command, and no
   repair round. A branch that changes the file waits for the owner.
-- `"protected": ["infra"]`, beside `gates`, lists up to 50 paths a run may change only with the
+- `"protected": ["infra"]`, with or without `gates`, lists up to 50 paths a run may change only with the
   owner's review. A pull request that adds, edits, deletes or renames anything at or under one
   waits for the owner and names it, and a fix round's commit that does is not pushed
   (`protected-path`). The list on the starting commit applies, so a branch cannot lift it, and
@@ -292,19 +293,16 @@ leaving `gates` out runs the defaults exactly as with no file:
   means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
   leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
   and `?` are refused; `[` is allowed.
-- `"merge_checks": ["check"]`, beside `gates`, names the repository's required checks, 1 to 10
-  of them. After a review, a merge is requested only while `main`'s rules require every one of
+- `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
+  to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
   `main` as it is then, not from the starting commit, and holds the merge when it cannot.
   `pr-review.yml` looks at `main`'s rules once more, for the same checks, before it asks.
-- `gates` may be left out: the default Go gates, and the web steps when the diff touches `web/`,
-  then run exactly as with no file. A file that names `gates` must hold 1 to 10 of them, and one
-  that repeats a top-level field is invalid. In the check job, a file with no gates and no
-  `setup` or `generate` leaves the default Go steps to the workflow as with no file.
+- `gates`, when present, holds 1 to 10 of them. `services`, `setup`, `format` and `generate` need
+  it: a file with one of those and no `gates` is invalid, as is one that repeats a top-level field.
 - `"services": ["postgres"]`, beside `gates`, gives the gates a Postgres 18 server; no other
-  service is accepted, and a list of services needs gates. Tests reach it through
-  `TEST_DATABASE_URL`, as a superuser with no password. The runner chooses the image and how
-  it starts.
+  service is accepted. Tests reach it through `TEST_DATABASE_URL`, as a superuser with no
+  password. The runner chooses the image and how it starts.
 - `"setup": {"argv": ["make", "tools"]}`, beside `gates`, is a command that runs once, with a
   network, before the build agent starts, for a tool the gates need and no package manager
   covers. Its `argv` has a gate's limits. A rebase repair runs it over `main`'s files before

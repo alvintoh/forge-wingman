@@ -29,10 +29,10 @@ export const DEFER_FROM_PERCENT = 80;
 const STALE_AFTER_SECONDS = 6 * 60;
 
 // The whole minutes past which a handed-off run (its build finished, its checks running) reads as
-// stuck. The check job and the second check job each take up to 45 minutes, with a 35-minute gate
-// repair between them, so the run can still be working for 125 minutes after the handoff. This
-// counts only job timeouts, not queue time between jobs, so a slow runner can still read as stuck.
-const HANDOFF_STALE_AFTER_MINUTES = 125;
+// stuck: the timeouts of every job after the build, as internal/dispatcher/sweep.go adds them. Check
+// 45, gate repair 35, second check 45, PR details 10, clash repair 35, pull request 10, record 10.
+// Queue time between jobs is not counted, so a run that waits long for a machine can read as stuck.
+const HANDOFF_STALE_AFTER_MINUTES = 190;
 
 // The part of a run's newest progress report the row draws: its step count, the diff's added and
 // removed lines, and how long ago the report was written. Its phase says whether the build is

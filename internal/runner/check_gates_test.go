@@ -188,35 +188,6 @@ func TestCheckGatesWithoutGatesAndNothingElseRunsInDefaultMode(t *testing.T) {
 	}
 }
 
-// TestCheckGatesWithoutGatesStillRunsItsOtherSections covers a checks file
-// that leaves gates out: setup and generate run as configured, and the checks
-// runner is asked for the default gates.
-func TestCheckGatesWithoutGatesStillRunsItsOtherSections(t *testing.T) {
-	repo, _, branch, _ := checkGatesBranchRepo(t, `{"protected":["infra"],"generate":{"argv":["gen-cmd"]},"generated":["*_gen.go"]}`)
-	var ran []string
-	checks := func(ctx context.Context, _ string, _ []string) (string, string, error) {
-		cfg := checksConfigFrom(ctx)
-		if cfg == nil || len(cfg.Gates) != 1 || cfg.Gates[0].Name != gateGenerate {
-			ran = append(ran, "gates")
-			return "", "", nil
-		}
-		if err := cfg.beforeGates(ctx); err != nil {
-			return "", "", err
-		}
-		ran = append(ran, "generate")
-		return "", "", nil
-	}
-	res, logs := runCheckGates(t, CheckGatesInput{
-		Repo: repo, TempDir: t.TempDir(), Branch: branch, Image: checkGatesPinnedImage(), Checks: checks,
-	}, 0)
-	if res.Mode != CheckGatesModeConfigured || res.FailedGate != gateNone {
-		t.Fatalf("CheckGates = %+v, logs %q; want configured/none", res, logs)
-	}
-	if !slices.Equal(ran, []string{"generate", "gates"}) {
-		t.Fatalf("ran = %v, want generate then the default gates", ran)
-	}
-}
-
 func TestCheckGatesRunsSetupGenerateAndGatesInOrder(t *testing.T) {
 	const file = `{"gates":[{"name":"first","argv":["true"]},{"name":"second","argv":["false"]}],"setup":{"argv":["setup-cmd"]},"generate":{"argv":["gen-cmd"]},"generated":["*_gen.go"]}`
 	repo, startHead, branch, branchHead := checkGatesBranchRepo(t, file)
