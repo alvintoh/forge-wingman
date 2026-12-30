@@ -227,6 +227,65 @@ func TestProtectedChangedMatchesAPathAndEverythingUnderIt(t *testing.T) {
 	}
 }
 
+func TestOwnerPathsHoldsEveryFileUnderTheGitHubFolder(t *testing.T) {
+	const action = ".github/actions/setup/action.yml"
+	infra := &ChecksConfig{Protected: []string{"infra", ".github/workflows"}}
+	for _, tt := range []struct {
+		name    string
+		cfg     *ChecksConfig
+		changed []string
+		want    []string
+	}{
+		{"with no checks file", nil, []string{"a.go", action}, []string{action}},
+		{"with a file that protects nothing", &ChecksConfig{}, []string{action}, []string{action}},
+		{"after a protected entry, sorted and once each", infra, []string{".github/z", action, "infra/a", ".github/z"}, []string{"infra", action, ".github/z"}},
+		{"named by file, not by an entry there", infra, []string{".github/workflows/ci.yml"}, []string{".github/workflows/ci.yml"}},
+		{"in another case", nil, []string{".GitHub/actions/x"}, []string{".GitHub/actions/x"}},
+		{"the folder replaced", nil, []string{".github"}, []string{".github"}},
+		{"a longer sibling", nil, []string{".github2/x", ".github.md"}, nil},
+		{"the same name deeper", nil, []string{"web/.github/x"}, nil},
+		{"nothing changed", infra, nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.OwnerPaths(tt.changed); !slices.Equal(got, tt.want) {
+				t.Fatalf("OwnerPaths = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplitOwnerPathsNamesTheFilesSafely(t *testing.T) {
+	entries, clause := SplitOwnerPaths([]string{"infra", ".github/a`\n@someone", ".github/b"})
+	if want := "2 files under `.github/`: ``.github/a`\\n@someone``, `.github/b`"; !slices.Equal(entries, []string{"infra"}) || clause != want {
+		t.Fatalf("SplitOwnerPaths = %q, %q, want infra and %q", entries, clause, want)
+	}
+	many := make([]string, maxGitHubFilesNamed+3)
+	for i := range many {
+		many[i] = ".github/" + strings.Repeat("x", 4000)
+	}
+	if _, clause := SplitOwnerPaths(many); !strings.HasSuffix(clause, " and 3 more") || len(clause) > 10_000 {
+		t.Fatalf("clause of %d bytes ends %q, want it cut short", len(clause), clause[max(0, len(clause)-20):])
+	}
+}
+
+// TestCodeOwnersCoversTheGitHubFolder reads the last rule, the one GitHub applies
+// where several match.
+func TestCodeOwnersCoversTheGitHubFolder(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", githubDir, "CODEOWNERS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for line := range strings.Lines(string(raw)) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			last = line
+		}
+	}
+	if want := "/.github/ @alvintoh"; last != want {
+		t.Fatalf("the last CODEOWNERS rule is %q, want %q", last, want)
+	}
+}
+
 func TestChangesChecksConfigCoversADirectoryInTheFilesPlace(t *testing.T) {
 	if !ChangesChecksConfig([]string{ChecksConfigPath + "/x"}) {
 		t.Fatal("a directory at the checks file's path is not a change to it")

@@ -236,6 +236,42 @@ func TestAProtectedPathHoldsThePullRequestForTheOwner(t *testing.T) {
 	}
 }
 
+// A push after the merge was requested adds the change; the review of the new head
+// withdraws the request.
+func TestAChangeUnderTheGitHubFolderHoldsThePullRequestForTheOwner(t *testing.T) {
+	const action = ".github/actions/x/action.yml"
+	const words = "it changes a file under `.github/`: `" + action + "`"
+	noFile := map[string]mainReply{mainTreeURI: tree()}
+	for name, tt := range map[string]struct {
+		main  map[string]mainReply
+		files mainReply
+		want  string
+	}{
+		"no checks file":         {noFile, changing(changedFile{Name: action}), words + "."},
+		"a file protecting none": {mainWith(`{`+oneGate+`}`, nil), changing(changedFile{Name: action}), words + "."},
+		"an invalid file":        {mainWith(`{`, nil), changing(changedFile{Name: action}), words + "; main's `.wingman/checks.json` is invalid."},
+		"a file GitHub fails to read": {mainWith("", map[string]mainReply{checksURI: {status: http.StatusBadGateway}}), changing(changedFile{Name: action}),
+			words + "; main's `.wingman/checks.json` could not be read."},
+		"a rename out":          {noFile, changing(changedFile{Name: "action.yml", Previous: action}), words + "."},
+		"a rename in":           {noFile, changing(changedFile{Name: action, Previous: "action.yml"}), words + "."},
+		"another case":          {noFile, changing(changedFile{Name: ".GitHub/x"}), "it changes a file under `.github/`: `.GitHub/x`."},
+		"with a protected path": {mainWith(protectsInfra, nil), changing(changedFile{Name: "infra/a"}, changedFile{Name: action}), "it changes the protected path `infra`; " + words + "."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			main := maps.Clone(tt.main)
+			main[filesURI] = tt.files
+			f := &fakePulls{pull: autoMergeRequested(eligible()), main: main}
+			output, logs := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))
+			if !strings.Contains(output, "merge=false\n") || !strings.Contains(output, withdrawn) || !slices.Equal(f.labels, []string{addNeedsOwner}) {
+				t.Fatalf("output = %q, label requests = %q, want no merge, the request withdrawn and the owner's label", output, f.labels)
+			}
+			if !strings.Contains(f.created[0], tt.want) || !strings.Contains(logs, "reason="+protectedPathReason+" ") {
+				t.Fatalf("comment = %q, log = %q, want %q", f.created[0], logs, tt.want)
+			}
+		})
+	}
+}
+
 func TestADraftThatChangesAProtectedPathGetsTheLabel(t *testing.T) {
 	f := &fakePulls{pull: draft(eligible()), main: mainWith(protectsInfra, map[string]mainReply{filesURI: changing(changedFile{Name: "infra/main.tf"})})}
 	output, _ := ownerPosted(t, f, writeVerdict(t, verdict("clean", "", museModel)))

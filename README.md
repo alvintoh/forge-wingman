@@ -289,6 +289,9 @@ defaults then run exactly as with no file:
   a path added to main's list later binds only runs started after it. The check judges the
   branch as the run built it, so a rename on main during the run can still carry an edit into a
   protected path.
+  Every file under `.github/`, in any letter case, waits for the owner the same way in every
+  repository, with no entry and even with no checks file or an unreadable one. A fix round may
+  still push there; the review that follows then holds the merge.
   Entries are plain relative paths of up to 200 characters, matched byte for byte: `./infra/`
   means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
   leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
@@ -360,7 +363,8 @@ A second check then runs every gate on the repaired branch. If all pass, the pul
 ready with that branch; otherwise it opens with the build's own branch, its failing gate named. No
 review has read a repair, so a repaired pull request carries `wingman:needs-owner` from the start:
 a clean review takes the owner label off only where the pull request is eligible for auto-merge,
-grades nothing high, changes no protected path, and had no generated files left out of its diff;
+grades nothing high, changes no protected path and nothing under `.github/`, and had no generated
+files left out of its diff;
 the merge then follows as usual, but a review with no verdict leaves it waiting for the owner.
 Each job that reads a branch checks its
 bundle against the checksum its writer reported. Either way the pull request says a repair ran, and
@@ -423,8 +427,8 @@ half-written files stay for the next round to rewrite. If it creates, changes or
 agent had already edited, the run stops with `formatter-outside-diff` and names the file. A git
 repository it leaves behind always counts, and a file git ignores never does, because the commit
 would not take it. A plan need not name a file `generated` matches: the pull request lists such
-files, matched by name only, and does not wait for them. One that is also protected still waits
-for the owner. The guard probes do not run it.
+files, matched by name only, and does not wait for them. One that is also protected or under
+`.github/` still waits for the owner. The guard probes do not run it.
 
 Every gate runs in a container with no network. The checks image is the one `go.mod`'s
 toolchain pins, and the workflow that names it is not one a run's App may change. It carries

@@ -85,7 +85,7 @@ func TestAutoMerge(t *testing.T) {
 		{"an unread bundle does not", "M", "", nil, prCheck{Planned: true, Unread: true}, autoMergeHold{}, false},
 		{"front-end paths do not", "M", "", nil, prCheck{Planned: true, FrontEnd: []string{"web/"}}, autoMergeHold{}, false},
 		{"the front-end label does not", "S", "", nil, prCheck{Planned: true, FrontEnd: []string{"area:fe"}}, autoMergeHold{}, false},
-		{"a workflow file in the write set requests it", "M", "", nil, prCheck{Planned: true, Changed: []string{".github/workflows/ci.yml"}}, autoMergeHold{}, true},
+		{"a file under .github does not", "M", "", nil, prCheck{Planned: true, Protected: protectedChange(nil, nil, []string{".github/actions/x/action.yml"})}, autoMergeHold{}, false},
 		{"a failed check gate does not", "M", "test", nil, prCheck{Planned: true}, autoMergeHold{}, false},
 		{"a loop that ended red for the owner does not", "M", "", func(s *runner.Summary) { s.Ready, s.NeedsOwner = false, true }, prCheck{Planned: true}, autoMergeHold{}, false},
 		{"an unconfirmed provisional decision does not", "M", "", nil, prCheck{Planned: true, Provisional: []runner.Provisional{{Question: "Q?", Choice: "A"}}}, autoMergeHold{}, false},

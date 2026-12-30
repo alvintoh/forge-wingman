@@ -908,7 +908,18 @@ func TestPRBodyNamesTheProtectedPathsTheBranchChanges(t *testing.T) {
 	if body := render(ProtectedChange{Unread: true}); !strings.Contains(body, "**Protected paths unread:**") || strings.Contains(body, "path changed") {
 		t.Fatalf("body does not say the list could not be read:\n%s", body)
 	}
-	if body := render(ProtectedChange{}); strings.Contains(body, "Protected path") {
+	const action = ".github/actions/setup/action.yml"
+	want = "**GitHub folder changed:** the branch changes a file under `.github/`: `" + action + "`, so this waits for the owner"
+	for name, p := range map[string]ProtectedChange{"alone": {Paths: []string{action}}, "with the list unread": {Paths: []string{action}, Unread: true}} {
+		body := render(p)
+		if !strings.Contains(body, want) || strings.Contains(body, "Protected path changed") || strings.Contains(body, "**Protected paths unread:**") != p.Unread {
+			t.Fatalf("%s: body lacks %q:\n%s", name, want, body)
+		}
+	}
+	if body := render(ProtectedChange{Paths: []string{"infra", action}}); !strings.Contains(body, want) || !strings.Contains(body, "the branch changes `infra`, so") {
+		t.Fatalf("body does not name the entry and the file apart:\n%s", body)
+	}
+	if body := render(ProtectedChange{}); strings.Contains(body, "Protected path") || strings.Contains(body, "GitHub folder") {
 		t.Fatalf("body names a protected path for a branch that changes none:\n%s", body)
 	}
 }
