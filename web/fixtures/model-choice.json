@@ -1,0 +1,12 @@
+{
+  "plan": "opencode-go/deepseek-v4.1-flash",
+  "build": "opencode-go/deepseek-v4.1-flash",
+  "review": "opencode-go/muse-ember-1.1",
+  "options": [
+    "opencode-go/claude-haiku-5-5",
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode-go/glm-5.3",
+    "opencode-go/muse-ember-1.1"
+  ],
+  "invalid": []
+}

@@ -39,7 +39,6 @@ func TestHoldReasonCountsEachConditionUnderItsReason(t *testing.T) {
 		{ConditionLargeCap, HoldLargeCap},
 		{ConditionBlocked, HoldBlocked},
 		{CeilingCash, HoldBudget},
-		{CeilingGoUsage, HoldBudget},
 		{CeilingRunnerMinutes, HoldBudget},
 		{"5h", HoldBudget},
 		{"model-month", HoldBudget},

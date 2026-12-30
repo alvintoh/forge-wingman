@@ -36,7 +36,6 @@ var conditionWords = map[string]string{
 	ConditionPrivateOptIn:   "the plan's private-repository opt-in to be granted",
 	ConditionRepoCap:        "a run slot in its repository",
 	ConditionReviewWIP:      "the review queue to empty",
-	CeilingGoUsage:          "the plan's usage window to reset",
 	CeilingProviderHalted:   "the provider to be enabled",
 }
 

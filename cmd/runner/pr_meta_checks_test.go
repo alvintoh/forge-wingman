@@ -242,6 +242,12 @@ func TestPRMetaReadsTheProtectedPathsFromItsOwnCheckout(t *testing.T) {
 		{"edits a file and drops the path from the list", gates + `,"protected":["infra"]}`, func(work string) error {
 			return writeAll(work, map[string]string{"infra/main.tf": "x", runner.ChecksConfigPath: gates + `}`})
 		}, changed},
+		{"a list with no gates, dropped by the branch", `{"protected":["infra"]}`, func(work string) error {
+			return writeAll(work, map[string]string{"infra/main.tf": "x", runner.ChecksConfigPath: `{}`})
+		}, changed},
+		{"a list with no gates", `{"protected":["infra"]}`, func(work string) error {
+			return writeAll(work, map[string]string{"infra/main.tf": "x"})
+		}, changed},
 		{"changes a sibling", gates + `,"protected":["infra"]}`, func(work string) error {
 			return writeAll(work, map[string]string{"infrastructure/main.tf": "x"})
 		}, ""},

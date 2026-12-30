@@ -305,14 +305,17 @@ func TestHeldBeforeBudgetNamesTheSpentGoWindow(t *testing.T) {
 	}
 }
 
-func TestHoldReasonCountsAGoUsageHoldAsABudget(t *testing.T) {
-	if got := holdReason(CeilingGoUsage+" week resets 2026-11-10T00:00:00Z", BudgetConfig{}); got != HoldBudget {
-		t.Fatalf("holdReason = %q, want %q", got, HoldBudget)
-	}
-	// Only the go-usage ceiling itself counts: a later name that merely starts
-	// with the same letters is not this hold.
-	if got := holdReason(CeilingGoUsage+"-cap", BudgetConfig{}); got != "" {
-		t.Fatalf("holdReason = %q for another ceiling, want none", got)
+// Both paths name a window as the configuration does; anything else is unchanged.
+func TestCeilingOfDropsALiveHoldsReset(t *testing.T) {
+	for binding, want := range map[string]string{
+		"go-usage week resets 2026-11-10T00:00:00Z": "opencode-go-week",
+		"opencode-go-week":                          "opencode-go-week",
+		"go-usage-cap":                              "go-usage-cap",
+		ConditionBlocked:                            ConditionBlocked,
+	} {
+		if got := ceilingOf(binding); got != want {
+			t.Errorf("ceilingOf(%q) = %q, want %q", binding, got, want)
+		}
 	}
 }
 

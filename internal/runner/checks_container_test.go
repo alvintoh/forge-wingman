@@ -1406,3 +1406,24 @@ func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestAGatelessChecksFileRunsTheDefaultContainers compares the gates' commands
+// with those of a run that has no checks file.
+func TestAGatelessChecksFileRunsTheDefaultContainers(t *testing.T) {
+	var ran [2][]string
+	for i, ctx := range []context.Context{
+		context.Background(),
+		withChecksConfig(context.Background(), &ChecksConfig{Protected: []string{"infra"}}),
+	} {
+		logFile := fakeDocker(t)
+		if gate, output, err := testContainerChecks(t).Run(ctx, initModule(t), nil); err != nil || gate != "" {
+			t.Fatalf("Run = %q, %q, %v; want the default gates passing", gate, output, err)
+		}
+		for _, args := range gateCalls(t, logFile) {
+			ran[i] = append(ran[i], args[len(args)-1])
+		}
+	}
+	if len(ran[0]) == 0 || !slices.Equal(ran[0], ran[1]) {
+		t.Fatalf("gates with a gateless file end %q, want %q", ran[1], ran[0])
+	}
+}

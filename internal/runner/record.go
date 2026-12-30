@@ -243,8 +243,8 @@ const (
 )
 
 // gates are the Go gates run.yml's check job runs on the branch, in order, when
-// the starting commit has no .wingman/checks.json. With one, the job runs that
-// file's gates instead, so FailedGate accepts any name matching gateNamePattern.
+// the starting commit has no .wingman/checks.json naming gates. With one, the job
+// runs that file's gates instead, so FailedGate accepts any name matching gateNamePattern.
 // The web job's steps, which RunChecks runs when a diff touches webDir, are the
 // pre-PR loop's alone, ahead of the CI that would report them.
 var gates = []string{checkGofmt, checkVet, checkLint, checkTest}

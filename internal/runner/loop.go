@@ -342,7 +342,7 @@ func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 // time to the run's checks duration and logging the round. The worktree's
 // changed paths travel with it, so a check that only applies to part of the
 // repository — the web job's steps — knows whether it applies to this run. A
-// checks file's round is stopped at configuredRoundBudget, which its runner
+// checks file's gates are stopped at configuredRoundBudget, which their runner
 // reports as the running gate failing. A default round is stopped where
 // nfr1CommitReserve begins, and fails too, so the run commits what it has; one
 // ctx already bounds, after a fix or repair round, keeps that bound.
@@ -406,7 +406,7 @@ func (s *Summary) noteTestsNest(ctx context.Context, wt Worktree) {
 // checksFormatted is timedChecks with a formatter pass: a failing gofmt or
 // web-fmt-check gate is fixed in place and the checks run again, spending no
 // rebuild round. A gate still failing after its pass is returned for the build
-// agent. A checks file's repository gets its own format command instead, which
+// agent. A repository with gates of its own gets its format command instead, which
 // timedChecks runs. Every error it returns is a *StopError.
 func checksFormatted(ctx context.Context, d BuildDeps, sum *Summary, wt Worktree, round int) (gate, output string, err error) {
 	formatted := map[string]bool{}
@@ -1183,8 +1183,8 @@ func runReview(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum
 		// the same reserve the repair came from, and whatever they report goes
 		// on like any round's checks. The repair is priced by its own step, so
 		// ReviewSecondRound stays the second fix round's cost.
-		// A checks file's repository gets it for a nested repository alone.
-		if (d.ChecksConfig == nil || gate == checkNestedRepository) && !repaired && compileLevelGate(gate) {
+		// A repository with gates of its own gets it for a nested repository alone.
+		if (!hasConfiguredGates(d.ChecksConfig) || gate == checkNestedRepository) && !repaired && compileLevelGate(gate) {
 			repaired = true
 			var ranRepair bool
 			session, round, ranRepair, err = repairRound(ctx, d, c, wt, sum, rules, session, round, msg, gate, output)

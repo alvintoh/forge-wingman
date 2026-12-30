@@ -823,10 +823,12 @@ printf %s "$GITHUB_TOKEN" | gcloud secrets versions add github-token --data-file
 
 The apply also creates `opencode-api-key` with no value in it: admission reads
 the OpenCode Go plan's live usage windows with that key before it starts a run
-on the plan, so a window already spent by interactive use holds the run rather
-than being discovered by a failed call. Set it to the same value as the
+on the plan and judges its windows by them, so use outside the runner counts and
+each window resets on the plan's own date. Set it to the same value as the
 `wingman` environment's `OPENCODE_API_KEY`; unset, the read logs `goUsageNotRead`
-and admission falls back to the plan's fixed limits.
+and admission falls back to the plan's fixed limits. The account's **Use balance**
+switch, on OpenCode's Go subscription page, is expected to be off: with it on,
+use past a limit is charged to the account's balance instead of refused.
 
 ```sh
 printf %s "$OPENCODE_API_KEY" | gcloud secrets versions add opencode-api-key --data-file=-
@@ -1797,8 +1799,8 @@ and gets no round; a round follows only when that request has not landed within 
 push, a branch the dispatcher updates from `main` or a merge ends the rounds without turning the
 run red, and the record says the branch moved or the pull request merged. A private repository pays for the
 job that waits, up to 50 minutes a wait, as well as for each round. Its `check` job runs the gates
-`.wingman/checks.json` names, or four Go steps where `main` has no such file, so a repository with
-neither that file nor a `go.mod` reports `check` as failing on every PR. Leave its automatic merges
+`.wingman/checks.json` names, or four Go steps where `main` has no such file or it names none, so a repository with
+neither gates there nor a `go.mod` reports `check` as failing on every PR. Leave its automatic merges
 off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real verdict.
 
 The run's artifacts belong to the second repository and are readable by whoever can read it. Two

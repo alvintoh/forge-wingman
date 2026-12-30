@@ -175,7 +175,11 @@ func PRBody(template string, t Ticket, prSummary, failedGate, runURL, loopDetail
 			}
 			notes = append(notes, workflowNote...)
 			if noPlan {
-				notes = append(notes, "", "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run")
+				note := "**No recorded plan:** not eligible for auto-merge, so this waits for the owner — no plan stage recorded a write set for this run"
+				if len(outOfPlan)+len(unplannedGenerated) > 0 {
+					note += ". The plan the files above are missing from is the one the build itself reported"
+				}
+				notes = append(notes, "", note)
 			}
 			if autoMergeHold != "" {
 				notes = append(notes, "", "**Auto-merge held:** "+plainText(autoMergeHold))

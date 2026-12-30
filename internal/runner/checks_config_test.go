@@ -104,8 +104,11 @@ func TestParseChecksConfigRejectsInvalidFiles(t *testing.T) {
 		{"a gate entry is not JSON-unmarshalable", `{"gates":[5]}`, "gate 0: invalid JSON"},
 		{"a gate entry is null", `{"gates":[null]}`, "must be an object"},
 		{"a gate name is not a string", `{"gates":[{"name":5,"argv":["true"]}]}`, "gate 0: name:"},
-		{"a gate dir is not a string", `{"gates":[{"name":"a","argv":["true"],"dir":5}]}`, "dir:"},
+		{"a gate dir is not a string", `{"gates":[{"name":"a","argv":["true"],"dir":5}]}`, "dir: json"},
 		{"services without gates", `{"services":["postgres"]}`, "services needs gates"},
+		{"setup without gates", `{"setup":{"argv":["make"]}}`, "setup needs gates"},
+		{"format without gates", `{"format":{"argv":["make"]}}`, "format needs gates"},
+		{"generate without gates", `{"generate":{"argv":["make"]},"generated":["*_gen.go"]}`, "generate needs gates"},
 		{"too many gates", `{"gates":[` + strings.Join(manyGates, ",") + `]}`, "1 to 10"},
 		{"bad gate name", `{"gates":[{"name":"Bad","argv":["true"]}]}`, "name"},
 		{"reserved name none", `{"gates":[{"name":"none","argv":["true"]}]}`, "reserved"},
@@ -462,19 +465,6 @@ func TestRunChecksConfiguredGateErrors(t *testing.T) {
 			t.Fatalf("RunChecks = %q, %v; want the default gofmt gate", gate, err)
 		}
 	})
-	t.Run("a gateless file with setup is refused on the host", func(t *testing.T) {
-		for _, cfg := range []*ChecksConfig{
-			{Setup: &SetupCommand{Argv: []string{"setup-cmd"}}},
-			{Format: &FormatCommand{Argv: []string{"format-cmd"}}},
-			{Generate: &GenerateCommand{Argv: []string{"gen-cmd"}}, Generated: []string{"*_gen.go"}},
-			{Services: []string{servicePostgres}},
-		} {
-			if _, _, err := RunChecks(withChecksConfig(context.Background(), cfg), dir, nil); err == nil ||
-				!strings.Contains(err.Error(), "only the checks container") {
-				t.Fatalf("cfg %+v: RunChecks = %v, want refused on the host", cfg, err)
-			}
-		}
-	})
 }
 
 func fakeChecksGit(t *testing.T, script string) {
@@ -673,6 +663,39 @@ func TestGatelessChecksFileGetsFormatterPass(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("checks ran %d times, want 2", calls)
+	}
+}
+
+// TestAGatelessChecksFileGetsTheCompileRepairRound: a fix round that leaves vet
+// failing gets the repair round a repository with no checks file gets, rather
+// than spending its next fix round on it.
+func TestAGatelessChecksFileGetsTheCompileRepairRound(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, `{"protected":["infra"]}`)
+	agent := &fakeAgent{
+		edit:   edit("version.go", "package x\n"),
+		events: `{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{}}}` + "\n",
+	}
+	deps, _, _ := testDeps(validObjects(), agent)
+	var logs strings.Builder
+	deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	deps.ReviewAgent = &fakeAgent{eventsFn: func(call int) string {
+		if call == 1 {
+			return reviewEvent("the retry never bounds its attempts")
+		}
+		return reviewEvent("")
+	}}
+	deps.Checks = func(context.Context, string, []string) (string, string, error) {
+		if agent.calls == 2 {
+			return checkVet, "vet failed: bad format", nil
+		}
+		return "", "", nil
+	}
+	if _, err := Build(context.Background(), deps, testConfig(t, repo)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "msg=repairRoundRan gate=vet") {
+		t.Fatalf("logs = %q, want the repair round for vet", logs.String())
 	}
 }
 

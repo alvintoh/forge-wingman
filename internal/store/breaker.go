@@ -23,6 +23,7 @@ const (
 	detailField      = "detail"
 	noticeStateField = "notice_state"
 	raisedAtField    = "raised_at"
+	untilField       = "until"
 	postedAtField    = "posted_at"
 	trippedAtField   = "tripped_at"
 	runIDField       = "run_id"
@@ -108,15 +109,28 @@ func (n *Notices) doc(id string) *firestore.DocumentRef {
 	return n.client.Collection(noticesCollection).Doc(id)
 }
 
-// Raise creates the notice, pending, unless one with its ID already exists.
+// Raise creates the notice, pending, unless one with its ID already exists. One
+// whose Until has passed is replaced; one still standing keeps the earlier Until.
 func (n *Notices) Raise(ctx context.Context, notice dispatcher.Notice, at time.Time) error {
 	err := n.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if _, err := tx.Get(n.doc(notice.ID)); err == nil {
-			return nil
-		} else if status.Code(err) != codes.NotFound {
+		ref := n.doc(notice.ID)
+		snap, err := tx.Get(ref)
+		if status.Code(err) == codes.NotFound {
+			return tx.Create(ref, noticeData(notice, at))
+		}
+		if err != nil {
 			return err
 		}
-		return tx.Create(n.doc(notice.ID), noticeData(notice, at))
+		until, _ := snap.Data()[untilField].(time.Time)
+		switch {
+		case until.IsZero():
+			return nil
+		case !until.After(at):
+			return tx.Set(ref, noticeData(notice, at))
+		case notice.Until.Before(until):
+			return tx.Update(ref, []firestore.Update{{Path: untilField, Value: notice.Until}})
+		}
+		return nil
 	})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
 		return fmt.Errorf("raising notice %s: %w", notice.ID, err)
@@ -126,13 +140,17 @@ func (n *Notices) Raise(ctx context.Context, notice dispatcher.Notice, at time.T
 
 // noticeData is the document a pending notice is created as.
 func noticeData(notice dispatcher.Notice, at time.Time) map[string]any {
-	return map[string]any{
+	data := map[string]any{
 		classField:       notice.Class,
 		linkField:        notice.Link,
 		detailField:      notice.Detail,
 		noticeStateField: noticePending,
 		raisedAtField:    at,
 	}
+	if !notice.Until.IsZero() {
+		data[untilField] = notice.Until
+	}
+	return data
 }
 
 // Claim takes every pending notice, and any claimed before staleBefore, by

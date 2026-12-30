@@ -1636,7 +1636,8 @@ var lettersConfig = Config{Repos: []string{"octo/a", "octo/b", "octo/c"}}
 
 // goPollConfig is a poll whose default model is the OpenCode Go plan, so every
 // candidate's own tier is that plan and the live usage read applies to it.
-var goPollConfig = Config{Repos: buildConfig.Repos, Model: "opencode-go/deepseek-v4.1-flash"}
+var goPollConfig = Config{Repos: buildConfig.Repos, Model: "opencode-go/deepseek-v4.1-flash",
+	Budget: BudgetConfig{ProviderWindows: ProviderWindows(GoUsagePlan)}}
 
 // fakeGoUsage is the plan's usage reader, counting its reads so a test can
 // assert a poll reads it at most once.
@@ -1677,8 +1678,8 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 	if len(q.claimed) != 0 || len(res.Dispatched) != 0 {
 		t.Fatalf("claimed %v and dispatched %q, want both runs held", q.claimed, res.Dispatched)
 	}
-	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{CeilingGoUsage, CeilingGoUsage}) {
-		t.Fatalf("deferrals named %v, want both on %q", got, CeilingGoUsage)
+	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{"opencode-go-week", "opencode-go-week"}) {
+		t.Fatalf("deferrals named %v, want both on the week", got)
 	}
 	line := "ceiling=go-usage window=week resets=" + reset.UTC().Format(time.RFC3339)
 	if got := strings.Count(logged.String(), line); got != 2 {
@@ -1696,7 +1697,7 @@ func TestPollHoldsRunsOnTheOpenCodeGoPlanWhileAWindowIsSpent(t *testing.T) {
 		t.Fatalf("the usage route was read %d times for %d runs, want once", reader.reads, len(q.candidates))
 	}
 	if len(notices.raised) != 0 {
-		t.Fatalf("raised %+v, want none: the binding carries its own reset time and needs no owner decision", notices.raised)
+		t.Fatalf("raised %+v, want none for runs with no issue link", notices.raised)
 	}
 	// Each held run counts once as a budget hold in the statistics.
 	if got := heldReasons(holds.recorded); !slices.Equal(got, []string{HoldBudget, HoldBudget}) {
@@ -1829,8 +1830,8 @@ func TestPollHoldsABuildStageOnTheGoPlanWhileAWindowIsSpent(t *testing.T) {
 	if !slices.Equal(res.Dispatched, []string{"run-p"}) {
 		t.Fatalf("dispatched %q, want the run on the other plan admitted and the Go build held", res.Dispatched)
 	}
-	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{CeilingGoUsage}) {
-		t.Fatalf("deferrals named %v, want the Go build held on %q", got, CeilingGoUsage)
+	if got := deferredCeilings(res.Deferrals); !slices.Equal(got, []string{"opencode-go-week"}) {
+		t.Fatalf("deferrals named %v, want the Go build held on the week", got)
 	}
 	if reader.reads != 1 {
 		t.Fatalf("the usage route was read %d times, want once", reader.reads)
