@@ -19,8 +19,16 @@ const (
 	maxMergeCheckChars    = 100
 )
 
-// ProtectedChange is what a branch changes of the starting commit's protected
-// paths: the entries it touches, or Unread when that list could not be read.
+// githubDir holds the workflows, and the actions their jobs run beside the keys.
+const githubDir = ".github"
+
+// maxGitHubFilesNamed is how many files under githubDir a note names: a branch
+// can change enough to pass GitHub's limit on a comment.
+const maxGitHubFilesNamed = 20
+
+// ProtectedChange is what a branch changes that waits for the owner: what
+// OwnerPaths names, and Unread when the starting commit's protected list could
+// not be read, which leaves only the files under .github/ known.
 type ProtectedChange struct {
 	Paths  []string
 	Unread bool
@@ -42,6 +50,54 @@ func (c *ChecksConfig) ProtectedChanged(changed []string) []string {
 		}
 	}
 	return touched
+}
+
+// OwnerPaths is what in changed makes a pull request wait for the owner's merge:
+// the protected entries it touches, then each file under .github/, which waits in
+// every repository, with or without a checks file. An entry under .github/ is left
+// out, since the files that touch it are named themselves.
+func (c *ChecksConfig) OwnerPaths(changed []string) []string {
+	paths := slices.DeleteFunc(c.ProtectedChanged(changed), inGitHubDir)
+	files := slices.DeleteFunc(slices.Clone(changed), func(p string) bool { return !inGitHubDir(p) })
+	slices.Sort(files)
+	return append(paths, slices.Compact(files)...)
+}
+
+// inGitHubDir reports whether p is .github or under it. Any letter case counts,
+// since a checkout on a case-insensitive disk puts them all in the one folder.
+func inGitHubDir(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return strings.EqualFold(first, githubDir)
+}
+
+// SplitOwnerPaths parts what OwnerPaths names into the protected entries and a
+// clause naming the files under .github/, empty when there are none.
+func SplitOwnerPaths(paths []string) (protected []string, githubFiles string) {
+	var files []string
+	for _, p := range paths {
+		if inGitHubDir(p) {
+			files = append(files, p)
+		} else {
+			protected = append(protected, p)
+		}
+	}
+	if len(files) == 0 {
+		return protected, ""
+	}
+	named := files[:min(len(files), maxGitHubFilesNamed)]
+	spans := make([]string, len(named))
+	for i, f := range named {
+		spans[i] = codeSpan(truncate(f, maxProtectedPathChars))
+	}
+	clause := "a file"
+	if len(files) > 1 {
+		clause = fmt.Sprintf("%d files", len(files))
+	}
+	clause += " under " + codeSpan(githubDir+"/") + ": " + strings.Join(spans, ", ")
+	if more := len(files) - len(named); more > 0 {
+		clause += fmt.Sprintf(" and %d more", more)
+	}
+	return protected, clause
 }
 
 // touchesPath reports whether changed holds protected, a path under it or one of

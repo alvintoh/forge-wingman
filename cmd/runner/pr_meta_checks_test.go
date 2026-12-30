@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,6 +64,77 @@ func TestPRMetaHoldsThePRWhenTheBranchChangesAProtectedPath(t *testing.T) {
 				t.Errorf("wait reason = %q, want none added", got)
 			}
 		})
+	}
+}
+
+func TestProtectedChangeNamesAGitHubFileWithTheChecksFileUnread(t *testing.T) {
+	const action = ".github/actions/x/action.yml"
+	got := protectedChange(nil, runner.ErrChecksConfigInvalid, []string{"a.go", action})
+	if !got.Unread || !slices.Equal(got.Paths, []string{action}) {
+		t.Fatalf("protectedChange = %+v, want it unread and naming %s", got, action)
+	}
+}
+
+// TestPRMetaHoldsABranchThatChangesTheGitHubFolder runs pr-meta over bundled
+// branches of a repository with no checks file, a plain one and an invalid one.
+func TestPRMetaHoldsABranchThatChangesTheGitHubFolder(t *testing.T) {
+	const action = ".github/actions/x/action.yml"
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := client.Collection("settings").Doc("auto-merge")
+	_, _ = settings.Delete(ctx)
+	t.Cleanup(func() {
+		_, _ = settings.Delete(context.Background())
+		_ = client.Close()
+	})
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	at := func(work, name string) string { return filepath.Join(work, filepath.FromSlash(name)) }
+	for checksName, checks := range map[string]string{"no checks file": "", "a checks file": `{"gates":[{"name":"a","argv":["true"]}]}`, "an invalid one": `{`} {
+		for name, tt := range map[string]struct {
+			change func(work string) error
+			named  string
+		}{
+			"leaves it":   {func(w string) error { return writeAll(w, map[string]string{"a.go": "x"}) }, ""},
+			"adds":        {func(w string) error { return writeAll(w, map[string]string{".github/actions/new/action.yml": "x"}) }, ".github/actions/new/action.yml"},
+			"a workflow":  {func(w string) error { return writeAll(w, map[string]string{".github/workflows/ci.yml": "on: push\n"}) }, ".github/workflows/ci.yml"},
+			"edits":       {func(w string) error { return writeAll(w, map[string]string{action: "x"}) }, action},
+			"deletes":     {func(w string) error { return os.Remove(at(w, action)) }, action},
+			"renames out": {func(w string) error { return os.Rename(at(w, action), at(w, "action.yml")) }, action},
+			"renames in":  {func(w string) error { return os.Rename(at(w, "a.go"), at(w, ".github/a.go")) }, ".github/a.go"},
+		} {
+			t.Run(checksName+"/"+name, func(t *testing.T) {
+				if tt.named == "" && checks == `{` {
+					t.Skip("an invalid checks file holds every branch")
+				}
+				out := prMetaOutput(t, "a.go", func(w string) error {
+					files := map[string]string{action: "runs: {}\n", "a.go": "package a\n"}
+					if checks != "" {
+						files[runner.ChecksConfigPath] = checks
+					}
+					return writeAll(w, files)
+				}, tt.change)
+				if tt.named == "" {
+					if !strings.Contains(out, "\nneeds_owner=\n") || !strings.Contains(out, "\nauto_merge=true\n") {
+						t.Errorf("GITHUB_OUTPUT = %q, want the pull request eligible", out)
+					}
+					return
+				}
+				for _, want := range []string{"\nneeds_owner=true\n", "\nauto_merge=false\n", "\ndraft=false\n", "\nfix_rounds=true\n",
+					"the branch changes a file under `.github/`: `" + tt.named + "`"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
+					}
+				}
+			})
+		}
 	}
 }
 

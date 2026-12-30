@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -114,33 +113,6 @@ func (g pullRequests) comments(ctx context.Context, number int) ([]comment, erro
 		}
 		all = append(all, batch...)
 		if len(batch) < commentsPerPage {
-			break
-		}
-	}
-	return all, nil
-}
-
-// changedFile is one file a pull request changes; Previous is its old path when
-// the change renames it.
-type changedFile struct {
-	Name     string `json:"filename"`
-	Previous string `json:"previous_filename"`
-}
-
-// files are the files the pull request changes, up to maxFilePages pages.
-func (g pullRequests) files(ctx context.Context, number int) ([]changedFile, error) {
-	var all []changedFile
-	for page := 1; page <= maxFilePages; page++ {
-		var batch []changedFile
-		path := fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=%d&page=%d", g.Repo, number, filesPerPage, page)
-		if err := g.call(ctx, http.MethodGet, path, "", nil, maxFilesBytes, &batch); err != nil {
-			return nil, err
-		}
-		if slices.ContainsFunc(batch, func(f changedFile) bool { return f.Name == "" }) {
-			return nil, fmt.Errorf("GitHub's listing of %s holds a file with no name", path)
-		}
-		all = append(all, batch...)
-		if len(batch) < filesPerPage {
 			break
 		}
 	}

@@ -207,8 +207,8 @@ func prOutputs(title string, t runner.Ticket, sum runner.Summary, failedGate str
 }
 
 // needsOwnerOutput is the step output marking a PR for the owner's label: a
-// front-end change, a branch that changes the checks file or a protected path,
-// a pre-open loop that ended with a gate still failing, or a repaired gate. Empty
+// front-end change, a branch that changes the checks file, a protected path or a
+// file under .github/, a pre-open loop that ended with a gate still failing, or a repaired gate. Empty
 // when none holds.
 func needsOwnerOutput(needsOwner bool) string {
 	if needsOwner {
@@ -245,7 +245,8 @@ type prCheck struct {
 	UnrecordedPlan bool
 	// Changed is the write set the branch carries, read out of its bundle.
 	Changed []string
-	// Protected is what Changed touches of the starting commit's protected paths.
+	// Protected is what Changed touches of the starting commit's protected paths
+	// and of .github/.
 	Protected runner.ProtectedChange
 	// OutOfPlan is what Changed holds that the run's recorded plan does not
 	// name and no generated entry matches, empty for a run no plan stage recorded.
@@ -341,12 +342,10 @@ func (c prCheck) checksConfigChanged() bool {
 }
 
 // protectedChange is what changed touches of the paths the checkout's own commit
-// protects. A list that readErr kept from being read is Unread, never empty.
+// protects and of .github/. A list that readErr kept from being read is Unread,
+// never empty, and a file under .github/ is named all the same.
 func protectedChange(checks *runner.ChecksConfig, readErr error, changed []string) runner.ProtectedChange {
-	if readErr != nil {
-		return runner.ProtectedChange{Unread: true}
-	}
-	return runner.ProtectedChange{Paths: checks.ProtectedChanged(changed)}
+	return runner.ProtectedChange{Paths: checks.OwnerPaths(changed), Unread: readErr != nil}
 }
 
 // planRecorded reports whether plan names a write set to check the branch against.
@@ -481,7 +480,7 @@ func runReady(sum runner.Summary) bool { return sum.Ready || sum.FindingsOnly ||
 // than merge itself (FR-5): a draft — which includes a ticket that changed after
 // the run read it — failing a check gate, a pre-open loop that ended red for the
 // owner, changing front-end code while the project's front-end choice is off,
-// changing the checks file or a protected path, holding a
+// changing the checks file, a protected path or a file under .github/, holding a
 // provisional decision the owner has not confirmed, a size-M or L run with no
 // recorded plan, or an auto-merge hold — the switch, its repository's choice,
 // its settings or the escape latch. A size-S run needs no plan: its write set

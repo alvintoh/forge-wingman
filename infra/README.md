@@ -476,6 +476,15 @@ the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updat
 `main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass,
 and no approval is required. An auto-merge request waits on those checks; the
 runner only requests it and can change none of them.
+Every repository's rule must also require branches to be up to date before merging: a file
+`main` moved into `.github/` after the review would otherwise not be seen as one there.
+
+**Owner step, not yet switched on:** "Require review from Code Owners" in that ruleset's pull
+request rule. `.github/CODEOWNERS` names the owner for everything under `.github/`, but until the
+setting is on GitHub only asks for that review; what holds such a PR is the runner itself, which
+never requests its merge. Once it is on, GitHub refuses any merge of such a PR, the surface's
+**MERGE PR** included, until the owner approves it on GitHub. GitHub lets nobody approve their own
+PR, so the owner's own changes there then need a bypass entry in the ruleset.
 
 Auto-merge is off for a repository until all three are set:
 
@@ -519,6 +528,7 @@ labelled, and its PR body says so; a size-S run is labelled without one.
 This repository's `.wingman/checks.json` protects every `infra/*.tf` file,
 `infra/apply-image.sh` and `infra/settings.auto.tfvars`, plus the code that decides what
 may merge, so a change to any of them waits for the owner; `infra/README.md` is not protected.
+A change to any file under `.github/` waits too, in every repository and with no entry in that file.
 A front-end PR while its project's Front-end changes choice is off, and a run whose
 pre-open loop ended with a gate still failing after its fix
 rounds, get the `wingman:needs-owner` label on the PR when it opens, which must exist in the
@@ -543,8 +553,9 @@ holds the merge, withdrawing a request already made, when any of these is true:
 
 - `main`'s rules do not require every check `merge_checks` names in `main`'s
   `.wingman/checks.json`, or `go` and `web` when the file is absent or names none.
-- The PR changes a path that file protects, on either side of a rename, or the file itself. It
-  then also gets `wingman:needs-owner`, which later reviews of the same change leave on.
+- The PR changes a path that file protects, any file under `.github/` (even where the checks file
+  is absent or cannot be read), or the checks file itself, on either side of a rename. It then
+  also gets `wingman:needs-owner`, which later reviews of the same change leave on.
 - The file, the rules or the PR's list of files cannot be read in full, or the file is invalid.
 
 The review comment names each cause. The reads use the job's own token, whose `contents: read` a
