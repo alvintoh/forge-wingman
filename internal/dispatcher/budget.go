@@ -90,6 +90,10 @@ type BudgetConfig struct {
 	// Limits charge each cost to ProviderWindows as its share of its own model's
 	// monthly limit; set by WithModelLimits, zero for a plan that publishes none.
 	Limits ModelLimits
+	// Live is the vendor's own reading of a window in ProviderWindows, by that
+	// window's name; set by WithGoUsage. A window it carries is judged by the
+	// reading, any other by the settled cost inside its look-back.
+	Live map[string]GoUsageWindow
 	// Cash is NFR-1's $30/month ceiling.
 	Cash Window
 	// Runner is the runner-minutes ceiling, checked independently (FR-22).
@@ -239,10 +243,25 @@ type Deferral struct {
 // (if any) bounds it, with settled.ModelCap the plan's cost inside that cap's
 // own window. It reports whether estimate fits every ceiling, and names the
 // first one it would breach.
+//
+// A window in cfg.Live is judged by the vendor's reading in place of the settled
+// cost. The reading already counts each model at its share of the one allowance,
+// the unit cfg.Limits charges in, so no model's limit is applied to it again. What
+// a run in flight has spent so far is in both the reading and its reservation: it
+// is counted twice, the safe side, since nothing says how much of the reservation
+// the vendor has seen. Of several such windows breached, the one that resets last
+// is named, since that is when the run can start.
 func Decide(cfg BudgetConfig, model string, reserved Totals, settled Settled, estimate Reservation) (fits bool, binding string) {
 	claimed := cfg.Limits.charge(reserved.ProviderCost, reserved.Spends...).
 		Plus(cfg.Limits.charge(estimate.ProviderCost, estimate.Spends...))
+	var held *GoUsageWindow
 	for i, w := range cfg.ProviderWindows {
+		if live, ok := cfg.Live[w.Name]; ok {
+			if claimed.Plus(live.used(w.Limit)) > w.Limit && (held == nil || live.ResetsAt.After(held.ResetsAt)) {
+				held = &live
+			}
+			continue
+		}
 		var windowSettled money.Micros
 		if i < len(settled.Windows) {
 			windowSettled = settled.Windows[i]
@@ -250,6 +269,9 @@ func Decide(cfg BudgetConfig, model string, reserved Totals, settled Settled, es
 		if claimed.Plus(windowSettled) > w.Limit {
 			return false, w.Name
 		}
+	}
+	if held != nil {
+		return false, held.Binding()
 	}
 
 	// A run whose model carries its own monthly cap is bounded by it beside the

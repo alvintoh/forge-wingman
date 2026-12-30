@@ -27,12 +27,14 @@ const (
 )
 
 // Notice is one systemic-failure notice: what failed, and the link that
-// leads to it. ID names it in the store, so it is raised at most once.
+// leads to it. ID names it in the store, so it is raised at most once, or, when
+// Until is set, once until then.
 type Notice struct {
 	ID     string
 	Class  string
 	Detail string
 	Link   string
+	Until  time.Time
 }
 
 // Text is the notice as posted: its class, detail and link, never anything the
@@ -49,7 +51,9 @@ func (n Notice) Text() string {
 
 // Notices keeps the notices waiting to be posted.
 //
-// Raise creates a notice unless one with its ID exists. Claim takes every
+// Raise creates a notice unless one with its ID exists. One that carries an Until
+// stands only until then, and takes the earlier of its own and the one raised
+// over it. Claim takes every
 // pending notice, and any claimed before staleBefore, in one transaction, so
 // two polls never post the same one; Posted and Unclaim settle a claim. Clear
 // removes a notice whose condition has lifted, so raising its ID again is a new
@@ -124,9 +128,9 @@ func postNotices(ctx context.Context, d Deps) error {
 // run with no issue link raises none, since a notice carries one. A failed read
 // or write is logged, and the next poll asks again.
 //
-// A hold from a plan's live usage raises none: its binding carries the window's
-// reset time, so the run row already says what a notice would, and the run
-// resumes on the first poll after that reset with nothing for the owner to do.
+// A window noticeLiveHold also raises for shares its notice. When that window
+// resets is not known here, so the notice stands for a whole period, which a live
+// reading then cuts to the real reset.
 func noticeDeferral(ctx context.Context, d Deps, cfg BudgetConfig, model string, estimate Reservation, ceiling, link, detail string, history HistoryLoader) bool {
 	at := d.Now()
 	start, ok := cfg.ceilingStart(ceiling, at)
@@ -142,6 +146,36 @@ func noticeDeferral(ctx context.Context, d Deps, cfg BudgetConfig, model string,
 		return false
 	}
 	n := Notice{ID: deferralNoticeID(ceiling, start), Class: deferralClass + ceiling, Detail: detail, Link: link}
+	if i := slices.IndexFunc(cfg.ProviderWindows, func(w Window) bool { return w.Name == ceiling }); i >= 0 && longLiveWindow(ceiling) {
+		n.ID, n.Until = deferralNoticeKey+ceiling, at.Add(cfg.ProviderWindows[i].Period)
+	}
+	return raiseDeferral(ctx, d, n, ceiling, at)
+}
+
+// noticeLiveHold raises the notice of a run held by the plan's live week or month,
+// which can last long enough for the owner to prefer a free model: once until that
+// window resets, whether the live reading or the look-back held a run first. The 5h
+// window raises none, nor does one that resets by the next poll or a run with no
+// issue link.
+func noticeLiveHold(ctx context.Context, d Deps, held GoUsageWindow, link, detail string) bool {
+	at, ceiling := d.Now(), ceilingOf(held.Binding())
+	if link == "" || !longLiveWindow(ceiling) || !held.ResetsAt.After(at.Add(PollInterval)) {
+		return false
+	}
+	if detail != "" {
+		detail += "; it resets at " + held.resetWords()
+	}
+	n := Notice{ID: deferralNoticeKey + ceiling, Class: deferralClass + ceiling, Detail: detail, Link: link, Until: held.ResetsAt}
+	return raiseDeferral(ctx, d, n, ceiling, at)
+}
+
+// longLiveWindow reports whether ceiling is the week or month of the plan whose
+// usage is read live.
+func longLiveWindow(ceiling string) bool {
+	return ceiling == GoUsagePlan+"-week" || ceiling == GoUsagePlan+"-month"
+}
+
+func raiseDeferral(ctx context.Context, d Deps, n Notice, ceiling string, at time.Time) bool {
 	if err := d.Notices.Raise(ctx, n, at); err != nil {
 		d.Logger.Warn("deferralNoticeNotRaised", "ceiling", ceiling, "err", err.Error())
 		return false

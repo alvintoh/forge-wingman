@@ -69,7 +69,7 @@ func noticeStuck(ctx context.Context, d Deps, issues []Issue) error {
 	var errs []error
 	for _, run := range runs {
 		issue := byTicket[run.Ticket]
-		key := run.RunID + "-" + run.State + "-" + run.Reason
+		key := run.RunID + "-" + run.State + "-" + ceilingOf(run.Reason)
 		if run.State == StuckWithdrawn {
 			key += "-" + strconv.FormatInt(run.WithdrawnAt.UnixMicro(), 10)
 		}

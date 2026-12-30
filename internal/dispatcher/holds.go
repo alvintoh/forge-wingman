@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 	// The zone database is linked into the binary, so the distroless image,
 	// which may carry none, still resolves the owner's zone.
@@ -92,7 +91,7 @@ func holdReason(binding string, budget BudgetConfig) string {
 		return HoldLargeCap
 	case ConditionBlocked:
 		return HoldBlocked
-	case CeilingCash, CeilingGoUsage, CeilingRunnerMinutes:
+	case CeilingCash, CeilingRunnerMinutes:
 		return HoldBudget
 	case ConditionPlatformCap:
 		return HoldJobLimit
@@ -110,9 +109,6 @@ func holdReason(binding string, budget BudgetConfig) string {
 		return HoldNoEstimate
 	case ConditionPrivateOptIn:
 		return HoldPrivateOptIn
-	}
-	if strings.HasPrefix(binding, CeilingGoUsage+" ") {
-		return HoldBudget
 	}
 	if budget.isProviderCeiling(binding) {
 		return HoldBudget

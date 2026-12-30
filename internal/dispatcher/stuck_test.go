@@ -83,6 +83,27 @@ func TestNoticeStuckIDChangesWithTheReasonAndIsStableAcrossPolls(t *testing.T) {
 	}
 }
 
+// An unstarted 5h window's reset moves with every read, so it must not make each
+// poll's notice a new one; the owner still reads the reset.
+func TestNoticeStuckIDLeavesOutALiveHoldsReset(t *testing.T) {
+	d, q, n := stuckDeps()
+	for _, reason := range []string{"go-usage 5h resets 2026-12-30T05:00:00Z", "go-usage 5h resets 2026-12-30T05:15:00Z", "opencode-go-5h", "go-usage month resets 2027-01-05T00:00:00Z"} {
+		q.stuck = []Stuck{{RunID: "ABC-7", Ticket: "ABC-7", State: StuckQueued, Reason: reason}}
+		if err := noticeStuck(context.Background(), d, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.raised[len(n.raised)-1].Detail; !strings.Contains(got, "held by "+reason) {
+			t.Errorf("detail = %q, want the whole reason", got)
+		}
+	}
+	if n.raised[0].ID != n.raised[1].ID || n.raised[0].ID != n.raised[2].ID {
+		t.Errorf("ids = %q, %q, %q, want one for the 5h window", n.raised[0].ID, n.raised[1].ID, n.raised[2].ID)
+	}
+	if n.raised[0].ID == n.raised[3].ID {
+		t.Error("another window kept the id")
+	}
+}
+
 func TestNoticeStuckRaisesOneNoticePerWithdrawalOfARetry(t *testing.T) {
 	retry := Stuck{RunID: "ABC-7", Ticket: "ABC-7", State: "withdrawn", Reason: "undelegated", WithdrawnAt: pollAt.Add(-9 * time.Hour)}
 	again := retry

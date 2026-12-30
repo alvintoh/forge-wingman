@@ -823,10 +823,12 @@ printf %s "$GITHUB_TOKEN" | gcloud secrets versions add github-token --data-file
 
 The apply also creates `opencode-api-key` with no value in it: admission reads
 the OpenCode Go plan's live usage windows with that key before it starts a run
-on the plan, so a window already spent by interactive use holds the run rather
-than being discovered by a failed call. Set it to the same value as the
+on the plan and judges its windows by them, so use outside the runner counts and
+each window resets on the plan's own date. Set it to the same value as the
 `wingman` environment's `OPENCODE_API_KEY`; unset, the read logs `goUsageNotRead`
-and admission falls back to the plan's fixed limits.
+and admission falls back to the plan's fixed limits. The account's **Use balance**
+switch, on OpenCode's Go subscription page, is expected to be off: with it on,
+use past a limit is charged to the account's balance instead of refused.
 
 ```sh
 printf %s "$OPENCODE_API_KEY" | gcloud secrets versions add opencode-api-key --data-file=-

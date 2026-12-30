@@ -133,7 +133,7 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 	}
 	// The plan's live usage is read at most once in the walk, and only when a
 	// candidate's own tier is that plan.
-	goUsageHeld := newGoUsageHold(ctx, d)
+	goUsage := newGoUsageReading(ctx, d)
 	chooser := newModelChooser(ctx, d, c)
 	var claims []Claim
 	noticed := map[string]bool{}
@@ -222,15 +222,15 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			continue
 		}
 		var (
-			goWindow GoUsageWindow
-			goSpent  bool
-			goHeld   string
+			usage  GoUsage
+			goHeld string
 		)
 		if tier.plan == GoUsagePlan {
-			goWindow, goSpent = goUsageHeld(d.Now())
+			usage = goUsage()
+			budget = budget.WithGoUsage(usage, d.Now())
 		}
-		if goSpent {
-			goHeld = goWindow.Binding()
+		if spent, ok := usage.SpentWindow(d.Now()); ok {
+			goHeld = spent.Binding()
 		}
 		facts := Facts{Limits: limits, Tuning: c.Tuning.OrDefault(), History: history, ProviderHalted: halted(candPlan), BreakerTripped: tripped,
 			OpenPRs: reviewWIPFor(ctx, d, cand, prs), OpenPRsKnown: prs.known, Relations: relations[cand.RunID], Model: candModel,
@@ -250,13 +250,23 @@ func admitClaims(ctx context.Context, d Deps, c Config, relations map[string]Rel
 			// Another poll already claimed this row: not an admission matter.
 			continue
 		}
-		ceiling, attrs := goUsageDeferral(binding, goWindow, goSpent)
-		d.Logger.Info("runDeferred", append([]any{"run", cand.RunID, "ceiling", ceiling}, attrs...)...)
+		ceiling := ceilingOf(binding)
+		choices := deferralChoices(budget, ceiling, tier.plan, c.LastResortPlans)
+		if held, ok := usage.heldOn(binding); ok {
+			// The log counts every live hold under one token, its window and
+			// reset apart.
+			d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", CeilingGoUsage, "window", held.Name, "resets", held.resets())
+			deferClaim(cand, stage, ceiling, budget, held.heldWords())
+			if !noticed[ceiling] {
+				noticed[ceiling] = noticeLiveHold(ctx, d, held, links[cand.RunID], choices)
+			}
+			continue
+		}
+		d.Logger.Info("runDeferred", "run", cand.RunID, "ceiling", ceiling)
 		deferClaim(cand, stage, ceiling, budget,
 			deferralBody(ceiling, tier, relations[cand.RunID], candModel, d.Now(), est.Minutes))
-		if !noticed[binding] {
-			choices := deferralChoices(budget, binding, tier.plan, c.LastResortPlans)
-			noticed[binding] = noticeDeferral(ctx, d, budget, facts.Model, reservation, binding, links[cand.RunID], choices, history)
+		if !noticed[ceiling] {
+			noticed[ceiling] = noticeDeferral(ctx, d, budget, facts.Model, reservation, ceiling, links[cand.RunID], choices, history)
 		}
 	}
 	if len(candidates) > 0 && len(res.Deferrals) == len(candidates) {
