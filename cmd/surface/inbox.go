@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -27,9 +28,13 @@ type PullLister interface {
 }
 
 // inbox serves GET /api/inbox, sharing one read among the requests inboxFlight
-// holds in flight.
+// holds in flight. A merged parameter naming a run answers for that run instead.
 func (d Deps) inbox(inboxFlight *singleflight.Group) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if run := r.URL.Query().Get("merged"); run != "" {
+			d.runMerged(w, r, run)
+			return
+		}
 		if d.Inbox == nil {
 			http.Error(w, "the inbox needs a run store", http.StatusServiceUnavailable)
 			return
@@ -47,6 +52,43 @@ func (d Deps) inbox(inboxFlight *singleflight.Group) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(inboxMaxAgeSeconds))
 		writeJSON(w, http.StatusOK, view)
 	}
+}
+
+// runMerged answers whether the run's PR is merged, which the list cannot say: it
+// leaves out a merged run, a closed one and a cancelled one alike.
+func (d Deps) runMerged(w http.ResponseWriter, r *http.Request, run string) {
+	if d.Merger == nil || d.Runs == nil {
+		http.Error(w, "reading a merge needs a run store and the merge token", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), inboxReadTimeout)
+	defer cancel()
+	rec, err := d.Runs.GetRecord(ctx, run)
+	if errors.Is(err, runner.ErrRecordNotFound) {
+		http.Error(w, "no such run", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		d.Logger.Error("inboxMergedNotRead", "run", run, "err", err.Error())
+		http.Error(w, "reading the run", http.StatusInternalServerError)
+		return
+	}
+	merged := false
+	if repo, number, err := dispatcher.ParsePullURL(rec.PRURL); err == nil {
+		state, err := d.Merger.PullState(ctx, repo, number)
+		if err != nil {
+			d.Logger.Error("inboxMergedNotRead", "run", run, "err", err.Error())
+			http.Error(w, "reading the pull request failed", http.StatusBadGateway)
+			return
+		}
+		merged = state.Merged
+	}
+	writeJSON(w, http.StatusOK, mergedResponse{Merged: merged})
+}
+
+// mergedResponse is the inbox endpoint's answer to a merged parameter.
+type mergedResponse struct {
+	Merged bool `json:"merged"`
 }
 
 const (

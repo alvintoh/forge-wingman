@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from "react";
-import { postJSON } from "../post-json";
+import { useCallback, useRef } from "react";
 import { isRefusal } from "./merge-state";
-import type { InboxRun } from "./run";
+import { type FateOf, leaving, sendAction, unanswered, useActions, useResumed } from "./remembered";
+import { type InboxRun, attemptKey } from "./run";
 
 // Why a retry the server refused with 409 (or 503) cannot go ahead; sending it again cannot change them.
 const refusalWords: Record<string, string> = {
@@ -39,7 +39,8 @@ async function failureOf(response: Response): Promise<string> {
 export type RetryState = { status: "sending" } | { status: "failed"; words: string };
 
 export type Retries = {
-  // Each row's retry in flight or refused, keyed by run, so a response only ever writes its own row.
+  // Each row's retry in flight or refused, keyed by attemptKey, so a response only ever writes its
+  // own row.
   retries: Record<string, RetryState>;
   // The note typed for a run and not sent. It lives in the provider, so closing the dialog or the
   // Overview keeps it and a reload drops it; nothing is stored.
@@ -47,82 +48,79 @@ export type Retries = {
   setDraft: (run: string, note: string) => void;
   // Opening a row's dialog clears the words of an earlier refusal.
   clearRetryFailure: (run: InboxRun) => void;
-  // sendRetry resolves true when the server queued the run again.
+  // sendRetry resolves true when the server queued the run again, or its attempt left the list.
   sendRetry: (run: InboxRun, note: string) => Promise<boolean>;
 };
 
 // useRetries holds the retries made from the list beside the read itself, and the notes typed for
 // them. announce is the live region merges use as well.
-export function useRetries(refresh: () => void, announce: (words: string) => void): Retries {
-  const [retries, setRetries] = useState<Record<string, RetryState>>({});
+export function useRetries(
+  fateOf: FateOf,
+  refresh: () => void,
+  announce: (words: string) => void,
+): Retries {
+  const { states: retries, begin, end } = useActions<RetryState>("retry");
   const drafts = useRef(new Map<string, string>());
-  const sending = useRef(new Set<string>());
 
   const draftOf = useCallback((run: string) => drafts.current.get(run) ?? "", []);
   const setDraft = useCallback((run: string, note: string) => {
     drafts.current.set(run, note);
   }, []);
 
-  const clearRetryFailure = useCallback((run: InboxRun) => {
-    setRetries((previous) => {
-      if (previous[run.run]?.status !== "failed") {
-        return previous;
+  const clearRetryFailure = useCallback(
+    (run: InboxRun) => {
+      if (retries[attemptKey(run)]?.status === "failed") {
+        end(run);
       }
-      const next = { ...previous };
-      delete next[run.run];
-      return next;
-    });
-  }, []);
-
-  const settle = useCallback((run: string, next: RetryState | undefined) => {
-    setRetries((previous) => {
-      const rest = { ...previous };
-      if (next === undefined) {
-        delete rest[run];
-        return rest;
-      }
-      return { ...rest, [run]: next };
-    });
-  }, []);
+    },
+    [retries, end],
+  );
 
   // sendRetry posts the note and the attempt the owner saw; the server queues the run only if it is
-  // still on it. A refusal means the list is stale, so it is read again.
+  // still on it. A refusal means the list is stale, so it is read again, which also drops
+  // a retry queued though the server failed; with no answer, the retry counts as not sent only if its
+  // attempt is still listed.
   const sendRetry = useCallback(
     async (run: InboxRun, note: string) => {
-      if (sending.current.has(run.run)) {
+      const at = Date.now();
+      if (!begin(run, { status: "sending" }, at)) {
         return false;
       }
-      sending.current.add(run.run);
-      settle(run.run, { status: "sending" });
-      let words = NOT_SENT_WORDS;
-      let stale = false;
-      try {
-        const response = await postJSON(`/api/runs/${encodeURIComponent(run.run)}/retry`, {
-          note,
-          expected_attempt: run.attempt ?? 0,
-        });
-        if (response.ok) {
-          drafts.current.delete(run.run);
-          settle(run.run, undefined);
-          announce(`Retry queued for ${run.ticket} in ${run.repo}.`);
-          refresh();
-          return true;
-        }
-        words = await failureOf(response);
-        stale = response.status === 409;
-      } catch (err: unknown) {
-        console.error("retryNotMade", err);
-      } finally {
-        sending.current.delete(run.run);
+      const response = await sendAction(run, "retry", {
+        note,
+        expected_attempt: run.attempt ?? 0,
+      });
+      if (response?.ok) {
+        drafts.current.delete(run.run);
+        announce(`Retry queued for ${run.ticket} in ${run.repo}.`);
+        void fateOf(run, leaving(at)).then(() => end(run));
+        return true;
       }
-      settle(run.run, { status: "failed", words });
-      if (stale) {
+      if (response !== null) {
+        end(run, { status: "failed", words: await failureOf(response) });
         refresh();
+        return false;
       }
+      if ((await fateOf(run, unanswered(at))) === "left") {
+        end(run);
+        return true;
+      }
+      end(run, { status: "failed", words: NOT_SENT_WORDS });
       return false;
     },
-    [announce, refresh, settle],
+    [begin, end, announce, fateOf, refresh],
   );
+
+  // The note went with the page, so a retry that turns out not to be made leaves its row as listed.
+  const resume = useCallback(
+    (run: InboxRun, at: number) => {
+      if (begin(run, { status: "sending" }, at)) {
+        void fateOf(run, unanswered(at)).then(() => end(run));
+      }
+    },
+    [begin, fateOf, end],
+  );
+  useResumed("retry", resume);
 
   return { retries, draftOf, setDraft, clearRetryFailure, sendRetry };
 }
