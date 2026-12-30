@@ -45,6 +45,17 @@ func TestGitHubMinutesStoresAndReadsBackAnActivePause(t *testing.T) {
 	}
 
 	probeAt := at.Add(24 * time.Hour)
+	for i, tt := range []struct {
+		at   time.Time
+		want bool
+	}{{at.Add(time.Hour), false}, {probeAt, true}, {probeAt.Add(time.Second), false}, {until, true}} {
+		if ok, err := store.ReserveProbe(ctx, account, "octo/private", "FRG-1", "", tt.at); err != nil || ok != tt.want {
+			t.Fatalf("reservation %d = %v, %v, want %v", i, ok, err, tt.want)
+		}
+	}
+	if ok, err := store.ReserveProbe(ctx, account+"-none", "octo/private", "FRG-1", "", probeAt); err != nil || !ok {
+		t.Fatalf("reservation without a pause = %v, %v, want none needed", ok, err)
+	}
 	if err := store.RecordProbe(ctx, account, "octo/private", "FRG-1", "https://github.com/octo/private/actions/runs/9", probeAt); err != nil {
 		t.Fatal(err)
 	}

@@ -215,6 +215,10 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	phaseErrs := []error{requeueErr, claimErr}
 	start = d.Now()
 	for _, claim := range claims {
+		claim, ok := readyMinutesClaim(ctx, d, claim)
+		if !ok {
+			continue
+		}
 		startTicket(ctx, d, claim)
 		stageURL, err := dispatch(ctx, d, claim)
 		if err != nil {

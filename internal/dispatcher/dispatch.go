@@ -7,7 +7,7 @@ import (
 
 // dispatch starts the claimed run and returns its Actions address, returning the
 // run to the queue if GitHub refused it. A run GitHub would not continue is
-// settled or dispatched afresh by rerunRefused. A release that fails too is
+// settled, kept or dispatched afresh, as rerunRefused decides. A release that fails too is
 // joined to the dispatch error rather than replacing it, so the run is not
 // silently left claimed.
 func dispatch(ctx context.Context, d Deps, claim Claim) (string, error) {
@@ -15,12 +15,16 @@ func dispatch(ctx context.Context, d Deps, claim Claim) (string, error) {
 	stageURL, err := d.Workflow.Dispatch(ctx, claim)
 	if err != nil && claim.ResumeURL != "" {
 		d.Logger.Warn("runRerunRefused", "run", claim.RunID, "repo", claim.Repo, "err", err.Error())
-		fresh, ok := rerunRefused(ctx, d, claim)
+		next, running, ok := rerunRefused(ctx, d, claim, err)
 		if !ok {
 			return "", err
 		}
-		claim = fresh
-		stageURL, err = d.Workflow.Dispatch(ctx, claim)
+		claim = next
+		if running {
+			stageURL, err = claim.ResumeURL, nil
+		} else {
+			stageURL, err = d.Workflow.Dispatch(ctx, claim)
+		}
 	}
 	if err == nil {
 		d.Logger.Info("runDispatched", "run", claim.RunID, "repo", claim.Repo, "priority", claim.Priority, "verdict", string(claim.Verdict))

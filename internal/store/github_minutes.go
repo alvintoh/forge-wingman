@@ -105,6 +105,41 @@ func (g *GitHubMinutes) StartPause(ctx context.Context, p dispatcher.GitHubMinut
 	return created, nil
 }
 
+// ReserveProbe takes account's one try of at's UTC day for runID in one
+// transaction, so of two overlapping polls only one dispatches a try. It reports
+// true for a pause that has since cleared or expired, which needs no try.
+func (g *GitHubMinutes) ReserveProbe(ctx context.Context, account, repo, runID, runURL string, at time.Time) (bool, error) {
+	doc := g.doc(account)
+	var ok bool
+	err := g.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		ok = true
+		snap, err := tx.Get(doc)
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var p githubMinutesPauseDoc
+		if err := snap.DataTo(&p); err != nil {
+			return err
+		}
+		pause := dispatcher.GitHubMinutesPause{Until: p.Until, LastProbeAt: p.LastProbeAt}
+		if !pause.Active(at) {
+			return nil
+		}
+		if ok = pause.MayProbe(at); !ok {
+			return nil
+		}
+		p.LastProbeAt, p.ProbeRepo, p.ProbeRunID, p.ProbeRunURL = at, repo, runID, runURL
+		return tx.Set(doc, p)
+	})
+	if err != nil {
+		return false, fmt.Errorf("reserving the GitHub minutes try of %s: %w", account, err)
+	}
+	return ok, nil
+}
+
 // RecordProbe records that runID was dispatched for account as its one probe
 // of the UTC day, leaving a pause that has since cleared alone.
 func (g *GitHubMinutes) RecordProbe(ctx context.Context, account, repo, runID, runURL string, at time.Time) error {

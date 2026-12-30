@@ -2,6 +2,8 @@ package dispatcher
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -77,6 +79,9 @@ type GitHubMinutesStore interface {
 	// StartPause records a pause unless one is already active for its account,
 	// reporting whether it created a new pause.
 	StartPause(ctx context.Context, p GitHubMinutesPause, at time.Time) (bool, error)
+	// ReserveProbe takes account's one try of at's UTC day for runID, reporting
+	// false when another run already took it. A pause that ended needs no try.
+	ReserveProbe(ctx context.Context, account, repo, runID, runURL string, at time.Time) (bool, error)
 	RecordProbe(ctx context.Context, account, repo, runID, runURL string, at time.Time) error
 	ClearPause(ctx context.Context, account string) error
 }
@@ -114,7 +119,6 @@ func (s minutesState) holds(repo string, private bool) bool {
 const (
 	minutesRebuildNotBuilt    = "GitHub refused it before its build had finished, so the run was built again"
 	minutesRebuildUnavailable = "the model job's saved result was no longer available, so the run was built again"
-	minutesRebuildUnread      = "the model job's saved result could not be read, so the run was built again"
 	minutesRebuildRerunFailed = "the saved model result could not be rerun, so the run was built again"
 )
 
@@ -239,7 +243,8 @@ func endPause(ctx context.Context, d Deps, p GitHubMinutesPause, now time.Time) 
 // resumeStopped returns to the queue every run stopped for want of minutes whose
 // account is no longer paused, and one run of a paused account that may try a
 // build today, since the stopped run may be the only one there is to try. A held,
-// closed or no longer delegated ticket is left stopped.
+// closed or no longer delegated ticket is left stopped, and so is a run GitHub
+// cannot be asked about, which the next poll asks about again.
 func resumeStopped(ctx context.Context, d Deps, issues []Issue, active map[string]GitHubMinutesPause, now time.Time) {
 	stopped, err := d.Queue.MinutesStoppedRuns(ctx)
 	if err != nil {
@@ -262,7 +267,12 @@ func resumeStopped(ctx context.Context, d Deps, issues []Issue, active map[strin
 			d.Logger.Info("githubMinutesResumeSkipped", "run", run.RunID, "ticket", run.Ticket)
 			continue
 		}
-		rerunURL, note := run.WorkflowRunURL, rebuildNote(ctx, d, run, now)
+		note, err := rebuildNote(ctx, d, run, now)
+		if err != nil {
+			d.Logger.Warn("githubMinutesSavedResultUnread", "run", run.RunID, "err", err.Error())
+			continue
+		}
+		rerunURL := run.WorkflowRunURL
 		if note != "" {
 			rerunURL = ""
 		}
@@ -279,27 +289,25 @@ func resumeStopped(ctx context.Context, d Deps, issues []Issue, active map[strin
 
 // rebuildNote is why a stopped run must be built again, or "" when its workflow
 // run can continue. One whose pull request opened always continues, since building
-// it again would open a second.
-func rebuildNote(ctx context.Context, d Deps, run StageRun, now time.Time) string {
+// it again would open a second, and so does one already running again.
+func rebuildNote(ctx context.Context, d Deps, run StageRun, now time.Time) (string, error) {
 	info, err := d.Runs.InspectRun(ctx, run.Repo, run.WorkflowRunURL, run.RunID)
 	switch {
 	case err != nil:
-		d.Logger.Warn("githubMinutesSavedResultUnread", "run", run.RunID, "err", err.Error())
-		return minutesRebuildUnread
-	case info.PROpened:
-		return ""
+		return "", err
+	case info.PROpened || info.Status != "completed":
+		return "", nil
 	case !info.ModelSucceeded:
-		return minutesRebuildNotBuilt
+		return minutesRebuildNotBuilt, nil
 	}
 	artifacts, err := d.Runs.RunArtifacts(ctx, run.Repo, run.WorkflowRunURL)
 	if err != nil {
-		d.Logger.Warn("githubMinutesSavedResultUnread", "run", run.RunID, "err", err.Error())
-		return minutesRebuildUnread
+		return "", err
 	}
 	kept := make(map[string]bool, len(artifacts))
 	for _, artifact := range artifacts {
 		if artifact.Expired || !artifact.ExpiresAt.After(now) {
-			return minutesRebuildUnavailable
+			return minutesRebuildUnavailable, nil
 		}
 		kept[artifact.Name] = true
 	}
@@ -310,30 +318,91 @@ func rebuildNote(ctx context.Context, d Deps, run StageRun, now time.Time) strin
 		result = kept["plan"]
 	}
 	if !kept["runner"] || !result {
-		return minutesRebuildUnavailable
+		return minutesRebuildUnavailable, nil
 	}
-	return ""
+	return "", nil
 }
 
-// rerunRefused returns the claim to dispatch afresh for a run whose workflow run
-// GitHub would not continue, or false once it settled the run instead: a run whose
-// pull request is open is not built again, and one that cannot be read or moved to
-// its next attempt stops as before, so the next poll asks again.
-func rerunRefused(ctx context.Context, d Deps, claim Claim) (Claim, bool) {
-	run := StageRun{RunID: claim.RunID, Ticket: claim.RunID, Repo: claim.Repo, Stage: claim.Stage, Attempt: claim.Attempt, WorkflowRunURL: claim.ResumeURL}
-	info, err := d.Runs.InspectRun(ctx, claim.Repo, claim.ResumeURL, claim.RunID)
-	if err == nil && info.PROpened {
-		settleEnded(ctx, d, run, runner.StopWorkflowEnded, "its pull request is open, but GitHub would not finish the run's record", d.Now())
-		return Claim{}, false
+// readyMinutesClaim checks a claim just before its dispatch, and reports false
+// once it put the run back instead. A run to continue may have waited in the queue
+// past its saved result's expiry, so it is moved to a fresh attempt when that is
+// gone. A claim that is an account's try of the day takes that try, which another
+// poll may have taken since this one read the pause.
+func readyMinutesClaim(ctx context.Context, d Deps, claim Claim) (Claim, bool) {
+	resumed := claim
+	if claim.ResumeURL != "" {
+		note, err := rebuildNote(ctx, d, resumedRun(claim), d.Now())
+		if err == nil && note != "" {
+			claim, err = rebuildClaim(ctx, d, claim, note)
+		}
+		if err != nil {
+			stopAgain(ctx, d, resumed, err)
+			return Claim{}, false
+		}
+	}
+	if claim.ProbeAccount == "" {
+		return claim, true
+	}
+	ok, err := d.Minutes.ReserveProbe(ctx, claim.ProbeAccount, claim.Repo, claim.RunID, claim.ResumeURL, claim.ClaimedAt)
+	if ok && err == nil {
+		return claim, true
 	}
 	if err == nil {
-		claim.ResumeURL = ""
-		claim.Attempt, err = d.Queue.RebuildClaim(ctx, claim.RunID, claim.Attempt, minutesRebuildRerunFailed, d.Now())
+		err = errors.New("another run took the account's try of the day")
 	}
-	if err != nil {
-		d.Logger.Warn("runNotRebuilt", "run", claim.RunID, "err", err.Error())
-		settleEnded(ctx, d, run, runner.StopGitHubMinutes, "GitHub would not continue the run it had refused to start", d.Now())
+	if claim.ResumeURL != "" {
+		stopAgain(ctx, d, claim, err)
 		return Claim{}, false
 	}
-	return claim, true
+	d.Logger.Warn("githubMinutesTryNotTaken", "run", claim.RunID, "account", claim.ProbeAccount, "err", err.Error())
+	if err := d.Queue.Release(ctx, claim.RunID, d.Now()); err != nil {
+		d.Logger.Error("githubMinutesClaimNotReleased", "run", claim.RunID, "err", err.Error())
+	}
+	return Claim{}, false
+}
+
+// rerunRefused decides what becomes of a claim whose rerun failed with cause. A
+// workflow run that is running again was accepted after all, and running is true.
+// One GitHub plainly refused is moved to a fresh attempt to dispatch, unless its
+// pull request is open. Anything else is stopped as it was, so the next poll asks
+// again: a rerun that timed out may still have been accepted.
+func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next Claim, running, ok bool) {
+	info, err := d.Runs.InspectRun(ctx, claim.Repo, claim.ResumeURL, claim.RunID)
+	if err == nil && info.Status != "completed" {
+		return claim, true, true
+	}
+	var refused *APIError
+	if err == nil && (!errors.As(cause, &refused) || refused.Status >= http.StatusInternalServerError) {
+		err = cause
+	}
+	if err == nil && info.PROpened {
+		settleEnded(ctx, d, resumedRun(claim), runner.StopWorkflowEnded, "its pull request is open, but GitHub would not finish the run's record", d.Now())
+		return Claim{}, false, false
+	}
+	if err == nil {
+		next, err = rebuildClaim(ctx, d, claim, minutesRebuildRerunFailed)
+	}
+	if err != nil {
+		stopAgain(ctx, d, claim, err)
+		return Claim{}, false, false
+	}
+	return next, false, true
+}
+
+// rebuildClaim moves claim to its next attempt, to be built from the start.
+func rebuildClaim(ctx context.Context, d Deps, claim Claim, note string) (Claim, error) {
+	next, err := d.Queue.RebuildClaim(ctx, claim.RunID, claim.Attempt, note, d.Now())
+	claim.Attempt, claim.ResumeURL = next, ""
+	return claim, err
+}
+
+// stopAgain stops a resumed claim for want of minutes as it was before, so the
+// next poll asks about it again.
+func stopAgain(ctx context.Context, d Deps, claim Claim, cause error) {
+	d.Logger.Warn("githubMinutesRunNotContinued", "run", claim.RunID, "err", cause.Error())
+	settleEnded(ctx, d, resumedRun(claim), runner.StopGitHubMinutes, "GitHub could not be asked to continue the run it had refused to start", d.Now())
+}
+
+func resumedRun(claim Claim) StageRun {
+	return StageRun{RunID: claim.RunID, Ticket: claim.RunID, Repo: claim.Repo, Stage: claim.Stage, Attempt: claim.Attempt, WorkflowRunURL: claim.ResumeURL}
 }

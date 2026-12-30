@@ -585,7 +585,7 @@ type fakeWorkflow struct {
 	claims      []Claim
 	url         string
 	err         error
-	errOnResume bool
+	errOnResume error
 	saved       runner.ModelChoice
 }
 
@@ -595,8 +595,8 @@ func (w *fakeWorkflow) Dispatch(_ context.Context, c Claim) (string, error) {
 	if w.err != nil {
 		return "", w.err
 	}
-	if c.ResumeURL != "" && w.errOnResume {
-		return "", errors.New("rerun refused")
+	if c.ResumeURL != "" && w.errOnResume != nil {
+		return "", w.errOnResume
 	}
 	w.claims = append(w.claims, c)
 	return w.url, nil
@@ -758,9 +758,10 @@ func pollDeps(source Source, q *fakeQueue, w *fakeWorkflow) Deps {
 // fakeWorkflowRuns answers InspectRun and RunArtifacts from maps keyed by workflow
 // run URL; a URL no map holds is a queued run.
 type fakeWorkflowRuns struct {
-	infos     map[string]RunInfo
-	infoErr   map[string]error
-	artifacts map[string][]RunArtifact
+	infos       map[string]RunInfo
+	infoErr     map[string]error
+	artifacts   map[string][]RunArtifact
+	artifactErr error
 }
 
 func (r *fakeWorkflowRuns) InspectRun(_ context.Context, _, runURL, _ string) (RunInfo, error) {
@@ -774,7 +775,7 @@ func (r *fakeWorkflowRuns) InspectRun(_ context.Context, _, runURL, _ string) (R
 }
 
 func (r *fakeWorkflowRuns) RunArtifacts(_ context.Context, _, runURL string) ([]RunArtifact, error) {
-	return r.artifacts[runURL], nil
+	return r.artifacts[runURL], r.artifactErr
 }
 
 // fakeMinutes holds the pauses a poll reads and writes.
@@ -783,6 +784,10 @@ type fakeMinutes struct {
 	readErr error
 	started int
 	probes  []GitHubMinutesPause
+	// taken fails a reservation as if another poll took the day's try.
+	taken      bool
+	reserveErr error
+	reserved   []string
 }
 
 func (m *fakeMinutes) Pauses(context.Context) ([]GitHubMinutesPause, error) {
@@ -795,6 +800,14 @@ func (m *fakeMinutes) StartPause(_ context.Context, p GitHubMinutesPause, at tim
 	}
 	m.started++
 	m.pauses = append(m.pauses, p)
+	return true, nil
+}
+
+func (m *fakeMinutes) ReserveProbe(_ context.Context, _, _, runID, runURL string, _ time.Time) (bool, error) {
+	if m.taken || m.reserveErr != nil {
+		return false, m.reserveErr
+	}
+	m.reserved = append(m.reserved, runID+" "+runURL)
 	return true, nil
 }
 

@@ -331,61 +331,171 @@ func TestRebuildNoteSaysWhyARunCannotContinue(t *testing.T) {
 	}
 	for name, tt := range map[string]struct {
 		info      RunInfo
-		err       error
 		artifacts []RunArtifact
 		stage     string
 		want      string
 	}{
-		"bundle kept":                      {built, nil, artifacts(later, "runner", "bundle"), "", ""},
-		"plan kept":                        {built, nil, artifacts(later, "runner", "plan"), StagePlan, ""},
-		"plan missing":                     {built, nil, artifacts(later, "runner", "bundle"), StagePlan, minutesRebuildUnavailable},
-		"bundle missing":                   {built, nil, artifacts(later, "runner"), "", minutesRebuildUnavailable},
-		"nothing changed":                  {RunInfo{ModelSucceeded: true, CheckSkipped: true}, nil, artifacts(later, "runner"), "", ""},
-		"runner missing":                   {built, nil, artifacts(later, "bundle"), "", minutesRebuildUnavailable},
-		"past its expiry":                  {built, nil, artifacts(pollAt, "runner", "bundle"), "", minutesRebuildUnavailable},
-		"marked expired":                   {built, nil, []RunArtifact{{Name: "runner", ExpiresAt: later}, {Name: "bundle", ExpiresAt: later, Expired: true}}, "", minutesRebuildUnavailable},
-		"refused before a build":           {RunInfo{Status: "completed"}, nil, artifacts(later, "runner"), "", minutesRebuildNotBuilt},
-		"pull request open, nothing saved": {RunInfo{ModelSucceeded: true, PROpened: true}, nil, nil, "", ""},
-		"unreadable":                       {RunInfo{}, errors.New("forbidden"), nil, "", minutesRebuildUnread},
+		"bundle kept":                      {built, artifacts(later, "runner", "bundle"), "", ""},
+		"plan kept":                        {built, artifacts(later, "runner", "plan"), StagePlan, ""},
+		"plan missing":                     {built, artifacts(later, "runner", "bundle"), StagePlan, minutesRebuildUnavailable},
+		"bundle missing":                   {built, artifacts(later, "runner"), "", minutesRebuildUnavailable},
+		"nothing changed":                  {RunInfo{Status: "completed", ModelSucceeded: true, CheckSkipped: true}, artifacts(later, "runner"), "", ""},
+		"runner missing":                   {built, artifacts(later, "bundle"), "", minutesRebuildUnavailable},
+		"past its expiry":                  {built, artifacts(pollAt, "runner", "bundle"), "", minutesRebuildUnavailable},
+		"marked expired":                   {built, []RunArtifact{{Name: "runner", ExpiresAt: later}, {Name: "bundle", ExpiresAt: later, Expired: true}}, "", minutesRebuildUnavailable},
+		"refused before a build":           {RunInfo{Status: "completed"}, artifacts(later, "runner"), "", minutesRebuildNotBuilt},
+		"running again":                    {RunInfo{Status: "in_progress"}, nil, "", ""},
+		"pull request open, nothing saved": {RunInfo{Status: "completed", ModelSucceeded: true, PROpened: true}, nil, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			runs := &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: tt.info}, artifacts: map[string][]RunArtifact{minutesRunURL: tt.artifacts}}
-			if tt.err != nil {
-				runs.infoErr = map[string]error{minutesRunURL: tt.err}
-			}
 			d := pollDeps(fakeSource{}, &fakeQueue{}, &fakeWorkflow{})
 			d.Runs = runs
 			run := minutesRun("FRG-1")
 			run.Stage = tt.stage
-			if got := rebuildNote(context.Background(), d, run, pollAt); got != tt.want {
-				t.Fatalf("note = %q, want %q", got, tt.want)
+			if got, err := rebuildNote(context.Background(), d, run, pollAt); err != nil || got != tt.want {
+				t.Fatalf("note = %q, %v, want %q", got, err, tt.want)
 			}
 		})
 	}
 }
 
-func TestDispatchOfARefusedRerunBuildsAgainUnlessItsPullRequestIsOpen(t *testing.T) {
+// resumable is a run stopped after its build, whose saved result expires at.
+func resumable(expires time.Time) *fakeWorkflowRuns {
+	return &fakeWorkflowRuns{
+		infos:     map[string]RunInfo{minutesRunURL: {Status: "completed", ModelSucceeded: true, MinutesRefused: true}},
+		artifacts: map[string][]RunArtifact{minutesRunURL: {{Name: "runner", ExpiresAt: expires}, {Name: "bundle", ExpiresAt: expires}}},
+	}
+}
+
+func TestPollLeavesAStoppedRunItCannotReadForTheNextPoll(t *testing.T) {
+	unread := errors.New("bad gateway")
+	for name, breakRead := range map[string]func(*fakeWorkflowRuns){
+		"the run":       func(r *fakeWorkflowRuns) { r.infoErr = map[string]error{minutesRunURL: unread} },
+		"its artifacts": func(r *fakeWorkflowRuns) { r.artifactErr = unread },
+	} {
+		t.Run(name, func(t *testing.T) {
+			runs := resumable(pollAt.Add(time.Hour))
+			breakRead(runs)
+			q := &fakeQueue{minutesStopped: []StageRun{minutesRun("FRG-1")}}
+			d := pollDeps(fakeSource{issues: []Issue{{ID: "FRG-1", StateType: "started"}}}, q, &fakeWorkflow{})
+			d.Runs = runs
+			pollMinutes(t, d)
+			if len(q.resumed) != 0 {
+				t.Fatalf("resumed = %+v, want the run left stopped", q.resumed)
+			}
+		})
+	}
+}
+
+func TestPollChecksAWaitingRunsSavedResultAgainAtItsDispatch(t *testing.T) {
+	later := pollAt.Add(time.Hour)
+	for name, tt := range map[string]struct {
+		runs       *fakeWorkflowRuns
+		rebuildErr error
+		rebuilt    []string
+		dispatched bool
+	}{
+		"still there":           {runs: resumable(later), dispatched: true},
+		"expired while waiting": {runs: resumable(pollAt), rebuilt: []string{minutesRebuildUnavailable}, dispatched: true},
+		"unreadable":            {runs: &fakeWorkflowRuns{infoErr: map[string]error{minutesRunURL: errors.New("bad gateway")}}},
+		"not moved":             {runs: resumable(pollAt), rebuildErr: errors.New("unavailable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := &fakeQueue{rebuildErr: tt.rebuildErr, candidates: []Candidate{
+				{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true, ResumeURL: minutesRunURL},
+			}}
+			w := &fakeWorkflow{}
+			d := pollDeps(fakeSource{}, q, w)
+			d.Runs = tt.runs
+			pollMinutes(t, d)
+			if !slices.Equal(q.rebuilt, tt.rebuilt) || (len(w.claims) == 1) != tt.dispatched || len(q.released) != 0 {
+				t.Fatalf("rebuilt %v, dispatched %+v, released %v", q.rebuilt, w.claims, q.released)
+			}
+			if tt.dispatched {
+				wantURL, wantAttempt := minutesRunURL, 0
+				if tt.rebuilt != nil {
+					wantURL, wantAttempt = "", 1
+				}
+				if w.claims[0].ResumeURL != wantURL || w.claims[0].Attempt != wantAttempt || len(q.settledEnded) != 0 {
+					t.Fatalf("dispatched %+v, settled %+v, want attempt %d of %q", w.claims, q.settledEnded, wantAttempt, wantURL)
+				}
+				return
+			}
+			if len(q.settledEnded) != 1 || q.settledEnded[0].reason != runner.StopGitHubMinutes || q.settledEnded[0].run != minutesRun("FRG-1") {
+				t.Fatalf("settled = %+v, want the run stopped as it was", q.settledEnded)
+			}
+		})
+	}
+}
+
+func TestPollDispatchesNoTryAnotherPollTook(t *testing.T) {
+	for name, tt := range map[string]struct {
+		resumeURL string
+		minutes   fakeMinutes
+	}{
+		"a fresh build":         {"", fakeMinutes{taken: true}},
+		"a run to continue":     {minutesRunURL, fakeMinutes{taken: true}},
+		"an unreserved try":     {"", fakeMinutes{reserveErr: errors.New("unavailable")}},
+		"nobody else, so tried": {minutesRunURL, fakeMinutes{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.minutes.pauses = []GitHubMinutesPause{octoPause(pollAt.Add(-24 * time.Hour))}
+			q := &fakeQueue{candidates: []Candidate{{RunID: "FRG-1", Repo: "octo/private", Size: "S", Private: true, ResumeURL: tt.resumeURL}}}
+			w := &fakeWorkflow{}
+			d := pollDeps(fakeSource{}, q, w)
+			d.Runs, d.Minutes = resumable(pollAt.Add(time.Hour)), &tt.minutes
+			pollMinutes(t, d)
+			if !tt.minutes.taken && tt.minutes.reserveErr == nil {
+				if len(w.claims) != 1 || !slices.Equal(tt.minutes.reserved, []string{"FRG-1 " + minutesRunURL}) {
+					t.Fatalf("dispatched %+v, reserved %v, want one reserved try", w.claims, tt.minutes.reserved)
+				}
+				return
+			}
+			resumed := tt.resumeURL != ""
+			if len(w.claims) != 0 || (len(q.settledEnded) == 1) != resumed || (len(q.released) == 1) == resumed {
+				t.Fatalf("dispatched %+v, settled %+v, released %v, want the run put back", w.claims, q.settledEnded, q.released)
+			}
+		})
+	}
+}
+
+func TestDispatchOfAFailedRerunBuildsAgainOnlyWhenGitHubRefusedIt(t *testing.T) {
+	refused := &APIError{Status: 403}
+	ended := RunInfo{Status: "completed", ModelSucceeded: true}
 	for name, tt := range map[string]struct {
 		info       RunInfo
+		cause      error
 		readErr    error
 		rebuildErr error
 		rebuilt    bool
+		kept       bool
 		settled    runner.StopReason
 	}{
-		"built again":         {info: RunInfo{ModelSucceeded: true}, rebuilt: true},
-		"pull request open":   {info: RunInfo{ModelSucceeded: true, PROpened: true}, settled: runner.StopWorkflowEnded},
-		"run unreadable":      {readErr: errors.New("unavailable"), settled: runner.StopGitHubMinutes},
-		"attempt not renewed": {rebuildErr: errors.New("unavailable"), settled: runner.StopGitHubMinutes},
+		"built again":          {info: ended, cause: refused, rebuilt: true},
+		"pull request open":    {info: RunInfo{Status: "completed", PROpened: true}, cause: refused, settled: runner.StopWorkflowEnded},
+		"run unreadable":       {readErr: errors.New("unavailable"), cause: refused, settled: runner.StopGitHubMinutes},
+		"attempt not renewed":  {info: ended, cause: refused, rebuildErr: errors.New("unavailable"), settled: runner.StopGitHubMinutes},
+		"accepted, queued":     {info: RunInfo{Status: "queued"}, cause: context.DeadlineExceeded, kept: true},
+		"accepted, running":    {info: RunInfo{Status: "in_progress"}, cause: context.DeadlineExceeded, kept: true},
+		"timed out, not shown": {info: ended, cause: context.DeadlineExceeded, settled: runner.StopGitHubMinutes},
+		"GitHub failed":        {info: ended, cause: &APIError{Status: 502}, settled: runner.StopGitHubMinutes},
 	} {
 		t.Run(name, func(t *testing.T) {
-			q, w := &fakeQueue{rebuildErr: tt.rebuildErr}, &fakeWorkflow{errOnResume: true}
+			q, w := &fakeQueue{rebuildErr: tt.rebuildErr}, &fakeWorkflow{errOnResume: tt.cause}
 			runs := &fakeWorkflowRuns{infos: map[string]RunInfo{minutesRunURL: tt.info}}
 			if tt.readErr != nil {
 				runs.infoErr = map[string]error{minutesRunURL: tt.readErr}
 			}
 			d := pollDeps(fakeSource{}, q, w)
 			d.Runs = runs
-			_, err := dispatch(context.Background(), d, Claim{RunID: "FRG-1", Repo: "octo/private", ResumeURL: minutesRunURL})
+			url, err := dispatch(context.Background(), d, Claim{RunID: "FRG-1", Repo: "octo/private", ResumeURL: minutesRunURL})
+			if tt.kept {
+				if err != nil || url != minutesRunURL || len(w.claims) != 0 || len(q.rebuilt) != 0 || len(q.settledEnded) != 0 || len(q.stageURLs) != 1 {
+					t.Fatalf("url %q, err %v, dispatched %+v, rebuilt %v, settled %+v, want the running run kept", url, err, w.claims, q.rebuilt, q.settledEnded)
+				}
+				return
+			}
 			if tt.rebuilt {
 				if err != nil || len(w.claims) != 1 || w.claims[0].ResumeURL != "" || w.claims[0].Attempt != 1 ||
 					!slices.Equal(q.rebuilt, []string{minutesRebuildRerunFailed}) || len(q.settledEnded) != 0 {
