@@ -21,4 +21,6 @@
      matrix: the states a reviewer cannot cheaply reach, before and after. -->
 
 ## Notes
-<!-- Known limitations, deliberate scope cuts, follow-ups. Delete if none. -->
+<!-- Known limitations, deliberate scope cuts, follow-ups. Delete if none.
+     A change under `.github/` waits for the owner's approval, so name each
+     file and why it changes. -->
