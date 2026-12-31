@@ -38,8 +38,8 @@ const (
 type mainGate struct {
 	// Checks are the checks a merge waits for.
 	Checks []string
-	// Protected are the protected entries and the files under .github/ the pull
-	// request changes.
+	// Protected are the protected entries, the files under .github/ and the
+	// migrations that wait which the pull request changes.
 	Protected []string
 	// ProtectedUnread is set when what it changes of them is not all known.
 	ProtectedUnread bool
@@ -80,8 +80,8 @@ func (m mainGate) apply(note mergeNote, autoMergeRequested bool) mergeNote {
 }
 
 // readMainGate reads main's checks file, main's rules and the files pull request
-// number changes, all within mainGateTimeout. A read that fails is a hold.
-func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int) mainGate {
+// number changes at head, all within mainGateTimeout. A read that fails is a hold.
+func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int, head string) mainGate {
 	ctx, cancel := context.WithTimeout(ctx, mainGateTimeout)
 	defer cancel()
 	cfg, cfgErr := mainChecksConfig(ctx, gh)
@@ -90,6 +90,7 @@ func readMainGate(ctx context.Context, gh pullRequests, number, changedFiles int
 
 	var m mainGate
 	m.judgeFiles(cfg, files, filesErr, changedFiles)
+	m.judgeMigrations(ctx, gh, cfg, head)
 	switch {
 	case errors.Is(cfgErr, runner.ErrChecksConfigInvalid):
 		m.hold(checksConfigInvalidReason, "main's `"+runner.ChecksConfigPath+"` is invalid", cfgErr)

@@ -597,7 +597,7 @@ func reviewDecision(ctx context.Context, logger *slog.Logger, gh pullRequests, n
 	}
 	var gate mainGate
 	if eligibleAtHead(p, reviewedSHA) {
-		gate = readMainGate(ctx, gh, number, p.ChangedFiles)
+		gate = readMainGate(ctx, gh, number, p.ChangedFiles, reviewedSHA)
 		// A fix round can add a front-end file after the body was written.
 		if note.FrontEndOff && len(frontEnd(logger, false, gh.Repo, frontEndPaths, gate.Changed)) > 0 {
 			gate.Holds = append(gate.Holds, frontEndHold())

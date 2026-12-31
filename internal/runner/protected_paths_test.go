@@ -174,7 +174,11 @@ func TestRepositoryChecksConfigProtectsTheProtectedPaths(t *testing.T) {
 		"cmd/runner/pr_meta.go",
 		"cmd/runner/pr_review.go",
 		"cmd/runner/pr_review_main_gate.go",
+		"cmd/runner/pr_review_migrations.go",
 		"internal/dispatcher/auto_merge.go",
+		"internal/runner/migration_additive.go",
+		"internal/runner/migration_statements.go",
+		"internal/runner/migrations.go",
 		"internal/runner/protected_paths.go",
 	}
 	for _, file := range files {
@@ -289,6 +293,39 @@ func TestCodeOwnersCoversTheGitHubFolder(t *testing.T) {
 func TestChangesChecksConfigCoversADirectoryInTheFilesPlace(t *testing.T) {
 	if !ChangesChecksConfig([]string{ChecksConfigPath + "/x"}) {
 		t.Fatal("a directory at the checks file's path is not a change to it")
+	}
+}
+
+func TestFixPushRefusesACommitThatChangesAMigration(t *testing.T) {
+	f := protectedPushFixture(t, `{`+oneGate+`,"migrations":"db/migrations"}`)
+	bundle := f.round(t, f.expected, pushBranch, func() {
+		writeRepoFile(t, f.work, "db/migrations/001.sql", "CREATE TABLE a (id int);\n")
+		runnerCommit(t, f.work, "fix")
+	})
+	mustGit(t, f.work, "checkout", "-q", "-f", "main")
+	_, err := FixPush(context.Background(), f.input(bundle))
+	wantRefusal(t, err, FixPushProtectedPath)
+	if !strings.Contains(err.Error(), "db/migrations/001.sql") || f.originHead(t) != f.expected {
+		t.Fatalf("err = %v, origin at %s; want the migration named and nothing pushed", err, f.originHead(t))
+	}
+}
+
+func TestCheckRepairableAllowsABranchThatAddsAMigration(t *testing.T) {
+	repo := initRepo(t)
+	commitChecksFile(t, repo, `{`+oneGate+`,"migrations":"db/migrations"}`)
+	base := strings.TrimSpace(mustGit(t, repo, "rev-parse", "HEAD"))
+	mustGit(t, repo, "checkout", "-q", "-b", "wingman/x")
+	writeRepoFile(t, repo, "db/migrations/001.sql", "CREATE TABLE a (id int);\n")
+	mustGit(t, repo, "add", ".")
+	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "branch")
+	raw, err := json.Marshal(Summary{NeedsOwner: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, _, err := CheckRepairable(t.Context(), CheckRepairableInput{Reported: "test", Output: "--- FAIL: TestX\n",
+		Summary: string(raw), Repo: repo, Base: base, Branch: "wingman/x"})
+	if err != nil || gate != "test" {
+		t.Fatalf("CheckRepairable = %q, %v, want the test gate repairable", gate, err)
 	}
 }
 

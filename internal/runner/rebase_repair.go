@@ -129,8 +129,9 @@ type RebaseRepairResult struct {
 //
 // Given a failing gate, the job repairs that instead: repairGate's rounds run on
 // the branch where it stands, under the same refusals, limits and bundle, and a
-// failure is a gate-repair stop. Its checks file, setup and protected paths come
-// from the commit the branch started from on the base, whose gates it was built to.
+// failure is a gate-repair stop. Its checks file, setup, protected paths and
+// migrations folder come from the commit the branch started from on the base,
+// whose gates it was built to.
 func RebaseRepairJob(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepairInput) (RebaseRepairResult, error) {
 	return rebaseRepairWithin(ctx, d, c, in, rebaseRepairTotalLimit)
 }
@@ -402,9 +403,9 @@ func repairChecks(ctx context.Context, d BuildDeps, wt Worktree, changed []strin
 }
 
 // checkGateRepair refuses a repair that moved the branch off wt.Base, the head it
-// was cut at, or changed the checks file, a workflow, a protected path or a file
-// outside built. It reads only the repair's own changes: the build's are judged
-// where its pull request opens.
+// was cut at, or changed the checks file, a workflow, a protected path, a
+// migration or a file outside built. It reads only the repair's own changes: the
+// build's are judged where its pull request opens.
 func checkGateRepair(ctx context.Context, d BuildDeps, wt Worktree, built []string) error {
 	if err := wt.Verify(ctx); err != nil {
 		return fmt.Errorf("verifying the worktree: %w", err)
@@ -426,8 +427,8 @@ func checkGateRepair(ctx context.Context, d BuildDeps, wt Worktree, built []stri
 	if touchesPath(changed, workflowsDir) {
 		return errors.New("the repair changed a file under " + workflowsDir)
 	}
-	if paths := d.ChecksConfig.ProtectedChanged(changed); len(paths) > 0 {
-		return fmt.Errorf("the repair changed protected paths: %s", namedFiles(paths))
+	if paths := d.ChecksConfig.RepairLocked(changed); len(paths) > 0 {
+		return fmt.Errorf("the repair changed protected paths or migrations: %s", namedFiles(paths))
 	}
 	outside := slices.DeleteFunc(changed, func(p string) bool { return slices.Contains(built, p) })
 	if len(outside) > 0 {

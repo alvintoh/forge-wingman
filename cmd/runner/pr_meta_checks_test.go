@@ -257,6 +257,56 @@ func TestPRMetaNamesAnotherTicketsConcurrentRunAndNeverItsOwn(t *testing.T) {
 	}
 }
 
+// TestPRMetaHoldsABranchThatChangesAMigration runs pr-meta over bundled
+// branches with and without a migrations folder configured.
+func TestPRMetaHoldsABranchThatChangesAMigration(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	ctx := context.Background()
+	client, err := store.OpenFirestore(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := client.Collection("settings").Doc("auto-merge")
+	_, _ = settings.Delete(ctx)
+	t.Cleanup(func() {
+		_, _ = settings.Delete(context.Background())
+		_ = client.Close()
+	})
+	if err := store.NewAutoMergeSwitches(client).SetRepositoryEnabled(ctx, "octo/scratch", true); err != nil {
+		t.Fatal(err)
+	}
+	const migrations = `{"gates":[{"name":"a","argv":["true"]}],"migrations":"db/m"}`
+	for name, tt := range map[string]struct {
+		checks string
+		sql    string
+		note   string
+	}{
+		"one that drops a table":        {migrations, "DROP TABLE users;\n", "- `db/m/2.sql`: `DROP TABLE users`\n"},
+		"one that only adds":            {migrations, "CREATE TABLE a (id int);\n", ""},
+		"a drop with no folder in main": {`{"gates":[{"name":"a","argv":["true"]}]}`, "DROP TABLE users;\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := prMetaOutput(t, "db/m/2.sql",
+				func(work string) error { return writeAll(work, map[string]string{runner.ChecksConfigPath: tt.checks}) },
+				func(work string) error { return writeAll(work, map[string]string{"db/m/2.sql": tt.sql}) })
+			wants := []string{"\nneeds_owner=\n", "\nauto_merge=true\n"}
+			if tt.note != "" {
+				wants = []string{"\nneeds_owner=true\n", "\nauto_merge=false\n", tt.note}
+			}
+			for _, want := range wants {
+				if !strings.Contains(out, want) {
+					t.Errorf("GITHUB_OUTPUT = %q, want %q", out, want)
+				}
+			}
+			if tt.note == "" && strings.Contains(out, "Migration waits") {
+				t.Errorf("GITHUB_OUTPUT = %q, want no migration named", out)
+			}
+		})
+	}
+}
+
 // writeAll writes files, by path under work, making their directories.
 func writeAll(work string, files map[string]string) error {
 	for name, content := range files {

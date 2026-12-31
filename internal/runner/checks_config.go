@@ -58,8 +58,8 @@ type CheckGate struct {
 
 // ChecksConfig is the parsed .wingman/checks.json: the gates a build runs
 // before its pull request opens, in their own order, and the services they need.
-// With no Gates it changes none of the default ones, and holds only lists that
-// say what a change may merge or how it is read.
+// With no Gates it changes none of the default ones, and holds only the lists
+// and migrations folder that say what a change may merge or how it is read.
 type ChecksConfig struct {
 	Gates    []CheckGate `json:"gates"`
 	Services []string    `json:"services,omitempty"`
@@ -67,6 +67,8 @@ type ChecksConfig struct {
 	Setup *SetupCommand `json:"setup,omitempty"`
 	// Protected are the paths a run may change only with the owner's review.
 	Protected []string `json:"protected,omitempty"`
+	// Migrations is the folder holding the repository's migrations, empty for none.
+	Migrations string `json:"migrations,omitempty"`
 	// Format runs before Generate and each round of gates, nil for none.
 	Format *FormatCommand `json:"format,omitempty"`
 	// Generate runs before each round of gates, nil for none.
@@ -197,7 +199,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 	}
 	for k := range top {
 		switch k {
-		case "gates", "services", "setup", "protected", "merge_checks", "format", "generate", "generated":
+		case "gates", "services", "setup", "protected", "migrations", "merge_checks", "format", "generate", "generated":
 		default:
 			return nil, checksConfigErr("unknown field %q", k)
 		}
@@ -260,6 +262,13 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		}
 		cfg.Protected = protected
 	}
+	if raw, ok := top["migrations"]; ok {
+		dir, err := parseMigrations(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Migrations = dir
+	}
 	if raw, ok := top["merge_checks"]; ok {
 		checks, err := parseMergeChecks(raw)
 		if err != nil {
@@ -268,6 +277,22 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 		cfg.MergeChecks = checks
 	}
 	return cfg, nil
+}
+
+// parseMigrations reads a checks file's migrations folder.
+func parseMigrations(raw json.RawMessage) (string, error) {
+	var dir string
+	if err := json.Unmarshal(raw, &dir); err != nil {
+		return "", checksConfigErr("migrations: %v", err)
+	}
+	clean, err := cleanListedPath(dir, maxProtectedPathChars)
+	if err != nil {
+		return "", checksConfigErr("migrations %v", err)
+	}
+	if clean == "." {
+		return "", checksConfigErr("migrations must name a folder inside the repository, not the repository root")
+	}
+	return clean, nil
 }
 
 // parseGates reads a checks file's gates list, which when present holds at least
