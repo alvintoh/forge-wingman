@@ -171,6 +171,14 @@ func (w Worktree) configHash() ([sha256.Size]byte, error) {
 // if HEAD no longer names the run's branch, or if the change holds a nested
 // repository.
 func (w Worktree) Verify(ctx context.Context) error {
+	if err := w.verifyGit(ctx); err != nil {
+		return err
+	}
+	return w.refuseNested(ctx)
+}
+
+// verifyGit is Verify without its check for a nested repository.
+func (w Worktree) verifyGit(ctx context.Context) error {
 	sum, err := w.configHash()
 	if err != nil {
 		return err
@@ -190,7 +198,7 @@ func (w Worktree) Verify(ctx context.Context) error {
 	if strings.TrimSpace(string(head)) != "refs/heads/"+w.Branch {
 		return ErrHeadMoved
 	}
-	return w.refuseNested(ctx)
+	return nil
 }
 
 func (w Worktree) git(ctx context.Context, args ...string) ([]byte, error) {

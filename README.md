@@ -76,6 +76,18 @@ one comment on the pull request instead. A run that changed nothing else stops w
 GitHub still refuses is named `workflow-push-refused` by the pr job and fix-push, with
 GitHub's own line as the detail, and pushes nothing.
 
+A build that stops with `agent-no-progress` after changing files gets one second try before
+its pull request opens. The run checks the edits it left, then starts a fresh agent session
+on them, given the ticket, the plan's files, the edits so far, why the first try stopped and
+the gate they fail at. The try runs in the same job and inside the same 90-minute build
+budget, so it starts only while 15 minutes of that are left. One that finishes goes through
+the same checks, review and repair as any build. One that stops for any reason, leaves
+nothing to check, or fails its checks at an earlier gate than the first try's edits did is
+dropped: the first try's edits are put back, and the pull request opens as a draft that
+keeps the stop. There is no third try, and a build that stopped for any other reason gets no
+second one. The pull request and the run record (`second_try`) say how the try ended and what
+it cost, or why none started.
+
 A run that stops on a known transient infrastructure fault — a read the Go module
 proxy could not serve, a network timeout, or a runner lost mid-job — is requeued by
 the dispatcher itself, up to two attempts. The runner

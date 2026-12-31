@@ -409,9 +409,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		sum.PlanFiles = planFiles
 	}
 
-	var checksOK bool
-	var loopDetail, session string
-	var lastRound int
+	var end checkLoopEnd
 	var msg CommitMessage
 	removeSetup := func() error { return nil }
 	defer func() {
@@ -431,7 +429,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 			d.Logger.Info("setupRan", "durationMS", d.Now().Sub(start).Milliseconds())
 		}
 		var err error
-		checksOK, loopDetail, session, lastRound, err = runCheckLoop(ctx, d, c, wt, &sum, rules, prompt, &msg)
+		end, err = runBuildTries(ctx, d, c, wt, &sum, rules, prompt, &msg)
 		return err
 	}); err != nil {
 		var stop *StopError
@@ -469,9 +467,9 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		return BuildResult{Branch: pushBranch, BundlePath: bundle, Changed: true, LoopDetail: loopDetail}, nil
 	}
 
-	ready := checksOK
+	ready, loopDetail := end.ok, end.detail
 	var settingStop *StopError
-	if checksOK {
+	if end.ok {
 		// Unlike the check loop above, a review-phase failure does not stop the
 		// build: it forces a draft naming the failure instead (FR-5). A formatter
 		// that touched a file outside the run's diff, or may still be running,
@@ -480,7 +478,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		var unfitStop *StopError
 		_ = timed(PhaseReview, d.ReviewAgent, c.ReviewModels[0], func() error {
 			var rerr error
-			ready, loopDetail, rerr = runReview(ctx, d, c, wt, &sum, rules, session, lastRound, &msg)
+			ready, loopDetail, rerr = runReview(ctx, d, c, wt, &sum, rules, end.session, end.round, &msg)
 			if rerr != nil {
 				ready = false
 				loopDetail = reviewFailureDetail(rerr)
@@ -509,7 +507,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 
 	sum.Ready = ready
 	// A build that changed nothing fails its checks with no detail.
-	sum.ChecksFailed = !checksOK && loopDetail != ""
+	sum.ChecksFailed = !end.ok && loopDetail != ""
 	sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
 	wt.leaveNested = sum.testsNest

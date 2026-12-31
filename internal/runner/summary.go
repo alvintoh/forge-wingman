@@ -141,6 +141,9 @@ type Summary struct {
 	// WorkflowFilesOmitted is how many more files the run put back than
 	// WorkflowChanges names.
 	WorkflowFilesOmitted int `json:"workflow_files_omitted,omitempty"`
+	// SecondTry is what became of a stalled build's second try, nil for a build
+	// that needed none.
+	SecondTry *SecondTry `json:"second_try,omitempty"`
 	// testsNest is set once the run's own tests left a nested repository in the
 	// worktree, so the commit leaves it out rather than losing the build, and
 	// leftOut is how many the commit left out.
@@ -575,6 +578,9 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	s.StopDetail = truncate(s.StopDetail, stopDetailLimit)
 	s.UsageWarning = truncate(s.UsageWarning, stopDetailLimit)
 	s.LoopDetail = truncate(s.LoopDetail, stopDetailLimit)
+	if s.SecondTry != nil {
+		s.SecondTry.Detail = truncate(s.SecondTry.Detail, secondTryDetailLimit)
+	}
 	s.CommitSubject = truncate(s.CommitSubject, stopDetailLimit)
 	s.CommitBody = truncate(s.CommitBody, maxTicketBodyBytes)
 	s.PRSummary = truncate(s.PRSummary, stopDetailLimit)
@@ -668,6 +674,9 @@ func (s Summary) validate(attemptID string, t Ticket, now time.Time) error {
 		if r.DurationMS < 0 || r.DurationMS > maxPhaseDuration.Milliseconds() {
 			return fmt.Errorf("second fix round duration %d ms is out of range", r.DurationMS)
 		}
+	}
+	if err := s.validateSecondTry(); err != nil {
+		return err
 	}
 	for _, r := range s.FixRounds {
 		if err := ValidateFixRound(attemptID, r); err != nil {

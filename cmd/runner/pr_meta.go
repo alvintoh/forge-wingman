@@ -712,7 +712,8 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
-	notes := append(sum.WorkflowChangesNote(), check.GateRepair...)
+	notes := append(sum.WorkflowChangesNote(), sum.SecondTryNote()...)
+	notes = append(notes, check.GateRepair...)
 	if rec.ResumeNote != "" {
 		notes = append(notes, "", "**Built again:** "+rec.ResumeNote)
 	}
