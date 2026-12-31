@@ -54,8 +54,11 @@ type removal struct {
 	// once it agreed, so a poll that died between the two asks again.
 	CancelSentAt time.Time `firestore:"cancel_sent_at"`
 	CancelledAt  time.Time `firestore:"cancelled_at"`
-	Failure      string    `firestore:"failure"`
-	DoneAt       time.Time `firestore:"done_at"`
+	// RunURL is the workflow run the cancel was sent to. Its slot carries the
+	// address too, and the run's own record may free that first.
+	RunURL  string    `firestore:"run_url"`
+	Failure string    `firestore:"failure"`
+	DoneAt  time.Time `firestore:"done_at"`
 	// Kept is set when the run ended by itself first and its result stands.
 	Kept bool `firestore:"kept"`
 }
@@ -77,7 +80,7 @@ func removalOf(row map[string]any) removal {
 	return removal{
 		State: str(m, "state"), Attempt: int(attempt), RequestedAt: at("requested_at"), RequestedBy: str(m, "requested_by"),
 		HeldAt: at("held_at"), CancelSentAt: at("cancel_sent_at"), CancelledAt: at("cancelled_at"),
-		Failure: str(m, "failure"), DoneAt: at("done_at"), Kept: kept,
+		RunURL: str(m, "run_url"), Failure: str(m, "failure"), DoneAt: at("done_at"), Kept: kept,
 	}
 }
 
@@ -127,7 +130,7 @@ func (q *Queue) RecordRemove(ctx context.Context, id string, attempt int, by str
 		return tx.Update(rowRef, []firestore.Update{{Path: removalField, Value: removal{
 			State: removalRequested, Attempt: attempt, RequestedAt: at, RequestedBy: by,
 			// A cancel an earlier request sent may still be what ends the run.
-			CancelSentAt: last.CancelSentAt,
+			CancelSentAt: last.CancelSentAt, RunURL: last.RunURL,
 		}}})
 	})
 	if err != nil {
@@ -160,7 +163,7 @@ func (q *Queue) Removals(ctx context.Context) ([]dispatcher.Removal, error) {
 		_, entry, holds := ledger.reservation(id, r.Attempt)
 		out = append(out, dispatcher.Removal{
 			RunID: id, Ticket: str(row, ticketIDField), Repo: str(row, repoField), Attempt: r.Attempt,
-			WorkflowRunURL: entry.StageRunURL, RequestedAt: r.RequestedAt,
+			WorkflowRunURL: cmp.Or(entry.StageRunURL, r.RunURL), RequestedAt: r.RequestedAt,
 			Held: !r.HeldAt.IsZero(), CancelSent: !r.CancelSentAt.IsZero(), Cancelled: !r.CancelledAt.IsZero(),
 			Ended: hasEnded(row) || !holds,
 		})
@@ -210,7 +213,7 @@ func (q *Queue) RecordRemovalCancelSent(ctx context.Context, r dispatcher.Remova
 		if hasEnded(snap.Data()) {
 			return nil, dispatcher.ErrRunEnded
 		}
-		now.CancelSentAt = at
+		now.CancelSentAt, now.RunURL = at, r.WorkflowRunURL
 		return nil, nil
 	})
 }
@@ -229,7 +232,7 @@ func (q *Queue) FailRemoval(ctx context.Context, r dispatcher.Removal, reason st
 	return q.changeRemoval(ctx, r, func(_ *firestore.Transaction, _ *firestore.DocumentSnapshot, now *removal) ([]firestore.Update, error) {
 		now.State, now.Failure = removalFailed, reason
 		if reason == dispatcher.NotRemovedRefused {
-			now.CancelSentAt = time.Time{}
+			now.CancelSentAt, now.RunURL = time.Time{}, ""
 		}
 		return nil, nil
 	})
@@ -255,10 +258,10 @@ func (q *Queue) CompleteRemoval(ctx context.Context, r dispatcher.Removal, found
 		}
 		outcome := runner.Outcome(str(row, outcomeField))
 		now.State, now.DoneAt = removalDone, at
-		// Only the run's own record writes a pull request beside an ending, whatever
-		// that ending: a cancel can stop the job that opened it before it finished.
+		// A pull request of its own stands whatever the ending beside it: a cancel
+		// can stop the job that opened it before it finished.
 		now.Kept = mergedRow(row) || outcome == runner.OutcomeNoChanges || found.PullOpen != "" ||
-			hasEnded(row) && (str(row, prURLField) != "" || found.EndedByItself || now.CancelSentAt.IsZero())
+			hasEnded(row) && (openedPull(row) || found.EndedByItself || now.CancelSentAt.IsZero())
 		end = dispatcher.RemovalEnd{Kept: now.Kept}
 		// The owner's hold ends the automatic retries whichever way the run ended.
 		updates := []firestore.Update{{Path: updatedAtField, Value: at}, {Path: transientField, Value: firestore.Delete}}
@@ -288,6 +291,14 @@ func (q *Queue) CompleteRemoval(ctx context.Context, r dispatcher.Removal, found
 		return updates, dropReservations(tx, ledgerRef, ledger, r.RunID, r.Attempt)
 	})
 	return end, err
+}
+
+// openedPull reports whether row's attempt recorded a pull request. A rebuild
+// leaves the address of the one it replaces on the row.
+func openedPull(row map[string]any) bool {
+	replaced, _ := row[supersededPRField].(int64)
+	url := str(row, prURLField)
+	return url != "" && int64(pullNumber(url)) != replaced
 }
 
 // removedUpdates stops row as the owner's cancel does, so every reader of a

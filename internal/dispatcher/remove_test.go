@@ -134,8 +134,10 @@ func TestAPullRequestTheCancelledRunOpenedIsFound(t *testing.T) {
 			d, _, runs, _, steps := removalDeps(func(r *Removal) { r.Held, r.CancelSent, r.Cancelled, r.Ended = true, true, true, ended })
 			runs.infos[removalURL] = RunInfo{Status: "completed", Conclusion: "cancelled"}
 			d.OpenPRs = fakeOpenPRs{pulls: map[string][]ClosedPR{"octo/scratch": {
-				{Head: "wingman/acm-44-17-1", URL: "https://github.com/octo/scratch/pull/11"},
-				{Head: "wingman/acm-44-7-1", URL: url},
+				{Head: "wingman/acm-44-17-1", HeadRepo: "octo/scratch", URL: "https://github.com/octo/scratch/pull/11"},
+				{Head: "wingman/acm-44-7-1", HeadRepo: "mallory/scratch", URL: "https://github.com/octo/scratch/pull/13"},
+				{Head: "someone/acm-44-7-1", HeadRepo: "octo/scratch", URL: "https://github.com/octo/scratch/pull/14"},
+				{Head: "wingman/acm-44-7-1", HeadRepo: "octo/scratch", URL: url},
 			}}}
 			wantSteps(t, d, steps, "complete run-1 {EndedByItself:false PullOpen:the GitHub workflow run ended as cancelled "+
 				"and recorded no outcome; its pull request is open PullURL:"+url+"}")

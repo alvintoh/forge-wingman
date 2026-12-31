@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // RemovalTimeout is how long after the owner asked a removal may still be under
@@ -208,7 +210,8 @@ func openPullOf(ctx context.Context, d Deps, r Removal) (string, error) {
 		return "", err
 	}
 	for _, pull := range pulls {
-		if strings.Contains(pull.Head, fmt.Sprintf("-%d-", ref.ID)) {
+		// Anyone may open a pull request from a fork, on a branch of any name.
+		if strings.EqualFold(pull.HeadRepo, r.Repo) && strings.HasPrefix(pull.Head, runner.BranchPrefix) && strings.Contains(pull.Head, fmt.Sprintf("-%d-", ref.ID)) {
 			return pull.URL, nil
 		}
 	}

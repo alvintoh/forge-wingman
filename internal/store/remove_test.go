@@ -281,6 +281,7 @@ func TestARunThatFinishedWhileBeingRemovedKeepsItsResult(t *testing.T) {
 	}{
 		"opened a pull request":                    {map[string]any{outcomeField: "pr-opened", prURLField: keptPull}, true, dispatcher.RemovalFound{}, true},
 		"cancelled once its pull request was open": {map[string]any{outcomeField: "infra-failure", stopReasonField: "pr-job", prURLField: keptPull}, true, dispatcher.RemovalFound{}, true},
+		"rebuilt after an earlier pull request":    {map[string]any{outcomeField: "stopped", stopReasonField: "plan-stage-failed", prURLField: keptPull, supersededPRField: int64(pullNumber(keptPull))}, true, dispatcher.RemovalFound{}, false},
 		"cancelled as its pull request opened":     {unfinished, true, dispatcher.RemovalFound{PullOpen: "its pull request is open", PullURL: keptPull}, true},
 		"cancelled before its pull request":        {unfinished, true, dispatcher.RemovalFound{}, false},
 		"found nothing to change":                  {map[string]any{outcomeField: "no-changes"}, true, dispatcher.RemovalFound{}, true},
@@ -325,6 +326,22 @@ func TestARunThatFinishedWhileBeingRemovedKeepsItsResult(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The record job frees the slot of a cancelled run, and the slot's address with it.
+func TestACancelledRunIsStillFoundOnceItsSlotIsFreed(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-settled", dispatcher.StageBuild)
+	must(t, q.RecordRemovalHeld(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelSent(ctx, r, removeAt))
+	writeRow(t, client, r.RunID, map[string]any{outcomeField: "infra-failure"})
+	must(t, q.Settle(ctx, r.RunID, &r.Attempt))
+	all, err := q.Removals(ctx)
+	i := slices.IndexFunc(all, func(x dispatcher.Removal) bool { return x.RunID == r.RunID })
+	if err != nil || i < 0 || !all[i].Ended || all[i].WorkflowRunURL != removeURL {
+		t.Fatalf("removals = %+v, %v, want the run ended with its address kept", all, err)
 	}
 }
 
