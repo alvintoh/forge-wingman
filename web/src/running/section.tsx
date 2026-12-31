@@ -10,6 +10,9 @@ import { displayName, type Project, type ProjectsState } from "../project-list";
 import { sameRepository } from "../project-search";
 import { RefreshButton, RefreshClock, RefreshNotice } from "../refresh-control";
 import type { PageRefresh } from "../refresh-read";
+import type { Read } from "../stats/use-read";
+import type { GitHubMinutes } from "./minutes";
+import { GitHubMinutesNote } from "./minutes-note";
 import type { RunningRead } from "./read";
 import {
   DEFER_FROM_PERCENT,
@@ -371,6 +374,8 @@ function LoadingRows() {
 
 type SectionProps = {
   read: RunningRead;
+  // The pause on private builds, noted with the runs.
+  minutes: Read<GitHubMinutes>;
   // The Overview's project list: the rows' project names, and the queued line's counts.
   projects: ProjectsState;
   // The page's read control, drawn at the end of the heading row.
@@ -384,7 +389,7 @@ type SectionProps = {
  * own limit and a caption of its newest progress under it. A project chosen in the filter narrows it
  * at once, and its rows drop the project name.
  */
-export function RunningSection({ read, projects, refresh, className }: SectionProps) {
+export function RunningSection({ read, minutes, projects, refresh, className }: SectionProps) {
   const { state, retry, standingOf, remove } = read;
   const { project } = useProjectFilter();
   const headingId = useId();
@@ -488,6 +493,7 @@ export function RunningSection({ read, projects, refresh, className }: SectionPr
         )}
         {state.status === "ready" && (
           <div className="card-frame mt-4 pb-1.25">
+            <GitHubMinutesNote read={minutes} />
             {runs.length === 0 ? (
               <p className="flex min-h-13 items-center text-body">
                 <span className="min-w-0 wrap-break-word">

@@ -9,7 +9,6 @@ import { checkingView, useRecheck } from "../project-recheck";
 import { ProjectsSection } from "../projects";
 import { type PageRefresh, useReturnRead } from "../refresh-read";
 import { isGitHubMinutes } from "../running/minutes";
-import { GitHubMinutesBanner } from "../running/minutes-banner";
 import { useRunning } from "../running/read";
 import { RunningSection } from "../running/section";
 import { useRead } from "../stats/use-read";
@@ -91,7 +90,6 @@ export function Inbox() {
       <h1 ref={titleRef} tabIndex={-1} className={`px-padx ${pageTitleClass}`}>
         Overview
       </h1>
-      <GitHubMinutesBanner read={minutes} />
       {/* Narrower than the split, the filter is a disclosure above the sections it narrows. */}
       <div className="mt-4 px-padx lg:pl-4 @[51.25rem]:hidden">
         <ProjectFilterDisclosure
@@ -105,6 +103,7 @@ export function Inbox() {
         <div className={LEFT}>
           <RunningSection
             read={running}
+            minutes={minutes}
             projects={projects}
             refresh={pageRefresh}
             className={RUNNING}
