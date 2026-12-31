@@ -9,8 +9,10 @@ import (
 	"strings"
 )
 
-// heldWorkflowPattern matches the only paths GitHub reads a workflow from: a
-// .yml or .yaml file directly in workflowsDir. The name is plain ASCII.
+// heldWorkflowPattern matches the workflow paths a list may name: a .yml or
+// .yaml file directly in workflowsDir with a plain ASCII name. GitHub also runs
+// files whose names it refuses, such as one with a space or a leading dot, so a
+// workflow outside it is one the list cannot say anything about.
 var heldWorkflowPattern = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_][A-Za-z0-9._-]*\.ya?ml$`)
 
 // parseHeldWorkflows reads a checks file's held_workflows list, which when
@@ -30,7 +32,7 @@ func parseHeldWorkflows(raw json.RawMessage) ([]string, error) {
 			return nil, checksConfigErr("held_workflows[%d] %v", i, err)
 		}
 		if !heldWorkflowPattern.MatchString(clean) {
-			return nil, checksConfigErr("held_workflows[%d] %q must be the full path of a .yml or .yaml file directly under %s/, its name in letters, digits, '.', '_' and '-'",
+			return nil, checksConfigErr("held_workflows[%d] %q must be the full path of a .yml or .yaml file directly under %s/, its name in letters, digits, '.', '_' and '-' and starting with none of '.' and '-'",
 				i, e, workflowsDir)
 		}
 		if slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, clean) }) {

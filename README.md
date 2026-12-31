@@ -327,10 +327,10 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `held_work
   request's own copy. **It has no effect yet.** The file is checked, and a run still puts back every
   edit under `.github/workflows/`, listed or not.
   It holds 1 to 50 full paths under `protected`'s rules for a path, each a `.yml` or `.yaml` file
-  directly in `.github/workflows/` whose name has only letters, digits, `.`, `_` and `-`. An empty
-  list is refused: leave the field out instead. So are two entries that differ only in letter case,
-  and, when a run reads the file, a path that is no file in that commit. So a change that deletes or
-  renames a listed workflow must update the list too.
+  directly in `.github/workflows/`. The name has only letters, digits, `.`, `_` and `-`, and does not
+  start with `.` or `-`. An empty list is refused: leave the field out instead. So are two entries
+  that differ only in letter case, and, when a run reads the file, a path that is no file in that
+  commit. So a change that deletes or renames a listed workflow must update the list too.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from

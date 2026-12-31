@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,9 @@ var startsFromABranch = map[string]bool{
 	"workflow_call":       false,
 	"workflow_dispatch":   false,
 }
+
+// ownWorkflowCall matches a call of this repository's own workflow however it is written.
+var ownWorkflowCall = regexp.MustCompile(`uses["']?\s*:\s*["']?\./\.github/workflows/[^\s"'}]+`)
 
 // branchStarted is the paths in files, workflow texts by file name, that a push or a pull request
 // starts from the branch's copy, with those they call, sorted.
@@ -48,9 +52,15 @@ func branchStarted(t *testing.T, files map[string]string) []string {
 		}
 	}
 	for i := 0; i < len(started); i++ {
-		for _, call := range workflowCall.FindAllStringSubmatch(files[started[i]], -1) {
+		calls := slices.DeleteFunc(workflowCall.FindAllStringSubmatch(files[started[i]], -1),
+			func(call []string) bool { return !strings.HasPrefix(call[1], "./") })
+		// A call workflowCall cannot read, such as an inline one, would leave the called file out.
+		if own := ownWorkflowCall.FindAllString(workflowComment.ReplaceAllString(files[started[i]], ""), -1); len(own) != len(calls) {
+			t.Fatalf("%s: cannot read each of the calls in %q", started[i], own)
+		}
+		for _, call := range calls {
 			called := path.Base(call[1])
-			if _, own := files[called]; own && strings.HasPrefix(call[1], "./") && !slices.Contains(started, called) {
+			if _, own := files[called]; own && !slices.Contains(started, called) {
 				started = append(started, called)
 			}
 		}
