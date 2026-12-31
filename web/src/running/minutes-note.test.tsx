@@ -47,17 +47,18 @@ describe("the pause", () => {
   it("names the accounts when more than one is paused, and says why once", () => {
     const html = draw({
       status: "ready",
-      body: { pauses: [PAUSE, { ...PAUSE, account: "acme" }] },
+      body: { pauses: [PAUSE, { ...PAUSE, account: "acme", until: "2026-12-01T00:00:00Z" }] },
       url,
     });
     expect(html).toContain(`${WORDS} for octo</p>`);
-    expect(html).toContain(`${WORDS} for acme</p>`);
+    expect(html).toContain("Private builds paused until 1 Dec 2026, 11:00 for acme</p>");
     expect(html.split(PAUSE_WHY)).toHaveLength(2);
   });
 
-  it("draws nothing while loading, after a failed read, or with no pause", () => {
-    expect(draw({ status: "loading" })).toBe("");
-    expect(draw({ status: "error", url })).toBe("");
-    expect(draw({ status: "ready", body: { pauses: [] }, url })).toBe("");
+  it("holds only an empty status region while loading, after a failed read, or with no pause", () => {
+    const empty = '<div role="status"></div>';
+    expect(draw({ status: "loading" })).toBe(empty);
+    expect(draw({ status: "error", url })).toBe(empty);
+    expect(draw({ status: "ready", body: { pauses: [] }, url })).toBe(empty);
   });
 });

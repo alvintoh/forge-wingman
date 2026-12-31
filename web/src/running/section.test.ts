@@ -241,12 +241,15 @@ async function drawSection(
 }
 
 describe("RunningSection during a pause of private builds", () => {
-  it("draws the pause as the card's first row, with nothing running too", async () => {
-    const markup = await drawSection({}, [
+  it.each([
+    ["nothing running", [], "Nothing running"],
+    ["a build running", [run("ACM-44", 5, 90)], "ACM-44"],
+  ])("draws the pause as the card's first row, with %s", async (_name, runs, under) => {
+    const markup = await drawSection({ runs }, [
       { account: "octo", reason: "", until: "2026-11-01T00:00:00Z" },
     ]);
-    expect(markup).toMatch(/card-frame[^>]*><div role="status"/);
-    expect(markup.indexOf("Private builds paused")).toBeLessThan(markup.indexOf("Nothing running"));
+    expect(markup).toMatch(/card-frame[^>]*><div role="status"[^>]*><p[^>]*>Private builds paused/);
+    expect(markup.indexOf("Private builds paused")).toBeLessThan(markup.indexOf(under));
   });
 });
 
