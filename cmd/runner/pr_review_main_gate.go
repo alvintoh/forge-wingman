@@ -162,7 +162,8 @@ func (m *mainGate) judgeRules(cfg *runner.ChecksConfig, required []string) {
 }
 
 // mainChecksConfig is main's checks file, judged as LoadChecksConfig judges a
-// commit's: nil only when a listing of main's files shows there is none.
+// commit's except that it does not look for the files held_workflows names: nil
+// only when a listing of main's files shows there is none.
 func mainChecksConfig(ctx context.Context, gh pullRequests) (*runner.ChecksConfig, error) {
 	parent, name := path.Split(runner.ChecksConfigPath)
 	dir, err := treeEntryAt(ctx, gh, mainBranchRef, path.Clean(parent))

@@ -251,8 +251,8 @@ gates and, when its diff touches `web/`, the frontend check after them, so it fa
 wherever CI's `web` job would.
 
 A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults.
-A file may leave `gates` out and hold only `protected`, `migrations`, `merge_checks` or
-`generated`, and the defaults then run exactly as with no file:
+A file may leave `gates` out and hold only `protected`, `migrations`, `held_workflows`,
+`merge_checks` or `generated`, and the defaults then run exactly as with no file:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
   stops the plan, build or rebase repair before any model runs, and the log names
@@ -322,6 +322,15 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `merge_che
     golang-migrate `.down.sql` file. Any other `Down` comment hides nothing. So the folder must be
     run by goose, dbmate or golang-migrate: a tool that runs every file would run the rollbacks.
   - A fix round or a repair may not change any migration, so neither can remove the wait.
+- `"held_workflows": [".github/workflows/ci.yml"]`, with or without `gates`, names the workflow
+  files that only the owner may build: those that must be able to start from a push or from a pull
+  request's own copy. **It has no effect yet.** The file is checked, and a run still puts back every
+  edit under `.github/workflows/`, listed or not.
+  It holds 1 to 50 full paths under `protected`'s rules for a path, each a `.yml` or `.yaml` file
+  directly in `.github/workflows/`. The name has only letters, digits, `.`, `_` and `-`, and does not
+  start with `.` or `-`. An empty list is refused: leave the field out instead. So are two entries
+  that differ only in letter case, and, when a run reads the file, a path that is no file in that
+  commit. So a change that deletes or renames a listed workflow must update the list too.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
