@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // rewriteView is the measured merges' and open runner PRs' rewrite figures as a
@@ -129,11 +130,25 @@ type modelRate struct {
 	groupFigures
 }
 
-// modelsView is each phase's models.
+// reviewOtherArea is one specialist area and the first model listed for it.
+type reviewOtherArea struct {
+	Name  string `json:"name"`
+	Model string `json:"model"`
+}
+
+// reviewOthers names the models that review beside the main reviewer: the first
+// model of each specialist area and the first findings re-check model.
+type reviewOthers struct {
+	Areas     []reviewOtherArea `json:"areas"`
+	FixReview string            `json:"fix_review"`
+}
+
+// modelsView is each phase's models, and the models that review beside them.
 type modelsView struct {
-	Plan   []modelRate `json:"plan"`
-	Build  []modelRate `json:"build"`
-	Review []modelRate `json:"review"`
+	Plan         []modelRate  `json:"plan"`
+	Build        []modelRate  `json:"build"`
+	Review       []modelRate  `json:"review"`
+	ReviewOthers reviewOthers `json:"review_others"`
 }
 
 // repoRewrite is one repository's own windows and rolling rate, and its average over all its PRs.
@@ -364,13 +379,31 @@ func renderSizes(rows []dispatcher.SizeRow) []sizeRate {
 	return out
 }
 
-// renderModels renders each phase's models, every phase a list even when empty.
+// renderModels renders each phase's models, every phase a list even when empty,
+// and the models that review beside the main reviewer.
 func renderModels(models dispatcher.PhaseModels) modelsView {
 	return modelsView{
-		Plan:   renderModelRows(models.Plan),
-		Build:  renderModelRows(models.Build),
-		Review: renderModelRows(models.Review),
+		Plan:         renderModelRows(models.Plan),
+		Build:        renderModelRows(models.Build),
+		Review:       renderModelRows(models.Review),
+		ReviewOthers: renderReviewOthers(),
 	}
+}
+
+// renderReviewOthers renders the first model of each specialist area and the
+// first findings re-check model, as the runner's own defaults name them.
+func renderReviewOthers() reviewOthers {
+	areas := runner.ReviewAreas()
+	out := reviewOthers{Areas: make([]reviewOtherArea, 0, len(areas))}
+	for _, a := range areas {
+		if model := a.PrimaryModel(); model != "" {
+			out.Areas = append(out.Areas, reviewOtherArea{Name: a.Name, Model: modelID(model)})
+		}
+	}
+	if fix := runner.DefaultFixReviewModels(); len(fix) > 0 {
+		out.FixReview = modelID(fix[0])
+	}
+	return out
 }
 
 // renderModelRows renders one phase's models, most PRs first.

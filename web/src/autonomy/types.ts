@@ -127,6 +127,20 @@ export type SizeRow = Group & { size: string };
 
 export type ModelRow = Group & { model: string };
 
+// ReviewOtherArea is one specialist area and the first model listed for it.
+export type ReviewOtherArea = { name: string; model: string };
+
+// ReviewOthers names the models that review beside the main reviewer: the area
+// specialists and the findings re-check, by the first model listed for each.
+export type ReviewOthers = {
+  areas: ReviewOtherArea[];
+  fix_review: string;
+};
+
+// ByModel is each phase's models, and the models that review beside them. A
+// server that does not serve review_others leaves it out.
+export type ByModel = Record<Phase, ModelRow[]> & { review_others?: ReviewOthers };
+
 // The three phases a run's model is recorded for, in the order a run takes them.
 export const PHASES = ["plan", "build", "review"] as const;
 
@@ -147,7 +161,7 @@ export type RewriteView = {
   // as its head goes.
   open: OpenPR[];
   by_size: SizeRow[];
-  by_model: Record<Phase, ModelRow[]>;
+  by_model: ByModel;
   by_repo: RepoRow[];
   // guideline is the fixed figure a chart draws the rate against: 20%, which
   // blocks nothing.

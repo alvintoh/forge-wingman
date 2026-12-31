@@ -58,7 +58,16 @@
     "by_model": {
       "plan": [],
       "build": [],
-      "review": []
+      "review": [],
+      "review_others": {
+        "areas": [
+          { "name": "data", "model": "claude-haiku-5-5" },
+          { "name": "infra", "model": "claude-haiku-5-5" },
+          { "name": "cloud", "model": "claude-haiku-5-5" },
+          { "name": "security", "model": "claude-haiku-5-5" }
+        ],
+        "fix_review": "claude-haiku-5-5"
+      }
     },
     "by_repo": [],
     "bars": {

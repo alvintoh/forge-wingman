@@ -66,4 +66,19 @@ describe("the Autonomy fixture", () => {
     const { open: _open, ...withoutOpen } = autonomy.rewrite;
     expect(isRewrite(withoutOpen)).toBe(false);
   });
+
+  it("accepts a rewrite without review_others and refuses one malformed", () => {
+    const { review_others: _others, ...byModel } = autonomy.rewrite.by_model;
+    const older = { ...autonomy.rewrite, by_model: byModel };
+    expect(isRewrite(older)).toBe(true);
+    for (const broken of [
+      { areas: "none", fix_review: "x" },
+      { areas: [{ name: "data" }], fix_review: "x" },
+      { areas: [], fix_review: 7 },
+    ]) {
+      expect(
+        isRewrite({ ...autonomy.rewrite, by_model: { ...byModel, review_others: broken } }),
+      ).toBe(false);
+    }
+  });
 });

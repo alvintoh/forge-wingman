@@ -438,8 +438,8 @@ func TestAutonomyServesTheByModelFigures(t *testing.T) {
 		phased(8, "", "p/y", "p/r"),
 	})
 	models, ok := rewrite["by_model"].(map[string]any)
-	if !ok || !slices.Equal(sortedKeys(models), []string{"build", "plan", "review"}) {
-		t.Fatalf("by_model = %v, want exactly the plan, build and review phases", rewrite["by_model"])
+	if !ok || !slices.Equal(sortedKeys(models), []string{"build", "plan", "review", "review_others"}) {
+		t.Fatalf("by_model = %v, want the plan, build and review phases and the other review models", rewrite["by_model"])
 	}
 	build, _ := models["build"].([]any)
 	if len(build) != 2 {
@@ -468,8 +468,50 @@ func TestAutonomyServesTheByModelFigures(t *testing.T) {
 
 	// No merge serves an empty list per phase, never a null.
 	empty := getAutonomy(t, &stubMeasured{})
-	if !strings.Contains(empty.Body.String(), `"by_model":{"plan":[],"build":[],"review":[]}`) {
-		t.Errorf("body = %s, want every phase an empty list", empty.Body.String())
+	var emptyBody map[string]any
+	if err := json.Unmarshal(empty.Body.Bytes(), &emptyBody); err != nil {
+		t.Fatal(err)
+	}
+	emptyRewrite, _ := emptyBody["rewrite"].(map[string]any)
+	emptyModels, _ := emptyRewrite["by_model"].(map[string]any)
+	for _, phase := range []string{"plan", "build", "review"} {
+		if list, ok := emptyModels[phase].([]any); !ok || len(list) != 0 {
+			t.Errorf("by_model.%s = %v, want an empty list", phase, emptyModels[phase])
+		}
+	}
+}
+
+// TestAutonomyServesTheOtherReviewModels asserts the by-model block names the
+// area specialists' first model and the findings re-check's first model from the
+// runner's own defaults, so the page holds no model's name.
+func TestAutonomyServesTheOtherReviewModels(t *testing.T) {
+	rewrite := rewriteFigures(t, nil)
+	models, ok := rewrite["by_model"].(map[string]any)
+	if !ok {
+		t.Fatalf("by_model = %v, want an object", rewrite["by_model"])
+	}
+	others, ok := models["review_others"].(map[string]any)
+	if !ok {
+		t.Fatalf("review_others = %v, want an object", models["review_others"])
+	}
+	areas, ok := others["areas"].([]any)
+	if !ok || len(areas) != 4 {
+		t.Fatalf("areas = %v, want the four specialist areas", others["areas"])
+	}
+	wantAreas := []struct{ name, model string }{
+		{"data", "claude-haiku-5-5"},
+		{"infra", "claude-haiku-5-5"},
+		{"cloud", "claude-haiku-5-5"},
+		{"security", "claude-haiku-5-5"},
+	}
+	for i, want := range wantAreas {
+		got, _ := areas[i].(map[string]any)
+		if got["name"] != want.name || got["model"] != want.model {
+			t.Errorf("areas[%d] = %v, want %s on %s", i, got, want.model, want.name)
+		}
+	}
+	if others["fix_review"] != "claude-haiku-5-5" {
+		t.Errorf("fix_review = %v, want the first findings re-check model", others["fix_review"])
 	}
 }
 
