@@ -130,12 +130,12 @@ export function InboxRow({
     reason = stopReasonOf(run);
     tone = "text-stop";
   }
-  // A cancel says where it stands on its own row: under way, made, or why it did not go through.
+  // A removal says where it stands on its own row: under way, made, or why it did not go through.
   if (cancel?.status === "failed") {
-    reason = `Not cancelled. ${cancel.words}`;
+    reason = `Not removed. ${cancel.words}`;
     tone = "text-stop";
   } else if (cancel !== undefined) {
-    reason = cancel.status === "sending" ? "Cancelling…" : "Cancelled.";
+    reason = cancel.status === "sending" ? "Removing…" : "Removed.";
     tone = "text-ink2";
   }
   // A merged row has no pill, so a stop left on it falls back to the row.

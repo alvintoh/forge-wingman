@@ -7,6 +7,7 @@ import {
   overdueBy,
   percentOf,
   progressWords,
+  removedRuns,
   stageRunLink,
   ticketLink,
   timeWords,
@@ -17,6 +18,8 @@ const NOW = Date.UTC(2026, 2, 1, 12, 0, 0);
 
 function run(minutes: number, limit: number): RunningRun {
   return {
+    run: "run-1",
+    attempt: 0,
     ticket: "DEMO-1",
     repo: "acme/widgets",
     stage: "building",
@@ -29,6 +32,17 @@ function run(minutes: number, limit: number): RunningRun {
 describe("isRunning", () => {
   it("accepts a run that carries a whole limit", () => {
     expect(isRunning({ runs: [run(5, 60)] })).toBe(true);
+  });
+
+  it("rejects a run without the id or the attempt a removal names", () => {
+    const { run: _run, ...unnamed } = run(5, 60);
+    const { attempt: _attempt, ...untried } = run(5, 60);
+    expect(isRunning({ runs: [unnamed] })).toBe(false);
+    expect(isRunning({ runs: [untried] })).toBe(false);
+  });
+
+  it("reads a run whose removal stands in a way it does not know", () => {
+    expect(isRunning({ runs: [{ ...run(5, 60), removal: "paused", ended: 1 }] })).toBe(true);
   });
 
   it("rejects the whole read for one run without a limit, with zero, a fraction or a string", () => {
@@ -291,5 +305,13 @@ describe("run links", () => {
       expect(stageRunLink(row)).toBeNull();
       expect(isRunning({ runs: [row, run(6, 60)] })).toBe(true);
     }
+  });
+});
+
+describe("removedRuns", () => {
+  it("reads the runs that left the list, dropping one it cannot name", () => {
+    const gone = { ticket: "DEMO-2", repo: "acme/widgets", kept: false };
+    expect(removedRuns({ removed: [gone, { ticket: 7 }, null] })).toEqual([gone]);
+    expect(removedRuns({})).toEqual([]);
   });
 });

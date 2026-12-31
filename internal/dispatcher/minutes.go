@@ -70,6 +70,9 @@ func minutesAccount(repo string) string {
 type RunReader interface {
 	InspectRun(ctx context.Context, repo, runURL, runID string) (RunInfo, error)
 	RunArtifacts(ctx context.Context, repo, runURL string) ([]RunArtifact, error)
+	// CancelRun asks GitHub to cancel a workflow run, which goes on for a while
+	// after GitHub agrees.
+	CancelRun(ctx context.Context, repo, runURL string) error
 }
 
 // GitHubMinutesStore keeps the per-account pauses the dispatcher and surface
@@ -165,10 +168,7 @@ func settleEndedRuns(ctx context.Context, d Deps, now time.Time) {
 		if info.Status != "completed" {
 			continue
 		}
-		reason, detail := runner.StopWorkflowEnded, "the GitHub workflow run ended as "+info.Conclusion+" and recorded no outcome"
-		if info.PROpened {
-			detail += "; its pull request is open"
-		}
+		reason, detail := runner.StopWorkflowEnded, unrecordedEnding(info)
 		if info.MinutesRefused {
 			reason, detail = runner.StopGitHubMinutes, "GitHub refused to start a job: "+GitHubMinutesReason
 			if err := pauseAccount(ctx, d, minutesAccount(run.Repo), info.RefusedAt, now); err != nil {
@@ -178,6 +178,15 @@ func settleEndedRuns(ctx context.Context, d Deps, now time.Time) {
 		}
 		settleEnded(ctx, d, run, reason, detail, now)
 	}
+}
+
+// unrecordedEnding says how a workflow run that recorded no outcome ended.
+func unrecordedEnding(info RunInfo) string {
+	detail := "the GitHub workflow run ended as " + info.Conclusion + " and recorded no outcome"
+	if info.PROpened {
+		detail += "; its pull request is open"
+	}
+	return detail
 }
 
 // pauseAccount pauses account until the minutes reset that follows the refusal,
@@ -371,8 +380,7 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 	if err == nil && info.Status != "completed" {
 		return claim, true, true
 	}
-	var refused *APIError
-	if err == nil && (!errors.As(cause, &refused) || refused.Status >= http.StatusInternalServerError || rateLimited(refused)) {
+	if err == nil && !plainlyRefused(cause) {
 		err = cause
 	}
 	if err == nil && info.PROpened {
@@ -387,6 +395,13 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 		return Claim{}, false, false
 	}
 	return next, false, true
+}
+
+// plainlyRefused reports whether err is GitHub saying no to a request, rather than an
+// answer that was lost, a fault of its own, or being asked too often.
+func plainlyRefused(err error) bool {
+	var refused *APIError
+	return errors.As(err, &refused) && refused.Status < http.StatusInternalServerError && !rateLimited(refused)
 }
 
 // rateLimited reports whether GitHub refused only because it was asked too often. It

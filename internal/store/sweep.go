@@ -78,7 +78,8 @@ func (q *Queue) staleClaims(ctx context.Context, now time.Time, w dispatcher.Aba
 }
 
 // abandon flips run runID when, in one transaction, its row is still claimed
-// with no outcome and no stop reason and was claimed before its stage's cutoff.
+// with no outcome and no stop reason, was claimed before its stage's cutoff and
+// is not being removed by the owner, whose removal puts the ticket on hold first.
 func (q *Queue) abandon(ctx context.Context, runID string, now time.Time, w dispatcher.AbandonWindows) (dispatcher.Abandoned, bool, error) {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
@@ -95,7 +96,7 @@ func (q *Queue) abandon(ctx context.Context, runID string, now time.Time, w disp
 		}
 		row := snap.Data()
 		claimedAt, _ := row[claimedAtField].(time.Time)
-		if str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" || claimedAt.IsZero() {
+		if str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" || claimedAt.IsZero() || removing(row) {
 			return nil
 		}
 		ledger, err := q.readLedger(tx, ledgerRef)
@@ -182,7 +183,8 @@ func (q *Queue) releaseSettledReservations(ctx context.Context, now time.Time, w
 
 // releaseIfSettled drops the reservation under key when, in one transaction, it
 // is still past its window and its run row is missing, no longer claimed, carries
-// an outcome or a stop reason, or has moved on to a later attempt.
+// an outcome or a stop reason, or has moved on to a later attempt. A run the
+// owner is removing keeps it, for the removal to free once the ticket is held.
 func (q *Queue) releaseIfSettled(ctx context.Context, key string, now time.Time, w dispatcher.AbandonWindows) (bool, error) {
 	ledgerRef := q.ledgerRef()
 	rowRef := q.client.Collection(runsCollection).Doc(reservationRunID(key))
@@ -204,6 +206,9 @@ func (q *Queue) releaseIfSettled(ctx context.Context, key string, now time.Time,
 		}
 		if !settled {
 			row := snap.Data()
+			if removing(row) {
+				return nil
+			}
 			settled = str(row, stateField) != stateClaimed || str(row, outcomeField) != "" || str(row, stopReasonField) != "" ||
 				entry.Attempt < rowAttempt(row)
 		}

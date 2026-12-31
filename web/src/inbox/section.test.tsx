@@ -130,7 +130,7 @@ describe("the inbox section", () => {
 
   it("holds the sheet's actions back while a cancel or a retry is under way", () => {
     const cancelling = opened({ cancels: { [KEY]: { status: "sending" } } });
-    expect(cancelling.html).toContain("Cancelling…");
+    expect(cancelling.html).toContain("Removing…");
     expect(cancelling.busy).toBe(true);
     expect(opened({ retries: { [KEY]: { status: "sending" } } }).busy).toBe(true);
     expect(opened({}).busy).toBe(false);

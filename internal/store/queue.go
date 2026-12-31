@@ -861,6 +861,14 @@ type Running struct {
 	// StageRunURL is the Actions run this claim's dispatch started, empty until
 	// that dispatch is answered with its address.
 	StageRunURL string
+	// Ended is whether the run already recorded how it ended, though it still
+	// holds its slot.
+	Ended bool
+	// Removing is whether the owner's request to remove the run is under way,
+	// asked at RemoveRequestedAt, and NotRemoved whether it failed.
+	Removing          bool
+	RemoveRequestedAt time.Time
+	NotRemoved        bool
 }
 
 // Running reads the runs in flight: one entry per reservation, with the title
@@ -885,18 +893,24 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the runs in flight: %w", err)
 	}
-	titles := make(map[string]string, len(snaps))
-	urls := make(map[string]string, len(snaps))
+	rows := make(map[string]map[string]any, len(snaps))
 	for _, snap := range snaps {
-		titles[snap.Ref.ID] = str(snap.Data(), ticketTitleField)
-		urls[snap.Ref.ID] = str(snap.Data(), ticketURLField)
+		rows[snap.Ref.ID] = snap.Data()
 	}
 	for key, r := range ledger.Reservations {
 		runID := reservationRunID(key)
-		out = append(out, Running{
+		row := rows[runID]
+		run := Running{
 			Ticket: r.TicketID, Repo: r.Repo, RunID: runID, Attempt: r.Attempt, Stage: r.Stage,
-			ClaimedAt: r.ClaimedAt, Title: titles[runID], TicketURL: urls[runID], StageRunURL: r.StageRunURL,
-		})
+			ClaimedAt: r.ClaimedAt, Title: str(row, ticketTitleField), TicketURL: str(row, ticketURLField), StageRunURL: r.StageRunURL,
+		}
+		// An entry an earlier attempt left behind says nothing of the row's own.
+		if r.Attempt == rowAttempt(row) {
+			asked := removalOf(row)
+			run.Ended, run.Removing, run.RemoveRequestedAt = hasEnded(row), asked.active(), asked.RequestedAt
+			run.NotRemoved = asked.State == removalFailed
+		}
+		out = append(out, run)
 	}
 	return out, nil
 }
@@ -1151,7 +1165,7 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 		}
 		data := row.Data()
 		state, _ := data[stateField].(string)
-		if state != stateQueued && state != statePlanned {
+		if state != stateQueued && state != statePlanned || removing(data) {
 			return nil
 		}
 		// A row in a dispatchable state that has already ended was left there
@@ -1241,6 +1255,8 @@ func (q *Queue) TryClaim(ctx context.Context, runID string, at time.Time, cfg di
 			{Path: waitingOnField, Value: firestore.Delete},
 			{Path: deferralToldField, Value: firestore.Delete},
 			{Path: resumeURLField, Value: firestore.Delete},
+			// A removal that failed was of the claim before this one.
+			{Path: removalField, Value: firestore.Delete},
 		}
 		if _, recorded := data[decisionModeField]; !recorded {
 			updates = append(updates, firestore.Update{Path: decisionModeField, Value: string(facts.DecisionMode)})
@@ -1709,7 +1725,7 @@ func (q *Queue) RequeueAfterConflict(ctx context.Context, runID string, at time.
 // TransientStops lists every run that ended carrying a transient fault class,
 // which is what a poll requeues on. It reads the classes one at a time: they
 // are a closed list, so the queries are too, and a row carrying anything else
-// is never listed. A run the owner cancelled is left out.
+// is never listed. A run the owner cancelled or is removing is left out.
 func (q *Queue) TransientStops(ctx context.Context) ([]dispatcher.TransientStop, error) {
 	var out []dispatcher.TransientStop
 	for _, class := range runner.TransientClasses() {
@@ -1724,7 +1740,7 @@ func (q *Queue) TransientStops(ctx context.Context) ([]dispatcher.TransientStop,
 				return nil, fmt.Errorf("listing the runs stopped on %s: %w", class, err)
 			}
 			row := snap.Data()
-			if cancelledRow(row) {
+			if cancelledRow(row) || removing(row) {
 				continue
 			}
 			out = append(out, dispatcher.TransientStop{
@@ -1881,8 +1897,12 @@ func hasEnded(row map[string]any) bool {
 // A queued or planned row still to be dispatched is refused; one that has ended
 // without a claim is requeued instead, so a manual run's result never strands
 // its row. A withdrawn run is requeued the same way, so a ticket the owner
-// reopened or delegated again has a way back to the queue.
+// reopened or delegated again has a way back to the queue. A run the owner is
+// removing is in flight until the removal ends, whatever else its row says.
 func requeueState(row map[string]any) (string, error) {
+	if removing(row) {
+		return "", ErrRunInFlight
+	}
 	state := str(row, stateField)
 	switch state {
 	case stateQueued, statePlanned:

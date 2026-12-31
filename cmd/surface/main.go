@@ -63,6 +63,7 @@ func run(logger *slog.Logger) error {
 	var inbox InboxStore
 	var runs MergeRuns
 	var cancels CancelRuns
+	var removes RemoveRuns
 	var history RunHistoryReader
 	var success RunSuccessReader
 	var running RunningReader
@@ -103,7 +104,7 @@ func run(logger *slog.Logger) error {
 		seedFrontEndChoices(context.Background(), logger, phases, switches)
 		retries = queue
 		recommender = queue
-		running = queue
+		running, removes = queue, queue
 		concurrency = queue
 		projects = ProjectStores{
 			Projects: phases, Snapshots: store.NewPhaseSnapshots(fsc), Reaches: reaches,
@@ -155,6 +156,7 @@ func run(logger *slog.Logger) error {
 		Inbox:        inbox,
 		Runs:         runs,
 		Cancels:      cancels,
+		Removes:      removes,
 		History:      history,
 		RunSuccess:   success,
 		Running:      running,
@@ -227,6 +229,7 @@ type Deps struct {
 	Inbox        InboxStore
 	Runs         MergeRuns
 	Cancels      CancelRuns
+	Removes      RemoveRuns
 	History      RunHistoryReader
 	RunSuccess   RunSuccessReader
 	Running      RunningReader
@@ -307,6 +310,7 @@ func newMux(d Deps) *http.ServeMux {
 	mux.HandleFunc("POST /api/runs/{run}/merge", d.mergeRun)
 	mux.HandleFunc("POST /api/runs/{run}/retry", d.retryRun)
 	mux.HandleFunc("POST /api/runs/{run}/cancel", d.cancelRun)
+	mux.HandleFunc("POST /api/runs/{run}/remove", d.removeRun)
 	mux.Handle("GET /api/", http.NotFoundHandler())
 	mux.Handle("GET /", spaHandler(d.SPA))
 

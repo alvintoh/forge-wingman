@@ -114,7 +114,7 @@ func runKind(run store.SettledRun) (kind, words string) {
 		return kindMerged, "merged"
 	}
 	if run.Cancelled {
-		return kindCancelled, "cancelled by you"
+		return kindCancelled, "removed by you"
 	}
 	if run.Outcome == runner.OutcomePROpened {
 		if run.WaitReason == runner.WaitUnconfirmedDecision {

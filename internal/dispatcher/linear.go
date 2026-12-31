@@ -188,6 +188,24 @@ const delegateMutation = `mutation DelegateIssue($id: String!, $delegate: String
   }
 }`
 
+// ticketHoldQuery reads whether one ticket carries the hold label, beside the
+// labels of that name and the team each belongs to, none for the workspace's own.
+const ticketHoldQuery = `query TicketHold($id: String!, $label: String!) {
+  issue(id: $id) {
+    id
+    team { id }
+    labels(filter: { name: { eqIgnoreCase: $label } }) { nodes { id } }
+  }
+  issueLabels(filter: { name: { eqIgnoreCase: $label } }) {
+    nodes { id team { id } }
+  }
+}`
+
+// addLabelMutation adds one label to a ticket, leaving its others as they are.
+const addLabelMutation = `mutation AddLabel($id: String!, $label: String!) {
+  issueAddLabel(id: $id, labelId: $label) { success }
+}`
+
 // ticketStateQuery reads one ticket's own id, its state, the manual order a
 // state change rewrites, when it last changed, and its team's workflow states —
 // the last so the In Progress state's id is resolved per team rather than carried as a constant.
@@ -464,6 +482,59 @@ func (l Linear) DelegateIssue(ctx context.Context, issueID string) error {
 	delegate := resp.Data.IssueUpdate.Issue.Delegate
 	if !resp.Data.IssueUpdate.Success || delegate == nil || delegate.ID != l.Delegate {
 		return fmt.Errorf("delegating %s: Linear did not report it delegated to %s", issueID, l.Delegate)
+	}
+	return nil
+}
+
+// HoldTicket puts the hold label on the named ticket, its team's own or the
+// workspace's, and leaves a ticket that carries it as it is.
+func (l Linear) HoldTicket(ctx context.Context, ticketID string) error {
+	type node struct {
+		ID string `json:"id"`
+	}
+	var read struct {
+		Issue *struct {
+			ID     string `json:"id"`
+			Team   node   `json:"team"`
+			Labels struct {
+				Nodes []node `json:"nodes"`
+			} `json:"labels"`
+		} `json:"issue"`
+		IssueLabels struct {
+			Nodes []struct {
+				ID   string `json:"id"`
+				Team *node  `json:"team"`
+			} `json:"nodes"`
+		} `json:"issueLabels"`
+	}
+	if err := l.request(ctx, ticketHoldQuery, map[string]any{"id": ticketID, "label": holdTicketLabel}, &read); err != nil {
+		return fmt.Errorf("reading whether %s is held: %w", ticketID, err)
+	}
+	if read.Issue == nil {
+		return fmt.Errorf("reading whether %s is held: Linear has no such ticket", ticketID)
+	}
+	if len(read.Issue.Labels.Nodes) > 0 {
+		return nil
+	}
+	label := ""
+	for _, l := range read.IssueLabels.Nodes {
+		if l.Team == nil || l.Team.ID == read.Issue.Team.ID {
+			label = l.ID
+		}
+	}
+	if label == "" {
+		return fmt.Errorf("holding %s: its team has no %s label", ticketID, holdTicketLabel)
+	}
+	var added struct {
+		IssueAddLabel struct {
+			Success bool `json:"success"`
+		} `json:"issueAddLabel"`
+	}
+	if err := l.request(ctx, addLabelMutation, map[string]any{"id": read.Issue.ID, "label": label}, &added); err != nil {
+		return fmt.Errorf("holding %s: %w", ticketID, err)
+	}
+	if !added.IssueAddLabel.Success {
+		return fmt.Errorf("holding %s: Linear did not add the label", ticketID)
 	}
 	return nil
 }

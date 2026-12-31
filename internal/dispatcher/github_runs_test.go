@@ -192,6 +192,24 @@ func TestGitHubRunArtifactsReadsNamesAndExpiry(t *testing.T) {
 	}
 }
 
+func TestCancelRunPostsToTheRunsOwnCancelEndpoint(t *testing.T) {
+	var method, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+		CancelRun(context.Background(), "octo/private", "https://github.com/octo/private/actions/runs/42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/repos/octo/private/actions/runs/42/cancel" {
+		t.Fatalf("request = %s %s, want POST to the run's cancel endpoint", method, path)
+	}
+}
+
 func TestParseWorkflowRunURLRefusesAnotherRepositoryAndOtherShapes(t *testing.T) {
 	ref, err := parseWorkflowRunURL("https://github.com/octo/private/actions/runs/42", "Octo/Private")
 	if err != nil || ref.Repo != "octo/private" || ref.ID != 42 {

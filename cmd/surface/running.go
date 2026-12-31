@@ -17,6 +17,8 @@ import (
 // has no write method — the view reads what the claims already recorded.
 type RunningReader interface {
 	Running(ctx context.Context) ([]store.Running, error)
+	// EndedRemovals lists the removals that ended after since, oldest first.
+	EndedRemovals(ctx context.Context, since time.Time) ([]store.EndedRemoval, error)
 }
 
 // ProgressReader reads the newest progress of each run in flight. It never
@@ -29,9 +31,25 @@ type ProgressReader interface {
 // oldest claim first. It carries no cost, write set or run body.
 type runningResponse struct {
 	Runs []runningRun `json:"runs"`
+	// Removed is the runs the owner lately asked to remove that have left the list.
+	Removed []removedRun `json:"removed"`
 }
 
+// removedRun is one run that left the list after the owner asked to remove it.
+type removedRun struct {
+	Ticket string `json:"ticket"`
+	Repo   string `json:"repo"`
+	// Kept is whether the run already had a result, which stands.
+	Kept bool `json:"kept"`
+}
+
+// removedShownFor is how long the list says that a run left it.
+const removedShownFor = 10 * time.Minute
+
 type runningRun struct {
+	// Run and Attempt are what a removal of this row names.
+	Run          string `json:"run"`
+	Attempt      int    `json:"attempt"`
 	Ticket       string `json:"ticket"`
 	TicketURL    string `json:"ticket_url"`
 	Repo         string `json:"repo"`
@@ -42,6 +60,11 @@ type runningRun struct {
 	LimitMinutes int    `json:"limit_minutes"`
 	// Progress is the run's newest progress report, null when none was read.
 	Progress *runningProgress `json:"progress"`
+	// Ended is whether the run already recorded how it ended.
+	Ended bool `json:"ended"`
+	// Removal is how the owner's request to remove the run stands: removalUnderWay,
+	// removalFailed, or empty with none.
+	Removal string `json:"removal"`
 }
 
 // runningProgress is a run's newest progress report: its phase, empty where
@@ -67,17 +90,23 @@ func (d Deps) running(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "reading the runs in flight", http.StatusInternalServerError)
 		return
 	}
+	now := time.Now()
+	removed, err := d.Running.EndedRemovals(r.Context(), now.Add(-removedShownFor))
+	if err != nil {
+		// The runs are worth serving without the line about those that left.
+		d.Logger.Error("endedRemovalsNotRead", "err", err.Error())
+	}
 	var progress map[progressKey]*store.Progress
 	if d.Progress != nil {
 		progress = d.Progress.Progress(r.Context(), runs)
 	}
-	writeJSON(w, http.StatusOK, renderRunning(runs, progress, time.Now()))
+	writeJSON(w, http.StatusOK, renderRunning(runs, removed, progress, now))
 }
 
 // renderRunning orders the runs oldest claim first and renders each as the view
 // draws it, with its progress as of now. A tie on the claim time breaks on the
 // ticket and then the stage, so every read answers in the same order.
-func renderRunning(runs []store.Running, progress map[progressKey]*store.Progress, now time.Time) runningResponse {
+func renderRunning(runs []store.Running, removed []store.EndedRemoval, progress map[progressKey]*store.Progress, now time.Time) runningResponse {
 	sorted := slices.Clone(runs)
 	slices.SortFunc(sorted, func(a, b store.Running) int {
 		if c := a.ClaimedAt.Compare(b.ClaimedAt); c != 0 {
@@ -88,10 +117,15 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 		}
 		return strings.Compare(a.Stage, b.Stage)
 	})
-	out := runningResponse{Runs: make([]runningRun, 0, len(sorted))}
+	out := runningResponse{Runs: make([]runningRun, 0, len(sorted)), Removed: make([]removedRun, 0, len(removed))}
+	for _, r := range removed {
+		out.Removed = append(out.Removed, removedRun{Ticket: r.Ticket, Repo: r.Repo, Kept: r.Kept})
+	}
 	for _, run := range sorted {
 		stage := dispatcher.PhaseStage(run.Stage)
 		out.Runs = append(out.Runs, runningRun{
+			Run:          run.RunID,
+			Attempt:      run.Attempt,
 			Ticket:       run.Ticket,
 			TicketURL:    ticketURL(run.TicketURL, run.Ticket),
 			Repo:         run.Repo,
@@ -101,9 +135,29 @@ func renderRunning(runs []store.Running, progress map[progressKey]*store.Progres
 			Title:        run.Title,
 			LimitMinutes: runner.RunLimitMinutes(stage),
 			Progress:     renderProgress(progress[progressKeyOf(run)], now),
+			Ended:        run.Ended,
+			Removal:      removalStanding(run, now),
 		})
 	}
 	return out
+}
+
+// How a row's removal stands, matched as strings by the page.
+const (
+	removalUnderWay = "removing"
+	removalFailed   = "failed"
+)
+
+// removalStanding is how run's removal stands at now: one still under way past
+// dispatcher.RemovalTimeout has failed, whether or not the dispatcher said so.
+func removalStanding(run store.Running, now time.Time) string {
+	switch {
+	case run.NotRemoved, run.Removing && now.Sub(run.RemoveRequestedAt) > dispatcher.RemovalTimeout:
+		return removalFailed
+	case run.Removing:
+		return removalUnderWay
+	}
+	return ""
 }
 
 // ticketURL returns raw when it is the Linear issue of ticket —

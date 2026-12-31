@@ -535,7 +535,7 @@ describe("a cancel", () => {
     expect(posts).toHaveLength(1);
   });
 
-  it("reads Cancelled until its run leaves the list", async () => {
+  it("reads Removed until its run leaves the list", async () => {
     answer = { after: 0, status: 200, body: { status: "cancelled" } };
     void inbox.cancel(listed());
     await pass(1_000);
@@ -559,7 +559,7 @@ describe("a cancel", () => {
     expect(reads).toHaveLength(before + 1);
   });
 
-  it("sent again after one that was written all the same reads Cancelled", async () => {
+  it("sent again after one that was written all the same reads Removed", async () => {
     answer = { after: 0, status: 500 };
     void inbox.cancel(listed());
     await pass(0);
@@ -589,14 +589,14 @@ describe("a cancel", () => {
     expect(inbox.announcement).toBe("");
   });
 
-  it("says at once that cancelling is not set up", async () => {
+  it("says at once that removing is not set up", async () => {
     answer = { after: 0, status: 503 };
     readable = false;
     void inbox.cancel(listed());
     await pass(0);
     expect(cancelOf()).toEqual({
       status: "failed",
-      words: "Cancelling is not set up on this surface.",
+      words: "Removing is not set up on this surface.",
     });
   });
 
@@ -606,7 +606,7 @@ describe("a cancel", () => {
     void inbox.cancel(listed());
     await pass(0);
     expect(shown()).toEqual([]);
-    expect(inbox.announcement).toContain("was not cancelled. The run is no longer listed.");
+    expect(inbox.announcement).toContain("was not removed. The run is no longer listed.");
   });
 
   it("that finds the run merged shows it merged", async () => {

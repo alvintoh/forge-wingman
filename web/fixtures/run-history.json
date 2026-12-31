@@ -33,7 +33,7 @@
       "ticket": "DEMO-222",
       "repo": "acme/widgets",
       "kind": "cancelled",
-      "words": "cancelled by you"
+      "words": "removed by you"
     },
     {
       "run": "run-2026-02-23-f",

@@ -131,7 +131,7 @@ describe("RunHistoryView around the runs", () => {
     const loading = drawRead({ status: "loading" });
     expect(loading).toContain("Reading the run history…");
     expect(loading).toContain("merged");
-    expect(loading).toContain("cancelled");
+    expect(loading).toContain("removed by you");
   });
 
   it("sets the legend in the 12px size with a 10 by 16 swatch for each colour", () => {
