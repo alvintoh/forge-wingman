@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,11 +28,14 @@ var (
 	ErrRunEnded = errors.New("run has already ended")
 )
 
-// Why a build was not removed, as its row records it.
+// NotRemovedRefused is why a build was not removed when GitHub refused to cancel
+// it, so no cancel of this request can be what ends it later.
+const NotRemovedRefused = "cancel-refused"
+
+// The other reasons a build was not removed, as its row records them.
 const (
 	notRemovedUnanswered   = "unanswered"
 	notRemovedNoRunAddress = "no-run-address"
-	notRemovedRefused      = "cancel-refused"
 	notRemovedStillRunning = "still-running"
 )
 
@@ -60,21 +64,14 @@ type RemovalFound struct {
 	// to cancel it.
 	EndedByItself bool
 	// PullOpen is how the run ended when it opened a pull request, for a row that
-	// recorded no outcome; empty when it opened none.
+	// recorded no outcome; empty when it opened none. PullURL is that pull
+	// request's page, empty when it is no longer open.
 	PullOpen string
+	PullURL  string
 }
 
-// foundEnded reads info, a completed run's.
-func foundEnded(info RunInfo, byItself bool) RemovalFound {
-	found := RemovalFound{EndedByItself: byItself}
-	if info.PROpened {
-		found.PullOpen = unrecordedEnding(info)
-	}
-	return found
-}
-
-// RemovalEnd is how a removal ended: Kept when the run's own result stands, else
-// the Linear state to put its ticket back to, empty when the claim moved none.
+// RemovalEnd is how a removal ended: Kept when the run's own result stands, and
+// the Linear state to put its ticket back to, empty when there is none to restore.
 type RemovalEnd struct {
 	Kept        bool
 	TicketState string
@@ -114,8 +111,12 @@ func sweepRemovals(ctx context.Context, d Deps) error {
 func removeRun(ctx context.Context, d Deps, r Removal) error {
 	now := d.Now()
 	late := now.Sub(r.RequestedAt) > RemovalTimeout
+	// A run just claimed has no address until its dispatch is answered.
 	if !r.Ended && r.WorkflowRunURL == "" {
-		return notRemoved(ctx, d, r, notRemovedNoRunAddress)
+		if late {
+			return notRemoved(ctx, d, r, notRemovedNoRunAddress)
+		}
+		return nil
 	}
 	if !r.Held {
 		if late {
@@ -129,13 +130,14 @@ func removeRun(ctx context.Context, d Deps, r Removal) error {
 			return err
 		}
 	}
-	if r.Ended {
+	// With no cancel sent, the run ended by itself and its row says how.
+	if r.Ended && (!r.CancelSent || r.WorkflowRunURL == "") {
 		return removed(ctx, d, r, RemovalFound{})
 	}
 	info, err := d.Runs.InspectRun(ctx, r.Repo, r.WorkflowRunURL, r.RunID)
 	switch {
-	case err == nil && info.Status == "completed":
-		return removed(ctx, d, r, foundEnded(info, false))
+	case err == nil && (info.Status == "completed" || r.Ended):
+		return runOver(ctx, d, r, info, false, late)
 	case late:
 		return notRemoved(ctx, d, r, notRemovedStillRunning)
 	case err != nil:
@@ -150,21 +152,70 @@ func removeRun(ctx context.Context, d Deps, r Removal) error {
 	case err != nil:
 		return err
 	}
-	if err := d.Runs.CancelRun(ctx, r.Repo, r.WorkflowRunURL); err != nil {
-		var api *APIError
-		if errors.As(err, &api) && api.Status == http.StatusConflict {
-			if info, readErr := d.Runs.InspectRun(ctx, r.Repo, r.WorkflowRunURL, r.RunID); readErr == nil && info.Status == "completed" {
-				return removed(ctx, d, r, foundEnded(info, !r.CancelSent))
-			}
-		}
-		d.Logger.Warn("removalCancelRefused", "run", r.RunID, "repo", r.Repo, "err", err.Error())
-		return notRemoved(ctx, d, r, notRemovedRefused)
+	err = d.Runs.CancelRun(ctx, r.Repo, r.WorkflowRunURL)
+	if err == nil {
+		d.Logger.Info("removalRunCancelled", "run", r.RunID, "repo", r.Repo)
+		return d.Queue.RecordRemovalCancelled(ctx, r, now)
 	}
-	d.Logger.Info("removalRunCancelled", "run", r.RunID, "repo", r.Repo)
-	return d.Queue.RecordRemovalCancelled(ctx, r, now)
+	d.Logger.Warn("removalNotCancelled", "run", r.RunID, "repo", r.Repo, "err", err.Error())
+	// GitHub answers a run that has ended, or is already being cancelled, with a conflict.
+	var api *APIError
+	if errors.As(err, &api) && api.Status == http.StatusConflict {
+		if info, err := d.Runs.InspectRun(ctx, r.Repo, r.WorkflowRunURL, r.RunID); err == nil && info.Status == "completed" {
+			return runOver(ctx, d, r, info, !r.CancelSent, late)
+		}
+		return nil
+	}
+	if plainlyRefused(err) {
+		return notRemoved(ctx, d, r, NotRemovedRefused)
+	}
+	return nil
 }
 
-// removed frees r's slot and, unless the run's own result stands, puts its
+// runOver ends r, whose run GitHub reads as info and will do no more work for. It
+// pauses the account GitHub refused minutes to, and looks for the pull request
+// the run may have opened before its cancel reached the job that records it.
+func runOver(ctx context.Context, d Deps, r Removal, info RunInfo, byItself, late bool) error {
+	if info.MinutesRefused {
+		if err := pauseAccount(ctx, d, minutesAccount(r.Repo), info.RefusedAt, d.Now()); err != nil {
+			return fmt.Errorf("pausing its account: %w", err)
+		}
+	}
+	url, err := openPullOf(ctx, d, r)
+	if err != nil {
+		if late {
+			return notRemoved(ctx, d, r, notRemovedUnanswered)
+		}
+		d.Logger.Warn("removalPullsUnread", "run", r.RunID, "repo", r.Repo, "err", err.Error())
+		return nil
+	}
+	found := RemovalFound{EndedByItself: byItself, PullURL: url}
+	if info.PROpened = info.PROpened || url != ""; info.PROpened {
+		found.PullOpen = unrecordedEnding(info)
+	}
+	return removed(ctx, d, r, found)
+}
+
+// openPullOf is the page of the open pull request r's workflow run made, or ""
+// when it has none. A run's branch name ends with its workflow run's id and attempt.
+func openPullOf(ctx context.Context, d Deps, r Removal) (string, error) {
+	ref, err := parseWorkflowRunURL(r.WorkflowRunURL, r.Repo)
+	if err != nil {
+		return "", err
+	}
+	pulls, err := d.OpenPRs.OpenPulls(ctx, r.Repo)
+	if err != nil {
+		return "", err
+	}
+	for _, pull := range pulls {
+		if strings.Contains(pull.Head, fmt.Sprintf("-%d-", ref.ID)) {
+			return pull.URL, nil
+		}
+	}
+	return "", nil
+}
+
+// removed frees r's slot and, unless the run recorded its own ending, puts its
 // ticket back to the state it held before the claim.
 func removed(ctx context.Context, d Deps, r Removal, found RemovalFound) error {
 	end, err := d.Queue.CompleteRemoval(ctx, r, found, d.Now())

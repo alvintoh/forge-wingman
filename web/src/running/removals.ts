@@ -26,16 +26,11 @@ export type Removals = {
 export function useRemovals(fateOf: FateOf<RunningRun>, refresh: () => void): Removals {
   const { states, begin, end } = useActions<RemovalStanding>("remove");
 
-  // finish settles a request no answer spoke for: it was made if the run left the list, or the list
-  // has it as being removed.
+  // finish settles a request no answer spoke for. One the surface did record shows as the list has it.
   const finish = useCallback(
     async (run: Attempt, at: number) => {
-      let recorded = false;
-      const fate = await fateOf(run, unanswered(at), (listed) => {
-        recorded = listed.removal === "removing";
-        return true;
-      });
-      end(run, fate === "left" || recorded ? undefined : "failed");
+      const fate = await fateOf(run, unanswered(at));
+      end(run, fate === "left" ? undefined : "failed");
     },
     [fateOf, end],
   );

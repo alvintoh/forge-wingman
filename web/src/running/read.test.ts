@@ -166,7 +166,19 @@ describe("removing a run", () => {
     expect(posts).toHaveLength(2);
   });
 
-  it("settles a lost answer by the list: made, or not", async () => {
+  it("says Removing after a lost answer the surface did record, then what the list says", async () => {
+    answer = "lost";
+    void read.remove(read.state.runs[0]);
+    runs = [running({ removal: "removing" })];
+    await pass(60_000);
+    expect(standing()).toEqual(["removing"]);
+    runs = [running({ removal: "failed" })];
+    await pass(11_000);
+    expect(standing()).toEqual(["failed"]);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("says a lost answer the list knows nothing of was not made", async () => {
     answer = "lost";
     void read.remove(read.state.runs[0]);
     await pass(30_000);

@@ -93,11 +93,8 @@ func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun
 		if err != nil {
 			return err
 		}
-		if err := tx.Update(rowRef, append(workflowEndedUpdates(reason, detail, at),
+		if err := tx.Update(rowRef, append(workflowEndedUpdates(run, reason, detail, at),
 			firestore.Update{Path: updatedAtField, Value: at},
-			firestore.Update{Path: workflowRunURLField, Value: run.WorkflowRunURL},
-			firestore.Update{Path: workflowRunStageField, Value: run.Stage},
-			firestore.Update{Path: ticketStateField, Value: firestore.Delete},
 		)); err != nil {
 			return err
 		}
@@ -111,13 +108,16 @@ func (q *Queue) SettleWorkflowEnded(ctx context.Context, run dispatcher.StageRun
 }
 
 // workflowEndedUpdates stops a row whose workflow run recorded no outcome.
-func workflowEndedUpdates(reason runner.StopReason, detail string, at time.Time) []firestore.Update {
+func workflowEndedUpdates(run dispatcher.StageRun, reason runner.StopReason, detail string, at time.Time) []firestore.Update {
 	return []firestore.Update{
 		{Path: outcomeField, Value: string(runner.OutcomeStopped)},
 		{Path: buildOutcomeField, Value: string(runner.OutcomeStopped)},
 		{Path: stopReasonField, Value: string(reason)},
 		{Path: stopDetailField, Value: detail},
 		{Path: settledAtField, Value: at},
+		{Path: workflowRunURLField, Value: run.WorkflowRunURL},
+		{Path: workflowRunStageField, Value: run.Stage},
+		{Path: ticketStateField, Value: firestore.Delete},
 	}
 }
 

@@ -251,6 +251,7 @@ type fakeQueue struct {
 	// with them, shared with the ticket and GitHub fakes. sentErr answers the
 	// record written before a cancel, and end the completion.
 	removals []Removal
+	heldErr  map[string]error
 	steps    *[]string
 	sentErr  error
 	end      RemovalEnd
@@ -782,7 +783,7 @@ func (q *fakeQueue) Removals(context.Context) ([]Removal, error) { return q.remo
 
 func (q *fakeQueue) RecordRemovalHeld(_ context.Context, r Removal, _ time.Time) error {
 	step(q.steps, "record-held", r.RunID)
-	return nil
+	return q.heldErr[r.RunID]
 }
 
 func (q *fakeQueue) RecordRemovalCancelSent(_ context.Context, r Removal, _ time.Time) error {

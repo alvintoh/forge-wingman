@@ -223,10 +223,14 @@ func (q *Queue) RecordRemovalCancelled(ctx context.Context, r dispatcher.Removal
 	})
 }
 
-// FailRemoval records why r's run was not removed. The run keeps its slot.
+// FailRemoval records why r's run was not removed. The run keeps its slot. A
+// refused cancel is forgotten, so a run that later ends by itself keeps its result.
 func (q *Queue) FailRemoval(ctx context.Context, r dispatcher.Removal, reason string) error {
 	return q.changeRemoval(ctx, r, func(_ *firestore.Transaction, _ *firestore.DocumentSnapshot, now *removal) ([]firestore.Update, error) {
 		now.State, now.Failure = removalFailed, reason
+		if reason == dispatcher.NotRemovedRefused {
+			now.CancelSentAt = time.Time{}
+		}
 		return nil, nil
 	})
 }
@@ -251,21 +255,26 @@ func (q *Queue) CompleteRemoval(ctx context.Context, r dispatcher.Removal, found
 		}
 		outcome := runner.Outcome(str(row, outcomeField))
 		now.State, now.DoneAt = removalDone, at
-		now.Kept = mergedRow(row) || outcome == runner.OutcomePROpened || outcome == runner.OutcomeNoChanges ||
-			hasEnded(row) && (found.EndedByItself || now.CancelSentAt.IsZero())
-		unrecorded := !hasEnded(row) && !now.Kept && found.PullOpen != ""
-		now.Kept = now.Kept || unrecorded
+		// Only the run's own record writes a pull request beside an ending, whatever
+		// that ending: a cancel can stop the job that opened it before it finished.
+		now.Kept = mergedRow(row) || outcome == runner.OutcomeNoChanges || found.PullOpen != "" ||
+			hasEnded(row) && (str(row, prURLField) != "" || found.EndedByItself || now.CancelSentAt.IsZero())
 		end = dispatcher.RemovalEnd{Kept: now.Kept}
 		// The owner's hold ends the automatic retries whichever way the run ended.
 		updates := []firestore.Update{{Path: updatedAtField, Value: at}, {Path: transientField, Value: firestore.Delete}}
+		if found.PullURL != "" {
+			updates = append(updates, firestore.Update{Path: prURLField, Value: found.PullURL})
+		}
+		key, entry, holds := ledger.reservation(r.RunID, r.Attempt)
 		switch {
-		case unrecorded:
-			updates = append(updates, workflowEndedUpdates(runner.StopWorkflowEnded, found.PullOpen, at)...)
 		case !now.Kept:
 			end.TicketState = str(row, ticketStateField)
 			updates = append(updates, removedUpdates(row, *now, at)...)
+		case !hasEnded(row) && !mergedRow(row):
+			end.TicketState = str(row, ticketStateField)
+			run := dispatcher.StageRun{WorkflowRunURL: r.WorkflowRunURL, Stage: entry.Stage}
+			updates = append(updates, workflowEndedUpdates(run, runner.StopWorkflowEnded, found.PullOpen, at)...)
 		}
-		key, entry, holds := ledger.reservation(r.RunID, r.Attempt)
 		if holds && entry.Stage == dispatcher.StagePlan {
 			var spent planRow
 			if err := snap.DataTo(&spent); err != nil {

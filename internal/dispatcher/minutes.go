@@ -380,8 +380,7 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 	if err == nil && info.Status != "completed" {
 		return claim, true, true
 	}
-	var refused *APIError
-	if err == nil && (!errors.As(cause, &refused) || refused.Status >= http.StatusInternalServerError || rateLimited(refused)) {
+	if err == nil && !plainlyRefused(cause) {
 		err = cause
 	}
 	if err == nil && info.PROpened {
@@ -396,6 +395,13 @@ func rerunRefused(ctx context.Context, d Deps, claim Claim, cause error) (next C
 		return Claim{}, false, false
 	}
 	return next, false, true
+}
+
+// plainlyRefused reports whether err is GitHub saying no to a request, rather than an
+// answer that was lost, a fault of its own, or being asked too often.
+func plainlyRefused(err error) bool {
+	var refused *APIError
+	return errors.As(err, &refused) && refused.Status < http.StatusInternalServerError && !rateLimited(refused)
 }
 
 // rateLimited reports whether GitHub refused only because it was asked too often. It

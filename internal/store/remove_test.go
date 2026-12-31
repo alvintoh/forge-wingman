@@ -18,6 +18,7 @@ import (
 const (
 	removeOwner = "owner@example.com"
 	removeURL   = "https://github.com/octo/scratch/actions/runs/7"
+	keptPull    = "https://github.com/octo/scratch/pull/12"
 )
 
 // removeAt is when the owner asks in these tests.
@@ -104,9 +105,9 @@ func TestARemovalThatFailedOrTimedOutCanBeAskedAgain(t *testing.T) {
 	if got, err := q.RecordRemove(ctx, r.RunID, 0, removeOwner, again); err != nil || got != "requested" {
 		t.Fatalf("after a failure = %q, %v, want requested", got, err)
 	}
-	// The hold is confirmed again, and the cancel already sent is remembered.
-	if now := listedRemoval(t, q, r.RunID); now.Held || !now.CancelSent || now.Cancelled || !now.RequestedAt.Equal(again) {
-		t.Fatalf("removal = %+v, want a new request that remembers the sent cancel", now)
+	// The hold is confirmed again, and the refused cancel cannot be what ends the run.
+	if now := listedRemoval(t, q, r.RunID); now.Held || now.CancelSent || now.Cancelled || !now.RequestedAt.Equal(again) {
+		t.Fatalf("removal = %+v, want a new request with no cancel sent", now)
 	}
 	// A poll still working from the first request changes nothing.
 	if err := q.FailRemoval(ctx, r, "cancel-refused"); !errors.Is(err, dispatcher.ErrRemovalMoved) {
@@ -115,6 +116,56 @@ func TestARemovalThatFailedOrTimedOutCanBeAskedAgain(t *testing.T) {
 	late := again.Add(31 * time.Minute)
 	if got, err := q.RecordRemove(ctx, r.RunID, 0, removeOwner, late); err != nil || got != "requested" {
 		t.Fatalf("after the timeout = %q, %v, want requested", got, err)
+	}
+	// One that did not stop the run in time may still end it.
+	r = listedRemoval(t, q, r.RunID)
+	must(t, q.RecordRemovalCancelSent(ctx, r, late))
+	must(t, q.FailRemoval(ctx, r, "still-running"))
+	if _, err := q.RecordRemove(ctx, r.RunID, 0, removeOwner, late.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if now := listedRemoval(t, q, r.RunID); !now.CancelSent {
+		t.Fatalf("removal = %+v, want the sent cancel remembered", now)
+	}
+}
+
+func TestARemovalReadBeforeItsRunWasBuiltAgainChangesNothing(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-stale", dispatcher.StageBuild)
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.RecordRemovalHeld(ctx, r, removeAt); !errors.Is(err, dispatcher.ErrRemovalMoved) {
+		t.Fatalf("err = %v, want ErrRemovalMoved", err)
+	}
+}
+
+func TestARemovedRunBuiltAnotherTimeIsNoLongerSaidToBeRemoved(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-retried", dispatcher.StageBuild)
+	must(t, q.RecordRemovalHeld(ctx, r, removeAt))
+	if _, err := q.CompleteRemoval(ctx, r, dispatcher.RemovalFound{}, removeAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Requeue(ctx, r.RunID, removeAt); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := q.EndedRemovals(ctx, removeAt.Add(-time.Minute))
+	if err != nil || slices.ContainsFunc(ended, func(e EndedRemoval) bool { return e.Ticket == r.RunID }) {
+		t.Fatalf("ended = %+v, %v, want the run back in the queue left out", ended, err)
+	}
+}
+
+// A plan that settles during a removal frees its slot and records no ending.
+func TestAPlanThatFinishesDuringItsRemovalHasEnded(t *testing.T) {
+	q, client := queue(t)
+	r := askedRun(t, q, client, "remove-planned", dispatcher.StagePlan)
+	resetLedger(t, client, 3)
+	writeRow(t, client, r.RunID, map[string]any{stateField: "planned"})
+	if now := listedRemoval(t, q, r.RunID); !now.Ended {
+		t.Fatalf("removal = %+v, want it ended", now)
 	}
 }
 
@@ -161,7 +212,7 @@ func TestARemovedRunIsStoppedAsTheOwnersCancelWithItsCostAndFreesItsSlot(t *test
 	must(t, q.RecordRemovalCancelled(ctx, r, removeAt))
 	// The cancelled workflow's own record job then writes how it stopped, and its cost.
 	writeRow(t, client, r.RunID, map[string]any{outcomeField: "agent-failed", stopReasonField: "agent-exit",
-		transientField: "agent-lost", "total_cost_micros": 1234})
+		transientField: "lost-runner", "total_cost_micros": 1234})
 	doneAt := removeAt.Add(2 * time.Minute)
 	end, err := q.CompleteRemoval(ctx, r, dispatcher.RemovalFound{}, doneAt)
 	if err != nil || end != (dispatcher.RemovalEnd{TicketState: "state-todo"}) {
@@ -220,20 +271,24 @@ func TestAPlanStageRemovedKeepsWhatItSpent(t *testing.T) {
 func TestARunThatFinishedWhileBeingRemovedKeepsItsResult(t *testing.T) {
 	q, client := queue(t)
 	ctx := context.Background()
-	stopped := map[string]any{outcomeField: "stopped", stopReasonField: "agent-timeout", transientField: "agent-lost"}
+	stopped := map[string]any{outcomeField: "stopped", stopReasonField: "agent-timeout", transientField: "lost-runner"}
+	unfinished := map[string]any{outcomeField: "infra-failure", stopReasonField: "pr-job"}
 	for name, tc := range map[string]struct {
 		fields     map[string]any
 		cancelSent bool
 		found      dispatcher.RemovalFound
 		kept       bool
 	}{
-		"opened a pull request":                {map[string]any{outcomeField: "pr-opened"}, true, dispatcher.RemovalFound{}, true},
-		"found nothing to change":              {map[string]any{outcomeField: "no-changes"}, true, dispatcher.RemovalFound{}, true},
-		"merged":                               {map[string]any{outcomeField: "pr-opened", mergedByOwnerAtField: queueAt}, true, dispatcher.RemovalFound{}, true},
-		"stopped before it was cancelled":      {stopped, false, dispatcher.RemovalFound{}, true},
-		"GitHub had ended it first":            {stopped, true, dispatcher.RemovalFound{EndedByItself: true}, true},
-		"stopped by the cancel":                {stopped, true, dispatcher.RemovalFound{}, false},
-		"opened a pull request and not record": {nil, true, dispatcher.RemovalFound{PullOpen: "its pull request is open"}, true},
+		"opened a pull request":                    {map[string]any{outcomeField: "pr-opened", prURLField: keptPull}, true, dispatcher.RemovalFound{}, true},
+		"cancelled once its pull request was open": {map[string]any{outcomeField: "infra-failure", stopReasonField: "pr-job", prURLField: keptPull}, true, dispatcher.RemovalFound{}, true},
+		"cancelled as its pull request opened":     {unfinished, true, dispatcher.RemovalFound{PullOpen: "its pull request is open", PullURL: keptPull}, true},
+		"cancelled before its pull request":        {unfinished, true, dispatcher.RemovalFound{}, false},
+		"found nothing to change":                  {map[string]any{outcomeField: "no-changes"}, true, dispatcher.RemovalFound{}, true},
+		"merged":                                   {map[string]any{outcomeField: "pr-opened", mergedByOwnerAtField: queueAt}, true, dispatcher.RemovalFound{}, true},
+		"stopped before it was cancelled":          {stopped, false, dispatcher.RemovalFound{}, true},
+		"GitHub had ended it first":                {stopped, true, dispatcher.RemovalFound{EndedByItself: true}, true},
+		"stopped by the cancel":                    {stopped, true, dispatcher.RemovalFound{}, false},
+		"opened a pull request and not record":     {nil, true, dispatcher.RemovalFound{PullOpen: "its pull request is open", PullURL: keptPull}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := askedRun(t, q, client, "remove-kept", dispatcher.StageBuild)
@@ -241,6 +296,7 @@ func TestARunThatFinishedWhileBeingRemovedKeepsItsResult(t *testing.T) {
 			if tc.cancelSent {
 				must(t, q.RecordRemovalCancelSent(ctx, r, removeAt))
 			}
+			writeRow(t, client, r.RunID, map[string]any{ticketStateField: "state-todo"})
 			if tc.fields != nil {
 				writeRow(t, client, r.RunID, tc.fields)
 			}
@@ -258,8 +314,15 @@ func TestARunThatFinishedWhileBeingRemovedKeepsItsResult(t *testing.T) {
 			if want, given := tc.fields[outcomeField]; given && tc.kept && row[outcomeField] != want {
 				t.Fatalf("outcome = %v, want %v kept", row[outcomeField], want)
 			}
-			if tc.found.PullOpen != "" && (row[stopReasonField] != "workflow-ended" || row[stopDetailField] != "its pull request is open") {
-				t.Fatalf("row = %v, want it settled as a workflow that recorded no outcome", row)
+			if tc.found.PullURL != "" && row[prURLField] != tc.found.PullURL {
+				t.Fatalf("pull request = %v, want %s", row[prURLField], tc.found.PullURL)
+			}
+			if tc.fields == nil {
+				_, held := row[ticketStateField]
+				if row[stopReasonField] != "workflow-ended" || row[stopDetailField] != "its pull request is open" ||
+					row[workflowRunURLField] != removeURL || row[workflowRunStageField] != dispatcher.StageBuild || held || end.TicketState != "state-todo" {
+					t.Fatalf("row = %v, end = %+v, want it settled as a workflow that recorded no outcome", row, end)
+				}
 			}
 		})
 	}
@@ -296,7 +359,7 @@ func TestNothingElseMovesARunBeingRemoved(t *testing.T) {
 				t.Fatalf("claimed %v, %v", ok, err)
 			}
 		}},
-		"a transient retry": {map[string]any{outcomeField: "stopped", transientField: "agent-lost"}, func(t *testing.T, id string) {
+		"a transient retry": {map[string]any{outcomeField: "stopped", transientField: "lost-runner"}, func(t *testing.T, id string) {
 			stops, err := q.TransientStops(ctx)
 			if err != nil || slices.ContainsFunc(stops, func(s dispatcher.TransientStop) bool { return s.RunID == id }) {
 				t.Fatalf("listed for a retry: %v", err)
