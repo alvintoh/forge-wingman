@@ -22,26 +22,27 @@ const checkLoopMaxRounds = 3
 // round, or the loop's give-up detail, carries.
 const checkFeedbackLimit = 8 << 10
 
-// checkFeedbackHead is how much of checkFeedbackLimit the start of a longer
-// output keeps. The end gets the rest: a test runner prints its failures last.
-const checkFeedbackHead = 2 << 10
+// gateOutput is a gate's output within checkFeedbackLimit.
+func gateOutput(output string) string { return startAndEnd(output, checkFeedbackLimit) }
 
-// gateOutput is output within checkFeedbackLimit: whole, or its start and its
-// end with the cut marked between them.
-func gateOutput(output string) string {
+// startAndEnd is s within limit bytes: whole, or its first quarter and its end
+// with the cut marked between them. The end gets more, since a test runner
+// prints its failures last.
+func startAndEnd(s string, limit int) string {
 	const cut = "\n\n… the middle of this output is cut …\n\n"
-	output = strings.ToValidUTF8(output, "\uFFFD")
-	if len(output) <= checkFeedbackLimit {
-		return output
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= limit {
+		return s
 	}
-	head, tail := checkFeedbackHead, len(output)-(checkFeedbackLimit-checkFeedbackHead-len(cut))
-	for !utf8.RuneStart(output[head]) {
+	head := limit / 4
+	tail := len(s) - (limit - head - len(cut))
+	for !utf8.RuneStart(s[head]) {
 		head--
 	}
-	for tail < len(output) && !utf8.RuneStart(output[tail]) {
+	for tail < len(s) && !utf8.RuneStart(s[tail]) {
 		tail++
 	}
-	return output[:head] + cut + output[tail:]
+	return s[:head] + cut + s[tail:]
 }
 
 // maxFixRounds is FR-28's fix-round ceiling for the pre-open review: a fix

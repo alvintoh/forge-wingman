@@ -474,8 +474,8 @@ branch asks for, and the Go proxy contacts whatever host a module path names.
 
 Once those gates pass, the pre-PR loop probes the guards the diff adds before it
 reviews anything: it replaces each added guard's condition with `false` and runs the
-tests that cover it in the same image, that package's for a Go guard and `bun test` in
-`web/` for a TypeScript one (the TypeScript compiler in the branch's `node_modules`
+tests that cover it in the same image, that package's for a Go guard and
+`bun test --isolate` in `web/` for a TypeScript one (the TypeScript compiler in the branch's `node_modules`
 finds those guards, inside the container), so a guard no test covers becomes a finding
 the fix round has to answer. Every guard the diff adds is probed, one at a time with
 each file restored before the next, while the build stage's budget lasts. A guard the
