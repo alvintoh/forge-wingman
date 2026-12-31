@@ -908,7 +908,12 @@ The GitHub token also needs these permissions on every listed repository.
 review, and a repository it cannot read leaves that count unknown, which admits
 only a lone run.
 `actions: write`: the dispatch is a `workflow_dispatch`, which GitHub refuses
-with 403 "Resource not accessible by personal access token" without it.
+with 403 "Resource not accessible by personal access token" without it. The
+same permission cancels a workflow run when the owner removes a running build
+from the Running list; the surface records the request and needs no GitHub
+access for it. The dispatcher adds `wingman:hold` to that ticket through the
+Linear app, so its issue write permission covers the hold label. The label must
+already exist in the workspace or on the ticket's team; without it no build is removed.
 *Updated (2026-11-19):* **Contents: Read and write** and **Pull requests: Read and
 write** (the second replaces `pull_requests: read` above): when an auto-merged PR
 turns main red, the dispatcher opens its revert with GraphQL's `revertPullRequest`,

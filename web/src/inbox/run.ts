@@ -65,7 +65,7 @@ export function isInboxRun(row: unknown): row is InboxRun {
 }
 
 /** attemptKey is where an action on a run is kept: its own attempt's, never an earlier one's. */
-export function attemptKey(run: InboxRun): string {
+export function attemptKey(run: { run: string; attempt?: number }): string {
   return `${run.run}#${run.attempt ?? 0}`;
 }
 

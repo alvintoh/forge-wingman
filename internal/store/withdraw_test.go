@@ -255,6 +255,8 @@ func (pollClosedTickets) StartTicket(context.Context, string) (string, error) { 
 
 func (pollClosedTickets) RestoreTicket(context.Context, string, string) error { return nil }
 
+func (pollClosedTickets) HoldTicket(context.Context, string) error { return nil }
+
 // TestAPollWithdrawsAQueuedRunWhoseTicketClosedBeforeClaimingIt: the withdrawal
 // runs before the claim walk, so the poll that finds the closed ticket never
 // dispatches the run, and its row records why and when (AC1).

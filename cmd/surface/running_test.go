@@ -24,8 +24,10 @@ import (
 // stubRunning is a RunningReader answering with the runs it holds, or the error
 // it was given.
 type stubRunning struct {
-	runs []store.Running
-	err  error
+	runs       []store.Running
+	err        error
+	removed    []store.EndedRemoval
+	removedErr error
 }
 
 func (s *stubRunning) Running(context.Context) ([]store.Running, error) {
@@ -33,6 +35,13 @@ func (s *stubRunning) Running(context.Context) ([]store.Running, error) {
 		return nil, s.err
 	}
 	return s.runs, nil
+}
+
+func (s *stubRunning) EndedRemovals(context.Context, time.Time) ([]store.EndedRemoval, error) {
+	if s.removedErr != nil {
+		return nil, s.removedErr
+	}
+	return s.removed, nil
 }
 
 // claimedAt is when an entry of the running view was claimed: minute past 09:00
@@ -134,6 +143,45 @@ func TestRunningServesTheClaimTimeInUTC(t *testing.T) {
 	}
 }
 
+func TestRunningServesHowEachRemovalStands(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		run  store.Running
+		want string
+	}{
+		"never asked":              {store.Running{}, ""},
+		"asked a minute ago":       {store.Running{Removing: true, RemoveRequestedAt: now.Add(-time.Minute)}, "removing"},
+		"unanswered past its time": {store.Running{Removing: true, RemoveRequestedAt: now.Add(-31 * time.Minute)}, "failed"},
+		"failed":                   {store.Running{NotRemoved: true, RemoveRequestedAt: now}, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.run.Ticket, tc.run.RunID, tc.run.Attempt, tc.run.Ended = "FRG-1", "run-1", 2, true
+			got, _ := servedRunning(t, &stubRunning{runs: []store.Running{tc.run}})
+			if run := got.Runs[0]; run.Removal != tc.want || run.Run != "run-1" || run.Attempt != 2 || !run.Ended {
+				t.Fatalf("run = %+v, want removal %q of attempt 2 of run-1, ended", run, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunningServesTheRunsLatelyRemoved(t *testing.T) {
+	got, _ := servedRunning(t, &stubRunning{removed: []store.EndedRemoval{
+		{Ticket: "FRG-8", Repo: "octo/scratch"}, {Ticket: "FRG-9", Repo: "octo/scratch", Kept: true},
+	}})
+	want := []removedRun{{Ticket: "FRG-8", Repo: "octo/scratch"}, {Ticket: "FRG-9", Repo: "octo/scratch", Kept: true}}
+	if !slices.Equal(got.Removed, want) {
+		t.Fatalf("removed = %+v, want %+v", got.Removed, want)
+	}
+}
+
+func TestRunningIsServedWhenTheRemovedRunsCannotBeRead(t *testing.T) {
+	got, _ := servedRunning(t, &stubRunning{removedErr: errors.New("firestore unreachable"),
+		runs: []store.Running{{Ticket: "FRG-1", RunID: "run-1"}}})
+	if len(got.Runs) != 1 || got.Removed == nil || len(got.Removed) != 0 {
+		t.Fatalf("answer = %+v, want the run and no removed ones", got)
+	}
+}
+
 func TestRunningServesAnEmptyTitleForARowWithoutOne(t *testing.T) {
 	// A run row that holds no title serves an empty one.
 	got, _ := servedRunning(t, &stubRunning{runs: []store.Running{{
@@ -149,7 +197,7 @@ func TestRunningServesAnEmptyTitleForARowWithoutOne(t *testing.T) {
 
 func TestRunningServesAnEmptyListForAnEmptyLedger(t *testing.T) {
 	_, raw := servedRunning(t, &stubRunning{})
-	if trimmed := strings.TrimSpace(raw); trimmed != `{"runs":[]}` {
+	if trimmed := strings.TrimSpace(raw); trimmed != `{"runs":[],"removed":[]}` {
 		t.Fatalf("answered %s, want an empty runs list", trimmed)
 	}
 }
@@ -177,7 +225,7 @@ func TestRunningAnswersNoCostOrWriteSet(t *testing.T) {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		if want := []string{"claimed_at", "limit_minutes", "progress", "repo", "stage", "stage_run_url", "ticket", "ticket_url", "title"}; !slices.Equal(keys, want) {
+		if want := []string{"attempt", "claimed_at", "ended", "limit_minutes", "progress", "removal", "repo", "run", "stage", "stage_run_url", "ticket", "ticket_url", "title"}; !slices.Equal(keys, want) {
 			t.Fatalf("an entry carries %v, want %v", keys, want)
 		}
 		if limit, ok := entry["limit_minutes"].(float64); !ok || limit != math.Trunc(limit) {
@@ -355,7 +403,7 @@ func TestRunningMatchesTheFixture(t *testing.T) {
 	if len(fixture.Runs) == 0 || fixture.Runs[0].TicketURL == "" || fixture.Runs[0].StageRunURL == "" {
 		t.Fatalf("fixture run = %+v, want the ticket and stage addresses", fixture.Runs)
 	}
-	got := renderRunning(claims, reader.Progress(context.Background(), claims), now)
+	got := renderRunning(claims, nil, reader.Progress(context.Background(), claims), now)
 	if !reflect.DeepEqual(got, fixture) {
 		t.Fatalf("the claims serve %s, want the fixture's", mustJSON(t, got))
 	}
@@ -406,7 +454,7 @@ func TestRunningServesEachRunsProgressAsOfNow(t *testing.T) {
 		progressKeyOf(ahead): {Created: now.Add(time.Minute)},
 	}
 	runs := []store.Running{build, ahead, none}
-	got := renderRunning(runs, reader.Progress(context.Background(), runs), now)
+	got := renderRunning(runs, nil, reader.Progress(context.Background(), runs), now)
 	want := []*runningProgress{
 		{Phase: "build", Steps: 5, Lines: 12, AgeSeconds: 95},
 		{AgeSeconds: 0},

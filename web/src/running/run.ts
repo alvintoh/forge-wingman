@@ -2,6 +2,9 @@ import { ago } from "../ago";
 
 /** One run in flight, as GET /api/running serves it. */
 export type RunningRun = {
+  // The run and the attempt of it, which a removal names.
+  run: string;
+  attempt: number;
   ticket: string;
   repo: string;
   stage: string;
@@ -18,7 +21,22 @@ export type RunningRun = {
   // where the endpoint has none, and whatever it sent where the address is malformed.
   ticket_url?: unknown;
   stage_run_url?: unknown;
+  // Whether the run already recorded how it ended; anything but true reads as still running.
+  ended?: unknown;
+  // How the owner's request to remove the run stands, read through removalStanding.
+  removal?: unknown;
 };
+
+/** One run that left the list after the owner asked to remove it. */
+export type RemovedRun = {
+  ticket: string;
+  repo: string;
+  // Whether it already had a result, which stands.
+  kept: boolean;
+};
+
+/** What a row says of its removal: under way, or not made. */
+export type RemovalStanding = "removing" | "failed";
 
 // The percentage a bar turns defer at: the stage is close to the run limit.
 export const DEFER_FROM_PERCENT = 80;
@@ -49,6 +67,8 @@ function isRunningRun(row: unknown): row is RunningRun {
     return false;
   }
   const {
+    run,
+    attempt,
     ticket,
     repo,
     stage,
@@ -57,6 +77,8 @@ function isRunningRun(row: unknown): row is RunningRun {
     limit_minutes: limit,
   } = row as Record<string, unknown>;
   return (
+    typeof run === "string" &&
+    typeof attempt === "number" &&
     typeof ticket === "string" &&
     typeof repo === "string" &&
     typeof stage === "string" &&
@@ -67,6 +89,26 @@ function isRunningRun(row: unknown): row is RunningRun {
     Number.isInteger(limit) &&
     limit > 0
   );
+}
+
+function isRemovedRun(row: unknown): row is RemovedRun {
+  if (typeof row !== "object" || row === null) {
+    return false;
+  }
+  const { ticket, repo, kept } = row as Record<string, unknown>;
+  return typeof ticket === "string" && typeof repo === "string" && typeof kept === "boolean";
+}
+
+/** removedRuns is the runs the endpoint's answer says lately left the list, dropping any it malformed. */
+export function removedRuns(body: object): RemovedRun[] {
+  return "removed" in body && Array.isArray(body.removed) ? body.removed.filter(isRemovedRun) : [];
+}
+
+/** removedWords says that a run left the list, and how. */
+export function removedWords({ ticket, kept }: RemovedRun): string {
+  return kept
+    ? `${ticket} already had a result, so that is kept. Its ticket is on hold.`
+    : `${ticket} was removed. Its ticket is on hold.`;
 }
 
 /**

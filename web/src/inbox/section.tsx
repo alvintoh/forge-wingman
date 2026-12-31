@@ -24,7 +24,7 @@ import { type InboxRun, attemptKey } from "./run";
 // InboxSection is the inbox's ACTIONS section: the PRs that wait on the owner, and the runs that
 // stopped. A row opens its sheet of actions; its MERGE PR opens its confirm and then shows
 // the merge on the row, its RETRY, on a stopped run, opens the note for a new attempt, and the
-// sheet's Cancel run, on either kind, opens its confirm and then drops the run from the list.
+// sheet's Remove, on either kind, opens its confirm and then drops the run from the list.
 //
 // The list is one tab stop, the APG layout grid: the arrow keys move between the rows and from a row
 // to its pill and back, Home and End to the first and last row, and the stop stays on the cell

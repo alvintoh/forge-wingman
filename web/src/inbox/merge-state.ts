@@ -10,7 +10,7 @@ import {
   useActions,
   useResumed,
 } from "./remembered";
-import { type InboxRun, attemptKey } from "./run";
+import { type InboxRun, attemptKey, isInboxRun } from "./run";
 
 const MERGED_HOLD_MS = 3_000;
 const MERGED_READ_DEADLINE_MS = 15_000;
@@ -18,7 +18,7 @@ const MERGED_REREAD_MS = 3_000;
 
 // Why a merge the server refused with 409 cannot go ahead; a retry cannot change any of them.
 const refusalWords: Record<string, string> = {
-  cancelled: "This run was cancelled.",
+  cancelled: "This run was removed.",
   "no-pull-request": "This run has no pull request to merge.",
   "not-open": "The pull request is no longer open.",
   draft: "The pull request is still a draft.",
@@ -282,7 +282,7 @@ export function useMerges(fateOf: FateOf, refresh: () => void): MergeActions {
     },
     [begin, finish],
   );
-  useResumed("merge", resume);
+  useResumed("merge", isInboxRun, resume);
 
   return { rows, announcement, announce: setAnnouncement, merge, clearRefusal, showMerged };
 }

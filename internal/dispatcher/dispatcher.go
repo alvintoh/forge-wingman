@@ -64,10 +64,17 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	if name := d.missing(); name != "" {
 		return Result{}, fmt.Errorf("dispatcher dependency %s is not set", name)
 	}
+	// The owner's removals go first, so nothing else this poll does claims, requeues
+	// or frees a run the owner asked to remove.
+	start := d.Now()
+	removeCtx, cancelRemove := context.WithTimeout(ctx, removalsTimeout)
+	removeErr := sweepRemovals(removeCtx, d)
+	cancelRemove()
+	LogPhase(d.Logger, "removals", start, d.Now())
 	res, err := poll(ctx, d, c)
 	// The deferrals are told after the poll's dispatch, so a slow or failed post
 	// never delays a claim's dispatch.
-	start := d.Now()
+	start = d.Now()
 	tellCtx, cancelTell := context.WithTimeout(ctx, deferralPhaseTimeout)
 	tellDeferrals(tellCtx, d, res.Deferrals)
 	cancelTell()
@@ -113,7 +120,7 @@ func Poll(ctx context.Context, d Deps, c Config) (Result, error) {
 	bringBehindUpToDate(updateCtx, d, c.Repos, res.openPulls)
 	cancelUpdate()
 	LogPhase(d.Logger, "pullUpdates", start, d.Now())
-	return res, errors.Join(err, sweepErr, rewriteErr, checksErr, mergeChecksErr, rulesetErr, decideErr, stuckErr, noticeErr)
+	return res, errors.Join(err, removeErr, sweepErr, rewriteErr, checksErr, mergeChecksErr, rulesetErr, decideErr, stuckErr, noticeErr)
 }
 
 // LogPhase logs how long one phase of a poll took, so a slow poll can be traced

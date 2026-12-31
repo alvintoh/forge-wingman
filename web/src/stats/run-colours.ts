@@ -9,7 +9,7 @@ type RunColour = { fill: string; kinds: readonly RunKind[] };
 const MUTED: RunColour = {
   fill: "bg-muted",
   kinds: [
-    { kind: "cancelled", words: "cancelled" },
+    { kind: "cancelled", words: "removed by you" },
     { kind: "no-changes", words: "no changes" },
     { kind: "other", words: "other" },
   ],

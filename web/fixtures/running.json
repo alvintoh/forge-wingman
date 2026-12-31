@@ -1,6 +1,8 @@
 {
   "runs": [
     {
+      "run": "run-DEMO-242",
+      "attempt": 0,
       "ticket": "DEMO-242",
       "ticket_url": "https://linear.app/acme/issue/DEMO-242",
       "repo": "acme/gadgets",
@@ -14,9 +16,13 @@
         "steps": 41,
         "lines": 286,
         "age_seconds": 95
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-240",
+      "attempt": 0,
       "ticket": "DEMO-240",
       "ticket_url": "https://linear.app/acme/issue/DEMO-240",
       "repo": "acme/widgets",
@@ -30,9 +36,13 @@
         "steps": 12,
         "lines": 40,
         "age_seconds": 1260
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-243",
+      "attempt": 0,
       "ticket": "DEMO-243",
       "ticket_url": "https://linear.app/acme/issue/DEMO-243",
       "repo": "acme/widgets",
@@ -46,9 +56,13 @@
         "steps": 7,
         "lines": 0,
         "age_seconds": 140
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-241",
+      "attempt": 0,
       "ticket": "DEMO-241",
       "ticket_url": "https://linear.app/acme/issue/DEMO-241",
       "repo": "acme/widgets",
@@ -57,9 +71,13 @@
       "claimed_at": "2026-03-01T11:32:00Z",
       "title": "Redraw the widget card",
       "limit_minutes": 120,
-      "progress": null
+      "progress": null,
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-244",
+      "attempt": 0,
       "ticket": "DEMO-244",
       "ticket_url": "https://linear.app/acme/issue/DEMO-244",
       "repo": "acme/gadgets",
@@ -73,9 +91,13 @@
         "steps": 3,
         "lines": 0,
         "age_seconds": 30
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-245",
+      "attempt": 0,
       "ticket": "DEMO-245",
       "ticket_url": "https://linear.app/acme/issue/DEMO-245",
       "repo": "acme/widgets",
@@ -89,9 +111,13 @@
         "steps": 20,
         "lines": 150,
         "age_seconds": 30
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-246",
+      "attempt": 0,
       "ticket": "DEMO-246",
       "ticket_url": "https://linear.app/acme/issue/DEMO-246",
       "repo": "acme/widgets",
@@ -105,9 +131,13 @@
         "steps": 20,
         "lines": 150,
         "age_seconds": 240
-      }
+      },
+      "ended": false,
+      "removal": ""
     },
     {
+      "run": "run-DEMO-247",
+      "attempt": 0,
       "ticket": "DEMO-247",
       "ticket_url": "https://linear.app/acme/issue/DEMO-247",
       "repo": "acme/widgets",
@@ -121,7 +151,10 @@
         "steps": 20,
         "lines": 150,
         "age_seconds": 2460
-      }
+      },
+      "ended": false,
+      "removal": ""
     }
-  ]
+  ],
+  "removed": []
 }
