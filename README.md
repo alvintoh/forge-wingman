@@ -251,8 +251,8 @@ gates and, when its diff touches `web/`, the frontend check after them, so it fa
 wherever CI's `web` job would.
 
 A repository names its own gates in `.wingman/checks.json`, whose `gates` replace those defaults.
-A file may leave `gates` out and hold only `protected`, `merge_checks` or `generated`, and the
-defaults then run exactly as with no file:
+A file may leave `gates` out and hold only `protected`, `migrations`, `merge_checks` or
+`generated`, and the defaults then run exactly as with no file:
 
 - The file is read from the starting commit, never from the run's branch. An invalid file
   stops the plan, build or rebase repair before any model runs, and the log names
@@ -269,8 +269,8 @@ defaults then run exactly as with no file:
   ran out: 22 minutes in all, of which each round keeps at least 5 for its gates, or the time
   the gates before it took. Gates of about 11 minutes, as this repository's are, leave room for
   one round. It refuses
-  an empty flag, a repair that touches a file the build did not, a protected path, the checks
-  file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
+  an empty flag, a repair that touches a file the build did not, a protected path, a migration,
+  the checks file or a workflow, and a pass whose gates changed a file. It removes the git-ignored files
   a round leaves before the gates run. Cut the output to under 128 KiB, the most Linux passes
   in one argument. Like a rebase repair, it refuses to start beside a GitHub token and uploads
   each call's transcript, under the `gate-repair` phase; neither adds its agent cost to the
@@ -296,6 +296,32 @@ defaults then run exactly as with no file:
   means `infra` and `.` means the whole repository. An empty entry, an absolute path, one that
   leaves the repository, whitespace at either end, a control character, invalid UTF-8, `\`, `*`
   and `?` are refused; `[` is allowed.
+- `"migrations": "db/migrations"`, with or without `gates`, names the folder of the repository's
+  Postgres migrations. The path follows `protected`'s rules and cannot be `.`. A pull request
+  waits for the owner when it changes a migration `main` already has, or adds one that is not
+  known to only add things, and it names the file and the statement:
+  - These pass: `CREATE TABLE` with its columns written out, `CREATE [UNIQUE] INDEX`, `SEQUENCE`
+    and `TYPE`; `ALTER TABLE` where every action is an `ADD` or `ALTER COLUMN … SET DEFAULT`;
+    `ALTER TYPE … ADD VALUE`; `INSERT … VALUES`, with at most `ON CONFLICT DO NOTHING`;
+    `COMMENT ON`; `BEGIN`, `COMMIT`; and setting `lock_timeout` or `statement_timeout`.
+  - Everything else waits, harmless or not: `DROP`, `DELETE`, `UPDATE`, a type change, dropping a
+    constraint, `CREATE OR REPLACE`, `CREATE SCHEMA`, `VIEW` and `EXTENSION`, a table
+    copied with `LIKE`, `DO` and functions, rows or values read by a query, rows for a `pg_`
+    table, a foreign key added to an existing table with `ON DELETE CASCADE` or `SET NULL`, and an
+    `INSERT`, `ALTER TABLE`, `CREATE TABLE` or `CREATE INDEX` that calls a function outside a short
+    list of built-in ones.
+  - So does what cannot be read for certain: `$`, `#`, a backslash or a letter outside ASCII
+    outside quotes, an `E''` string, a quote or comment left open, a file over 512 KiB, a symlink,
+    and a file whose text is not SQL.
+  - Known limit: a function the database already has can still run through a custom operator, a
+    domain's check, `row.function`, a function that shares a listed name, or a table's own triggers
+    and defaults. A pull request cannot create a function, operator, domain or trigger without
+    waiting.
+  - A rollback is not judged. It is what follows `-- +goose Down` or `-- migrate:down` (dbmate),
+    spelled exactly so at the start of a line, below the same tool's `Up` marker, or a new
+    golang-migrate `.down.sql` file. Any other `Down` comment hides nothing. So the folder must be
+    run by goose, dbmate or golang-migrate: a tool that runs every file would run the rollbacks.
+  - A fix round or a repair may not change any migration, so neither can remove the wait.
 - `"merge_checks": ["check"]`, with or without `gates`, names the repository's required checks, 1
   to 10 of them. After a review, a merge is requested only while `main`'s rules require every one of
   them, or `go` and `web` when the file is absent or names none. That step reads the file from
@@ -363,8 +389,8 @@ A second check then runs every gate on the repaired branch. If all pass, the pul
 ready with that branch; otherwise it opens with the build's own branch, its failing gate named. No
 review has read a repair, so a repaired pull request carries `wingman:needs-owner` from the start:
 a clean review takes the owner label off only where the pull request is eligible for auto-merge,
-grades nothing high, changes no protected path and nothing under `.github/`, and had no generated
-files left out of its diff;
+grades nothing high, changes no protected path, waiting migration or anything under `.github/`,
+and had no generated files left out of its diff;
 the merge then follows as usual, but a review with no verdict leaves it waiting for the owner.
 Each job that reads a branch checks its
 bundle against the checksum its writer reported. Either way the pull request says a repair ran, and

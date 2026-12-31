@@ -543,6 +543,9 @@ already requested, when any of these is true:
   `.wingman/checks.json`, or `go` and `web` when there is no file or it names none.
 - The PR changes a path that file protects, on either side of a rename, or the file itself.
   It also gets `wingman:needs-owner`, which later reviews of the same change leave on.
+- The PR changes a migration under the file's `migrations` folder that waits for the owner:
+  one whose deploy section removes or rewrites existing data, one already on the default
+  branch, or one that could not be read or judged. It also gets `wingman:needs-owner`.
 - The PR targets another branch when the review ends, which main's rules do not govern.
 - The file, the rules or the full list of changed files cannot be read, or the file is
   invalid. The label is then never taken off. Only a listing of main's files without the
