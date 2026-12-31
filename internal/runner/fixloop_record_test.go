@@ -100,6 +100,15 @@ func TestFixRoundsWaitAppendsTheStoppingJobsOwnNote(t *testing.T) {
 	}
 }
 
+func TestFixRoundsWaitKeepsTheEndOfAFailingGatesOutput(t *testing.T) {
+	const failure = "(fail) the one that matters"
+	failed := &fixGateError{gate: checkWebBuild, output: strings.Repeat("(pass) x\n", checkFeedbackLimit) + failure}
+	_, detail, _ := FixRoundsWait(FixLoopEnd{Stop: FixStopGate, RoundNote: failed.Error()})
+	if !strings.Contains(detail, checkWebBuild+" failed") || !strings.HasSuffix(detail, failure) || strings.Contains(detail, "\n") {
+		t.Fatalf("detail = %.120q … %q, want the gate, the failure and one line", detail, detail[max(0, len(detail)-60):])
+	}
+}
+
 func TestFixRoundsWaitCutsALongNote(t *testing.T) {
 	_, detail, _ := FixRoundsWait(FixLoopEnd{Stop: FixStopCap, RoundNote: strings.Repeat("x", 3*stopDetailLimit)})
 	if len(detail) > stopDetailLimit+len("…") || !strings.HasPrefix(detail, "fix loop ended: round-cap: xxx") {

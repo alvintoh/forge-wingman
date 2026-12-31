@@ -82,7 +82,7 @@ const (
 type fixGateError struct{ gate, output string }
 
 func (e *fixGateError) Error() string {
-	return fmt.Sprintf("the round was not pushed: %s failed\n\n%s", e.gate, truncate(e.output, checkFeedbackLimit))
+	return fmt.Sprintf("the round was not pushed: %s failed\n\n%s", e.gate, gateOutput(e.output))
 }
 
 // noDeclineReason is recorded for a decline whose line named no reason, rather

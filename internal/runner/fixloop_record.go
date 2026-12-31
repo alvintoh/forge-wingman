@@ -85,7 +85,7 @@ func FixRoundsWait(end FixLoopEnd) (reason WaitReason, detail string, ok bool) {
 	if note := oneLine(note); note != "" {
 		what += ": " + note
 	}
-	return WaitFixRoundsStopped, truncate(what, stopDetailLimit), true
+	return WaitFixRoundsStopped, oneLine(startAndEnd(what, stopDetailLimit)), true
 }
 
 // roundStopError is fix-round's reason for a failure that is not a stop, and

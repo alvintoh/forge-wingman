@@ -574,7 +574,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	}
 	s.StopDetail = truncate(s.StopDetail, stopDetailLimit)
 	s.UsageWarning = truncate(s.UsageWarning, stopDetailLimit)
-	s.LoopDetail = truncate(s.LoopDetail, stopDetailLimit)
+	s.LoopDetail = startAndEnd(s.LoopDetail, stopDetailLimit)
 	s.CommitSubject = truncate(s.CommitSubject, stopDetailLimit)
 	s.CommitBody = truncate(s.CommitBody, maxTicketBodyBytes)
 	s.PRSummary = truncate(s.PRSummary, stopDetailLimit)

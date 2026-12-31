@@ -3,8 +3,10 @@ package runner
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // TestReviewRowsDoesNotCallARewordedFindingFixed covers a re-review that words
@@ -356,5 +358,43 @@ func TestReviewRowsGradesAFindingOnlyTheLastReCheckMade(t *testing.T) {
 	}}, false)
 	if len(got) != 2 || got[1].Grade != GradeLow {
 		t.Fatalf("rows = %+v, want the new finding graded low", got)
+	}
+}
+
+// TestEveryReportOfAFailingGateHoldsTheEndOfItsOutput: a test runner prints its
+// failures last, so a report that kept only the start would show none of them.
+func TestEveryReportOfAFailingGateHoldsTheEndOfItsOutput(t *testing.T) {
+	const first, failure = "first line", "(fail) the one that matters"
+	long := first + "\n" + strings.Repeat("(pass) é\n", checkFeedbackLimit) + failure
+	failing := gateFailure{gate: checkWebBuild, output: long}
+	for name, report := range map[string]string{
+		"a rebuild round":          checkFeedbackPrompt(checkWebBuild, long),
+		"a fix round":              fixPrompt([]pendingFinding{{key: "a", text: "a"}}, failing),
+		"the loop giving up":       checkGiveUpDetail(checkWebBuild, long, 3),
+		"the pull request's notes": gateNote(failing, 1, "round limit"),
+		"a round not pushed":       (&fixGateError{gate: checkWebBuild, output: long}).Error(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(report, first) || !strings.Contains(report, failure) || !strings.Contains(report, "is cut") {
+				t.Errorf("the report lacks the start, the end or the mark of the cut:\n%.300s", report)
+			}
+			if len(report) > checkFeedbackLimit+512 || !utf8.ValidString(report) {
+				t.Errorf("the report is %d bytes, valid = %v", len(report), utf8.ValidString(report))
+			}
+		})
+	}
+}
+
+func TestGateOutputCutsOnlyWhatIsOverTheLimit(t *testing.T) {
+	whole := strings.Repeat("x", checkFeedbackLimit)
+	if got := gateOutput(whole); got != whole {
+		t.Errorf("an output at the limit came back as %d bytes, want it unchanged", len(got))
+	}
+	// Each length puts the two cuts at another byte of a three-byte rune.
+	for pad := range 3 {
+		got := gateOutput(strings.Repeat("a", pad) + strings.Repeat("…", checkFeedbackLimit))
+		if len(got) > checkFeedbackLimit || !utf8.ValidString(got) {
+			t.Errorf("with %d bytes before, %d bytes, valid = %v", pad, len(got), utf8.ValidString(got))
+		}
 	}
 }

@@ -988,14 +988,15 @@ func webProject(t *testing.T, source string, tests map[string]string) Worktree {
 }
 
 // realBun is a WebBunRunner that runs the host's bun in the worktree's web
-// directory for discovery and for the tests alike.
+// directory with the arguments it is given, for discovery and for the tests alike.
 func realBun() WebBunRunner {
-	return bunInWorktree(func(dir string) (string, bool) {
-		cmd := exec.Command("bun", "test")
-		cmd.Dir = filepath.Join(dir, webDir)
-		out, err := cmd.CombinedOutput()
-		return string(out), err != nil
-	})
+	return func(ctx context.Context, dir string, args ...string) (string, string, bool, error) {
+		var stdout, stderr strings.Builder
+		cmd := exec.CommandContext(ctx, "bun", args...)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = filepath.Join(dir, webDir), &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err != nil, nil
+	}
 }
 
 const (
@@ -1005,6 +1006,12 @@ const (
 	// hitTest reaches the guard, so breaking it fails this test.
 	hitTest = "import { expect, test } from \"bun:test\";\nimport { f } from \"./f\";\ntest(\"f\", () => { expect(f(\"\")).toBe(\"empty\"); });\n"
 )
+
+// leakTest is a test file that replaces mocked's module and reads read's.
+func leakTest(mocked, read string) string {
+	return fmt.Sprintf("import { expect, mock, test } from \"bun:test\";\nmock.module(\"./%s\", () => ({ %[1]s: 2 }));\n"+
+		"const { %[2]s } = await import(\"./%[2]s\");\ntest(\"%[2]s\", () => { expect(%[2]s).toBe(1); });\n", mocked, read)
+}
 
 func TestMutantScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) {
 	tests := []struct {
@@ -1017,6 +1024,12 @@ func TestMutantScanRunsTheRealWebTestsAndReadsTheirAnswerPerGuard(t *testing.T) 
 		{"a test never reaches the guard", map[string]string{"f.test.ts": missTest}, 1, 0, ""},
 		{"a test reaches the guard", map[string]string{"f.test.ts": hitTest}, 0, 0, ""},
 		{"no test exists", nil, 0, 1, "reason=no-tests"},
+		// Each of a and b replaces the module the other reads, so in one process
+		// whichever runs second fails, broken guard or not.
+		{"no test reaches the guard and one file's mock breaks another", map[string]string{
+			"f.test.ts": missTest, "m.ts": "export const m = 1;\n", "n.ts": "export const n = 1;\n",
+			"a.test.ts": leakTest("m", "n"), "b.test.ts": leakTest("n", "m"),
+		}, 1, 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
