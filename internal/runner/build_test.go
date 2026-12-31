@@ -1346,9 +1346,11 @@ func initRepo(t *testing.T) string {
 	return dir
 }
 
+// mustGit runs git with no automatic maintenance, which outlives a fetch or a commit
+// and races the removal of a test's directory.
 func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {

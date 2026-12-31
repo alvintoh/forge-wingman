@@ -27,15 +27,17 @@ const githubDir = ".github"
 const maxGitHubFilesNamed = 20
 
 // ProtectedChange is what a branch changes that waits for the owner: what
-// OwnerPaths names, and Unread when the starting commit's protected list could
-// not be read, which leaves only the files under .github/ known.
+// OwnerPaths names, the Migrations that wait, and Unread when the starting
+// commit's protected list could not be read, which leaves only the files under
+// .github/ known.
 type ProtectedChange struct {
-	Paths  []string
-	Unread bool
+	Paths      []string
+	Migrations []MigrationWait
+	Unread     bool
 }
 
 // Held reports whether the change waits for the owner.
-func (c ProtectedChange) Held() bool { return c.Unread || len(c.Paths) > 0 }
+func (c ProtectedChange) Held() bool { return c.Unread || len(c.Paths)+len(c.Migrations) > 0 }
 
 // ProtectedChanged is the protected entries that changed, a list of
 // repository-relative paths as git names them, touches. A nil config has none.

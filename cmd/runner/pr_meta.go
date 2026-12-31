@@ -153,6 +153,7 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		GateRepair:          gateRepairNote,
 		Repaired:            repair == runner.RebaseRepairResolved,
 	}
+	check.Protected.Migrations = checks.ChangedMigrations(ctx, workRepo, mainRef, *branch, changed)
 	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, failedGate, check)
 	check.FrontEndOn = verdict.FrontEndOn
