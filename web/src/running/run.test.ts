@@ -310,7 +310,7 @@ describe("run links", () => {
 
 describe("removedRuns", () => {
   it("reads the runs that left the list, dropping one it cannot name", () => {
-    const gone = { ticket: "DEMO-2", repo: "acme/widgets", ended_first: false };
+    const gone = { ticket: "DEMO-2", repo: "acme/widgets", kept: false };
     expect(removedRuns({ removed: [gone, { ticket: 7 }, null] })).toEqual([gone]);
     expect(removedRuns({})).toEqual([]);
   });

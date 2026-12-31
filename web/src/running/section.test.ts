@@ -248,7 +248,7 @@ describe("RunningSection removed runs", () => {
   const gone = (over: Partial<RemovedRun> = {}): RemovedRun => ({
     ticket: "ACM-41",
     repo: "acme/widgets",
-    ended_first: false,
+    kept: false,
     ...over,
   });
 
@@ -259,9 +259,11 @@ describe("RunningSection removed runs", () => {
     expect(at).toBeLessThan(markup.indexOf("Nothing running"));
   });
 
-  it("says a run that finished first was not removed", async () => {
-    const markup = await drawSection({ removed: [gone({ ended_first: true })] });
-    expect(markup).toContain("ACM-41 finished before it could be removed. Its ticket is on hold.");
+  it("says a run that already had a result keeps it", async () => {
+    const markup = await drawSection({ removed: [gone({ kept: true })] });
+    expect(markup).toContain(
+      "ACM-41 already had a result, so that is kept. Its ticket is on hold.",
+    );
     expect(markup).not.toContain("was removed");
   });
 

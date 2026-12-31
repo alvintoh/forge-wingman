@@ -168,7 +168,7 @@ func TestRunningServesTheRunsLatelyRemoved(t *testing.T) {
 	got, _ := servedRunning(t, &stubRunning{removed: []store.EndedRemoval{
 		{Ticket: "FRG-8", Repo: "octo/scratch"}, {Ticket: "FRG-9", Repo: "octo/scratch", Kept: true},
 	}})
-	want := []removedRun{{Ticket: "FRG-8", Repo: "octo/scratch"}, {Ticket: "FRG-9", Repo: "octo/scratch", EndedFirst: true}}
+	want := []removedRun{{Ticket: "FRG-8", Repo: "octo/scratch"}, {Ticket: "FRG-9", Repo: "octo/scratch", Kept: true}}
 	if !slices.Equal(got.Removed, want) {
 		t.Fatalf("removed = %+v, want %+v", got.Removed, want)
 	}

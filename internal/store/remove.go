@@ -321,8 +321,8 @@ func removedUpdates(row map[string]any, r removal, at time.Time) []firestore.Upd
 	return updates
 }
 
-// EndedRemoval is one removal that ended: Kept when the run ended by itself
-// first, so its own result stands.
+// EndedRemoval is one removal that ended: Kept when the run already had a result,
+// which stands.
 type EndedRemoval struct {
 	Ticket string
 	Repo   string

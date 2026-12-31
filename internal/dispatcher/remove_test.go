@@ -210,6 +210,31 @@ func TestARemovalPastItsTimeoutIsNotRemoved(t *testing.T) {
 	})
 }
 
+// An ended run holds no slot, so the owner could not ask for its removal again.
+func TestAnEndedRunGitHubNeverAnswersForIsRemovedAtTheTimeout(t *testing.T) {
+	unread := errors.New("timed out")
+	for name, tc := range map[string]struct {
+		asked      time.Duration
+		run, pulls error
+		want       []string
+	}{
+		"its run, in time":           {time.Minute, unread, nil, nil},
+		"its run, late":              {31 * time.Minute, unread, nil, []string{stepComplete}},
+		"its pull requests, in time": {time.Minute, nil, unread, nil},
+		"its pull requests, late":    {31 * time.Minute, nil, unread, []string{stepComplete}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _, runs, _, steps := removalDeps(func(r *Removal) {
+				r.Held, r.CancelSent, r.Ended, r.RequestedAt = true, true, true, pollAt.Add(-tc.asked)
+			})
+			runs.infos[removalURL] = RunInfo{Status: "completed", Conclusion: "cancelled"}
+			runs.infoErr = map[string]error{removalURL: tc.run}
+			d.OpenPRs = fakeOpenPRs{err: tc.pulls}
+			wantSteps(t, d, steps, tc.want...)
+		})
+	}
+}
+
 func TestARunThatCannotBeReadIsLeftForTheNextPoll(t *testing.T) {
 	d, _, runs, _, steps := removalDeps(nil)
 	runs.infoErr = map[string]error{removalURL: errors.New("timed out")}

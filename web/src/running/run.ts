@@ -31,8 +31,8 @@ export type RunningRun = {
 export type RemovedRun = {
   ticket: string;
   repo: string;
-  // Whether it ended by itself first, so its own result stands.
-  ended_first: boolean;
+  // Whether it already had a result, which stands.
+  kept: boolean;
 };
 
 /** What a row says of its removal: under way, or not made. */
@@ -95,8 +95,8 @@ function isRemovedRun(row: unknown): row is RemovedRun {
   if (typeof row !== "object" || row === null) {
     return false;
   }
-  const { ticket, repo, ended_first: endedFirst } = row as Record<string, unknown>;
-  return typeof ticket === "string" && typeof repo === "string" && typeof endedFirst === "boolean";
+  const { ticket, repo, kept } = row as Record<string, unknown>;
+  return typeof ticket === "string" && typeof repo === "string" && typeof kept === "boolean";
 }
 
 /** removedRuns is the runs the endpoint's answer says lately left the list, dropping any it malformed. */
@@ -105,9 +105,9 @@ export function removedRuns(body: object): RemovedRun[] {
 }
 
 /** removedWords says that a run left the list, and how. */
-export function removedWords({ ticket, ended_first: endedFirst }: RemovedRun): string {
-  return endedFirst
-    ? `${ticket} finished before it could be removed. Its ticket is on hold.`
+export function removedWords({ ticket, kept }: RemovedRun): string {
+  return kept
+    ? `${ticket} already had a result, so that is kept. Its ticket is on hold.`
     : `${ticket} was removed. Its ticket is on hold.`;
 }
 

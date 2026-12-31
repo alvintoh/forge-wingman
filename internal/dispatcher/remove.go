@@ -109,7 +109,8 @@ func sweepRemovals(ctx context.Context, d Deps) error {
 // removeRun puts r's ticket on hold, asks GitHub to cancel its run, and frees
 // its slot once GitHub says the run has ended. Each step is recorded, so a later
 // poll takes up where this one stopped. A step that only could not be read or
-// written now is left for the next poll until RemovalTimeout.
+// written now is left for the next poll until RemovalTimeout, when a run whose own
+// row says it ended is taken at its word.
 func removeRun(ctx context.Context, d Deps, r Removal) error {
 	now := d.Now()
 	late := now.Sub(r.RequestedAt) > RemovalTimeout
@@ -140,6 +141,8 @@ func removeRun(ctx context.Context, d Deps, r Removal) error {
 	switch {
 	case err == nil && (info.Status == "completed" || r.Ended):
 		return runOver(ctx, d, r, info, false, late)
+	case late && r.Ended:
+		return removed(ctx, d, r, RemovalFound{})
 	case late:
 		return notRemoved(ctx, d, r, notRemovedStillRunning)
 	case err != nil:
@@ -185,6 +188,9 @@ func runOver(ctx context.Context, d Deps, r Removal, info RunInfo, byItself, lat
 	}
 	url, err := openPullOf(ctx, d, r)
 	if err != nil {
+		if late && r.Ended {
+			return removed(ctx, d, r, RemovalFound{EndedByItself: byItself})
+		}
 		if late {
 			return notRemoved(ctx, d, r, notRemovedUnanswered)
 		}

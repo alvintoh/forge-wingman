@@ -39,8 +39,8 @@ type runningResponse struct {
 type removedRun struct {
 	Ticket string `json:"ticket"`
 	Repo   string `json:"repo"`
-	// EndedFirst is whether the run ended by itself first, so its result stands.
-	EndedFirst bool `json:"ended_first"`
+	// Kept is whether the run already had a result, which stands.
+	Kept bool `json:"kept"`
 }
 
 // removedShownFor is how long the list says that a run left it.
@@ -119,7 +119,7 @@ func renderRunning(runs []store.Running, removed []store.EndedRemoval, progress 
 	})
 	out := runningResponse{Runs: make([]runningRun, 0, len(sorted)), Removed: make([]removedRun, 0, len(removed))}
 	for _, r := range removed {
-		out.Removed = append(out.Removed, removedRun{Ticket: r.Ticket, Repo: r.Repo, EndedFirst: r.Kept})
+		out.Removed = append(out.Removed, removedRun{Ticket: r.Ticket, Repo: r.Repo, Kept: r.Kept})
 	}
 	for _, run := range sorted {
 		stage := dispatcher.PhaseStage(run.Stage)
