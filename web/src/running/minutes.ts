@@ -36,7 +36,10 @@ export function isGitHubMinutes(body: unknown): body is GitHubMinutes {
   );
 }
 
-/** pauseWords says why private builds are paused and when, on Sydney's clock, they start again. */
-export function pauseWords({ account, reason, until }: GitHubMinutesPause): string {
-  return `${reason} for ${account}. Private builds are paused until ${sydneyDateTime(until)}. One is tried each day in case GitHub allows it sooner. Public builds continue.`;
+/** pauseWords says until when, on Sydney's clock, private builds are paused, and whose when named. */
+export function pauseWords({ account, until }: GitHubMinutesPause, named: boolean): string {
+  return `Private builds paused until ${sydneyDateTime(until)}${named ? ` for ${account}` : ""}`;
 }
+
+/** PAUSE_WHY is why, under the pause. */
+export const PAUSE_WHY = "GitHub minutes used up or a payment failed";
