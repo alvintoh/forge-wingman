@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "bun test && tsc -b && vite build",
-    "test": "bun test",
+    "build": "bun run test && tsc -b && vite build",
+    "test": "bun test --isolate --only-failures",
     "lint": "oxlint",
     "preview": "vite preview",
     "fmt": "oxfmt",
