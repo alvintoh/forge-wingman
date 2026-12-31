@@ -235,7 +235,9 @@ func (q *Queue) ResumeMinutesStopped(ctx context.Context, runID string, at time.
 
 // RebuildClaim moves a claimed run whose saved-result rerun was refused onto
 // its next attempt, rebooking the claim's reservation there and recording note,
-// so a fresh dispatch gets a fresh attempt name and completions object.
+// so a fresh dispatch gets a fresh attempt name and completions object. A
+// removal under way moves with the claim, keeping its request and hold but
+// losing its run address and cancel state to start again for the new attempt.
 func (q *Queue) RebuildClaim(ctx context.Context, runID string, attempt int, note string, at time.Time) (int, error) {
 	rowRef := q.client.Collection(runsCollection).Doc(runID)
 	ledgerRef := q.ledgerRef()
@@ -260,11 +262,15 @@ func (q *Queue) RebuildClaim(ctx context.Context, runID string, attempt int, not
 		if len(keys) == 0 {
 			return fmt.Errorf("run %s holds no reservation at attempt %d", runID, attempt)
 		}
+		beingRemoved := removing(row)
 		moved := make(map[string]reservationEntry, len(keys))
 		for _, key := range keys {
 			entry := ledger.Reservations[key]
 			delete(ledger.Reservations, key)
 			entry.Attempt = next
+			if beingRemoved {
+				entry.StageRunURL = ""
+			}
 			moved[reservationKey(runID, next, entry.Stage)] = entry
 		}
 		for key, entry := range moved {
@@ -283,9 +289,15 @@ func (q *Queue) RebuildClaim(ctx context.Context, runID string, attempt int, not
 		} else {
 			updates = append(updates, firestore.Update{Path: resumeNoteField, Value: firestore.Delete})
 		}
-		// The claim is the same one, so a removal asked of it moves with it.
-		if removing(row) {
-			updates = append(updates, firestore.Update{Path: removalField + ".attempt", Value: next})
+		// The claim is the same one, so a removal asked of it moves with it and
+		// starts again for the new attempt with no cancel sent or old address.
+		if beingRemoved {
+			updates = append(updates,
+				firestore.Update{Path: removalField + ".attempt", Value: next},
+				firestore.Update{Path: removalField + ".run_url", Value: firestore.Delete},
+				firestore.Update{Path: removalField + ".cancel_sent_at", Value: firestore.Delete},
+				firestore.Update{Path: removalField + ".cancelled_at", Value: firestore.Delete},
+			)
 		}
 		return tx.Update(rowRef, updates)
 	})
