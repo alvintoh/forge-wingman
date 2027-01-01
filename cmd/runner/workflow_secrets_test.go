@@ -43,9 +43,16 @@ var cacheOff = map[string]string{
 	"oven-sh/setup-bun":               "no-cache: true",
 }
 
-// appPermissions is what a job may ask the App for. Workflows is not among them: with it, a branch
-// could carry a workflow that reports the required checks itself and merge.
+// appPermissions is what a step may ask the App for. Workflows is not among them: with it, a branch
+// could carry a workflow that reports the required checks itself and merge. workflowsToken is the
+// one step that may ask for it, for a branch whose workflow edits the runner has just allowed.
 var appPermissions = []string{"contents", "metadata", "pull-requests"}
+
+const workflowsToken = "id: workflows-token\n        name: Mint the token that pushes a workflow edit\n" +
+	"        if: steps.workflows.outputs.needed == 'true'\n"
+
+// workflowsScope is exactly what that step asks for.
+var workflowsScope = []string{"repositories: ${{ github.event.repository.name }}", "permission-contents: write", "permission-workflows: write"}
 
 // aliasLines lists the lines that use a YAML alias, whose content this check would not see. A
 // block scalar's text, such as a shell script's *) case, is not YAML and is skipped.
@@ -86,7 +93,7 @@ func stepInputs(step, indent string) string {
 
 // stepProblems checks the steps of a job that holds a key, or of a local action one uses, against
 // cacheOff and appPermissions. An action not listed there is a problem until it is.
-func stepProblems(text string, actions map[string]string) []string {
+func stepProblems(at, text string, actions map[string]string) []string {
 	m := stepList.FindStringSubmatch(text)
 	if m == nil {
 		return []string{"has no steps this check can read"}
@@ -104,7 +111,7 @@ func stepProblems(text string, actions map[string]string) []string {
 			continue
 		}
 		if own := ownAction.FindStringSubmatch(uses[1]); own != nil {
-			for _, p := range stepProblems(workflowComment.ReplaceAllString(actions[own[1]], ""), actions) {
+			for _, p := range stepProblems(own[1], workflowComment.ReplaceAllString(actions[own[1]], ""), actions) {
 				add("uses %s, which %s", own[1], p)
 			}
 			continue
@@ -121,6 +128,17 @@ func stepProblems(text string, actions map[string]string) []string {
 			continue
 		}
 		asked := tokenPermission.FindAllStringSubmatch(inputs, -1)
+		if at == "run.yml/pr" && strings.HasPrefix(step, workflowsToken) {
+			for _, want := range workflowsScope {
+				if !strings.Contains(inputs, "          "+want+"\n") {
+					add("mints the workflows token without %s", want)
+				}
+			}
+			if len(asked) != 2 {
+				add("asks for %d permissions on the workflows token, want 2", len(asked))
+			}
+			continue
+		}
 		if len(asked) == 0 {
 			add("mints an App token holding everything the App does")
 		}
@@ -197,7 +215,7 @@ func workflowSecretProblems(files, actions map[string]string) (problems, keyJobs
 				if !strings.Contains(text, keyEnvironment) {
 					add("%s: reads %v without naming the wingman environment", at, read)
 				}
-				for _, p := range stepProblems(text, actions) {
+				for _, p := range stepProblems(at, text, actions) {
 					add("%s: %s", at, p)
 				}
 				continue
@@ -251,6 +269,15 @@ func TestEveryJobReadingAKeyNamesTheMainOnlyEnvironment(t *testing.T) {
 	problems, keyJobs := workflowSecretProblems(files, actions)
 	for _, p := range problems {
 		t.Error(p)
+	}
+	for name, text := range map[string]map[string]string{"workflows": files, "actions": actions} {
+		asks := 0
+		for _, yml := range text {
+			asks += strings.Count(workflowComment.ReplaceAllString(yml, ""), "permission-workflows")
+		}
+		if want := map[string]int{"workflows": 1}[name]; asks != want {
+			t.Errorf("%d steps in the %s ask for the Workflows permission, want %d", asks, name, want)
+		}
 	}
 	// Every job that may hold a key. A new one is added here on purpose, not by accident.
 	want := []string{
@@ -330,6 +357,9 @@ func TestWorkflowSecretProblemsNamesEachUnsafeRead(t *testing.T) {
 		"an App token for contents":    {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          permission-contents: write\n"), ""},
 		"an App token for everything":  {withStep("      - uses: actions/create-github-app-token@v3\n"), "w.yml/a: mints an App token holding everything the App does"},
 		"an App token for workflows":   {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          permission-workflows: write\n"), "w.yml/a: asks the App for workflows"},
+		"its token elsewhere":          {withStep("      - " + workflowsToken + "        uses: actions/create-github-app-token@v3\n        with:\n          permission-workflows: write\n"), "w.yml/a: asks the App for workflows"},
+		"the pr job's, ungated":        {map[string]string{"run.yml": "on: push\n\njobs:\n  pr:\n    runs-on: x" + keyEnvironment + step + "      - id: workflows-token\n        uses: actions/create-github-app-token@v3\n        with:\n          permission-workflows: write\n"}, "run.yml/pr: asks the App for workflows"},
+		"the pr job's, unscoped":       {map[string]string{"run.yml": "on: push\n\njobs:\n  pr:\n    runs-on: x" + keyEnvironment + step + "      - " + workflowsToken + "        uses: actions/create-github-app-token@v3\n        with:\n          permission-contents: write\n          permission-workflows: write\n"}, "run.yml/pr: mints the workflows token without repositories"},
 		"a quoted App permission":      {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          \"permission-workflows\": write\n"), "w.yml/a: asks the App for workflows"},
 		"an empty App permission":      {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          permission-contents: ''\n"), "w.yml/a: asks the App for contents without saying read or write"},
 		"an App permission under env":  {withStep("      - uses: actions/create-github-app-token@v3\n        with:\n          client-id: x\n        env:\n          permission-contents: write\n"), "w.yml/a: mints an App token holding everything the App does"},

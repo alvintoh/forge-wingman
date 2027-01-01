@@ -516,10 +516,10 @@ func fetchRepairRefs(ctx context.Context, repo string, in RebaseRepairInput) (ba
 	fetchCtx, cancel := context.WithTimeout(ctx, rebaseRepairFetchTimeout)
 	defer cancel()
 	ref := "refs/heads/" + in.Branch
-	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", in.Bundle, ref+":"+ref); err != nil {
+	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", in.Bundle, ref+":"+ref); err != nil {
 		return "", "", fmt.Errorf("fetching the run's bundle: %s", detail(err))
 	}
-	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", in.Remote, in.Base); err != nil {
+	if _, err := runGit(fetchCtx, bin, repo, nil, "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--no-tags", in.Remote, in.Base); err != nil {
 		return "", "", fmt.Errorf("fetching %s %s: %s", in.Remote, in.Base, detail(err))
 	}
 	return resolveFetchedRefs(fetchCtx, bin, repo, "FETCH_HEAD", ref)
@@ -622,6 +622,9 @@ func resolveConflicts(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktr
 		if len(others) > 0 {
 			if agentRound {
 				return fmt.Errorf("the rebase conflicted again after the round resolved %d file(s)", len(conflicts))
+			}
+			if slices.ContainsFunc(others, func(cf rebaseConflict) bool { return isWorkflowPath(cf.Path) }) {
+				return errors.New("a file under " + workflowsDir + " conflicts with main, and a repair may not edit one")
 			}
 			if err := resolveAgentConflicts(ctx, d, c, wt, others, started); err != nil {
 				return err

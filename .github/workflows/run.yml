@@ -466,7 +466,7 @@ jobs:
           BRANCH: ${{ needs.model.outputs.branch }}
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
-          git -c transfer.fsckObjects=true fetch --quiet "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/shots/head"
+          git -c transfer.fsckObjects=true fetch --quiet --no-tags "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/shots/head"
           files="$(git diff --name-only HEAD...refs/shots/head -- web/)"
           if [[ -n "$files" ]]; then changed=true; else changed=false; fi
           echo "changed=${changed}" >> "$GITHUB_OUTPUT"
@@ -482,7 +482,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::${auth}"
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
-            git -c core.hooksPath=/dev/null -c core.fsmonitor=false fetch --quiet origin main
+            git -c core.hooksPath=/dev/null -c core.fsmonitor=false fetch --quiet --no-tags origin main
 
       # The pr job's rebase, tried in a throwaway worktree with git alone, so a branch that
       # replays cleanly starts no repair round. Rebasing runs none of the branch's code. An error
@@ -510,11 +510,11 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
-          git -c transfer.fsckObjects=true fetch --quiet "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/trial/head"
+          git -c transfer.fsckObjects=true fetch --quiet --no-tags "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/trial/head"
           trial="$RUNNER_TEMP/trial"
           git worktree add --quiet --detach "$trial" refs/trial/head
           conflict=false
-          if ! git -C "$trial" rebase --quiet origin/main; then
+          if ! git -C "$trial" rebase --quiet refs/remotes/origin/main; then
             # Only a conflict leaves unmerged paths; any other failure is the job's own.
             conflicted="$(git -C "$trial" diff --name-only --diff-filter=U)"
             git -C "$trial" rebase --abort
@@ -584,7 +584,7 @@ jobs:
           BRANCH: ${{ needs.model.outputs.branch }}
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
-          git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+          git -c transfer.fsckObjects=true fetch --no-tags "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
           git checkout -q "$BRANCH"
 
       - name: Build the surface
@@ -672,9 +672,10 @@ jobs:
       duration_s: ${{ steps.open.outputs.duration_s }}
       # Names why the push could not be made, so the record job reports the
       # condition rather than a bare pr job failure.
-      stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.push.outputs.stop_reason }}
-      # GitHub's own words for a refused push, which the record job keeps as the stop detail.
-      stop_detail: ${{ steps.push.outputs.stop_detail }}
+      stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.workflows.outputs.stop_reason || steps.push.outputs.stop_reason }}
+      # GitHub's own words for a refused push, or the workflow files the branch may not
+      # change, which the record job keeps as the stop detail.
+      stop_detail: ${{ steps.workflows.outputs.stop_detail || steps.push.outputs.stop_detail }}
       # The repair round's final outcome, empty when none ran: resolved when its bundle was taken
       # and replayed onto current main, rejected when it was not taken, failed otherwise.
       rebase_repair: ${{ steps.rebase.outputs.rebase_repair }}
@@ -741,7 +742,7 @@ jobs:
       # moved since. Rebasing onto current main first leaves the pushed branch
       # differing from main only by the run's own commits — a branch still
       # carrying the base's older workflow file reads to GitHub as a workflow
-      # change, which this token may not make.
+      # change, which the App token above may not make.
       #
       # The pattern is branchPattern in internal/runner/build_test.go; the prefix pins
       # the branch to the record's ticket.
@@ -750,8 +751,9 @@ jobs:
       # until main is fetched, so main comes first. It is taken only when it descends
       # from a main at or after the one the run built on and changes no file the built
       # branch did not: pr-meta judged the built branch's write set, and the round's
-      # agent may not widen it. Any check that fails or errors keeps the built bundle,
-      # whose rebase then stops the run on its conflict.
+      # agent may not widen it. Nor may it edit a workflow file: each must be what git alone
+      # merges from the built branch and that main. Any check that fails or errors keeps the
+      # built bundle, whose rebase then stops the run on its conflict.
       - id: rebase
         name: Rebase onto current main
         env:
@@ -776,8 +778,12 @@ jobs:
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ && "$BRANCH" == "$prefix"* && "${BRANCH#"$prefix"}" =~ ^[0-9]+$ ]] \
             || { echo "unexpected branch name"; exit 1; }
           set -o pipefail
-          git fetch --quiet origin main
+          git fetch --quiet --no-tags origin main
+          # Full names and commits only: git resolves a short name to a tag first.
+          main="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
+          only_branch() { [[ "$(git bundle list-heads "$1")" =~ ^[0-9a-f]{40}\ refs/heads/${BRANCH}$ ]]; }
           bundle="$RUNNER_TEMP/wingman.bundle"
+          only_branch "$bundle" || { echo "::error::the bundle does not list the branch alone"; exit 1; }
           # repairBundleName in internal/runner/rebase_repair.go.
           repaired="$RUNNER_TEMP/rebase-repair/rebase-repair.bundle"
           repair="" base=""
@@ -786,10 +792,10 @@ jobs:
           # HEAD is the main the run built on; base is the main the round rebased onto. Both the
           # net change and every commit's files are compared, since each commit is pushed.
           files="$RUNNER_TEMP/repair-files"
-          if [[ -f "$repaired" ]] \
-            && git -c transfer.fsckObjects=true fetch --quiet "$bundle" "refs/heads/${BRANCH}:refs/repair/built" \
-            && git -c transfer.fsckObjects=true fetch --quiet "$repaired" "refs/heads/${BRANCH}:refs/repair/resolved" \
-            && base="$(git merge-base origin/main refs/repair/resolved)" \
+          if [[ -f "$repaired" ]] && only_branch "$repaired" \
+            && git -c transfer.fsckObjects=true fetch --quiet --no-tags "$bundle" "refs/heads/${BRANCH}:refs/repair/built" \
+            && git -c transfer.fsckObjects=true fetch --quiet --no-tags "$repaired" "refs/heads/${BRANCH}:refs/repair/resolved" \
+            && base="$(git merge-base "$main" refs/repair/resolved)" \
             && git merge-base --is-ancestor HEAD "$base" \
             && git diff --no-renames --ignore-submodules=none --name-only HEAD...refs/repair/built | sort > "$files.built" \
             && git diff --no-renames --ignore-submodules=none --name-only "$base" refs/repair/resolved | sort > "$files.resolved" \
@@ -797,15 +803,17 @@ jobs:
             && git log --format= --name-only --no-renames --ignore-submodules=none "$base"..refs/repair/resolved | sed '/^$/d' | sort -u > "$files.resolved-commits" \
             && widened="$(comm -13 "$files.built" "$files.resolved")" \
             && widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \
-            && [[ -z "$widened$widened_commits" ]]; then
+            && [[ -z "$widened$widened_commits" ]] \
+            && { merged="$(git merge-tree --write-tree --no-messages "$base" refs/repair/built)" || (( $? == 1 )); } \
+            && git diff --quiet --no-ext-diff "${merged%%$'\n'*}" refs/repair/resolved -- .github/workflows; then
             bundle="$repaired" repair=resolved
           elif [[ -f "$repaired" ]]; then
             base="" repair=rejected
-            echo "::warning::the repaired bundle was not taken: it changes files the build did not, does not descend from main, or could not be read"
+            echo "::warning::the repaired bundle was not taken: it changes files the build did not, or a workflow file, does not descend from main, lists another ref, or could not be read"
           fi
-          git -c transfer.fsckObjects=true fetch "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
-          git checkout -q "$BRANCH"
-          if ! git rebase origin/main; then
+          git -c transfer.fsckObjects=true fetch --no-tags "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+          git checkout -q -B "$BRANCH" "refs/heads/${BRANCH}"
+          if ! git rebase "$main"; then
             # Only a conflict leaves unmerged paths; any other failure is the job's own.
             conflicted="$(git diff --name-only --diff-filter=U)"
             git rebase --abort
@@ -817,15 +825,69 @@ jobs:
           else
             echo "rebase_repair=${repair}" >> "$GITHUB_OUTPUT"
             echo "repair_base=${base}" >> "$GITHUB_OUTPUT"
+            # The commits the check and the push below take, so what is checked is what is pushed.
+            head="$(git rev-parse --verify "refs/heads/${BRANCH}^{commit}")"
+            echo "main=${main}" >> "$GITHUB_OUTPUT"
+            echo "head=${head}" >> "$GITHUB_OUTPUT"
+            # Every commit, since each is pushed, a merge that matches one parent included.
+            edits="$(git log -m --full-history --format=%H --no-renames "${main}..${head}" -- .github/workflows)"
+            [[ -z "$edits" ]] || echo "workflows=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # As above, for a branch that had no screenshots.
+      - if: steps.rebase.outputs.workflows == 'true' && needs.shots.outputs.captured != 'true'
+        uses: $/.github/actions/runner-binary
+        with:
+          sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+
+      # Judged here from the branch's own commits and current main's held_workflows, never from
+      # what the model job reported. An edit that list does not allow stops the run. Without a
+      # list needed is false, and GitHub refuses the push below.
+      - id: workflows
+        name: Check the branch's workflow edits against main's list
+        if: steps.rebase.outputs.workflows == 'true'
+        env:
+          MAIN: ${{ steps.rebase.outputs.main }}
+          HEAD: ${{ steps.rebase.outputs.head }}
+        run: '"$RUNNER_TEMP/runner" workflow-push -base "$MAIN" -head "$HEAD"'
+
+      # The one token that asks for Workflows, for the push step alone. An App without the
+      # permission mints none, and the push step names that.
+      - id: workflows-token
+        name: Mint the token that pushes a workflow edit
+        if: steps.workflows.outputs.needed == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
 
       - id: push
         name: Push the branch
         if: steps.rebase.outputs.stop_reason == ''
         env:
           BRANCH: ${{ needs.model.outputs.branch }}
+          HEAD: ${{ steps.rebase.outputs.head }}
+          WORKFLOWS: ${{ steps.workflows.outputs.needed }}
+          TOKEN: ${{ steps.workflows-token.outputs.token }}
         run: |
-          if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then
+          if [[ "$WORKFLOWS" == true ]]; then
+            if [[ -z "$TOKEN" ]]; then
+              echo "::error::the App gave no token that may push a workflow edit; the bundle artifact keeps the work"
+              echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"
+              echo "stop_detail=the App gave no token with the Workflows permission, so the branch was not pushed; check that the App holds it on this repository" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::${auth}"
+            # The empty value drops the checkout's own credential, which git would send as well.
+            export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_0="" \
+              GIT_CONFIG_KEY_1="http.${GITHUB_SERVER_URL}/.extraheader" GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
+          fi
+          if ! git push origin "${HEAD:?}:refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then
             cat "$RUNNER_TEMP/push.err" >&2
             # GitHub's refusal of an App's workflow push, matched as fix-push matches it
             # (internal/runner/fixpush.go githubWorkflowRefusal).
@@ -836,7 +898,7 @@ jobs:
             fi
             exit 1
           fi
-          echo "head_sha=$(git rev-parse "refs/heads/${BRANCH}")" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD}" >> "$GITHUB_OUTPUT"
 
       # The bundle artifact is kept, so a hand rebase recovers the run.
       - name: Stop on a conflicting rebase

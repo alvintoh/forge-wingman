@@ -5258,10 +5258,10 @@ func TestRunWorkflowRebasesTheBranchBeforePushing(t *testing.T) {
 	}
 	run := string(yml)
 	for _, want := range []string{
-		`git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"`,
-		"git fetch --quiet origin main",
-		`git checkout -q "$BRANCH"`,
-		"git rebase origin/main",
+		`git -c transfer.fsckObjects=true fetch --no-tags "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"`,
+		"git fetch --quiet --no-tags origin main",
+		`git checkout -q -B "$BRANCH" "refs/heads/${BRANCH}"`,
+		`git rebase "$main"`,
 		"git rebase --abort",
 		`echo "stop_reason=rebase-conflict" >> "$GITHUB_OUTPUT"`,
 		"if: steps.rebase.outputs.stop_reason == ''",
@@ -5276,10 +5276,10 @@ func TestRunWorkflowRebasesTheBranchBeforePushing(t *testing.T) {
 	// Order is the point, not presence: a push ahead of the rebase is the defect
 	// this change exists for, and both steps would still be in the file.
 	order := []string{
-		`fetch "$RUNNER_TEMP/wingman.bundle"`,
-		"git fetch --quiet origin main",
-		"git rebase origin/main",
-		`git push origin "refs/heads/${BRANCH}"`,
+		`fetch --no-tags "$RUNNER_TEMP/wingman.bundle"`,
+		"git fetch --quiet --no-tags origin main",
+		`git rebase "$main"`,
+		`git push origin "${HEAD:?}:refs/heads/${BRANCH}"`,
 		"name: Stop on a conflicting rebase",
 		"name: Open the PR",
 	}

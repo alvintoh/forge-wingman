@@ -196,6 +196,9 @@ func prMetaOutputWithPlan(t *testing.T, planned string, recordPlan bool, base, c
 	gitIn(t, work, "commit", "-qm", "change")
 	gitIn(t, work, "bundle", "create", bundle, "origin/main.."+branch)
 	gitIn(t, work, "checkout", "-q", "main")
+	// Tags that would win over the branch and main if either were named short.
+	gitIn(t, work, "tag", "origin/main", branch)
+	gitIn(t, work, "tag", branch, "refs/heads/main")
 	gitIn(t, work, "branch", "-q", "-D", branch)
 	t.Chdir(work)
 

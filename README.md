@@ -67,8 +67,9 @@ billing recorded, and
 `model-per-token-not-opted-in` for a per-token provider the owner has not
 opted in.
 
-A run's token never carries the App's `workflows` permission, so GitHub refuses a push
-that changes a file under `.github/workflows/`. After the build round and each fix round
+GitHub refuses a push that changes a file under `.github/workflows/` unless its token carries
+the App's `workflows` permission, and a run's does not. A build on a repository whose checks file
+lists `held_workflows` is the one exception (below). After the build round and each fix round
 the run therefore puts those files back to its base and keeps the rest; the PR body names
 each one and quotes the dropped lines, so the owner makes that edit by hand
 (`infra/README.md`). A fix round runs after the body is written, so what it drops is named in
@@ -336,8 +337,24 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `held_work
   - A fix round or a repair may not change any migration, so neither can remove the wait.
 - `"held_workflows": [".github/workflows/ci.yml"]`, with or without `gates`, names the workflow
   files that only the owner may build: those that must be able to start from a push or from a pull
-  request's own copy. **It has no effect yet.** The file is checked, and a run still puts back every
-  edit under `.github/workflows/`, listed or not.
+  request's own copy. Without it a run puts back every edit under `.github/workflows/`. With it a
+  build keeps its edit of any other workflow, and the PR body names the file and says that nothing
+  has run the edit. Still put back, and quoted in the PR body: a listed file, one a listed file
+  calls with `uses: ./` or `uses: $/` at any depth, a name that differs from either only in letter
+  case, and anything that is not a plain file whose path the list could hold. The list is read from
+  the commit the build started from, never the branch.
+  - The `pr` job checks every commit again against `main`'s list (`runner workflow-push`), and only
+    then mints the one token that asks the App for Workflows, for its push alone. An edit the list
+    does not allow stops the run as `workflow-change`, and a file on `main` it cannot use as
+    `checks-config-invalid`. No such token, or a push GitHub refuses, stops
+    it as `workflow-push-refused`. Either way no PR opens, and the run's `bundle` artifact keeps the
+    branch for a day.
+  - A fix round still puts back every workflow edit it makes, and leaves what the branch already
+    carries. A rebase repair may edit none: a workflow file that conflicts with `main`, or one the
+    repair altered, stops the run as `rebase-conflict`.
+  - Before you add the list, read [when the App may hold
+    Workflows](infra/README.md#pull-requests-and-auto-merge).
+
   It holds 1 to 50 full paths under `protected`'s rules for a path, each a `.yml` or `.yaml` file
   directly in `.github/workflows/`. The name has only letters, digits, `.`, `_` and `-`, and does not
   start with `.` or `-`. An empty list is refused: leave the field out instead. So are two entries

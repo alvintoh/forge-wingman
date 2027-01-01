@@ -70,7 +70,8 @@ type ChecksConfig struct {
 	// Migrations is the folder holding the repository's migrations, empty for none.
 	Migrations string `json:"migrations,omitempty"`
 	// HeldWorkflows are the workflow files only the owner may build, nil when the
-	// file has no such list. A run checks the list and acts on none of it.
+	// file has no such list. With one, a build
+	// may keep its edit of any other workflow file.
 	HeldWorkflows []string `json:"held_workflows,omitempty"`
 	// Format runs before Generate and each round of gates, nil for none.
 	Format *FormatCommand `json:"format,omitempty"`

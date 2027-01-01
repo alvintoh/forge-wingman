@@ -80,6 +80,8 @@ type repairSetup struct {
 	// mainChecks overwrites the checks file on the moved main commit, so a test
 	// can tell which commit the repair read it from.
 	mainChecks string
+	// workflowConflict has the branch and main edit the same workflow file.
+	workflowConflict bool
 	// genTail follows gen.txt's own line on every side.
 	genTail string
 	// secondFiles are written by a second branch commit, and mainFiles by main.
@@ -126,6 +128,9 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	if setup.secondConflict {
 		writeFile(t, filepath.Join(work, "second.go"), repairSecondSource)
 	}
+	if setup.workflowConflict {
+		writeWorkflowFile(t, work, workflowsDir+"/notes.yml", "on: issues\n")
+	}
 	git(work, "add", ".")
 	git(work, "commit", "-q", "-m", "base")
 	git(work, "push", "-q", "origin", "HEAD:main")
@@ -141,6 +146,9 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	}
 	if setup.mixedGenerated || setup.deletedGenerated {
 		writeFile(t, filepath.Join(work, "gen.txt"), "branch\n"+setup.genTail)
+	}
+	if setup.workflowConflict {
+		writeWorkflowFile(t, work, workflowsDir+"/notes.yml", "on: push\n")
 	}
 	git(work, "commit", "-q", "-am", "the run's work")
 	if setup.secondConflict {
@@ -168,6 +176,9 @@ func newRepairFixture(t *testing.T, agent Agent, setups ...repairSetup) repairFi
 	}
 	if setup.secondConflict {
 		writeFile(t, filepath.Join(other, "second.go"), strings.Replace(repairSecondSource, `"base"`, `"main"`, 1))
+	}
+	if setup.workflowConflict {
+		writeWorkflowFile(t, other, workflowsDir+"/notes.yml", "on: release\n")
 	}
 	for name, content := range setup.mainFiles {
 		writeFile(t, filepath.Join(other, name), content)

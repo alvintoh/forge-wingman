@@ -453,15 +453,21 @@ same value to its Secret Manager secret, which the dispatcher reads.
 
 run.yml's pr job opens the PR with the run's GitHub App installation token
 (`WINGMAN_APP_CLIENT_ID` variable, `WINGMAN_APP_PRIVATE_KEY` secret), set by hand.
-The App must not hold the Workflows permission. With it, a build could push a branch whose own
+The App must not hold the Workflows permission until the Actions policy and the `owner-paths`
+check below are both in force. With it before then, a build could push a branch whose own
 workflow reports `go` and `web` as passed, so the branch merges itself, and a workflow on `main`
 reads the keys; the `wingman` environment ([Workflow keys](#workflow-keys)) cannot stop that.
-A run puts its edits under `.github/workflows/` back before its checks and names them on the PR,
-or stops as `workflow-change` when it changed nothing else, so a ticket that edits a workflow is
-the owner's to build. Should such an edit still reach the push, GitHub refuses it without that
-permission, and the run stops as `workflow-push-refused` with GitHub's line as the detail. Each job also
-asks the App only for the permissions it uses, never Workflows, so this holds before the
-permission is removed too.
+Unless the checks file's `held_workflows` allows the edit, a run puts its edits under
+`.github/workflows/` back before its checks and names them on the PR, or stops as `workflow-change`
+when it changed nothing else, so a ticket with such an edit is the owner's to build. Should an edit
+still reach the push without that permission, GitHub refuses it, and the run stops as
+`workflow-push-refused` with GitHub's line as the detail. Each step asks the App only for the
+permissions it uses.
+
+One step asks for Workflows: the second token of `run.yml`'s `pr` job. It runs only when `main`'s
+checks file lists `held_workflows` and every workflow edit on the branch is one that list allows
+([README](../README.md)). So a repository without the list needs no such permission. With the list and
+no permission, that step mints nothing and the run stops as `workflow-push-refused` before its push.
 
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.
@@ -471,7 +477,10 @@ A branch that edits no workflow can still be refused: GitHub compares a new bran
 therefore rebases onto `main` before its push. The dispatcher's branch update merges `main` into an open PR's branch, and
 whether GitHub allows that when `main` brings a workflow change is not known. If it does not,
 the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updates it with
-`gh pr update-branch <number>`.
+`gh pr update-branch <number>`. A fix round pushes one commit that changes no workflow file onto the
+head the PR already has, with a token that does not ask for Workflows. On a branch that carries a
+workflow edit, whether GitHub allows that is not known either; if it does not, the round pushes
+nothing and is named `workflow-push-refused`.
 
 `main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass, and
 `owner-paths` too once the step below is done, and no approval is required. An auto-merge

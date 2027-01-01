@@ -407,7 +407,7 @@ func TestRunWorkflowChainsTheFixRoundsOnEachReview(t *testing.T) {
 		"pr": {
 			"number: ${{ steps.open.outputs.number }}",
 			"head_sha: ${{ steps.push.outputs.head_sha }}",
-			`echo "head_sha=$(git rev-parse "refs/heads/${BRANCH}")" >> "$GITHUB_OUTPUT"`,
+			`echo "head_sha=${HEAD}" >> "$GITHUB_OUTPUT"`,
 		},
 		"await-0": {
 			"needs.pr-meta.outputs.fix_rounds == 'true'",
@@ -571,7 +571,7 @@ func TestRebaseRepairWorkflowRunsTheRoundUnderTheModelIdentityAlone(t *testing.T
 		"GIT_COMMITTER_NAME: github-actions[bot]",
 		`[[ -n "$conflicted" ]] || { echo "rebase failed without a conflict"; exit 1; }`,
 		`echo "conflict=${conflict}" >> "$GITHUB_OUTPUT"`,
-		`if ! git -C "$trial" rebase --quiet origin/main; then`,
+		`if ! git -C "$trial" rebase --quiet refs/remotes/origin/main; then`,
 		"GIT_CONFIG_NOSYSTEM: \"1\"",
 		"GIT_CONFIG_KEY_0: core.hooksPath\n          GIT_CONFIG_VALUE_0: /dev/null\n",
 		"GIT_CONFIG_KEY_1: core.fsmonitor\n          GIT_CONFIG_VALUE_1: \"false\"\n",
@@ -589,16 +589,16 @@ func TestRunWorkflowPushesARepairedBundleOnlyWithinTheBuiltWriteSet(t *testing.T
 		"needs: [ticket, model, pr-meta, shots, rebase-repair]",
 		"if: needs.rebase-repair.outputs.outcome == 'resolved'",
 		// main first: the repaired bundle's base is a main this checkout lacks.
-		"set -o pipefail\n          git fetch --quiet origin main\n          bundle=\"$RUNNER_TEMP/wingman.bundle\"",
+		"set -o pipefail\n          git fetch --quiet --no-tags origin main\n",
 		`&& git merge-base --is-ancestor HEAD "$base" \`,
 		`git diff --no-renames --ignore-submodules=none --name-only HEAD...refs/repair/built`,
 		`git diff --no-renames --ignore-submodules=none --name-only "$base" refs/repair/resolved`,
 		`git log --format= --name-only --no-renames --ignore-submodules=none "$base"..refs/repair/resolved`,
 		`&& widened="$(comm -13 "$files.built" "$files.resolved")" \`,
 		`&& widened_commits="$(comm -13 "$files.built-commits" "$files.resolved-commits")" \`,
-		`&& [[ -z "$widened$widened_commits" ]]; then`,
+		`&& [[ -z "$widened$widened_commits" ]] \`,
 		"GIT_CONFIG_KEY_0: core.hooksPath\n          GIT_CONFIG_VALUE_0: /dev/null\n",
-		`git -c transfer.fsckObjects=true fetch "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"`,
+		`git -c transfer.fsckObjects=true fetch --no-tags "$bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"`,
 		`echo "stop_reason=rebase-conflict" >> "$GITHUB_OUTPUT"`,
 		"if: steps.rebase.outputs.stop_reason == ''",
 		"rebase_repair: ${{ steps.rebase.outputs.rebase_repair }}",
@@ -661,9 +661,9 @@ func TestFixLoopWorkflowCommandStepsReportBeforeTheyFail(t *testing.T) {
 func TestRunWorkflowRecordsAWorkflowPushGitHubRefuses(t *testing.T) {
 	pr := workflowJob(t, "run.yml", "pr")
 	for _, w := range []string{
-		"stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.push.outputs.stop_reason }}",
-		"stop_detail: ${{ steps.push.outputs.stop_detail }}",
-		`if ! git push origin "refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then`,
+		"stop_reason: ${{ steps.rebase.outputs.stop_reason || steps.workflows.outputs.stop_reason || steps.push.outputs.stop_reason }}",
+		"stop_detail: ${{ steps.workflows.outputs.stop_detail || steps.push.outputs.stop_detail }}",
+		`if ! git push origin "${HEAD:?}:refs/heads/${BRANCH}" 2>"$RUNNER_TEMP/push.err"; then`,
 		`refusal="$(grep -m1 -F "refusing to allow a GitHub App to create or update workflow" "$RUNNER_TEMP/push.err" || true)"`,
 		`echo "stop_reason=workflow-push-refused" >> "$GITHUB_OUTPUT"`,
 	} {
@@ -707,7 +707,7 @@ func TestRunWorkflowPushStepNamesGitHubsWorkflowRefusal(t *testing.T) {
 			bash := func(cwd, script string) error {
 				cmd := exec.Command("bash", "-e", "-c", script)
 				cmd.Dir = cwd
-				cmd.Env = append(os.Environ(), "BRANCH="+branch, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output,
+				cmd.Env = append(os.Environ(), "BRANCH="+branch, "HEAD=refs/heads/"+branch, "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output,
 					"GIT_CONFIG_GLOBAL="+testGitConfig, "GIT_CONFIG_NOSYSTEM=1")
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)
@@ -776,8 +776,8 @@ func TestRunWorkflowRebaseStepRefusesARepairThatMovesASubmodule(t *testing.T) {
 		rejected = "rebase_repair=rejected\nstop_reason=rebase-conflict\n"
 	)
 	for name, tt := range map[string]struct{ built, repaired, want string }{
-		"no submodule moved":           {"", resolve, "rebase_repair=resolved\nrepair_base=MAIN\n"},
-		"moved by both":                {"pin 2\n", "pin 2\n" + resolve, "rebase_repair=resolved\nrepair_base=MAIN\n"},
+		"no submodule moved":           {"", resolve, "rebase_repair=resolved\nrepair_base=MAIN\nmain=MAIN\nhead=MAIN\n"},
+		"moved by both":                {"pin 2\n", "pin 2\n" + resolve, "rebase_repair=resolved\nrepair_base=MAIN\nmain=MAIN\nhead=MAIN\n"},
 		"moved by the repair":          {"", "pin 2\n" + resolve, rejected},
 		"moved and moved back":         {"", "pin 2\n" + resolve + "pin 1\ngit commit -qm x\n", rejected},
 		"moved in a merge commit only": {"", resolve + "pin 2\ngit reset -q --hard \"$(git commit-tree -p HEAD -p main -m x \"$(git write-tree)\")\"\n", rejected},

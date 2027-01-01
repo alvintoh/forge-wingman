@@ -46,16 +46,17 @@ func printableText(s string) string {
 }
 
 // dropWorkflowChanges puts every path under .github/workflows/ back to what
-// wt.Base holds, committed by the agent or not, and records on sum what it
-// dropped. It reports whether the run has dropped a workflow change and holds no
-// other, which leaves it nothing to go on with.
+// wt.Base holds, committed by the agent or not, except an edit wt.heldWorkflows
+// lets the build keep, and records on sum what it dropped. It reports whether the
+// run has dropped a workflow change and holds no other, which leaves it nothing to
+// go on with.
 func dropWorkflowChanges(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary) (only bool, err error) {
-	changes, err := wt.workflowChanges(ctx, c.Secrets)
+	changes, kept, err := wt.workflowChanges(ctx, c.Secrets)
 	if err != nil {
 		return false, err
 	}
 	if len(changes) > 0 {
-		if err := wt.restoreWorkflows(ctx); err != nil {
+		if err := wt.restoreWorkflows(ctx, kept); err != nil {
 			return false, err
 		}
 		sum.addWorkflowChanges(changes)
@@ -81,13 +82,13 @@ func (w Worktree) matchesBase(ctx context.Context) (bool, error) {
 }
 
 // workflowChanges is every path under .github/workflows/ whose working copy
-// differs from the base, an ignored one included, with the lines that differ.
-func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]WorkflowChange, error) {
+// differs from the base, an ignored one included, with the lines that differ. An
+// edit the build may keep is in kept instead.
+func (w Worktree) workflowChanges(ctx context.Context, secrets []string) (changes []WorkflowChange, kept []string, err error) {
 	untracked, err := w.git(ctx, "--literal-pathspecs", "ls-files", "--others", "-z", "--", workflowsDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var changes []WorkflowChange
 	var files []string
 	for _, p := range splitNUL(untracked) {
 		if isRepositoryEntry(p) {
@@ -100,14 +101,25 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 	if len(files) > 0 {
 		// Without the marker a diff omits an untracked file.
 		if _, err := w.git(ctx, append([]string{"--literal-pathspecs", "add", "-N", "-f", "--"}, files...)...); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	changed, err := w.git(ctx, "--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", ignoreDirtySubmodules, w.Base, "--", workflowsDir)
+	changed, err := w.git(ctx, "--literal-pathspecs", "diff", "--raw", "-z", "--no-renames", ignoreDirtySubmodules, w.Base, "--", workflowsDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	paths := splitNUL(changed)
+	edits, err := parseWorkflowEdits(changed)
+	if err != nil {
+		return nil, nil, err
+	}
+	var paths []string
+	for _, e := range edits {
+		if e.allowed(w.heldWorkflows) && w.fileOrGone(e.path) {
+			kept = append(kept, e.path)
+		} else {
+			paths = append(paths, e.path)
+		}
+	}
 	for i, p := range paths {
 		change := WorkflowChange{Path: droppedPath(p, secrets)}
 		if i >= maxWorkflowChanges {
@@ -115,17 +127,30 @@ func (w Worktree) workflowChanges(ctx context.Context, secrets []string) ([]Work
 			changes = append(changes, change)
 			continue
 		}
+		if info, err := os.Lstat(filepath.Join(w.Dir, filepath.FromSlash(p))); err == nil && info.Mode()&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice) != 0 {
+			// Git refuses to diff one.
+			change.Lines = []string{"(a pipe, socket or device in place of the file)"}
+			changes = append(changes, change)
+			continue
+		}
 		// --text: an attribute the run added would otherwise make the file binary and hide its lines.
 		out, err := w.git(ctx, "--literal-pathspecs", "diff", "--text", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff",
 			"--no-textconv", ignoreDirtySubmodules, w.Base, "--", p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// Redacted before the lines are cut, so no cut can leave part of a secret.
 		change.Lines = droppedLines(redactedTail(out, len(out), secrets))
 		changes = append(changes, change)
 	}
-	return changes, nil
+	return changes, kept, nil
+}
+
+// fileOrGone reports whether p is a regular file in the working tree or absent from
+// it: git names a file a folder or a pipe replaced as deleted or changed.
+func (w Worktree) fileOrGone(p string) bool {
+	info, err := os.Lstat(filepath.Join(w.Dir, filepath.FromSlash(p)))
+	return errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular()
 }
 
 // droppedPath is p, a path isWorkflowPath accepts, as a summary may carry it: a
@@ -158,9 +183,69 @@ func droppedLines(diff string) []string {
 }
 
 // restoreWorkflows makes .github/workflows/ in the working tree and the index
+// what the base holds, then makes the edits of kept again. Where .github or the
+// directory is no longer a real one, those edits are put back as well.
+func (w Worktree) restoreWorkflows(ctx context.Context, kept []string) error {
+	edits, err := w.readWorkflows(kept)
+	if err != nil {
+		return err
+	}
+	if err := w.restoreAllWorkflows(ctx); err != nil {
+		return err
+	}
+	for p, content := range edits {
+		file := filepath.Join(w.Dir, filepath.FromSlash(p))
+		if content == nil {
+			if err := os.Remove(file); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil { //nolint:gosec // as git makes a folder
+			return err
+		}
+		if err := os.WriteFile(file, *content, 0o644); err != nil { //nolint:gosec // the mode of a plain file in git
+			return err
+		}
+		// An ignored file is committed only once the index names it.
+		if _, err := w.git(ctx, "--literal-pathspecs", "add", "-N", "-f", "--", p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readWorkflows is the working copy of each of paths, nil for one that is
+// deleted, and nothing at all through a link.
+func (w Worktree) readWorkflows(paths []string) (map[string]*[]byte, error) {
+	for _, dir := range []string{githubDir, workflowsDir} {
+		info, err := os.Lstat(filepath.Join(w.Dir, dir))
+		if err == nil && !info.IsDir() {
+			return nil, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	edits := map[string]*[]byte{}
+	for _, p := range paths {
+		content, err := os.ReadFile(filepath.Join(w.Dir, filepath.FromSlash(p)))
+		switch {
+		case err == nil:
+			edits[p] = &content
+		case errors.Is(err, os.ErrNotExist):
+			edits[p] = nil
+		default:
+			return nil, err
+		}
+	}
+	return edits, nil
+}
+
+// restoreAllWorkflows makes .github/workflows/ in the working tree and the index
 // what the base holds. The directory is deleted by its own path only where
 // .github is a real directory, so a link there leads the deletion nowhere else.
-func (w Worktree) restoreWorkflows(ctx context.Context) error {
+func (w Worktree) restoreAllWorkflows(ctx context.Context) error {
 	info, err := os.Lstat(filepath.Join(w.Dir, ".github"))
 	switch {
 	case err == nil && info.IsDir():
@@ -181,22 +266,14 @@ func (w Worktree) restoreWorkflows(ctx context.Context) error {
 	return err
 }
 
-// verifyWorkflows stops a run when any commit past the base touches
-// .github/workflows/, even one a later commit undoes: every commit is pushed.
+// verifyWorkflows stops a run when any commit past the base makes an edit under
+// .github/workflows/ it may not keep, even one a later commit undoes.
 func (w Worktree) verifyWorkflows(ctx context.Context, secrets []string) error {
-	// Every commit against each of its parents, a merge that matches one included.
-	out, err := w.git(ctx, "log", "-m", "--full-history", "--format=", "--name-only", "-z", "--no-renames", ignoreDirtySubmodules,
-		w.Base+"..HEAD", "--", workflowsDir)
+	edits, err := committedWorkflowEdits(ctx, w.git, w.Base+"..HEAD")
 	if err != nil {
 		return stopWith(OutcomeInfraFailure, StopCommit, err)
 	}
-	if paths := splitNUL(out); len(paths) > 0 {
-		for i, p := range paths {
-			paths[i] = droppedPath(p, secrets)
-		}
-		return stopWith(OutcomeStopped, StopWorkflowChange, &committedWorkflowsError{paths: paths})
-	}
-	return nil
+	return refuseWorkflowEdits(edits, w.heldWorkflows, secrets)
 }
 
 // committedWorkflowsError names the workflow files a run's commits change, which
@@ -336,8 +413,8 @@ func (s Summary) WorkflowChangesNote() []string {
 	if len(s.WorkflowChanges) == 0 && s.WorkflowFilesOmitted == 0 {
 		return nil
 	}
-	notes := []string{"", "**Workflow changes dropped:** this run may not push a change under `" + workflowsDir +
-		"/`, so these files are unchanged on this branch; make the edits by hand"}
+	notes := []string{"", "**Workflow changes dropped:** this run may not push the edits below under `" + workflowsDir +
+		"/`, so each was put back; make them by hand"}
 	omitted := 0
 	for _, c := range s.WorkflowChanges {
 		notes = append(notes, "", codeSpan(c.Path))

@@ -96,7 +96,7 @@ jobs:
           BRANCH: ${{ inputs.branch }}
         run: |
           [[ "$BRANCH" =~ ^wingman/[a-z0-9]+(-[a-z0-9]+)*-${GITHUB_RUN_ID}-[0-9]+$ ]] || { echo "unexpected branch name"; exit 1; }
-          git -c transfer.fsckObjects=true fetch "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+          git -c transfer.fsckObjects=true fetch --no-tags "$RUNNER_TEMP/wingman.bundle" "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
 
       - uses: $/.github/actions/runner-binary
         with:

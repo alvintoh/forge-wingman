@@ -321,7 +321,7 @@ func TestTheRebaseTrialHandsTheRepairTheMainItConflictedWith(t *testing.T) {
 			mustRun(t, dir, "mkdir temp && git init -q -b main origin && cd origin\n"+
 				"echo first > a && git add a && git commit -qm one && echo base > a && git commit -qam two && git rev-parse HEAD > ../base\n"+
 				"git checkout -q -b "+branch+" && echo ours > a && git commit -qam ours && git bundle create -q ../temp/wingman.bundle main.."+branch+"\n"+
-				"git checkout -q main && git branch -qD "+branch+" && git clone -q . ../work\n"+tt.moved+"cd ../work && git fetch -q origin main")
+				"git checkout -q main && git branch -qD "+branch+" && git clone -q . ../work\n"+tt.moved+"cd ../work && git fetch -q origin main && git tag origin/main HEAD~1")
 			base, temp, output := mustRun(t, dir, "cat base"), filepath.Join(dir, "temp"), filepath.Join(dir, "output")
 			if tt.unwritable {
 				mustRun(t, temp, "mkdir -p main.bundle/x")

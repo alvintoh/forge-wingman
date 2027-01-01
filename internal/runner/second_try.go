@@ -87,8 +87,9 @@ func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, draft *Worktr
 	if err != nil {
 		return unprepared(err)
 	}
-	// The commit refuses a change to workflow files alone, and names it.
-	if !slices.ContainsFunc(pending, func(p string) bool { return !isWorkflowPath(p) }) {
+	putBack := func(p string) bool { return isWorkflowPath(p) && !mayEditWorkflow(reading.heldWorkflows, p) }
+	// The commit refuses a change it puts back whole, and names it.
+	if !slices.ContainsFunc(pending, func(p string) bool { return !putBack(p) }) {
 		return first, stop
 	}
 	if only, err := dropWorkflowChanges(ctx, d, c, reading, sum); err != nil {
@@ -98,7 +99,7 @@ func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, draft *Worktr
 	}
 	firstMsg, changes, omitted := *msg, slices.Clone(sum.WorkflowChanges), sum.WorkflowFilesOmitted
 	if firstMsg.Subject == "" {
-		firstMsg = FallbackCommitMessage(c.Ticket, slices.DeleteFunc(pending, isWorkflowPath))
+		firstMsg = FallbackCommitMessage(c.Ticket, slices.DeleteFunc(pending, putBack))
 	}
 	saved, err := reading.saveEdits(ctx, firstMsg.Text())
 	if err != nil {

@@ -175,10 +175,12 @@ const (
 	StopCredentialAbsent StopReason = "credential-absent"
 	// StopWorkflowChange names a run whose changes under .github/workflows/
 	// were put back to its base and nothing else changed, or one whose own
-	// commits change a path there.
+	// commits change a path there a build may not, as the build or the pr job
+	// finds it.
 	StopWorkflowChange StopReason = "workflow-change"
 	// StopWorkflowPushRefused reports GitHub refusing the pr job's push of a
-	// change to a workflow file, which the pushing App may not make.
+	// change to a workflow file, or the token that push needs, which the App may
+	// not have.
 	StopWorkflowPushRefused StopReason = "workflow-push-refused"
 	// StopPlanStageFailed reports a plan stage that stopped before writing its
 	// artifact, so the trusted record job found nothing to record and ended the
@@ -718,7 +720,7 @@ func Finalize(ctx context.Context, store RecordStore, ledger Ledger, reader Prov
 				rec.Outcome = OutcomePROpened
 			} else {
 				rec.Outcome, rec.StopReason = OutcomeInfraFailure, StopPRJob
-				if r := StopReason(in.PRStopReason); r == StopRebaseConflict || r == StopWorkflowPushRefused {
+				if r := StopReason(in.PRStopReason); slices.Contains([]StopReason{StopChecksConfigInvalid, StopRebaseConflict, StopWorkflowChange, StopWorkflowPushRefused}, r) {
 					rec.StopReason, rec.StopDetail = r, truncate(in.PRStopDetail, stopDetailLimit)
 				}
 			}

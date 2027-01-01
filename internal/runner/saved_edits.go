@@ -42,7 +42,7 @@ func (w Worktree) openSaved(ctx context.Context, repo, dir, commit string) (Work
 	if err != nil {
 		return Worktree{}, err
 	}
-	saved.Base, saved.committedOnly = w.Base, true
+	saved.Base, saved.committedOnly, saved.heldWorkflows = w.Base, true, w.heldWorkflows
 	// Again, since saved trusts the configuration it was opened under.
 	return saved, w.verifyConfig()
 }
