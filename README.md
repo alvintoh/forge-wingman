@@ -83,10 +83,10 @@ the gate they fail at. The try runs in the same job and inside the same 90-minut
 budget, so it starts only while 15 minutes of that are left. One that finishes goes through
 the same checks, review and repair as any build. One that stops for any reason, leaves
 nothing to check, or fails its checks at an earlier gate than the first try's edits did is
-dropped: the first try's edits are put back, and the pull request opens as a draft that
-keeps the stop. There is no third try, and a build that stopped for any other reason gets no
-second one. The pull request and the run record (`second_try`) say how the try ended and what
-it cost, or why none started.
+dropped: the first try's edits, committed before the second one ran, are what the pull
+request holds, and it opens as a draft that keeps the stop. There is no third try, and a
+build that stopped for any other reason gets no second one. The pull request and the run
+record (`second_try`) say how the try ended and what it cost, or why none started.
 
 A run that stops on a known transient infrastructure fault — a read the Go module
 proxy could not serve, a network timeout, or a runner lost mid-job — is requeued by

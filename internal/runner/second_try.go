@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -52,9 +53,10 @@ var errSecondTryTime = fmt.Errorf("under %d minutes of the build stage's %d were
 	int(secondTryRoom/time.Minute), int(nfr1BuildBudget/time.Minute))
 
 // runBuildTries runs the check loop, and once more from its saved edits when it
-// stalled after changing files.
-func runBuildTries(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, prompt string, msg *CommitMessage) (checkLoopEnd, error) {
-	end, err := runCheckLoop(ctx, d, c, wt, sum, rules, prompt, 1, msg)
+// stalled after changing files. A second try whose edits are dropped leaves wt a
+// worktree holding the first try's.
+func runBuildTries(ctx context.Context, d BuildDeps, c BuildConfig, wt *Worktree, sum *Summary, rules, prompt string, msg *CommitMessage) (checkLoopEnd, error) {
+	end, err := runCheckLoop(ctx, d, c, *wt, sum, rules, prompt, 1, msg)
 	var stop *StopError
 	if !errors.As(err, &stop) || stop.Reason != StopAgentNoProgress {
 		return end, err
@@ -65,37 +67,55 @@ func runBuildTries(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree,
 // runSecondTry continues a build that stalled with first and stop: a fresh agent
 // session on the edits the first try left, through the same check loop and in
 // what is left of the same budget. Only a try that finished returns a nil error.
-// Any other puts the first try's edits back and returns stop, so the build keeps
-// them as a draft; an error other than stop commits nothing.
-func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, prompt string,
+// Any other returns stop with draft set to a worktree holding the first try's
+// edits, so the build keeps them; an error other than stop commits nothing.
+func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, draft *Worktree, sum *Summary, rules, prompt string,
 	first checkLoopEnd, stop *StopError, msg *CommitMessage) (checkLoopEnd, error) {
-	wt.leaveNested = sum.testsNest
-	// A change the commit refuses or drops whole is left for the commit to name.
-	if err := wt.Verify(ctx); err != nil {
+	wt := *draft
+	// reading leaves out a nested repository the run's tests made, which the check
+	// loop's own wt must go on reporting to the agent.
+	reading := wt
+	reading.leaveNested = sum.testsNest
+	unprepared := func(why error) (checkLoopEnd, error) {
+		sum.endSecondTry(d, SecondTryNotStarted, why)
 		return first, stop
 	}
-	pending, err := wt.PendingFiles(ctx)
-	if err != nil || !slices.ContainsFunc(pending, func(p string) bool { return !strings.HasPrefix(p, workflowsDir+"/") }) {
-		return first, stop
+	if err := reading.Verify(ctx); err != nil {
+		return unprepared(err)
 	}
-	if only, err := dropWorkflowChanges(ctx, d, c, wt, sum); only || err != nil {
-		return first, stop
-	}
-	saved, err := wt.saveEdits(ctx)
+	pending, err := reading.PendingFiles(ctx)
 	if err != nil {
-		sum.endSecondTry(d, SecondTryNotStarted, fmt.Errorf("saving the first try's edits: %w", err))
+		return unprepared(err)
+	}
+	// The commit refuses a change to workflow files alone, and names it.
+	if !slices.ContainsFunc(pending, func(p string) bool { return !isWorkflowPath(p) }) {
 		return first, stop
+	}
+	if only, err := dropWorkflowChanges(ctx, d, c, reading, sum); err != nil {
+		return unprepared(err)
+	} else if only {
+		return first, stop
+	}
+	firstMsg, changes, omitted := *msg, slices.Clone(sum.WorkflowChanges), sum.WorkflowFilesOmitted
+	if firstMsg.Subject == "" {
+		firstMsg = FallbackCommitMessage(c.Ticket, slices.DeleteFunc(pending, isWorkflowPath))
+	}
+	saved, err := reading.saveEdits(ctx, firstMsg.Text())
+	if err != nil {
+		return unprepared(fmt.Errorf("saving the first try's edits: %w", err))
 	}
 
-	firstMsg, changes, omitted := *msg, slices.Clone(sum.WorkflowChanges), sum.WorkflowFilesOmitted
 	keepFirst := func(ended SecondTryEnd, why error) (checkLoopEnd, error) {
 		sum.endSecondTry(d, ended, why)
 		*msg, sum.WorkflowChanges, sum.WorkflowFilesOmitted = firstMsg, changes, omitted
-		err := wt.restoreEdits(ctx, saved)
-		// The commit refuses this worktree and names why.
-		if err != nil && !errors.Is(err, ErrGitTampered) && !errors.Is(err, ErrHeadMoved) {
-			return first, stopWith(OutcomeInfraFailure, StopChecksRun, fmt.Errorf("putting the first try's edits back: %w", err))
+		held, err := wt.openSaved(ctx, c.Repo, filepath.Join(c.TempDir, "wt-first"), saved)
+		switch {
+		case errors.Is(err, ErrGitTampered):
+			return first, stopWith(OutcomeStopped, StopGitTampered, err)
+		case err != nil:
+			return first, stopWith(OutcomeInfraFailure, StopWorktree, fmt.Errorf("opening the first try's edits: %w", err))
 		}
+		*draft = held
 		return first, stop
 	}
 
@@ -103,16 +123,13 @@ func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 	deadline := sum.StartedAt.Add(nfr1BuildBudget - secondTryRoom)
 	gate, output, err := checksWithin(ctx, d, wt, sum, deadline, first.round, errSecondTryTime)
 	switch {
-	case errors.Is(err, errContainerNotKilled):
-		sum.endSecondTry(d, SecondTryNotStarted, err)
-		return first, err
 	case err != nil:
 		return keepFirst(SecondTryNotStarted, err)
 	case !d.Now().Before(deadline):
 		return keepFirst(SecondTryNotStarted, errSecondTryTime)
 	}
-	wt.leaveNested = sum.testsNest
-	diff, err := wt.DiffPending(ctx)
+	reading.leaveNested = sum.testsNest
+	diff, err := reading.DiffPending(ctx)
 	if err != nil {
 		return keepFirst(SecondTryNotStarted, err)
 	}
@@ -121,10 +138,6 @@ func runSecondTry(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, 
 	start, steps := d.Now(), len(sum.Steps)
 	end, err := runCheckLoop(ctx, d, c, wt, sum, rules, secondTryPrompt(prompt, sum.PlanFiles, diff, detail(stop), gate, output), first.round+1, msg)
 	sum.SecondTry = &SecondTry{Tokens: sumSteps(sum.Steps[steps:]), DurationMS: d.Now().Sub(start).Milliseconds()}
-	if errors.Is(err, errContainerNotKilled) {
-		sum.endSecondTry(d, SecondTryStopped, err)
-		return end, err
-	}
 	if err != nil {
 		return keepFirst(SecondTryStopped, err)
 	}

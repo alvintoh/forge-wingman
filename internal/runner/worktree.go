@@ -35,6 +35,9 @@ type Worktree struct {
 	// leaveNested leaves an untracked nested repository out of the change
 	// instead of refusing it. It is never staged, so git never enters it.
 	leaveNested bool
+	// committedOnly leaves every uncommitted file out of the change, so it is the
+	// branch's commits and nothing else.
+	committedOnly bool
 }
 
 // AddWorktree creates a worktree at dir on a branch cut from repo's HEAD,
@@ -171,20 +174,8 @@ func (w Worktree) configHash() ([sha256.Size]byte, error) {
 // if HEAD no longer names the run's branch, or if the change holds a nested
 // repository.
 func (w Worktree) Verify(ctx context.Context) error {
-	if err := w.verifyGit(ctx); err != nil {
+	if err := w.verifyConfig(); err != nil {
 		return err
-	}
-	return w.refuseNested(ctx)
-}
-
-// verifyGit is Verify without its check for a nested repository.
-func (w Worktree) verifyGit(ctx context.Context) error {
-	sum, err := w.configHash()
-	if err != nil {
-		return err
-	}
-	if sum != w.snapshot {
-		return ErrGitTampered
 	}
 	head, err := w.git(ctx, "symbolic-ref", "--quiet", "HEAD")
 	var exit *exec.ExitError
@@ -197,6 +188,19 @@ func (w Worktree) verifyGit(ctx context.Context) error {
 	}
 	if strings.TrimSpace(string(head)) != "refs/heads/"+w.Branch {
 		return ErrHeadMoved
+	}
+	return w.refuseNested(ctx)
+}
+
+// verifyConfig fails if the git configuration changed since the worktree was
+// created.
+func (w Worktree) verifyConfig() error {
+	sum, err := w.configHash()
+	if err != nil {
+		return err
+	}
+	if sum != w.snapshot {
+		return ErrGitTampered
 	}
 	return nil
 }

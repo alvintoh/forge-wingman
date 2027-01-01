@@ -429,7 +429,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 			d.Logger.Info("setupRan", "durationMS", d.Now().Sub(start).Milliseconds())
 		}
 		var err error
-		end, err = runBuildTries(ctx, d, c, wt, &sum, rules, prompt, &msg)
+		end, err = runBuildTries(ctx, d, c, &wt, &sum, rules, prompt, &msg)
 		return err
 	}); err != nil {
 		var stop *StopError

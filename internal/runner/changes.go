@@ -126,10 +126,13 @@ func (w Worktree) refuseNested(ctx context.Context) error {
 	return nil
 }
 
-// uncommitted is every path git reports as changed and not yet committed. It
-// fails when one of them is a nested repository, or omits an untracked one when
-// w leaves those out.
+// uncommitted is every path git reports as changed and not yet committed, none
+// when w's change is its commits alone. It fails when one of them is a nested
+// repository, or omits an untracked one when w leaves those out.
 func (w Worktree) uncommitted(ctx context.Context) ([]string, error) {
+	if w.committedOnly {
+		return nil, nil
+	}
 	if err := w.refuseNested(ctx); err != nil {
 		return nil, err
 	}

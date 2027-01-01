@@ -183,7 +183,7 @@ func TestSecondTryThatStopsKeepsTheFirstTrysEditsAsADraft(t *testing.T) {
 		"agent failure":            {[]buildTry{{edit: half, err: errors.New("exit status 1")}}, "exit status 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			first := buildTry{edit: edit("version.go", "package first\n"), events: planEvent(commitBlock("feat(x): ABC-12 first")) + stalledEvents}
+			first := buildTry{edit: edit("version.go", "package first\n"), events: stalledEvents}
 			agent := triesAgent(t, append([]buildTry{first}, tt.second...)...)
 			deps, _, reported := testDeps(validObjects(), agent)
 			deps.Checks = failsAtGateIn
@@ -202,6 +202,9 @@ func TestSecondTryThatStopsKeepsTheFirstTrysEditsAsADraft(t *testing.T) {
 			}
 			if !strings.Contains(sum.SecondTry.Detail, tt.detail) {
 				t.Errorf("second try's detail = %q, want %q", sum.SecondTry.Detail, tt.detail)
+			}
+			if got := strings.TrimSpace(mustGit(t, c.Repo, "log", "-1", "--format=%s", res.Branch)); got == "" || got != sum.CommitSubject {
+				t.Errorf("the draft's commit is %q, want the summary's %q", got, sum.CommitSubject)
 			}
 			if got := branchFile(t, c.Repo, res.Branch, "version.go"); got != "package first\n" || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
 				t.Errorf("draft holds %q with version.go %q, want the first try's", sum.EditedFiles, got)
@@ -258,10 +261,9 @@ func TestSecondTryRestoresTheFirstTrysEditsByteForByte(t *testing.T) {
 	mustGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "files")
 
 	const binary = "a\r\nb\x00\xff no newline"
-	var worktree string
 	agent := triesAgent(t,
 		buildTry{events: stalledEvents, edit: edits(
-			func(dir string) error { worktree = dir; return os.Remove(filepath.Join(dir, "gone.txt")) },
+			func(dir string) error { return os.Remove(filepath.Join(dir, "gone.txt")) },
 			edit("README.md", "first\n"), edit("new.bin", binary), edit(".gitignore", "*.log\n"),
 			func(dir string) error {
 				return errors.Join(os.Chmod(filepath.Join(dir, "run.sh"), 0o700), os.Symlink("README.md", filepath.Join(dir, "link")))
@@ -302,9 +304,6 @@ func TestSecondTryRestoresTheFirstTrysEditsByteForByte(t *testing.T) {
 	}
 	if log := mustGit(t, repo, "log", "--format=%s", "main.."+res.Branch); strings.Contains(log, "second") {
 		t.Errorf("draft's commits = %q, want none of the second try's", log)
-	}
-	if _, err := os.Lstat(filepath.Join(worktree, "hidden.tmp")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("hidden.tmp: %v, want the second try's file gone", err)
 	}
 }
 
@@ -529,12 +528,11 @@ func TestSecondTryWhoseChecksCannotRun(t *testing.T) {
 		err      error
 		wantCall int
 		wantEnd  SecondTryEnd
-		bundled  bool
 	}{
-		{"before it", 1, errors.New("docker is down"), 1, SecondTryNotStarted, true},
-		{"after it", 2, errors.New("docker is down"), 2, SecondTryStopped, true},
-		{"before it, one still running", 1, errContainerNotKilled, 1, SecondTryNotStarted, false},
-		{"after it, one still running", 2, errContainerNotKilled, 2, SecondTryStopped, false},
+		{"before it", 1, errors.New("docker is down"), 1, SecondTryNotStarted},
+		{"after it", 2, errors.New("docker is down"), 2, SecondTryStopped},
+		{"before it, one still running", 1, errContainerNotKilled, 1, SecondTryNotStarted},
+		{"after it, one still running", 2, errContainerNotKilled, 2, SecondTryStopped},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			agent := triesAgent(t, buildTry{edit: edit("version.go", "package first\n"), events: stalledEvents},
@@ -552,13 +550,6 @@ func TestSecondTryWhoseChecksCannotRun(t *testing.T) {
 			sum := reported.last(t)
 			if agent.calls != tt.wantCall {
 				t.Fatalf("%d calls, want %d", agent.calls, tt.wantCall)
-			}
-			if !tt.bundled {
-				if err == nil || res.Changed || sum.StopReason != StopChecksRun || sum.Ready {
-					t.Fatalf("result %+v, %v, stop %q, want nothing committed", res, err, sum.StopReason)
-				}
-				assertRecordable(t, c, sum)
-				return
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -683,5 +674,190 @@ func TestParseSummaryHoldsASecondTryToHowItEnded(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSecondTryLeavingAReadOnlyDirectoryKeepsTheFirstTrysEdits(t *testing.T) {
+	agent := triesAgent(t, buildTry{edit: edit("version.go", "package first\n"), events: stalledEvents},
+		buildTry{edit: func(dir string) error {
+			cache := filepath.Join(dir, "modcache")
+			t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
+			return errors.Join(os.Mkdir(cache, 0o700), edit("modcache/m.go", "package m\n")(dir),
+				edit("version.go", "package second\n")(dir), os.Chmod(cache, 0o500))
+		}, events: stalledEvents})
+	deps, _, reported := testDeps(validObjects(), agent)
+	c := testConfig(t, initRepo(t))
+	res, err := Build(context.Background(), deps, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	assertFirstTryKept(t, c, res, sum, SecondTryStopped)
+	if got := branchFile(t, c.Repo, res.Branch, "version.go"); got != "package first\n" || !slices.Equal(sum.EditedFiles, []string{"version.go"}) {
+		t.Fatalf("draft holds %q with version.go %q", sum.EditedFiles, got)
+	}
+}
+
+func TestSecondTryWhoseFirstEditsCannotBeOpenedCommitsNothing(t *testing.T) {
+	c := testConfig(t, initRepo(t))
+	deps, _, reported := testDeps(validObjects(), triesAgent(t,
+		buildTry{edit: edit("version.go", "package first\n"), events: stalledEvents},
+		buildTry{edit: func(dir string) error {
+			return errors.Join(edit("version.go", "package second\n")(dir), os.WriteFile(filepath.Join(c.TempDir, "wt-first"), nil, 0o600))
+		}, events: stalledEvents}))
+	res, err := Build(context.Background(), deps, c)
+	sum := reported.last(t)
+	if err == nil || res.Changed || sum.StopReason != StopWorktree || sum.Outcome != OutcomeInfraFailure || sum.Ready {
+		t.Fatalf("result %+v, %v, stop %q, want nothing committed", res, err, sum.StopReason)
+	}
+	assertRecordable(t, c, sum)
+}
+
+// A file changed in the opened worktree, by a filter or a process still running,
+// is not part of what was saved.
+func TestSavedEditsAreTheWholeChange(t *testing.T) {
+	ctx := context.Background()
+	repo, temp := initRepo(t), t.TempDir()
+	w, err := AddWorktree(ctx, repo, filepath.Join(temp, "wt"), localBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edit("a.txt", "saved\n")(w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := w.saveEdits(ctx, "feat: saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head, err := w.HeadCommit(ctx); err != nil || head != w.Base {
+		t.Fatalf("HEAD = %s, %v, want saving to leave the branch at its base", head, err)
+	}
+	saved, err := w.openSaved(ctx, repo, filepath.Join(temp, "wt-first"), commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edits(edit("a.txt", "later\n"), edit("b.txt", "later\n"))(saved.Dir); err != nil {
+		t.Fatal(err)
+	}
+	files, err := saved.Commit(ctx, "feat: later")
+	if err != nil || !slices.Equal(files, []string{"a.txt"}) {
+		t.Fatalf("change = %q, %v, want the saved file alone", files, err)
+	}
+	if got := branchFile(t, repo, firstTryBranch, "a.txt"); got != "saved\n" {
+		t.Fatalf("a.txt = %q, want what was saved", got)
+	}
+}
+
+func TestSecondTryDraftIsCheckedForSecrets(t *testing.T) {
+	c := testConfig(t, initRepo(t))
+	c.Secrets = []string{"s3cret-value"}
+	deps, _, reported := testDeps(validObjects(), triesAgent(t,
+		buildTry{edit: edit("version.go", "package x // s3cret-value\n"), events: stalledEvents},
+		buildTry{edit: edit("version.go", "package x\n"), events: stalledEvents}))
+	res, err := Build(context.Background(), deps, c)
+	if sum := reported.last(t); err == nil || res.Changed || sum.StopReason != StopSecretInBranch {
+		t.Fatalf("result %+v, %v, stop %q, want the secret refused", res, err, sum.StopReason)
+	}
+}
+
+// nestIn leaves a git repository in the worktree, as a test may.
+func nestIn(t *testing.T, dir string) {
+	t.Helper()
+	mustGit(t, dir, "init", "-q", "nested")
+}
+
+func unnest(dir string) error { return os.RemoveAll(filepath.Join(dir, "nested")) }
+
+func TestSecondTryStartsWithARepositoryTheTestsLeft(t *testing.T) {
+	deps, _, reported := testDeps(validObjects(), triesAgent(t,
+		buildTry{edit: edit("version.go", "package x\n")},
+		buildTry{events: stalledEvents},
+		buildTry{edit: unnest}))
+	checks := 0
+	deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+		if checks++; checks == 1 {
+			nestIn(t, dir)
+		}
+		return "", "", nil
+	}
+	c := testConfig(t, initRepo(t))
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	if sum := reported.last(t); !sum.Ready || sum.SecondTry == nil || sum.SecondTry.Ended != SecondTryFinished {
+		t.Fatalf("ready %v, stop %q, second try %+v", sum.Ready, sum.StopReason, sum.SecondTry)
+	}
+}
+
+func TestSecondTryIsToldOfARepositoryItsTestsLeave(t *testing.T) {
+	agent := triesAgent(t,
+		buildTry{edit: edit("version.go", "package x\n"), events: stalledEvents},
+		buildTry{edit: edits(unnest, edit("extra.go", "package x\n"))},
+		buildTry{edit: unnest})
+	deps, _, reported := testDeps(validObjects(), agent)
+	checks := 0
+	deps.Checks = func(_ context.Context, dir string, _ []string) (string, string, error) {
+		if checks++; checks <= 2 {
+			nestIn(t, dir)
+		}
+		return "", "", nil
+	}
+	c := testConfig(t, initRepo(t))
+	if _, err := Build(context.Background(), deps, c); err != nil {
+		t.Fatal(err)
+	}
+	sum := reported.last(t)
+	if agent.calls != 3 || !strings.Contains(agent.prompts[2], checkNestedRepository) {
+		t.Fatalf("%d calls, want a rebuild round naming the repository", agent.calls)
+	}
+	if !sum.Ready || sum.SecondTry == nil || sum.SecondTry.Ended != SecondTryFinished {
+		t.Fatalf("ready %v, stop %q, second try %+v", sum.Ready, sum.StopReason, sum.SecondTry)
+	}
+}
+
+func TestSecondTryThatCannotReadTheFirstTrysEditsSaysSo(t *testing.T) {
+	deps, _, reported := testDeps(validObjects(), triesAgent(t,
+		buildTry{edit: edits(edit("version.go", "package x\n"), func(dir string) error { nestIn(t, dir); return nil }), events: stalledEvents}))
+	if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err == nil {
+		t.Fatal("Build committed a nested repository")
+	}
+	if sum := reported.last(t); sum.SecondTry == nil || sum.SecondTry.Ended != SecondTryNotStarted || !strings.Contains(sum.SecondTry.Detail, "nested") {
+		t.Fatalf("second try = %+v, want why none started", sum.SecondTry)
+	}
+}
+
+func TestSavedEditsAreNotOpenedUnderAChangedConfiguration(t *testing.T) {
+	ctx := context.Background()
+	repo, temp := initRepo(t), t.TempDir()
+	w, err := AddWorktree(ctx, repo, filepath.Join(temp, "wt"), localBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edits(edit("a.txt", "saved\n"), edit(".gitattributes", "*.txt filter=x\n"))(w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := w.saveEdits(ctx, "feat: saved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(temp, "ran")
+	mustGit(t, repo, "config", "filter.x.smudge", "touch "+ran+"; cat")
+	if _, err := w.openSaved(ctx, repo, filepath.Join(temp, "wt-first"), commit); !errors.Is(err, ErrGitTampered) {
+		t.Fatalf("err = %v, want the changed configuration refused", err)
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the filter's marker: %v, want its command never run", err)
+	}
+}
+
+func TestSecondTryFinishesAfterTheFirstDeletedAFile(t *testing.T) {
+	deps, _, reported := testDeps(validObjects(), triesAgent(t,
+		buildTry{edit: edits(func(dir string) error { return os.Remove(filepath.Join(dir, "README.md")) }, edit("version.go", "package x\n")), events: stalledEvents},
+		buildTry{edit: edit("extra.go", "package x\n")}))
+	if _, err := Build(context.Background(), deps, testConfig(t, initRepo(t))); err != nil {
+		t.Fatal(err)
+	}
+	if sum := reported.last(t); !sum.Ready || !slices.Equal(sum.EditedFiles, []string{"README.md", "extra.go", "version.go"}) {
+		t.Fatalf("ready %v, stop %q, edited %q, want both tries' changes", sum.Ready, sum.StopReason, sum.EditedFiles)
 	}
 }

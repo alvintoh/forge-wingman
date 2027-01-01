@@ -6,23 +6,16 @@ import (
 	"strings"
 )
 
-// savedEdits is the worktree's pending change as saveEdits found it: the commit
-// its branch was on and the tree committing the change would have made.
-type savedEdits struct {
-	head string
-	tree string
-}
+// firstTryBranch is the local branch a first try's saved commit is opened on.
+const firstTryBranch = "wingman-first-try"
 
-// saveEdits stores the worktree's pending change in the object database, leaving
-// the files as they are and the index at HEAD. The worktree must pass Verify.
-func (w Worktree) saveEdits(ctx context.Context) (savedEdits, error) {
-	head, err := w.HeadCommit(ctx)
-	if err != nil {
-		return savedEdits{}, err
-	}
+// saveEdits commits the worktree's pending change under message and returns the
+// commit, leaving the branch, the index and the files as they are. The worktree
+// must pass Verify.
+func (w Worktree) saveEdits(ctx context.Context, message string) (commit string, err error) {
 	paths, err := w.uncommitted(ctx)
 	if err != nil {
-		return savedEdits{}, err
+		return "", err
 	}
 	var tree []byte
 	if err = w.stage(ctx, paths); err == nil {
@@ -31,33 +24,25 @@ func (w Worktree) saveEdits(ctx context.Context) (savedEdits, error) {
 	if _, rerr := w.git(ctx, "read-tree", "HEAD"); rerr != nil {
 		err = errors.Join(err, rerr)
 	}
-	return savedEdits{head: head, tree: strings.TrimSpace(string(tree))}, err
+	if err != nil {
+		return "", err
+	}
+	out, err := w.git(ctx, "commit-tree", strings.TrimSpace(string(tree)), "-p", "HEAD", "-m", message)
+	return strings.TrimSpace(string(out)), err
 }
 
-// restoreEdits puts the branch and the files back to what s saved, dropping every
-// commit, edit and new file made since. It fails unless saving the result gives s
-// again, so what it leaves is s's change byte for byte.
-func (w Worktree) restoreEdits(ctx context.Context, s savedEdits) error {
-	if err := w.verifyGit(ctx); err != nil {
-		return err
+// openSaved checks commit, one saveEdits made in w, out as a worktree of its own
+// at dir. Its change is that commit alone, so nothing left in w, or still being
+// written there, reaches it.
+func (w Worktree) openSaved(ctx context.Context, repo, dir, commit string) (Worktree, error) {
+	if err := w.verifyConfig(); err != nil {
+		return Worktree{}, err
 	}
-	for _, args := range [][]string{
-		{"update-ref", "refs/heads/" + w.Branch, s.head},
-		{"read-tree", "--reset", "-u", s.tree},
-		// Run after the saved .gitignore is back, so a new one hides nothing.
-		{"clean", "-ffdq"},
-		{"read-tree", "HEAD"},
-	} {
-		if _, err := w.git(ctx, args...); err != nil {
-			return err
-		}
-	}
-	now, err := w.saveEdits(ctx)
+	saved, err := addWorktree(ctx, w.gitBin, repo, dir, firstTryBranch, "-B", firstTryBranch, dir, commit)
 	if err != nil {
-		return err
+		return Worktree{}, err
 	}
-	if now != s {
-		return errors.New("the worktree does not match the saved edits")
-	}
-	return nil
+	saved.Base, saved.committedOnly = w.Base, true
+	// Again, since saved trusts the configuration it was opened under.
+	return saved, w.verifyConfig()
 }

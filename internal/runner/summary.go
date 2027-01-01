@@ -383,7 +383,10 @@ var buildEndings = func() map[ending]bool {
 		// build proceeds to PhaseCommit instead (FR-5).
 		{OutcomeStopped, StopFormatterOutsideDiff, PhaseReview}: true,
 		{OutcomeInfraFailure, StopChecksRun, PhaseReview}:       true,
-		{OutcomeStopped, StopProviderSetting, PhaseReview}:      true,
+		// Opening a first try's saved edits again.
+		{OutcomeInfraFailure, StopWorktree, PhaseBuild}:    true,
+		{OutcomeStopped, StopGitTampered, PhaseBuild}:      true,
+		{OutcomeStopped, StopProviderSetting, PhaseReview}: true,
 
 		{OutcomeStopped, StopGitTampered, PhaseCommit}:    true,
 		{OutcomeStopped, StopHeadMoved, PhaseCommit}:      true,
