@@ -14,7 +14,7 @@ import (
 func init() {
 	registerCommand("check-repairable",
 		"-failed-gate <name> -gate-log <file> -summary <json> -base <sha> -branch <name> -out <file>  decide whether a repair may be asked to fix the check job's failing gate",
-		nil, runWithEnv(checkRepairable))
+		[]string{"GITHUB_OUTPUT"}, runWithEnv(checkRepairable))
 }
 
 // checkRepairable writes gate to $GITHUB_OUTPUT, and the end of what the gate

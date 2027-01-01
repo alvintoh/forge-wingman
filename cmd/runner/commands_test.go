@@ -109,6 +109,35 @@ func TestEverySubcommandAWorkflowInvokesIsRegistered(t *testing.T) {
 	}
 }
 
+// A command registered with no required variable is handed an empty env, so one that reads env
+// would find every field blank in a workflow while its own tests pass.
+func TestNoCommandReadsAnEnvItIsNotHanded(t *testing.T) {
+	paths, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := regexp.MustCompile(`(nil|\[\]string\{[^}]*\}),\s*runWithEnv\((\w+)\)`)
+	handlers := 0
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range reads.FindAllStringSubmatch(string(raw), -1) {
+			handlers++
+			if m[1] == "nil" {
+				t.Errorf("%s registers %s with no required variable, so its env is empty", path, m[2])
+			}
+		}
+	}
+	if handlers == 0 {
+		t.Fatal("no command reads an env")
+	}
+}
+
 // TestUsageText pins the text a user reads: every subcommand with the flags it
 // takes and what it does, in one fixed order. A usage line, a subcommand or the
 // order that changes must change with it; `go test ./cmd/runner -run
@@ -240,7 +269,7 @@ func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
 		"reset-breaker": project, "ticket": project,
 		"record": run, "record-fix-rounds": run, "record-plan-stage": run,
 		"build": stage, "fix-round": stage, "plan-stage": stage, "rebase-repair": stage,
-		"check-gates": []string{"RUNNER_TEMP"}, "check-repairable": nil, "workflow-push": nil,
+		"check-gates": []string{"RUNNER_TEMP"}, "check-repairable": []string{"GITHUB_OUTPUT"}, "workflow-push": []string{"GITHUB_OUTPUT"},
 	}
 	if len(registry) != len(want) {
 		t.Errorf("%d subcommands registered, want %d", len(registry), len(want))

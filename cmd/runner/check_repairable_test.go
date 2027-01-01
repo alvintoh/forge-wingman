@@ -20,8 +20,9 @@ func checkRepairableRun(t *testing.T, gate, summary, printed string) (outputs, g
 	dir := t.TempDir()
 	writeGateLog(quietLogger(), dir, runner.CheckGatesResult{FailedGate: "test", Output: printed})
 	out := filepath.Join(dir, "gate-output.txt")
-	err := checkRepairable(context.Background(), quietLogger(), env{output: filepath.Join(dir, "outputs")},
-		[]string{"-failed-gate", gate, "-gate-log", filepath.Join(dir, gate+".log"), "-summary", summary, "-base", base, "-branch", branch, "-out", out})
+	err := run(context.Background(), quietLogger(),
+		[]string{"check-repairable", "-failed-gate", gate, "-gate-log", filepath.Join(dir, gate+".log"), "-summary", summary, "-base", base, "-branch", branch, "-out", out},
+		outputOnly(filepath.Join(dir, "outputs")))
 	if err != nil {
 		t.Fatal(err)
 	}

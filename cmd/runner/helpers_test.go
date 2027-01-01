@@ -94,3 +94,13 @@ func dockerLines(t *testing.T, logFile string) []string {
 	}
 	return strings.Split(strings.TrimSpace(string(raw)), "\n")
 }
+
+// outputOnly is a step's environment that holds its $GITHUB_OUTPUT file and nothing else.
+func outputOnly(output string) func(string) string {
+	return func(k string) string {
+		if k == "GITHUB_OUTPUT" {
+			return output
+		}
+		return ""
+	}
+}
