@@ -469,8 +469,8 @@ checks file lists `held_workflows` and every workflow edit on the branch is one 
 ([README](../README.md)). So a repository without the list needs no such permission. With the list and
 no permission, that step mints nothing and the run stops as `workflow-push-refused` before its push.
 
-The dispatcher's token names no permissions, so it carries every one the App holds, Workflows
-included, in every repository the App is installed on. It runs no agent's code.
+The dispatcher reads what the App holds and asks for all of it except Workflows, so its token never
+carries that one.
 
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.

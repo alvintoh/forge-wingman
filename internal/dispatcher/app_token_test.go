@@ -164,16 +164,21 @@ func TestGitHubAppJWTReportsASigningFailure(t *testing.T) {
 
 func TestInstallationTokenExchangesTheAppJWTForAnInstallationToken(t *testing.T) {
 	_, pemKey := testAppKey(t)
-	var gotAuth, gotTokenAuth string
+	var gotAuth, gotTokenAuth, gotBody string
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/users/octo/installation":
 			gotAuth = r.Header.Get("Authorization")
-			_, _ = io.WriteString(w, `{"id":42}`)
+			_, _ = io.WriteString(w, `{"id":42,"permissions":{"contents":"write","metadata":"read","workflows":"write"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
 			gotTokenAuth = r.Header.Get("Authorization")
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			gotBody = string(body)
 			_, _ = io.WriteString(w, `{"token":"ghs_installation","expires_at":"2026-12-20T13:00:00Z"}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -209,6 +214,9 @@ func TestInstallationTokenExchangesTheAppJWTForAnInstallationToken(t *testing.T)
 	decodeJWTSegment(t, strings.Split(jwt, ".")[1], &claims)
 	if claims.Iss != "5097147" {
 		t.Fatalf("JWT iss = %q, want 5097147", claims.Iss)
+	}
+	if want := `{"permissions":{"contents":"write","metadata":"read"}}`; gotBody != want {
+		t.Fatalf("token request = %s, want %s: every permission but Workflows", gotBody, want)
 	}
 }
 
@@ -246,7 +254,7 @@ func TestInstallationTokenReportsAFailedExchange(t *testing.T) {
 		},
 		"the token mint is refused": {
 			lookupStatus: http.StatusOK,
-			lookupBody:   `{"id":42}`,
+			lookupBody:   `{"id":42,"permissions":{"contents":"write","workflows":"write"}}`,
 			tokenStatus:  http.StatusForbidden,
 			tokenBody:    `{"message":"Resource not accessible by integration"}`,
 			want:         "create an installation token",
@@ -254,7 +262,7 @@ func TestInstallationTokenReportsAFailedExchange(t *testing.T) {
 		},
 		"the token reply is over the size bound": {
 			lookupStatus: http.StatusOK,
-			lookupBody:   `{"id":42}`,
+			lookupBody:   `{"id":42,"permissions":{"contents":"write","workflows":"write"}}`,
 			tokenStatus:  http.StatusOK,
 			tokenBody:    `{"token":"ghs_too_large","pad":"` + strings.Repeat("x", maxAppTokenReplyBytes) + `"}`,
 			want:         "decoding the GitHub App token reply",
@@ -262,11 +270,16 @@ func TestInstallationTokenReportsAFailedExchange(t *testing.T) {
 		},
 		"the token reply names no token": {
 			lookupStatus: http.StatusOK,
-			lookupBody:   `{"id":42}`,
+			lookupBody:   `{"id":42,"permissions":{"contents":"write","workflows":"write"}}`,
 			tokenStatus:  http.StatusOK,
 			tokenBody:    `{}`,
 			want:         "names no token",
 			tokenCalls:   1,
+		},
+		"an installation that holds only Workflows": {
+			lookupStatus: http.StatusOK,
+			lookupBody:   `{"id":42,"permissions":{"workflows":"write"}}`,
+			want:         "names no permissions",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -319,7 +332,7 @@ func TestInstallationTokenReportsATransportFailure(t *testing.T) {
 	_, pemKey := testAppKey(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/users/octo/installation" {
-			_, _ = io.WriteString(w, `{"id":42}`)
+			_, _ = io.WriteString(w, `{"id":42,"permissions":{"contents":"write","workflows":"write"}}`)
 			return
 		}
 		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
