@@ -10,8 +10,8 @@ import (
 const firstTryBranch = "wingman-first-try"
 
 // saveEdits commits the worktree's pending change under message and returns the
-// commit, leaving the branch, the index and the files as they are. The worktree
-// must pass Verify.
+// commit, leaving the branch and the files as they are and the index at HEAD. The
+// worktree must pass Verify.
 func (w Worktree) saveEdits(ctx context.Context, message string) (commit string, err error) {
 	paths, err := w.uncommitted(ctx)
 	if err != nil {
