@@ -33,7 +33,8 @@ func TestWorkflowPushReportsWhatThePushNeeds(t *testing.T) {
 			mustRun(t, dir, listedOrigin+tt.edit+"\ngit commit -q --allow-empty -am x")
 			t.Chdir(filepath.Join(dir, "work"))
 			output := filepath.Join(dir, "output")
-			err := workflowPush(context.Background(), quietLogger(), env{output: output}, []string{"-base", mustRun(t, ".", "git rev-parse main"), "-head", mustRun(t, ".", "git rev-parse HEAD")})
+			err := run(context.Background(), quietLogger(), []string{"workflow-push", "-base", mustRun(t, ".", "git rev-parse main"), "-head", mustRun(t, ".", "git rev-parse HEAD")},
+				outputOnly(output))
 			if stopped := strings.Contains(tt.want, "stop_reason"); (err != nil) != stopped {
 				t.Fatalf("err = %v, want one: %v", err, stopped)
 			}

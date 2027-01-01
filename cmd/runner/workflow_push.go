@@ -13,7 +13,7 @@ import (
 func init() {
 	registerCommand("workflow-push",
 		"-base <sha> -head <sha>  decide whether the branch's push needs the App's Workflows permission",
-		nil, runWithEnv(workflowPush))
+		[]string{"GITHUB_OUTPUT"}, runWithEnv(workflowPush))
 }
 
 // workflowPush writes needed to $GITHUB_OUTPUT: whether the branch edits a
