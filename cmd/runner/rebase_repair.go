@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -19,7 +20,7 @@ import (
 
 func init() {
 	registerCommand("rebase-repair",
-		"-bundle <p> -branch <b> -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text>]  resolve a rebase that conflicts with main in one bounded agent round, or fix a failing gate in up to two (its output cut to under 128 KiB), and write the resolved bundle",
+		"-bundle <p> -branch <b> [-branch-run <id>] -out <dir> -model <m> -agent-image <ref> -checks-image <ref> [-ticket-file <p>] [-pointer <obj>] [-base <br>] [-remote <name>] [-agent-egress on|off] [-gate <name> -gate-output <text>]  resolve a rebase that conflicts with main in one bounded agent round, or fix a failing gate in up to two (its output cut to under 128 KiB), and write the resolved bundle",
 		envStage, runWithEnv(rebaseRepair))
 }
 
@@ -46,6 +47,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 	fs := flag.NewFlagSet("rebase-repair", flag.ContinueOnError)
 	bundle := fs.String("bundle", "", "the run's bundle, which holds the branch's commits")
 	branch := fs.String("branch", "", "the branch the bundle carries")
+	branchRun := fs.String("branch-run", "", "the workflow run the branch is named after; empty is this one")
 	base := fs.String("base", runner.DefaultRepairBase, "the branch on the remote the run is rebased onto")
 	remote := fs.String("remote", runner.DefaultRepairRemote, "the remote the base is fetched from")
 	model := fs.String("model", "", "model, as provider/model")
@@ -71,7 +73,7 @@ func rebaseRepair(ctx context.Context, logger *slog.Logger, e env, args []string
 		return finishRebaseRepair(logger, e.output, runner.StopGateRepair, runner.RebaseRepairResult{},
 			errors.New("a gate repair needs both -gate and -gate-output"))
 	}
-	in := runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: e.runID, Remote: *remote, Base: *base, OutDir: *out,
+	in := runner.RebaseRepairInput{Bundle: *bundle, Branch: *branch, RunID: cmp.Or(*branchRun, e.runID), Remote: *remote, Base: *base, OutDir: *out,
 		Gate: *gate, GateOutput: *gateOutput}
 	finish := func(log *slog.Logger, res runner.RebaseRepairResult, err error) error {
 		return finishRebaseRepair(log, e.output, in.StopReason(), res, err)

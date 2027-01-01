@@ -21,6 +21,10 @@
 # every workflow edit they dropped.
 # With `stage: plan` the model job runs the plan phase alone and
 # `record-plan-stage` records it instead, while check, pr-meta, pr and record are skipped.
+# With `stage: repair` the run's own pull request, open and now conflicting with main, is repaired:
+# after `ticket`, `repair-pull` checks it and bundles its branch, `repair-rebase` (rebase-repair.yml)
+# gives it one agent round, and `repair-push` pushes the result under a lease. Every other job is
+# skipped, so the run's record stays as it was; the dispatcher counts the repairs.
 # Needs the GCP_WIF_PROVIDER, GCP_SERVICE_ACCOUNT, GCP_MODEL_SERVICE_ACCOUNT and
 # WINGMAN_ACCOUNT variables and the wingman environment's keys (infra/README.md). pr-meta marks
 # a PR eligible for auto-merge, and pr-review.yml requests it for an eligible PR at the
@@ -62,9 +66,10 @@ on:
       # stage is the two-stage dispatch's phase: `plan` runs the plan
       # phase alone under the read-only profile and records it; `build` (the
       # default) builds from a plan already recorded. Until the dispatcher sends
-      # `plan`, only build runs, so nothing changes.
+      # `plan`, only build runs, so nothing changes. `repair` resolves the conflict of the run's
+      # open pull request with main and records nothing.
       stage:
-        description: the stage to run — plan or build
+        description: the stage to run — plan, build or repair
         type: string
         default: build
         required: true
@@ -96,7 +101,7 @@ on:
         type: string
         default: opencode-go/deepseek-v4.1-flash
       stage:
-        description: the stage to run — plan or build
+        description: the stage to run — plan, build or repair
         type: string
         default: build
         required: true
@@ -135,6 +140,8 @@ jobs:
       override_model: ${{ steps.read.outputs.override_model }}
       override_review_models: ${{ steps.read.outputs.override_review_models }}
       override_plan_models: ${{ steps.read.outputs.override_plan_models }}
+      # The pull request the run opened, empty until it has.
+      pr_url: ${{ steps.read.outputs.pr_url }}
       # The checksum of the runner binary this job uploads, which the later jobs verify.
       runner_sha256: ${{ steps.runner.outputs.sha256 }}
       # The checksum of the packed checkout, which the check job verifies.
@@ -234,6 +241,7 @@ jobs:
   model:
     name: model ${{ inputs.run_id }}
     needs: ticket
+    if: inputs.stage != 'repair'
     uses: ./.github/workflows/model.yml
     permissions:
       contents: read
@@ -1214,7 +1222,7 @@ jobs:
   record:
     name: record ${{ inputs.run_id }}
     needs: [ticket, model, check, gate-repair, check-repaired, pr-meta, rebase-repair, pr]
-    if: always() && inputs.stage != 'plan' && github.ref == 'refs/heads/main'
+    if: always() && inputs.stage != 'plan' && inputs.stage != 'repair' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1289,3 +1297,148 @@ jobs:
           -failed-gate "$FAILED_GATE" -run-url "$RUN_URL" -attempt "$ATTEMPT"
           -gate-repair "$GATE_REPAIR" -gate-repair-s "$GATE_REPAIR_S"
           -dispatcher-uri "$DISPATCHER_RUN_URI"
+
+  # The repair stage. The run's own record is read for the pull request and never written.
+  #
+  # Refuses a pull request no repair may push to (a person's commit, a file under .github), then
+  # hands the repair, which holds no token, the branch and the main it conflicts with. A pull
+  # request that closed, went back to a draft or conflicts no more leaves conflict=false.
+  repair-pull:
+    name: repair-pull ${{ inputs.run_id }}
+    needs: ticket
+    if: inputs.stage == 'repair'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      conflict: ${{ steps.pull.outputs.conflict }}
+      number: ${{ steps.pull.outputs.number }}
+      branch: ${{ steps.pull.outputs.branch }}
+      branch_run: ${{ steps.pull.outputs.branch_run }}
+      head: ${{ steps.pull.outputs.head }}
+      bundle_sha256: ${{ steps.sums.outputs.bundle_sha256 }}
+      main_sha256: ${{ steps.sums.outputs.main_sha256 }}
+    steps:
+      # Whole history, which brings the pull request's branch too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: $/.github/actions/runner-binary
+        with:
+          sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+
+      - id: pull
+        name: Check the pull request and bundle its branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ needs.ticket.outputs.pr_url }}
+        run: '"$RUNNER_TEMP/runner" repair-pull -pr-url "$PR_URL" -out "$RUNNER_TEMP/repair"'
+
+      - id: sums
+        if: steps.pull.outputs.conflict == 'true'
+        run: |
+          echo "bundle_sha256=$(sha256sum "$RUNNER_TEMP/repair/wingman.bundle" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "main_sha256=$(sha256sum "$RUNNER_TEMP/repair/main.bundle" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - if: steps.pull.outputs.conflict == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bundle
+          path: ${{ runner.temp }}/repair/wingman.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+      - if: steps.pull.outputs.conflict == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: main-bundle
+          path: ${{ runner.temp }}/repair/main.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  repair-rebase:
+    name: repair-rebase ${{ inputs.run_id }}
+    needs: [ticket, repair-pull]
+    if: needs.repair-pull.outputs.conflict == 'true'
+    uses: ./.github/workflows/rebase-repair.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      branch: ${{ needs.repair-pull.outputs.branch }}
+      branch_run: ${{ needs.repair-pull.outputs.branch_run }}
+      model: ${{ needs.ticket.outputs.override_model || needs.ticket.outputs.model }}
+      runner_sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+      bundle: bundle
+      bundle_sha256: ${{ needs.repair-pull.outputs.bundle_sha256 }}
+      main_sha256: ${{ needs.repair-pull.outputs.main_sha256 }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+
+  # The only repair job that can write to GitHub. An App push starts the pull request's workflows,
+  # so a standing auto-merge request is withdrawn and pr-review reads the new head, as after a fix
+  # round. It never asks for the workflows permission.
+  repair-push:
+    name: repair-push ${{ inputs.run_id }}
+    needs: [ticket, repair-pull, repair-rebase]
+    if: needs.repair-pull.outputs.conflict == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: wingman
+      deployment: false
+    timeout-minutes: 10
+    # No id-token grant: this job holds the App token and no cloud identity.
+    permissions: {}
+    steps:
+      # repair-rebase never fails its run, so a repair that wrote nothing fails here.
+      - name: Stop without a repair
+        if: needs.repair-rebase.outputs.outcome != 'resolved'
+        run: |
+          echo "::error::the repair resolved nothing, so the pull request still conflicts"
+          exit 1
+
+      - id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      # Whole history: the checks read the branch as it was and the main it was replayed onto.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      - uses: $/.github/actions/runner-binary
+        with:
+          sha256: ${{ needs.ticket.outputs.runner_sha256 }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rebase-repair
+          path: ${{ runner.temp }}/repair
+
+      - name: Verify the repaired bundle
+        env:
+          BUNDLE_SHA256: ${{ needs.repair-rebase.outputs.bundle_sha256 }}
+        run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/repair/rebase-repair.bundle" | sha256sum --check --strict -
+
+      # The plan keys are here only so repair-push can refuse a commit that carries one.
+      - name: Push the repaired branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ needs.repair-pull.outputs.number }}
+          BRANCH: ${{ needs.repair-pull.outputs.branch }}
+          EXPECTED: ${{ needs.repair-pull.outputs.head }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: >-
+          "$RUNNER_TEMP/runner" repair-push -pr "$PR" -branch "$BRANCH" -expected "$EXPECTED"
+          -bundle "$RUNNER_TEMP/repair/rebase-repair.bundle"

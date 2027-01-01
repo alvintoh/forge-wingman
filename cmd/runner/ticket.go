@@ -62,7 +62,8 @@ func ticket(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 	if err != nil {
 		return err
 	}
-	return writeTicket(*out, e.output, t, rec.ModelLabels)
+	// The repair stage finds its pull request by the page the run recorded.
+	return errors.Join(writeTicket(*out, e.output, t, rec.ModelLabels), writeOutputs(e.output, map[string]string{"pr_url": rec.PRURL}))
 }
 
 // writeTicket writes the ticket to path and the models it named to $GITHUB_OUTPUT.

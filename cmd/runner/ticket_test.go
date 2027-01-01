@@ -163,6 +163,14 @@ func retriedRun(t *testing.T, fields map[string]any) (ctx context.Context, runID
 	}
 }
 
+func TestTicketJobNamesThePullRequestItsRunOpened(t *testing.T) {
+	const url = "https://github.com/o/r/pull/7"
+	_, runID, jobs := retriedRun(t, map[string]any{"pr_url": url})
+	if out := jobs("ticket", "-run-id", runID, "-out", filepath.Join(t.TempDir(), "ticket.json")); !strings.Contains(out, "pr_url="+url+"\n") {
+		t.Errorf("outputs %q lack the pull request", out)
+	}
+}
+
 func TestTicketJobCarriesTheOwnersNoteOfARetryAndNoneOtherwise(t *testing.T) {
 	for name, tt := range map[string]struct {
 		fields map[string]any

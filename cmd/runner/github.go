@@ -52,6 +52,10 @@ type pull struct {
 	Head struct {
 		SHA string `json:"sha"`
 		Ref string `json:"ref"`
+		// Repo is null once the branch's repository is gone.
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		SHA string `json:"sha"`

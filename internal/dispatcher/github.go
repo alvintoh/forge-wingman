@@ -109,9 +109,9 @@ func (g GitHub) SavedChoice(ctx context.Context) runner.ModelChoice {
 // saved, or a read that failed, adds none. A ticket's own model label still wins
 // in the workflow.
 //
-// A claim of the plan stage dispatches with stage=plan, which gates the
-// workflows' jobs onto the plan; every other claim dispatches no stage, which
-// the workflows' own default reads as build.
+// A claim of the plan or the repair stage dispatches with that stage, which gates
+// the workflows' jobs onto it; every other claim dispatches no stage, which the
+// workflows' own default reads as build.
 func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
 	if c.ResumeURL != "" {
 		if err := g.RerunFailedJobs(ctx, c.Repo, c.ResumeURL); err != nil {
@@ -120,8 +120,8 @@ func (g GitHub) Dispatch(ctx context.Context, c Claim) (string, error) {
 		return c.ResumeURL, nil
 	}
 	inputs := map[string]string{"run_id": c.RunID, "attempt": strconv.Itoa(c.Attempt)}
-	if c.Stage == StagePlan {
-		inputs["stage"] = StagePlan
+	if c.Stage == StagePlan || c.Stage == StageRepair {
+		inputs["stage"] = c.Stage
 	}
 	maps.Copy(inputs, modelInputs(g.SavedChoice(ctx)))
 	body, err := json.Marshal(map[string]any{
@@ -1018,10 +1018,12 @@ func decodeClosedPRs(body io.Reader, repo string) ([]ClosedPR, error) {
 type PullCommit struct {
 	SHA string
 	// Login is the account GitHub resolved the author to, empty when it resolved none.
-	Login   string
-	Name    string
-	Email   string
-	Message string
+	Login string
+	// Committer is the account GitHub resolved the committer to, empty when it resolved none.
+	Committer string
+	Name      string
+	Email     string
+	Message   string
 	// Merge is set for a commit with more than one parent.
 	Merge bool
 }
@@ -1055,6 +1057,9 @@ func (g GitHub) listPullCommits(ctx context.Context, repo string, number int) ([
 			Author *struct {
 				Login string `json:"login"`
 			} `json:"author"`
+			Committer *struct {
+				Login string `json:"login"`
+			} `json:"committer"`
 			Commit struct {
 				Message string `json:"message"`
 				Author  struct {
@@ -1071,6 +1076,9 @@ func (g GitHub) listPullCommits(ctx context.Context, repo string, number int) ([
 			if c.Author != nil {
 				commit.Login = c.Author.Login
 			}
+			if c.Committer != nil {
+				commit.Committer = c.Committer.Login
+			}
 			out = append(out, commit)
 		}
 		return nil
@@ -1079,6 +1087,36 @@ func (g GitHub) listPullCommits(ctx context.Context, repo string, number int) ([
 		return nil, false, err
 	}
 	return out, capped, nil
+}
+
+// PullFiles lists every path pull request number changes, a rename under both its
+// names, failing rather than returning a listing that may have been cut off.
+func (g GitHub) PullFiles(ctx context.Context, repo string, number int) ([]string, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d/files?per_page=%d", g.endpoint(), repo, number, closedPRsPerPage)
+	var paths []string
+	capped, err := g.paged(ctx, endpoint, fmt.Sprintf("list the files of %s#%d", repo, number), func(body io.Reader) error {
+		var page []struct {
+			Filename string `json:"filename"`
+			Previous string `json:"previous_filename"`
+		}
+		if err := json.NewDecoder(io.LimitReader(body, maxPullsResponseBytes)).Decode(&page); err != nil {
+			return fmt.Errorf("decoding the files of %s#%d: %w", repo, number, err)
+		}
+		for _, f := range page {
+			paths = append(paths, f.Filename)
+			if f.Previous != "" {
+				paths = append(paths, f.Previous)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if capped {
+		return nil, fmt.Errorf("%s#%d changes more files than a listing of %d pages holds", repo, number, maxListPages)
+	}
+	return paths, nil
 }
 
 // Commits returns the commits of pull request number, each with who GitHub

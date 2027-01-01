@@ -75,10 +75,12 @@ const (
 // The stages of a run the two-stage dispatch splits it into: `plan` runs the
 // plan phase alone under the read-only profile, `build` builds from a plan
 // already recorded. A claim of neither — the shape a single-stage run takes —
-// plans and builds in one job.
+// plans and builds in one job. `repair` resolves an open pull request's conflict
+// with main and is never a stage of the run's own record.
 const (
-	StagePlan  = "plan"
-	StageBuild = "build"
+	StagePlan   = "plan"
+	StageBuild  = "build"
+	StageRepair = "repair"
 )
 
 // Limits are the concurrency ceilings admission holds beside N.

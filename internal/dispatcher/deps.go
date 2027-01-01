@@ -122,6 +122,10 @@ type Deps struct {
 	Runs RunReader
 	// Minutes keeps the per-account GitHub Actions minutes pauses.
 	Minutes GitHubMinutesStore
+	// ConflictedPulls reads what a conflicting pull request holds, and
+	// PullRepairs counts and claims the repairs of each.
+	ConflictedPulls ConflictedPulls
+	PullRepairs     PullRepairs
 }
 
 // missing names the first dependency left unset, or "" when all are wired.
@@ -160,6 +164,8 @@ func (d Deps) missing() string {
 		{"Teller", d.Teller != nil},
 		{"Runs", d.Runs != nil},
 		{"Minutes", d.Minutes != nil},
+		{"ConflictedPulls", d.ConflictedPulls != nil},
+		{"PullRepairs", d.PullRepairs != nil},
 	} {
 		if !dep.set {
 			return dep.name

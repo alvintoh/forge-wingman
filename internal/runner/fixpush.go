@@ -40,6 +40,13 @@ const (
 	// FixPushWorkflowRefused: GitHub refused the commit's change to a workflow
 	// file, which the pushing App holds no permission to make.
 	FixPushWorkflowRefused FixPushReason = "workflow-push-refused"
+	// FixPushNotReady: the pull request closed or went back to a draft, so a
+	// repair of it is no longer wanted.
+	FixPushNotReady FixPushReason = "not-ready"
+	// FixPushPersonCommit: the branch holds a commit that is not provably a bot's.
+	FixPushPersonCommit FixPushReason = "person-commit"
+	// FixPushOutsidePull: the repaired branch changes a file the pull request did not.
+	FixPushOutsidePull FixPushReason = "outside-pull-request"
 	// FixPushProtectedPath: the commit adds, edits or deletes a protected path or
 	// migration.
 	FixPushProtectedPath FixPushReason = "protected-path"
@@ -79,6 +86,9 @@ type FixPushHead struct {
 	// Merged reports a pull request that has already merged, whose branch takes no
 	// further commit.
 	Merged bool
+	// NotReady reports a pull request that is closed or a draft. Only a repair
+	// refuses on it: a fix round may still be finishing one.
+	NotReady bool
 }
 
 // FixPushInput is what one fix push needs. Head reads the pull request's current
@@ -165,7 +175,7 @@ func FixPush(ctx context.Context, in FixPushInput) (string, error) {
 	if err := checkHead(ctx, in); err != nil {
 		return "", err
 	}
-	if err := push(ctx, bin, in); err != nil {
+	if err := push(ctx, bin, in, tip); err != nil {
 		return "", err
 	}
 	return tip, nil
@@ -268,14 +278,14 @@ func checkIncoming(ctx context.Context, bin string, in FixPushInput, tip string)
 	return nil
 }
 
-// push sends incomingRef to the branch under a lease on the expected head. A
+// push sends the checked commit tip to the branch under a lease on the expected head. A
 // push the lease or GitHub's workflow permission refuses is a refusal; any
 // other failure is an error. It is run once, and git's own config (the
 // checkout's credential) applies: runGit hides only the global and system
 // config.
-func push(ctx context.Context, bin string, in FixPushInput) error {
+func push(ctx context.Context, bin string, in FixPushInput, tip string) error {
 	lease := "--force-with-lease=refs/heads/" + in.Branch + ":" + in.Expected
-	_, err := runGit(ctx, bin, in.Repo, nil, "push", lease, in.Remote, incomingRef+":refs/heads/"+in.Branch)
+	_, err := runGit(ctx, bin, in.Repo, nil, "push", lease, in.Remote, tip+":refs/heads/"+in.Branch)
 	if err == nil {
 		return nil
 	}

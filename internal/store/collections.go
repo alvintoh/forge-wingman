@@ -5,6 +5,7 @@ package store
 const (
 	githubMinutesCollection   = "github_minutes"
 	noticesCollection         = "notices"
+	pullRepairsCollection     = "pull_repairs"
 	rejectedTicketsCollection = "rejected_tickets"
 	rulesetMarksCollection    = "ruleset_marks"
 	sessionBindingsCollection = "session_bindings"

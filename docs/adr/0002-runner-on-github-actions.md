@@ -122,6 +122,9 @@ repository, 4 vCPU / 16 GB on a public one, with a 6-hour job ceiling against
   *(Updated 2026-12-30: a build with one failing gate may also spend a gate repair, at
   most 35 minutes, and a second check, at most 45. With a clash as well, a run can bill up
   to about 115 minutes more than the cap in repairs and their check.)*
+  *(Updated 2027-01-01: a pull request that conflicts with main after it opened may get
+  at most 2 repairs, each a workflow run of its own. One bills up to about 65 minutes, its
+  three jobs' timeouts and the ticket job's, and is not counted in the run's 120.)*
 
 - ⚠️ **Run VOLUME is unresolved and is deliberately recorded as a range.** This
   record and `prd-v1`'s constraints say ~100 runs/month; `adr/0004` says ~300. They

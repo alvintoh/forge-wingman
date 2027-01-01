@@ -229,13 +229,13 @@ func TestRunWorkflowGatesTheStageOnTheDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(yml)
-	if want := "      stage:\n        description: the stage to run — plan or build\n        type: string\n        default: build\n        required: true\n"; !strings.Contains(s, want) {
+	if want := "      stage:\n        description: the stage to run — plan, build or repair\n        type: string\n        default: build\n        required: true\n"; !strings.Contains(s, want) {
 		t.Errorf("run.yml lacks the stage input:\n%q", want)
 	}
 	for _, want := range []string{
 		"stage: ${{ inputs.stage }}",
 		"if: inputs.stage != 'plan' && needs.model.outputs.changed == 'true'\n",
-		"if: always() && inputs.stage != 'plan' && github.ref == 'refs/heads/main'\n",
+		"if: always() && inputs.stage != 'plan' && inputs.stage != 'repair' && github.ref == 'refs/heads/main'\n",
 		"  record-plan-stage:\n",
 		"if: always() && github.ref == 'refs/heads/main' && inputs.stage == 'plan'",
 		"record-plan-stage\n          -run-id \"$RUN_ID\" -plan-file \"$RUNNER_TEMP/plan.json\" -dispatcher-uri \"$DISPATCHER_RUN_URI\"",

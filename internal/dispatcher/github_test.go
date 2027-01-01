@@ -364,13 +364,15 @@ func TestGitHubDispatchesTheStageAPlanStageClaimNames(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	claim := Claim{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1, Stage: StagePlan}
-	if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
-		Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim); err != nil {
-		t.Fatal(err)
-	}
-	if len(inputs) != 3 || inputs["stage"] != StagePlan {
-		t.Fatalf("inputs = %v, want the run id, attempt and stage=%s", inputs, StagePlan)
+	for _, stage := range []string{StagePlan, StageRepair} {
+		claim := Claim{RunID: "FRG-18", Repo: "octo/scratch", Priority: 1, Stage: stage}
+		if _, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Workflow: "run.yml",
+			Branch: "main", Client: srv.Client()}).Dispatch(context.Background(), claim); err != nil {
+			t.Fatal(err)
+		}
+		if len(inputs) != 3 || inputs["stage"] != stage {
+			t.Fatalf("inputs = %v, want the run id, attempt and stage=%s", inputs, stage)
+		}
 	}
 }
 
@@ -975,7 +977,7 @@ func TestGitHubListsThePullRequestsCommitsAcrossPages(t *testing.T) {
 		}
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/octo/scratch/pulls/7/commits?per_page=100&page=2>; rel="next"`, srv.URL))
 		_, _ = io.WriteString(w, `[
-			{"sha":"aaaa","author":{"login":"github-actions[bot]"},"commit":{"message":"feat: add","author":{"name":"github-actions[bot]","email":"bot@example.com"}}},
+			{"sha":"aaaa","author":{"login":"github-actions[bot]"},"committer":{"login":"web-flow"},"commit":{"message":"feat: add","author":{"name":"github-actions[bot]","email":"bot@example.com"}}},
 			{"sha":"bbbb","author":{"login":"alvintoh"},"commit":{"message":"fix: review","author":{"name":"the owner","email":"owner@example.com"}}}
 		]`)
 	}))
@@ -986,7 +988,7 @@ func TestGitHubListsThePullRequestsCommitsAcrossPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PullCommit{
-		{SHA: "aaaa", Login: "github-actions[bot]", Name: "github-actions[bot]", Email: "bot@example.com", Message: "feat: add"},
+		{SHA: "aaaa", Login: "github-actions[bot]", Committer: "web-flow", Name: "github-actions[bot]", Email: "bot@example.com", Message: "feat: add"},
 		{SHA: "bbbb", Login: "alvintoh", Name: "the owner", Email: "owner@example.com", Message: "fix: review"},
 		{SHA: "cccc", Name: "the owner", Email: "owner@example.com", Message: "tidy"},
 	}

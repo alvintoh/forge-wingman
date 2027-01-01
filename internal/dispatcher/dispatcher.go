@@ -204,6 +204,13 @@ func poll(ctx context.Context, d Deps, c Config) (Result, error) {
 		res.openPulls, res.openPullsAt = prs.byRepo, prs.readAt
 	}
 	LogPhase(d.Logger, "openPRs", start, d.Now())
+	// Ahead of the claim walk: a full queue would otherwise take every slot a
+	// finished run frees, and its pull request would never be repaired.
+	start = d.Now()
+	repairCtx, cancelRepair := context.WithTimeout(ctx, pullRepairTimeout)
+	repairConflicted(repairCtx, d, c, heldOnLabel, minutes, history, prs.byRepo)
+	cancelRepair()
+	LogPhase(d.Logger, "pullRepairs", start, d.Now())
 	start = d.Now()
 	var claims []Claim
 	var claimErr error

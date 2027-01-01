@@ -261,7 +261,7 @@ func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
 	stage := []string{"GOOGLE_CLOUD_PROJECT", "RUNNER_TEMP", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"}
 	want := map[string][]string{
 		"agent-probe": nil, "egress-proxy": nil, "fix-await": nil, "fix-push": nil, "note-fix-rounds": nil, "plan-smoke": nil,
-		"pr": nil, "pr-review": nil, "pr-review-context": nil, "pr-review-post": nil, "review-smoke": nil, "size": nil,
+		"pr": nil, "pr-review": nil, "pr-review-context": nil, "pr-review-post": nil, "repair-pull": nil, "repair-push": nil, "review-smoke": nil, "size": nil,
 		"auto-merge": project, "backfill-queued-at": project, "enable-provider": project, "firestore-copy": project, "firestore-reshape-cleanup": project, "peak-mode": project,
 		"plan-define": project, "plan-list": project, "plan-optin": project, "plan-reply": project,
 		"plan-verdict": project, "plans-refresh": project, "pr-meta": project, "project-add": project,

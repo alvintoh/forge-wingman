@@ -638,11 +638,14 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 				RulesetMarks: store.NewRulesetMarks(fsc),
 				Runs:         gh,
 				Minutes:      store.NewGitHubMinutes(fsc),
-				Decisions:    queue,
-				Elicit:       webhook.Linear{Tokens: tokens},
-				Teller:       webhook.Linear{Tokens: tokens},
-				Logger:       logger,
-				Now:          time.Now,
+				// A repair's slot is a reservation in the queue's own ledger.
+				ConflictedPulls: gh,
+				PullRepairs:     queue,
+				Decisions:       queue,
+				Elicit:          webhook.Linear{Tokens: tokens},
+				Teller:          webhook.Linear{Tokens: tokens},
+				Logger:          logger,
+				Now:             time.Now,
 			}, pollWith)
 			return err
 		}, nil

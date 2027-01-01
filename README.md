@@ -288,6 +288,18 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `held_work
   in one argument. Like a rebase repair, it refuses to start beside a GitHub token and uploads
   each call's transcript, under the `gate-repair` phase; neither adds its agent cost to the
   run record.
+- A pull request that conflicts with `main` after it opened is repaired too. Each poll starts one
+  rebase repair, as `run.yml` at `stage: repair`, of a runner's pull request that is open, not a
+  draft and conflicting, while its ticket is still delegated and not on hold. It waits wherever any
+  other dispatch would: a paused project, the runs in flight, a spent budget or minutes. The branch
+  is replayed onto `main` and pushed only if its head has not moved, so the pull request's checks
+  and review run again; the run's record is not changed.
+  - A pull request gets at most 2 repairs, counted in `pull_repairs/<repository>#<number>` before
+    each is dispatched. A third conflict raises a notice.
+  - A branch holding a commit a person made, or any change under `.github/`, is never pushed to,
+    and a notice says so once. A bot's own update of the branch from `main` is not a person's.
+  - The push refuses a file the pull request did not already change, and a protected path or a
+    migration that reads differently from a plain merge of `main`.
 - The gates run in the file's order and stop at the first failure. Each command is a list,
   run without a shell. One round of them may take 22 minutes in all; a gate still running
   then has failed.
