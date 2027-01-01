@@ -1,4 +1,10 @@
 {
+  "held_workflows": [
+    ".github/workflows/agent-image.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/deploy-dispatcher.yml",
+    ".github/workflows/deploy-surface.yml"
+  ],
   "protected": [
     "cmd/runner/auto_merge.go",
     "cmd/runner/pr_meta.go",
