@@ -124,6 +124,31 @@ func TestBundleChangedFilesRefusesAnotherRunsBranch(t *testing.T) {
 	}
 }
 
+func TestBundleChangedFilesTakesNoRefButTheBranch(t *testing.T) {
+	for name, ref := range map[string]string{"the branch's own name": "", "the base's name": "origin/main"} {
+		t.Run(name, func(t *testing.T) {
+			bundle, work, branch, repo := bundleRepo(t, "42")
+			if ref == "" {
+				ref = branch
+			}
+			b := Bundle{Path: bundle, Repo: work, Branch: branch, Base: "refs/remotes/origin/main", RunID: "42"}
+			mustGit(t, work, "tag", ref, "HEAD")
+			if got, err := b.ChangedFiles(context.Background()); err != nil || !slices.Equal(got, []string{"a.go", "internal/b.go"}) {
+				t.Fatalf("with the tag in the checkout: %q, %v", got, err)
+			}
+			mustGit(t, work, "tag", "-d", ref)
+			mustGit(t, repo, "tag", ref, "refs/heads/"+branch)
+			mustGit(t, repo, "bundle", "create", bundle, "main~1..refs/heads/"+branch, "refs/tags/"+ref)
+			if _, err := b.ChangedFiles(context.Background()); err == nil || !strings.Contains(err.Error(), "lists 2 refs") {
+				t.Fatalf("err = %v, want the bundle refused", err)
+			}
+			if tags := mustGit(t, work, "tag"); tags != "" {
+				t.Errorf("the checkout took the tags %q", tags)
+			}
+		})
+	}
+}
+
 func TestBundleChangedFilesNeedsABundle(t *testing.T) {
 	_, work, branch, _ := bundleRepo(t, "42")
 	_, err := Bundle{Repo: work, Branch: branch, Base: "origin/main", RunID: "42"}.

@@ -32,7 +32,7 @@ const workRepo = "."
 // mainRef is the ref the branch's changed files are measured against. It is the
 // main the job checked out, whose history holds every commit a run is based on —
 // which is why the checkout fetches it whole rather than its tip alone.
-const mainRef = "origin/main"
+const mainRef = "refs/remotes/origin/main"
 
 // prMeta writes the PR's title, body, the branch segment the pushed branch must
 // carry, whether it opens as a draft and whether to mark it eligible for
@@ -150,10 +150,11 @@ func prMeta(ctx context.Context, logger *slog.Logger, e env, args []string) erro
 		Retried:             retried,
 		TicketChanged:       ticketChanged,
 		TicketChangedUnread: ticketChangedUnread,
+		KeptWorkflows:       checks.KeptWorkflowsNote(changed, mergeChecks(checks)),
 		GateRepair:          gateRepairNote,
 		Repaired:            repair == runner.RebaseRepairResolved,
 	}
-	check.Protected.Migrations = checks.ChangedMigrations(ctx, workRepo, mainRef, *branch, changed)
+	check.Protected.Migrations = checks.ChangedMigrations(ctx, workRepo, mainRef, "refs/heads/"+*branch, changed)
 	verdict := decideAutoMerge(ctx, logger, *runID, *repository, store.NewAutoMergeSwitches(fsc), store.NewRewrites(fsc),
 		rec.Ticket(), sum, failedGate, check)
 	check.FrontEndOn = verdict.FrontEndOn
@@ -289,6 +290,9 @@ type prCheck struct {
 	// TicketChangedUnread is set when that record could not be read, which
 	// leaves the change unknown rather than absent.
 	TicketChangedUnread bool
+	// KeptWorkflows is the PR body's note on the workflow edits the branch carries,
+	// nil when it carries none or the repository lets a build make none.
+	KeptWorkflows []string
 	// GateRepair is the PR body's note on the gate repair, nil when none ran.
 	GateRepair []string
 	// Repaired is set when an agent fixed the failing gate after the build ended.
@@ -712,7 +716,8 @@ func buildSummary(logger *slog.Logger, raw, attemptID string, t runner.Ticket, n
 // it a draft.
 func renderPR(tmpl string, rec runner.Record, sum runner.Summary, failedGate, runURL, loopDetail string, check prCheck) (title, body string, err error) {
 	t := rec.Ticket()
-	notes := append(sum.WorkflowChangesNote(), sum.SecondTryNote()...)
+	notes := append(slices.Clone(check.KeptWorkflows), sum.WorkflowChangesNote()...)
+	notes = append(notes, sum.SecondTryNote()...)
 	notes = append(notes, check.GateRepair...)
 	if rec.ResumeNote != "" {
 		notes = append(notes, "", "**Built again:** "+rec.ResumeNote)

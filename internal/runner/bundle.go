@@ -66,11 +66,32 @@ func (b Bundle) ChangedFiles(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("finding git: %w", err)
 	}
 	ref := "refs/heads/" + b.Branch
-	fetch := []string{"-c", "transfer.fsckObjects=true", "fetch", b.Path, ref + ":" + ref}
+	if _, _, err := bundleHead(ctx, bin, b.Repo, b.Path); err != nil {
+		return nil, err
+	}
+	fetch := []string{"-c", "transfer.fsckObjects=true", "fetch", "--no-tags", b.Path, ref + ":" + ref}
 	if _, err := runGit(ctx, bin, b.Repo, nil, fetch...); err != nil {
 		return nil, fmt.Errorf("fetching the branch from the bundle: %s", detail(err))
 	}
-	return branchFiles(ctx, bin, b.Repo, b.Base, b.Branch)
+	return branchFiles(ctx, bin, b.Repo, b.Base, ref)
+}
+
+// bundleHead is the commit and name of the one branch the bundle lists. A bundle
+// that lists any other ref is refused: a tag would win over a branch of its name.
+func bundleHead(ctx context.Context, bin, repo, bundle string) (sha, branch string, err error) {
+	out, err := runGit(ctx, bin, repo, nil, "bundle", "list-heads", bundle)
+	if err != nil {
+		return "", "", fmt.Errorf("reading the bundle: %s", detail(err))
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 1 {
+		return "", "", fmt.Errorf("the bundle lists %d refs, want 1", len(lines))
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) != 2 || !strings.HasPrefix(fields[1], "refs/heads/") {
+		return "", "", fmt.Errorf("the bundle's ref %q is not a branch", lines[0])
+	}
+	return fields[0], strings.TrimPrefix(fields[1], "refs/heads/"), nil
 }
 
 // branchFiles are the files branch changes in repo since its merge base with base.

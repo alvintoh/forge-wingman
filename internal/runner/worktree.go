@@ -38,6 +38,9 @@ type Worktree struct {
 	// committedOnly leaves every uncommitted file out of the change, so it is the
 	// branch's commits and nothing else.
 	committedOnly bool
+	// heldWorkflows are the workflow files a build may not change, set only where
+	// it may keep an edit of any other. Nil puts every workflow edit back.
+	heldWorkflows []string
 }
 
 // AddWorktree creates a worktree at dir on a branch cut from repo's HEAD,

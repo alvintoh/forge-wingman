@@ -151,14 +151,20 @@ func (m *mainGate) judgeFiles(cfg *runner.ChecksConfig, files []changedFile, err
 // judgeRules holds the merge while required, the checks main's rules require,
 // lacks one that cfg names, or that MergeChecks does where cfg names none.
 func (m *mainGate) judgeRules(cfg *runner.ChecksConfig, required []string) {
-	m.Checks = dispatcher.MergeChecks()
-	if cfg != nil && len(cfg.MergeChecks) > 0 {
-		m.Checks = cfg.MergeChecks
-	}
+	m.Checks = mergeChecks(cfg)
 	missing := slices.DeleteFunc(slices.Clone(m.Checks), func(c string) bool { return slices.Contains(required, c) })
 	if len(missing) > 0 {
 		m.hold(checksNotRequiredReason, "main's rules do not require the "+codeList(missing)+" "+plural(len(missing), "check", "checks"), nil)
 	}
+}
+
+// mergeChecks is the checks cfg says a merge needs, or the defaults where it
+// names none.
+func mergeChecks(cfg *runner.ChecksConfig) []string {
+	if cfg != nil && len(cfg.MergeChecks) > 0 {
+		return cfg.MergeChecks
+	}
+	return dispatcher.MergeChecks()
 }
 
 // mainChecksConfig is main's checks file, judged as LoadChecksConfig judges a

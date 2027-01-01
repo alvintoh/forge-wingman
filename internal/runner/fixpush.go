@@ -194,19 +194,11 @@ func checkHead(ctx context.Context, in FixPushInput) error {
 // pull request's branch, fetches that branch to incomingRef with its objects
 // checked as they arrive and returns the commit it points at.
 func fetchIncoming(ctx context.Context, bin string, in FixPushInput) (string, error) {
-	out, err := runGit(ctx, bin, in.Repo, nil, "bundle", "list-heads", in.Bundle)
+	tip, name, err := bundleHead(ctx, bin, in.Repo, in.Bundle)
 	if err != nil {
-		return "", refuse(FixPushBundleRefs, "reading the bundle: %s", detail(err))
+		return "", refuse(FixPushBundleRefs, "%s", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 1 {
-		return "", refuse(FixPushBundleRefs, "the bundle lists %d refs, want 1", len(lines))
-	}
-	fields := strings.Fields(lines[0])
-	if len(fields) != 2 || !strings.HasPrefix(fields[1], "refs/heads/") {
-		return "", refuse(FixPushBundleRefs, "the bundle's ref %q is not a branch", lines[0])
-	}
-	if name := strings.TrimPrefix(fields[1], "refs/heads/"); name != in.Branch {
+	if name != in.Branch {
 		return "", refuse(FixPushWrongBranch, "the bundle carries %s, not %s", name, in.Branch)
 	}
 	fetch := []string{"-c", "transfer.fsckObjects=true", "fetch", "--no-tags", in.Bundle, "+refs/heads/" + in.Branch + ":" + incomingRef}
@@ -220,7 +212,7 @@ func fetchIncoming(ctx context.Context, bin string, in FixPushInput) (string, er
 	if t := strings.TrimSpace(string(kind)); t != "commit" {
 		return "", refuse(FixPushBundleRefs, "the bundle's ref names a %s, not a commit", t)
 	}
-	return fields[0], nil
+	return tip, nil
 }
 
 // checkIncoming runs the shape checks on the commit at tip, in the order a

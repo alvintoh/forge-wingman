@@ -262,7 +262,10 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
     the dropped lines (fenced and shortened), and a run with nothing else changed stops with
     `workflow-change` before any review. The commit checks once more that the branch differs from its
     base nowhere under `.github/workflows/`, and a push GitHub still refuses stays
-    `workflow-push-refused`.
+    `workflow-push-refused`. *Updated (2027-01-01, FRG-583):* where the trusted checks file lists
+    `held_workflows`, a build keeps its edit of a workflow that list does not hold, and the `pr` job
+    checks the branch's commits against `main`'s list before one step asks the App for Workflows to
+    push it. Without the list, and in every fix round and repair, nothing changes.
     *Updated (2026-12-23):* a run withdrawn because its ticket closed or was taken back is an
     ended run here, so START skips its ticket; delegating the ticket by hand returns the run on
     the next poll, with no `runner requeue`.

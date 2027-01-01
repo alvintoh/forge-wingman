@@ -151,15 +151,15 @@ this file as project memory, so the rules below reach the run.
 
 - **A ticket whose change reaches what a workflow job receives names the existing path for it and
   ends with "Do not edit anything under `.github/workflows/`."** The runner meets a criterion by the
-  shortest edit, and a job's inputs live in a workflow its App may not push, so an unnamed path sends
-  the build into `run.yml`, where the edit is put back and the criterion stays unmet (a run that
-  changed nothing else stops with `workflow-change`). *(Judgment call. Verified 2026-11-19 on
-  FRG-342, which edited `run.yml` to pass a model the run row already carries; FRG-332 named a
+  shortest edit, and a job's inputs live in a workflow, so an unnamed path sends the build into
+  `run.yml`. Unless `held_workflows` allows that edit, it is put back and the criterion stays unmet
+  (a run that changed nothing else stops with `workflow-change`); an allowed edit waits for the
+  owner. *(Judgment call. Verified 2026-11-19 on FRG-342, which edited `run.yml` to pass a model the run row already carries; FRG-332 named a
   workflow file outright, 2026-11-16.)*
 
-- **A ticket mixing code and workflow edits is split before it is delegated.** The runner's
-  App holds no `workflows` permission, so a run drops any `.github/workflows/`
-  edit and one criterion naming a workflow file makes the whole ticket the owner's: put the code criteria in the ticket the runner builds, with the
+- **A ticket mixing code and workflow edits is split before it is delegated,** unless the target's
+  `.wingman/checks.json` lists `held_workflows` and the workflow is one a build may edit (README).
+  Otherwise a run drops any `.github/workflows/` edit and one criterion naming a workflow file makes the whole ticket the owner's: put the code criteria in the ticket the runner builds, with the
   exemption sentence, and the workflow criteria in a separate ticket for the owner. **A
   blocked-by link names a code dependency only, never a ticket waiting on live legs:** a merged
   PR's ticket stays In Review until its live legs run, and the dispatcher treats a blocker as open
@@ -332,7 +332,8 @@ it changes a protected path, a waiting migration or `.github/`, or left generate
 out of its diff. The specialist
 and risk holds are gone and the rewrite rate is a guideline only. A run's own workflow
 edit is put back and quoted in its PR body, which holds nothing; a run that changed
-nothing else stops with `workflow-change`. `ci.yml` runs from the PR's own copy, so a PR
+nothing else stops with `workflow-change`. Where the checks file lists `held_workflows`, a build
+keeps its edit of any other workflow, and that PR waits like every change under `.github/`. `ci.yml` runs from the PR's own copy, so a PR
 that edits it runs its own required checks, which is one reason such a PR waits. GitHub has its
 own check of this, `owner-paths` (`infra/README.md`): the owner approves the newest commit, then
 re-runs it.

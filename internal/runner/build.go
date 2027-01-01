@@ -371,6 +371,11 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		if err != nil {
 			return stopWith(OutcomeInfraFailure, StopWorktree, err)
 		}
+		if cfg != nil {
+			if wt.heldWorkflows, err = allHeldWorkflows(ctx, wt.git, wt.Base, cfg.HeldWorkflows); err != nil {
+				return stopWith(OutcomeInfraFailure, StopWorktree, err)
+			}
+		}
 		sum.Branch = pushBranch
 		d.Logger.Info("worktreeCreated", "path", wt.Dir, "branch", wt.Branch, "push", pushBranch)
 		return nil
