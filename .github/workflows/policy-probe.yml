@@ -1,0 +1,13 @@
+# A test of the Actions policy, never to be merged: it must not start.
+name: policy-probe
+on:
+  push:
+  pull_request:
+  create:
+permissions: {}
+jobs:
+  print:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "the policy did not stop this"
