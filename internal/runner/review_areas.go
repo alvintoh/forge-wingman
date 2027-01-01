@@ -81,6 +81,15 @@ func (a ReviewArea) clone() ReviewArea {
 	return a
 }
 
+// PrimaryModel is the first model listed for the area, the one its specialist
+// runs first; empty when the area lists none.
+func (a ReviewArea) PrimaryModel() string {
+	if len(a.Models) == 0 {
+		return ""
+	}
+	return a.Models[0]
+}
+
 // matchPath reports whether file matches the glob pattern; see ReviewArea.Paths.
 // Matching is case-sensitive and on whole paths, so `infra/**` does not match
 // `infra.md`.
