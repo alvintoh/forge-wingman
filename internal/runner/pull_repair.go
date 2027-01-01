@@ -20,19 +20,22 @@ const (
 	repairMainRef      = "refs/remotes/origin/main"
 )
 
-const (
-	// githubFolder is where a repair changes nothing and a pull request that
-	// changes anything is the owner's: pushing a workflow edit needs a permission a
-	// repair never holds.
-	githubFolder = ".github"
-	// githubCommitterEmail is the committer GitHub records on a commit it makes itself.
-	githubCommitterEmail = "noreply@github.com"
-)
+// RepairRefusedNote opens the annotation repair-pull leaves for a refusal the same
+// head would meet again, followed by its FixPushReason, which the poll reads.
+const RepairRefusedNote = "pull request repair refused: "
 
-var (
-	runIDDigits = regexp.MustCompile(`^[0-9]+$`)
-	botEmail    = regexp.MustCompile(`^([0-9]+\+)?[A-Za-z0-9-]+\[bot\]@users\.noreply\.github\.com$`)
-)
+// symlinkMode is how git records a symbolic link.
+const symlinkMode = "120000"
+
+// maxResolvedNamed is how many resolved files the pull request is told by name.
+const maxResolvedNamed = 20
+
+var runIDDigits = regexp.MustCompile(`^[0-9]+$`)
+
+// InGitHubFolder reports whether p is .github or under it, in any letter case. A
+// repair changes nothing there and leaves a pull request that does to the owner:
+// pushing a workflow edit needs a permission a repair never holds.
+func InGitHubFolder(p string) bool { return inGitHubDir(p) }
 
 // PullRepairInput is the open pull request a repair starts from. Repo is a whole
 // checkout of main whose HEAD is the main the branch is replayed onto.
@@ -41,6 +44,9 @@ type PullRepairInput struct {
 	Branch   string
 	Expected string
 	OutDir   string
+	// GitHubMade reports whether GitHub itself made the commit sha: its committer is
+	// GitHub's own account and GitHub verified the signature.
+	GitHubMade func(ctx context.Context, sha string) (bool, error)
 }
 
 // PreparedRepair is what a repair of an open pull request starts from. Conflicts
@@ -68,7 +74,7 @@ func PreparePullRepair(ctx context.Context, in PullRepairInput) (PreparedRepair,
 	if err != nil {
 		return PreparedRepair{}, fmt.Errorf("finding git: %w", err)
 	}
-	if _, err := readPullBranch(ctx, bin, in.Repo, in.Expected); err != nil {
+	if _, err := readPullBranch(ctx, bin, in.Repo, in.Expected, in.GitHubMade); err != nil {
 		return PreparedRepair{}, err
 	}
 	merged, err := mergeTrees(ctx, bin, in.Repo, "HEAD", in.Expected)
@@ -77,6 +83,13 @@ func PreparePullRepair(ctx context.Context, in PullRepairInput) (PreparedRepair,
 	}
 	if len(merged.conflicts) == 0 {
 		return PreparedRepair{BranchRun: branchRun}, nil
+	}
+	cfg, err := LoadChecksConfig(ctx, in.Repo)
+	if err != nil {
+		return PreparedRepair{}, fmt.Errorf("reading the protected paths and migrations: %w", err)
+	}
+	if i := slices.IndexFunc(merged.conflicts, func(p string) bool { return repairLocked(cfg, p) }); i >= 0 {
+		return PreparedRepair{}, refuse(FixPushProtectedPath, "the conflict is in the protected path or migration %q", merged.conflicts[i])
 	}
 	if err := os.MkdirAll(in.OutDir, 0o700); err != nil {
 		return PreparedRepair{}, fmt.Errorf("creating %s: %w", in.OutDir, err)
@@ -111,59 +124,89 @@ func runIDOf(branch string) string {
 	return id
 }
 
+// PushedRepair is a repaired branch as it was pushed: its tip, the main it sits on,
+// and the conflicted files the agent resolved, generated ones left out.
+type PushedRepair struct {
+	SHA      string
+	Main     string
+	Resolved []string
+}
+
+// Note tells the pull request what the agent resolved, empty when it resolved nothing.
+func (p PushedRepair) Note() string {
+	if len(p.Resolved) == 0 {
+		return ""
+	}
+	var files []string
+	for _, f := range p.Resolved[:min(len(p.Resolved), maxResolvedNamed)] {
+		files = append(files, codeSpan(truncate(f, maxProtectedPathChars)))
+	}
+	named := strings.Join(files, ", ")
+	if more := len(p.Resolved) - len(files); more > 0 {
+		named += fmt.Sprintf(" and %d more", more)
+	}
+	return fmt.Sprintf("An agent resolved a conflict with main at %s in %s.", p.Main, named)
+}
+
 // PullRepairPush pushes a repaired branch onto its open pull request when it
-// passes every check, and returns the pushed sha; anything else is refused with a
+// passes every check, and returns what it pushed; anything else is refused with a
 // *FixPushRefusal and nothing is pushed. in.Repo's HEAD is the main the branch was
 // replayed onto. The bundle is untrusted, as FixPush's is: what it may hold is
 // bounded by what the pull request already held, read again here from the head
 // GitHub names.
-func PullRepairPush(ctx context.Context, in FixPushInput) (string, error) {
+func PullRepairPush(ctx context.Context, in FixPushInput) (PushedRepair, error) {
 	if err := in.Validate(); err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
 	bin, err := exec.LookPath("git")
 	if err != nil {
-		return "", fmt.Errorf("finding git: %w", err)
+		return PushedRepair{}, fmt.Errorf("finding git: %w", err)
 	}
 	if err := checkReadyHead(ctx, in); err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
-	before, err := readPullBranch(ctx, bin, in.Repo, in.Expected)
+	before, err := readPullBranch(ctx, bin, in.Repo, in.Expected, in.GitHubMade)
 	if err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
 	tip, err := fetchIncoming(ctx, bin, in)
 	if err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
 	defer func() { _, _ = runGit(context.WithoutCancel(ctx), bin, in.Repo, nil, "update-ref", "-d", incomingRef) }()
-	if err := checkRepaired(ctx, bin, in, before, tip); err != nil {
-		return "", err
+	pushed, err := checkRepaired(ctx, bin, in, before, tip)
+	if err != nil {
+		return PushedRepair{}, err
 	}
 	if err := checkReadyHead(ctx, in); err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
 	if err := push(ctx, bin, in, tip); err != nil {
-		return "", err
+		return PushedRepair{}, err
 	}
-	return tip, nil
+	return pushed, nil
 }
 
-// checkReadyHead is checkHead for a repair, which a closed or drafted pull
-// request no longer wants.
+// checkReadyHead is checkHead for a repair, which a pull request closed, drafted or
+// moved to another base no longer wants, and which pushes nothing while auto-merge
+// is requested.
 func checkReadyHead(ctx context.Context, in FixPushInput) error {
-	notReady := false
+	var head FixPushHead
 	read := in.Head
-	in.Head = func(ctx context.Context) (FixPushHead, error) {
-		head, err := read(ctx)
-		notReady = head.NotReady && !head.Merged
+	in.Head = func(ctx context.Context) (_ FixPushHead, err error) {
+		head, err = read(ctx)
 		return head, err
 	}
 	if err := checkHead(ctx, in); err != nil {
 		return err
 	}
-	if notReady {
+	switch {
+	case head.NotReady:
 		return refuse(FixPushNotReady, "the pull request is closed or a draft")
+	case head.Base != DefaultRepairBase:
+		return refuse(FixPushNotReady, "the pull request is against %q now, not %s", head.Base, DefaultRepairBase)
+	case head.AutoMerge:
+		return refuse(FixPushAutoMerge, "auto-merge is still requested")
 	}
 	return nil
 }
@@ -182,15 +225,14 @@ type branchCommit struct {
 	sha     string
 	parents []string
 	changed []string
-	// ours is set when both name the runner, and byGitHub when a bot authored it
-	// and GitHub committed it.
-	ours     bool
-	byGitHub bool
+	// ours is set when both name the runner.
+	ours bool
 }
 
 // readPullBranch reads the branch at head and refuses it unless every commit since
-// it left main, which is HEAD, is a bot's and none changes the .github folder.
-func readPullBranch(ctx context.Context, bin, repo, head string) (pullBranch, error) {
+// it left main, which is HEAD, is the runner's or GitHub's own update of it and none
+// changes the .github folder.
+func readPullBranch(ctx context.Context, bin, repo, head string, githubMade func(context.Context, string) (bool, error)) (pullBranch, error) {
 	commits, err := commitsSince(ctx, bin, repo, head)
 	if err != nil {
 		return pullBranch{}, err
@@ -201,7 +243,7 @@ func readPullBranch(ctx context.Context, bin, repo, head string) (pullBranch, er
 	var b pullBranch
 	for _, c := range commits {
 		if len(c.parents) != 1 {
-			if err := checkBranchUpdate(ctx, bin, repo, c); err != nil {
+			if err := checkBranchUpdate(ctx, bin, repo, c, githubMade); err != nil {
 				return pullBranch{}, err
 			}
 			continue
@@ -214,18 +256,33 @@ func readPullBranch(ctx context.Context, bin, repo, head string) (pullBranch, er
 	if b.files, err = branchFiles(ctx, bin, repo, "HEAD", head); err != nil {
 		return pullBranch{}, err
 	}
-	if touchesPath(append(slices.Clone(b.touched), b.files...), githubFolder) {
-		return pullBranch{}, refuse(FixPushProtectedPath, "the pull request changes a file under %s", githubFolder)
+	if slices.ContainsFunc(append(slices.Clone(b.touched), b.files...), InGitHubFolder) {
+		return pullBranch{}, refuse(FixPushProtectedPath, "the pull request changes a file under %s", githubDir)
 	}
 	return b, nil
 }
 
 // checkBranchUpdate refuses a merge on the branch that is not GitHub's own update
-// of it: a bot's, committed by GitHub, with nothing in its tree that a clean merge
-// does not give. What it brings in from elsewhere than main is judged commit by commit.
-func checkBranchUpdate(ctx context.Context, bin, repo string, c branchCommit) error {
-	if len(c.parents) != 2 || !c.byGitHub {
+// of it, whoever asked for it: made by GitHub, its second parent on main, and
+// nothing in its tree that a clean merge of the two does not give.
+func checkBranchUpdate(ctx context.Context, bin, repo string, c branchCommit, githubMade func(context.Context, string) (bool, error)) error {
+	if len(c.parents) != 2 || githubMade == nil {
 		return refuse(FixPushPersonCommit, "merge %s is not a branch update GitHub made", c.sha)
+	}
+	// The committer a commit names is forgeable, so only GitHub's word for it counts.
+	made, err := githubMade(ctx, c.sha)
+	if err != nil {
+		return fmt.Errorf("asking GitHub who made %s: %w", c.sha, err)
+	}
+	if !made {
+		return refuse(FixPushPersonCommit, "merge %s is not a branch update GitHub made", c.sha)
+	}
+	outside, err := runGit(ctx, bin, repo, nil, "rev-list", "-1", c.parents[1], "^HEAD")
+	if err != nil {
+		return fmt.Errorf("looking for %s on main: %s", c.parents[1], detail(err))
+	}
+	if len(outside) > 0 {
+		return refuse(FixPushPersonCommit, "merge %s brings in %s, which main does not hold", c.sha, c.parents[1])
 	}
 	merged, err := mergeTrees(ctx, bin, repo, c.parents[0], c.parents[1])
 	if err != nil {
@@ -243,82 +300,111 @@ func checkBranchUpdate(ctx context.Context, bin, repo string, c branchCommit) er
 
 // checkRepaired refuses a repaired branch that is not the pull request's own
 // commits replayed onto main: one line of the runner's commits on HEAD, changing
-// only files the pull request changed, nothing under .github, and no protected
-// path or migration other than as merging main gives it.
-func checkRepaired(ctx context.Context, bin string, in FixPushInput, before pullBranch, tip string) error {
+// only files the pull request changed, and reading exactly as a clean merge of main
+// does outside the files that conflicted.
+func checkRepaired(ctx context.Context, bin string, in FixPushInput, before pullBranch, tip string) (PushedRepair, error) {
 	mainSHA, err := runGit(ctx, bin, in.Repo, nil, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return fmt.Errorf("reading main: %s", detail(err))
+		return PushedRepair{}, fmt.Errorf("reading main: %s", detail(err))
 	}
 	commits, err := commitsSince(ctx, bin, in.Repo, tip)
 	if err != nil {
-		return err
+		return PushedRepair{}, err
 	}
 	if len(commits) == 0 {
-		return refuse(FixPushNotOneCommit, "the repaired branch holds no commit")
+		return PushedRepair{}, refuse(FixPushNotOneCommit, "the repaired branch holds no commit")
 	}
 	parent := strings.TrimSpace(string(mainSHA))
 	for _, c := range commits {
 		if len(c.parents) != 1 || c.parents[0] != parent {
-			return refuse(FixPushWrongParent, "commit %s does not follow %s", c.sha, parent)
+			return PushedRepair{}, refuse(FixPushWrongParent, "commit %s does not follow %s", c.sha, parent)
 		}
 		if !c.ours {
-			return refuse(FixPushNotRunner, "the author or committer of %s is not the runner's", c.sha)
+			return PushedRepair{}, refuse(FixPushNotRunner, "the author or committer of %s is not the runner's", c.sha)
 		}
 		if p, ok := firstOutside(c.changed, before.touched); ok {
-			return refuse(FixPushOutsidePull, "commit %s changes %q, which no commit of the pull request did", c.sha, p)
+			return PushedRepair{}, refuse(FixPushOutsidePull, "commit %s changes %q, which no commit of the pull request did", c.sha, p)
 		}
 		parent = c.sha
 	}
 	files, err := branchFiles(ctx, bin, in.Repo, "HEAD", tip)
 	if err != nil {
-		return err
+		return PushedRepair{}, err
 	}
 	if p, ok := firstOutside(files, before.files); ok {
-		return refuse(FixPushOutsidePull, "the repaired branch changes %q, which the pull request did not", p)
+		return PushedRepair{}, refuse(FixPushOutsidePull, "the repaired branch changes %q, which the pull request did not", p)
 	}
-	if err := checkLockedAsMerged(ctx, bin, in, append(files, before.files...), tip); err != nil {
-		return err
+	resolved, err := checkOutsideConflict(ctx, bin, in, tip)
+	if err != nil {
+		return PushedRepair{}, err
+	}
+	if err := checkModes(ctx, bin, in, files, tip); err != nil {
+		return PushedRepair{}, err
 	}
 	if err := RangeSecrets(ctx, in.Repo, "HEAD.."+tip, in.Secrets); err != nil {
 		if errors.Is(err, ErrSecretInBranch) || errors.Is(err, ErrTokenShaped) {
-			return refuse(FixPushSecret, "%s", err.Error())
+			return PushedRepair{}, refuse(FixPushSecret, "%s", err.Error())
 		}
-		return err
+		return PushedRepair{}, err
 	}
-	return nil
+	return PushedRepair{SHA: tip, Main: strings.TrimSpace(string(mainSHA)), Resolved: resolved}, nil
 }
 
-// checkLockedAsMerged refuses a protected path or a migration the repair resolved
-// or altered: each must read exactly as a clean merge of main into the pull
-// request leaves it.
-func checkLockedAsMerged(ctx context.Context, bin string, in FixPushInput, changed []string, tip string) error {
+// checkOutsideConflict refuses a repaired branch that differs from a clean merge of
+// main into the pull request anywhere but in a file that conflicted or one the checks
+// file generates, or that differs in a protected path or a migration at all. It
+// returns the files the agent had to resolve.
+func checkOutsideConflict(ctx context.Context, bin string, in FixPushInput, tip string) ([]string, error) {
 	cfg, err := LoadChecksConfig(ctx, in.Repo)
 	if err != nil {
-		return refuse(FixPushProtectedPath, "the protected paths and migrations could not be read: %v", err)
-	}
-	// Asked file by file, since a protected entry may be the folder above one.
-	locked := slices.DeleteFunc(changed, func(p string) bool {
-		return len(cfg.RepairLocked([]string{p})) == 0 && !ChangesChecksConfig([]string{p})
-	})
-	if len(locked) == 0 {
-		return nil
+		return nil, refuse(FixPushProtectedPath, "the protected paths and migrations could not be read: %v", err)
 	}
 	merged, err := mergeTrees(ctx, bin, in.Repo, "HEAD", in.Expected)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, p := range locked {
-		want, err := treeEntry(ctx, bin, in.Repo, merged.tree, p)
-		if err != nil {
-			return err
+	generated := func(p string) bool { return cfg != nil && cfg.Generate != nil && cfg.isGenerated(p) }
+	out, err := runGit(ctx, bin, in.Repo, nil, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", merged.tree, tip)
+	if err != nil {
+		return nil, fmt.Errorf("comparing the repair with a clean merge: %s", detail(err))
+	}
+	differs := splitNUL(out)
+	for _, p := range append(slices.Clone(merged.conflicts), differs...) {
+		if repairLocked(cfg, p) {
+			return nil, refuse(FixPushProtectedPath, "the repair changes the protected path or migration %q", p)
 		}
+	}
+	for _, p := range differs {
+		if !slices.Contains(merged.conflicts, p) && !generated(p) {
+			return nil, refuse(FixPushAlteredMerge, "the repair changes %q, which merges without a conflict", p)
+		}
+	}
+	return slices.DeleteFunc(merged.conflicts, generated), nil
+}
+
+// repairLocked reports whether p is a protected path, a migration or the checks file.
+func repairLocked(cfg *ChecksConfig, p string) bool {
+	return len(cfg.RepairLocked([]string{p})) > 0 || ChangesChecksConfig([]string{p})
+}
+
+// checkModes refuses a changed file the repair leaves as a symlink or a submodule,
+// unless the pull request's head holds it as the same.
+func checkModes(ctx context.Context, bin string, in FixPushInput, files []string, tip string) error {
+	for _, p := range files {
 		got, err := treeEntry(ctx, bin, in.Repo, tip, p)
 		if err != nil {
 			return err
 		}
-		if slices.Contains(merged.conflicts, p) || got != want {
-			return refuse(FixPushProtectedPath, "the repair changes the protected path or migration %q", p)
+		mode, _, _ := strings.Cut(got, " ")
+		if mode != symlinkMode && mode != gitlinkMode {
+			continue
+		}
+		was, err := treeEntry(ctx, bin, in.Repo, in.Expected, p)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(was, mode+" ") {
+			return refuse(FixPushAlteredMerge, "the repair turns %q into a symlink or a submodule", p)
 		}
 	}
 	return nil
@@ -353,8 +439,7 @@ func commitsSince(ctx context.Context, bin, repo, head string) ([]branchCommit, 
 			return nil, fmt.Errorf("listing the branch's commits: %d fields in one entry, want 6", len(f))
 		}
 		c := branchCommit{sha: f[0], parents: strings.Fields(f[1]),
-			ours:     slices.Equal(f[2:], []string{CommitAuthorName, CommitAuthorEmail, CommitAuthorName, CommitAuthorEmail}),
-			byGitHub: botEmail.MatchString(f[3]) && f[5] == githubCommitterEmail}
+			ours: slices.Equal(f[2:], []string{CommitAuthorName, CommitAuthorEmail, CommitAuthorName, CommitAuthorEmail})}
 		if len(c.parents) == 1 {
 			changed, err := runGit(ctx, bin, repo, nil, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", "--ignore-submodules=none", c.sha)
 			if err != nil {

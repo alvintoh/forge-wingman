@@ -1381,8 +1381,7 @@ jobs:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 
   # The only repair job that can write to GitHub. An App push starts the pull request's workflows,
-  # so a standing auto-merge request is withdrawn and pr-review reads the new head, as after a fix
-  # round. It never asks for the workflows permission.
+  # so pr-review reads the new head, as after a fix round. It never asks for the workflows permission.
   repair-push:
     name: repair-push ${{ inputs.run_id }}
     needs: [ticket, repair-pull, repair-rebase]
@@ -1408,7 +1407,7 @@ jobs:
           client-id: ${{ vars.WINGMAN_APP_CLIENT_ID }}
           private-key: ${{ secrets.WINGMAN_APP_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: read
+          permission-pull-requests: write
 
       # Whole history: the checks read the branch as it was and the main it was replayed onto.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1429,6 +1428,23 @@ jobs:
         env:
           BUNDLE_SHA256: ${{ needs.repair-rebase.outputs.bundle_sha256 }}
         run: echo "$BUNDLE_SHA256  $RUNNER_TEMP/repair/rebase-repair.bundle" | sha256sum --check --strict -
+
+      # Before the push, since a request left standing would merge what no review has read.
+      # automerge-withdraw.yml does the same only after a push. Both grants are for this; the
+      # comment the push step leaves needs pull-requests: write too.
+      - name: Withdraw auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ needs.repair-pull.outputs.number }}
+        run: |
+          requested() { gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null'; }
+          standing="$(requested)"
+          if [[ "$standing" == true ]]; then
+            gh pr merge "$PR" --disable-auto
+            standing="$(requested)"
+          fi
+          [[ "$standing" == false ]] || { echo "::error::auto-merge is still requested, so nothing is pushed"; exit 1; }
 
       # The plan keys are here only so repair-push can refuse a commit that carries one.
       - name: Push the repaired branch

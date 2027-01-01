@@ -47,6 +47,11 @@ const (
 	FixPushPersonCommit FixPushReason = "person-commit"
 	// FixPushOutsidePull: the repaired branch changes a file the pull request did not.
 	FixPushOutsidePull FixPushReason = "outside-pull-request"
+	// FixPushAlteredMerge: the repaired branch changes what merging main settles
+	// without a conflict.
+	FixPushAlteredMerge FixPushReason = "altered-merge"
+	// FixPushAutoMerge: auto-merge is requested, so the push could merge unreviewed.
+	FixPushAutoMerge FixPushReason = "auto-merge-requested"
 	// FixPushProtectedPath: the commit adds, edits or deletes a protected path or
 	// migration.
 	FixPushProtectedPath FixPushReason = "protected-path"
@@ -89,6 +94,10 @@ type FixPushHead struct {
 	// NotReady reports a pull request that is closed or a draft. Only a repair
 	// refuses on it: a fix round may still be finishing one.
 	NotReady bool
+	// Base is the branch it merges into, and AutoMerge reports a standing request
+	// to merge it. Only a repair reads either.
+	Base      string
+	AutoMerge bool
 }
 
 // FixPushInput is what one fix push needs. Head reads the pull request's current
@@ -111,6 +120,8 @@ type FixPushInput struct {
 	// GitHub token), which no commit may carry; empty values are skipped.
 	Secrets []string
 	Head    func(ctx context.Context) (FixPushHead, error)
+	// GitHubMade is asked of a repair's merge commits alone, as PullRepairInput's is.
+	GitHubMade func(ctx context.Context, sha string) (bool, error)
 }
 
 var (

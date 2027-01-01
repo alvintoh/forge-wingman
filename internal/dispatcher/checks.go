@@ -12,8 +12,9 @@ import (
 
 // CheckUnresolved is the result of a run whose checks can never be read: its
 // pull request holds no commit by the runner's login, or its URL names no pull
-// request, or its checks stayed pending past checksStaleAfter, or its start
-// time sits more than checksStartedInFutureAfter ahead of the clock.
+// request, or a repair may have replaced the run's commit, or its checks stayed
+// pending past checksStaleAfter, or its start time sits more than
+// checksStartedInFutureAfter ahead of the clock.
 const CheckUnresolved = "unresolved"
 
 const (
@@ -38,6 +39,9 @@ type UnsettledRun struct {
 	ID        string
 	PRURL     string
 	StartedAt time.Time
+	// Repaired is set once the pull request was given a repair, whose head is not
+	// the run's.
+	Repaired bool
 }
 
 // ChecksRuns reads the runs awaiting a checks result and records one.
@@ -118,6 +122,9 @@ func settleRunChecks(ctx context.Context, d Deps, run UnsettledRun, required map
 	repo, number, err := ParsePullURL(run.PRURL)
 	if err != nil {
 		return markUnresolved(ctx, d, run, "", "checksBadPRURL", slog.LevelWarn, "err", err)
+	}
+	if run.Repaired {
+		return markUnresolved(ctx, d, run, "", "checksPullRepaired", slog.LevelInfo, "repo", repo, "pr", number)
 	}
 	gh := d.Checks.GitHub
 	commits, err := gh.PullCommits(ctx, repo, number)

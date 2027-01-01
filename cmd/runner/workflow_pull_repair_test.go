@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -124,9 +125,9 @@ func TestTheRepairJobsHoldNoMoreThanTheyNeed(t *testing.T) {
 		job  string
 		want []string
 	}{
-		"repair-pull":   {pull, []string{"    permissions:\n      contents: read\n      pull-requests: read\n    outputs:\n", "          persist-credentials: false\n", "          PR_URL: ${{ needs.ticket.outputs.pr_url }}\n"}},
+		"repair-pull":   {pull, []string{"    name: repair-pull ${{ inputs.run_id }}\n", "    permissions:\n      contents: read\n      pull-requests: read\n    outputs:\n", "          persist-credentials: false\n", "          PR_URL: ${{ needs.ticket.outputs.pr_url }}\n"}},
 		"repair-rebase": {rebase, []string{"    permissions:\n      contents: read\n      id-token: write\n    with:\n", "      branch_run: ${{ needs.repair-pull.outputs.branch_run }}\n"}},
-		"repair-push": {push, []string{"    permissions: {}\n", "          permission-contents: write\n          permission-pull-requests: read\n",
+		"repair-push": {push, []string{"    permissions: {}\n", "          permission-contents: write\n          permission-pull-requests: write\n",
 			"          EXPECTED: ${{ needs.repair-pull.outputs.head }}\n", "sha256sum --check --strict -\n"}},
 	} {
 		for _, want := range tt.want {
@@ -145,5 +146,56 @@ func TestTheRepairJobsHoldNoMoreThanTheyNeed(t *testing.T) {
 	}
 	if strings.Index(push, "- name: Stop without a repair\n") > strings.Index(push, "- id: app-token\n") {
 		t.Error("the push job mints its token before it knows there is anything to push")
+	}
+}
+
+// run.yml's own script runs against a gh that holds one auto-merge request, which a failing
+// withdrawal leaves standing.
+func TestTheRepairPushWithdrawsAutoMergeBeforeItPushes(t *testing.T) {
+	push := workflowJob(t, "run.yml", "repair-push")
+	withdraw, pushes := strings.Index(push, "- name: Withdraw auto-merge\n"), strings.Index(push, `runner" repair-push -pr`)
+	if withdraw < 0 || pushes < withdraw {
+		t.Fatal("the push does not wait for the withdrawal")
+	}
+	script := strings.ReplaceAll(stepScript(t, "run.yml", "repair-push", "- name: Withdraw auto-merge"), "\n          ", "\n")
+	const gh = `#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+"pr view 7 "*) [ -z "$UNREADABLE" ] || exit 1; if [ -e "$REQUEST" ]; then echo true; else echo false; fi ;;
+"pr merge 7 --disable-auto") [ -z "$KEPT" ] || exit "$KEPT"; rm "$REQUEST" ;;
+*) exit 9 ;;
+esac
+`
+	for name, tt := range map[string]struct {
+		requested, passes, asked bool
+		env                      string
+	}{
+		"no request":               {passes: true},
+		"a request":                {requested: true, passes: true, asked: true},
+		"a withdrawal that fails":  {requested: true, asked: true, env: "KEPT=1"},
+		"a withdrawal with no end": {requested: true, asked: true, env: "KEPT=0"},
+		"one nobody can read":      {env: "UNREADABLE=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			request, log := filepath.Join(dir, "request"), filepath.Join(dir, "log")
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tt.requested {
+				if err := os.WriteFile(request, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "PR=7", "REQUEST="+request, "LOG="+log, tt.env)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tt.passes {
+				t.Errorf("err = %v, want passes %v:\n%s", err, tt.passes, out)
+			}
+			if calls := stepOutput(t, log); strings.Contains(calls, "--disable-auto") != tt.asked {
+				t.Errorf("gh ran:\n%s", calls)
+			}
+		})
 	}
 }

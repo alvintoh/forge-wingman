@@ -76,7 +76,7 @@ func TestRunWorkflowMarksAutoMergeEligibilityOnlyOnPRMetasDecision(t *testing.T)
 			t.Errorf("run.yml lacks %q", want)
 		}
 	}
-	if strings.Contains(string(yml), "gh pr merge") {
+	if strings.Contains(strings.ReplaceAll(string(yml), `gh pr merge "$PR" --disable-auto`, ""), "gh pr merge") {
 		t.Error("run.yml requests auto-merge itself; only a clean review may")
 	}
 	for _, gone := range []string{"WINGMAN_AUTO_MERGE", "auto-merge-switch"} {

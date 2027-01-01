@@ -93,6 +93,24 @@ func (g pullRequests) pull(ctx context.Context, number int) (pull, error) {
 	return p, err
 }
 
+// githubMade reports whether GitHub itself made the commit sha, as its branch update
+// does: the committer is GitHub's own account and GitHub verified the signature.
+func (g pullRequests) githubMade(ctx context.Context, sha string) (bool, error) {
+	var c struct {
+		Committer *struct {
+			Login string `json:"login"`
+		} `json:"committer"`
+		Commit struct {
+			Verification struct {
+				Verified bool `json:"verified"`
+			} `json:"verification"`
+		} `json:"commit"`
+	}
+	// One file a page: the listing is not read, and a merge's may be long.
+	err := g.call(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s?per_page=1", g.Repo, sha), "", nil, maxFilesBytes, &c)
+	return err == nil && c.Commit.Verification.Verified && c.Committer != nil && c.Committer.Login == dispatcher.WebFlowLogin, err
+}
+
 // diff is the diff from base to head, at most limit bytes, and whether it was cut.
 func (g pullRequests) diff(ctx context.Context, base, head string, limit int) (string, bool, error) {
 	var raw []byte

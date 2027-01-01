@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // refusal is GitHub's annotation on a job it did not start.
@@ -113,6 +115,40 @@ func TestInspectRunTellsAnotherFailureFromARefusalAndFailsWhenItCannot(t *testin
 				InspectRun(context.Background(), "octo/private", minutesRunURL, "FRG-1")
 			if (err != nil) != tt.wantErr || info.MinutesRefused {
 				t.Fatalf("InspectRun = %+v, %v, want error %v and no refusal", info, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestInspectRunReadsWhyARepairRefusedItsPullRequest(t *testing.T) {
+	const annotation = `[{"message":"Process completed with exit code 1."},{"message":"` + runner.RepairRefusedNote + `person-commit"}]`
+	for name, tt := range map[string]struct {
+		job, body string
+		want      string
+		wantErr   bool
+	}{
+		"refused":                 {`"name":"repair-pull FRG-1","conclusion":"failure"`, annotation, "person-commit", false},
+		"failed another way":      {`"name":"repair-pull FRG-1","conclusion":"failure"`, `[{"message":"Process completed with exit code 1."}]`, "", false},
+		"another job saying so":   {`"name":"repair-rebase FRG-1","conclusion":"failure"`, annotation, "", false},
+		"one that went well":      {`"name":"repair-pull FRG-1","conclusion":"success"`, annotation, "", false},
+		"one that cannot be read": {`"name":"repair-pull FRG-1","conclusion":"failure"`, `{`, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/octo/private/actions/runs/42":
+					_, _ = io.WriteString(w, `{"status":"completed","conclusion":"failure"}`)
+				case "/repos/octo/private/actions/runs/42/jobs":
+					_, _ = io.WriteString(w, `{"total_count":1,"jobs":[{"id":22,"status":"completed","steps":[{}],`+tt.job+`}]}`)
+				case "/repos/octo/private/check-runs/22/annotations":
+					_, _ = io.WriteString(w, tt.body)
+				}
+			}))
+			defer srv.Close()
+			info, err := (GitHub{Endpoint: srv.URL, Token: "gh-token", Client: srv.Client()}).
+				InspectRun(context.Background(), "octo/private", minutesRunURL, "FRG-1")
+			if (err != nil) != tt.wantErr || info.RepairRefused != tt.want {
+				t.Errorf("InspectRun = %+v, %v, want refused %q, error %v", info, err, tt.want, tt.wantErr)
 			}
 		})
 	}

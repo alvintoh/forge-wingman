@@ -18,12 +18,9 @@ const (
 	pullRepairTimeout = 30 * time.Second
 	// MaxPullRepairs is how many repairs one pull request is given.
 	MaxPullRepairs = 2
-	// webFlowLogin is the account GitHub commits as for a change made on its site
+	// WebFlowLogin is the account GitHub commits as for a change made on its site
 	// or through its API, a branch update among them.
-	webFlowLogin = "web-flow"
-	// githubFolder holds the workflows and settings only the owner may repair: a
-	// push that rewrites a workflow needs a permission a repair never holds.
-	githubFolder = ".github/"
+	WebFlowLogin = "web-flow"
 )
 
 // The reasons a repair is not claimed beside admission's own conditions.
@@ -34,7 +31,16 @@ const (
 	ConditionRepairsSpent = "repairs-spent"
 	// ConditionRepairRunChanged holds one whose run was requeued or superseded since it was read.
 	ConditionRepairRunChanged = "repair-run-changed"
+	// ConditionRepairRefused opens the condition that holds one whose last repair
+	// refused the head it is still at; the refusal's reason follows it.
+	ConditionRepairRefused = "repair-refused-"
 )
+
+// repairRefusals says each refusal the same head would meet again, for the owner.
+var repairRefusals = map[string]string{
+	string(runner.FixPushPersonCommit):  "conflicts with main and holds a commit a person made, so it is not repaired",
+	string(runner.FixPushProtectedPath): "conflicts with main in a protected path, a migration or a file under .github, so it is not repaired",
+}
 
 // ConflictedPulls is GitHub as the poll judges a conflicting pull request.
 type ConflictedPulls interface {
@@ -73,8 +79,9 @@ type PullRepairs interface {
 	// or names what withholds it. The count is spent whatever becomes of the
 	// dispatch, so a crash after it can never repair forever.
 	ClaimRepair(ctx context.Context, p PullRepair, at time.Time, cfg BudgetConfig, facts Facts, res Reservation) (ok bool, binding string, err error)
-	// ReleaseRepair drops the slot c's repair holds and leaves its count.
-	ReleaseRepair(ctx context.Context, c Claim) error
+	// ReleaseRepair drops the slot c's repair holds and leaves its count. A refused
+	// reason is kept, and withholds another repair of the same head.
+	ReleaseRepair(ctx context.Context, c Claim, refused string) error
 	// RunningRepairs lists the repairs holding a slot whose workflow run is known.
 	RunningRepairs(ctx context.Context) ([]RunningRepair, error)
 }
@@ -147,11 +154,14 @@ func releaseEndedRepairs(ctx context.Context, d Deps) {
 				d.Logger.Warn("githubMinutesPauseNotSet", "run", claim.RunID, "err", err.Error())
 			}
 		}
-		if err := d.PullRepairs.ReleaseRepair(ctx, claim); err != nil {
+		if _, known := repairRefusals[info.RepairRefused]; !known {
+			info.RepairRefused = ""
+		}
+		if err := d.PullRepairs.ReleaseRepair(ctx, claim, info.RepairRefused); err != nil {
 			d.Logger.Warn("pullRepairNotReleased", "run", claim.RunID, "err", err.Error())
 			continue
 		}
-		d.Logger.Info("pullRepairEnded", "run", claim.RunID, "repo", claim.Repo, "conclusion", info.Conclusion)
+		d.Logger.Info("pullRepairEnded", "run", claim.RunID, "repo", claim.Repo, "conclusion", info.Conclusion, "refused", info.RepairRefused)
 	}
 }
 
@@ -212,7 +222,7 @@ func (a *repairAdmission) repair(ctx context.Context, ref PullRef, pr ClosedPR, 
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(files, func(p string) bool { return strings.HasPrefix(p, githubFolder) }) {
+	if slices.ContainsFunc(files, runner.InGitHubFolder) {
 		if err := a.leave(ctx, ref, pr, "repair-github-folder", "conflicts with main and changes a file under .github, so it is not repaired"); err != nil {
 			return err
 		}
@@ -236,6 +246,11 @@ func (a *repairAdmission) repair(ctx context.Context, ref PullRef, pr ClosedPR, 
 			return err
 		}
 	}
+	if reason, refused := strings.CutPrefix(binding, ConditionRepairRefused); refused {
+		if err := a.leave(ctx, ref, pr, "repair-refused", repairRefusals[reason]); err != nil {
+			return err
+		}
+	}
 	if !claimed {
 		return waits(binding)
 	}
@@ -243,7 +258,7 @@ func (a *repairAdmission) repair(ctx context.Context, ref PullRef, pr ClosedPR, 
 	if err != nil {
 		// Only a plain refusal proves nothing started; any other failure keeps the slot.
 		if plainlyRefused(err) {
-			if rerr := d.PullRepairs.ReleaseRepair(ctx, claim); rerr != nil {
+			if rerr := d.PullRepairs.ReleaseRepair(ctx, claim, ""); rerr != nil {
 				d.Logger.Warn("pullRepairNotReleased", "run", run.RunID, "err", rerr.Error())
 			}
 		}
@@ -304,15 +319,16 @@ func (a *repairAdmission) leave(ctx context.Context, ref PullRef, pr ClosedPR, c
 }
 
 // personCommit is the first commit not proved to be a bot's. A plain commit must be
-// the runner's own; a merge must be a bot's, committed by GitHub, which is what a
-// branch update makes. An empty listing proves nothing, so it reads as a person's.
+// the runner's own; a merge must be GitHub's own verified commit, which is what a
+// branch update makes whoever asks for it. The repair itself reads what the merge
+// holds. An empty listing proves nothing, so it reads as a person's.
 func personCommit(commits []PullCommit) (PullCommit, bool) {
 	if len(commits) == 0 {
 		return PullCommit{}, true
 	}
 	i := slices.IndexFunc(commits, func(c PullCommit) bool {
 		if c.Merge {
-			return !IsBotLogin(c.Login) || c.Committer != webFlowLogin
+			return !c.Verified || c.Committer != WebFlowLogin
 		}
 		return c.Login != runner.CommitAuthorLogin || c.Committer != runner.CommitAuthorLogin
 	})

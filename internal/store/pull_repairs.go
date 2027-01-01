@@ -22,6 +22,8 @@ type pullRepairDoc struct {
 	Repairs   int       `firestore:"repairs"`
 	HeadSHA   string    `firestore:"head_sha"`
 	ClaimedAt time.Time `firestore:"claimed_at"`
+	// Refused is why the last repair refused HeadSHA, empty when it did not.
+	Refused string `firestore:"refused"`
 }
 
 func (q *Queue) pullRepairRef(repo string, number int) *firestore.DocumentRef {
@@ -87,6 +89,10 @@ func (q *Queue) ClaimRepair(ctx context.Context, p dispatcher.PullRepair, at tim
 			binding = dispatcher.ConditionRepairRunning
 			return nil
 		}
+		if counted.Refused != "" && counted.HeadSHA == p.HeadSHA {
+			binding = dispatcher.ConditionRepairRefused + counted.Refused
+			return nil
+		}
 		if counted.Repairs >= dispatcher.MaxPullRepairs {
 			binding = dispatcher.ConditionRepairsSpent
 			return nil
@@ -123,9 +129,10 @@ func (q *Queue) ClaimRepair(ctx context.Context, p dispatcher.PullRepair, at tim
 	return binding == "", binding, nil
 }
 
-// ReleaseRepair drops the slot c's repair holds and leaves its count. A slot
-// booked by a later claim is not c's, and is left.
-func (q *Queue) ReleaseRepair(ctx context.Context, c dispatcher.Claim) error {
+// ReleaseRepair drops the slot c's repair holds, leaves its count and keeps why it
+// refused its pull request, if it did. A slot booked by a later claim is not c's,
+// and is left.
+func (q *Queue) ReleaseRepair(ctx context.Context, c dispatcher.Claim, refused string) error {
 	key := reservationKey(c.RunID, c.Attempt, dispatcher.StageRepair)
 	err := q.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		ledger, err := q.readLedger(tx, q.ledgerRef())
@@ -135,6 +142,17 @@ func (q *Queue) ReleaseRepair(ctx context.Context, c dispatcher.Claim) error {
 		entry, held := ledger.Reservations[key]
 		if !held || !claimTimeMatches(entry.ClaimedAt, c.ClaimedAt) {
 			return nil
+		}
+		if refused != "" {
+			repairs, err := tx.Documents(q.client.Collection(pullRepairsCollection).Where("run_id", "==", c.RunID)).GetAll()
+			if err != nil {
+				return err
+			}
+			for _, r := range repairs {
+				if err := tx.Update(r.Ref, []firestore.Update{{Path: "refused", Value: refused}}); err != nil {
+					return err
+				}
+			}
 		}
 		return tx.Update(q.ledgerRef(), []firestore.Update{{FieldPath: firestore.FieldPath{"reservations", key}, Value: firestore.Delete}})
 	})

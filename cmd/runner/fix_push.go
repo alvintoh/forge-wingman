@@ -29,13 +29,15 @@ const fixPushReasonError = "error"
 // GitHub and the push uses the checkout's own credential. A refusal fails the
 // step after its outputs are written.
 func fixPush(ctx context.Context, logger *slog.Logger, getenv func(string) string, args []string) error {
-	return pushChecked(ctx, logger, getenv, "fix-push", args, runner.FixPush)
+	return pushChecked(ctx, logger, getenv, "fix-push", args, func(ctx context.Context, _ int, in runner.FixPushInput) (string, error) {
+		return runner.FixPush(ctx, in)
+	})
 }
 
 // pushChecked runs name, a command that pushes a bundle onto an open pull
 // request's branch, with the checks push makes.
 func pushChecked(ctx context.Context, logger *slog.Logger, getenv func(string) string, name string, args []string,
-	push func(context.Context, runner.FixPushInput) (string, error)) error {
+	push func(ctx context.Context, number int, in runner.FixPushInput) (string, error)) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	number := fs.Int("pr", 0, "the pull request the bundle was made for")
 	branch := fs.String("branch", "", "the pull request's branch")
@@ -53,7 +55,7 @@ func pushChecked(ctx context.Context, logger *slog.Logger, getenv func(string) s
 	gh := jobPullRequests(getenv)
 	ctx, cancel := context.WithTimeout(ctx, fixPushTimeout)
 	defer cancel()
-	sha, err := push(ctx, runner.FixPushInput{
+	sha, err := push(ctx, *number, runner.FixPushInput{
 		Repo:     *repo,
 		Bundle:   *bundle,
 		Branch:   *branch,
@@ -63,7 +65,7 @@ func pushChecked(ctx context.Context, logger *slog.Logger, getenv func(string) s
 		Head: func(ctx context.Context) (runner.FixPushHead, error) {
 			p, err := gh.pull(ctx, *number)
 			return runner.FixPushHead{Ref: p.Head.Ref, SHA: p.Head.SHA, Merged: p.Merged,
-				NotReady: p.State != "open" || p.Draft}, err
+				NotReady: p.State != "open" || p.Draft, Base: p.Base.Ref, AutoMerge: p.AutoMerge != nil}, err
 		},
 	})
 	return finishFixPush(logger, output, sha, err)

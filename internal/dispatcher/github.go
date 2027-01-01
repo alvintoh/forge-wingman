@@ -1026,6 +1026,8 @@ type PullCommit struct {
 	Message   string
 	// Merge is set for a commit with more than one parent.
 	Merge bool
+	// Verified is set when GitHub verified the commit's signature.
+	Verified bool
 }
 
 // PullCommits lists the commits of pull request number in oldest-first order,
@@ -1066,13 +1068,17 @@ func (g GitHub) listPullCommits(ctx context.Context, repo string, number int) ([
 					Name  string `json:"name"`
 					Email string `json:"email"`
 				} `json:"author"`
+				Verification struct {
+					Verified bool `json:"verified"`
+				} `json:"verification"`
 			} `json:"commit"`
 		}
 		if err := json.NewDecoder(io.LimitReader(body, maxPullsResponseBytes)).Decode(&commits); err != nil {
 			return fmt.Errorf("decoding the commits of %s#%d: %w", repo, number, err)
 		}
 		for _, c := range commits {
-			commit := PullCommit{SHA: c.SHA, Name: c.Commit.Author.Name, Email: c.Commit.Author.Email, Message: c.Commit.Message, Merge: len(c.Parents) > 1}
+			commit := PullCommit{SHA: c.SHA, Name: c.Commit.Author.Name, Email: c.Commit.Author.Email, Message: c.Commit.Message, Merge: len(c.Parents) > 1,
+				Verified: c.Commit.Verification.Verified}
 			if c.Author != nil {
 				commit.Login = c.Author.Login
 			}

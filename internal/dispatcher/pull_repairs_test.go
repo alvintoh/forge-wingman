@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alvintoh/forge-wingman/internal/providers"
 	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
@@ -42,6 +43,7 @@ type fakePullRepairs struct {
 	facts    []Facts
 	reserved []Reservation
 	released []Claim
+	refused  []string
 	running  []RunningRepair
 }
 
@@ -61,8 +63,8 @@ func (f *fakePullRepairs) ClaimRepair(_ context.Context, p PullRepair, _ time.Ti
 	return true, "", nil
 }
 
-func (f *fakePullRepairs) ReleaseRepair(_ context.Context, c Claim) error {
-	f.released = append(f.released, c)
+func (f *fakePullRepairs) ReleaseRepair(_ context.Context, c Claim, refused string) error {
+	f.released, f.refused = append(f.released, c), append(f.refused, refused)
 	return nil
 }
 
@@ -157,12 +159,17 @@ func TestPollLeavesAPullRequestItMayNotRepair(t *testing.T) {
 		"a person's commit, bot pushed": {commits(PullCommit{SHA: "c3", Login: "octocat", Committer: ours.Login}), "repair-person:octo/scratch#7", "person-commit c3"},
 		"a commit a person amended":     {commits(PullCommit{SHA: "c4", Login: ours.Login, Committer: "octocat"}), "repair-person:octo/scratch#7", "person-commit c4"},
 		"a commit with no account":      {commits(PullCommit{SHA: "c5"}), "repair-person:octo/scratch#7", "person-commit c5"},
-		"a person's merge":              {commits(ours, PullCommit{SHA: "c6", Login: "octocat", Committer: "web-flow", Merge: true}), "repair-person:octo/scratch#7", "person-commit c6"},
-		"a bot's merge made by hand":    {commits(ours, PullCommit{SHA: "c7", Login: ours.Login, Committer: "octocat", Merge: true}), "repair-person:octo/scratch#7", "person-commit c7"},
+		"a merge naming GitHub":         {commits(ours, PullCommit{SHA: "c6", Login: "octocat", Committer: "web-flow", Merge: true}), "repair-person:octo/scratch#7", "person-commit c6"},
+		"a merge made by hand":          {commits(ours, PullCommit{SHA: "c7", Login: ours.Login, Committer: "octocat", Merge: true, Verified: true}), "repair-person:octo/scratch#7", "person-commit c7"},
 		"no commits listed":             {commits(), "repair-person:octo/scratch#7", "person-commit"},
 		"a workflow edit": {func(w *repairWorld) {
 			w.d.ConflictedPulls = fakeConflictedPulls{commits: []PullCommit{ours}, files: []string{"a.go", ".github/workflows/ci.yml"}}
 		}, "repair-github-folder:octo/scratch#7", "github-folder"},
+		"a workflow edit in other letters": {func(w *repairWorld) {
+			w.d.ConflictedPulls = fakeConflictedPulls{commits: []PullCommit{ours}, files: []string{".GitHub/workflows/ci.yml"}}
+		}, "repair-github-folder:octo/scratch#7", "github-folder"},
+		"the last repair refused this head": {func(w *repairWorld) { w.repairs.binding = ConditionRepairRefused + string(runner.FixPushProtectedPath) },
+			"repair-refused:octo/scratch#7", "repair-refused-protected-path"},
 		"the repairs are spent":       {func(w *repairWorld) { w.repairs.binding = ConditionRepairsSpent }, "repairs-spent:octo/scratch#7", ConditionRepairsSpent},
 		"a repair is running":         {func(w *repairWorld) { w.repairs.binding = ConditionRepairRunning }, "", ConditionRepairRunning},
 		"the commits cannot be read":  {func(w *repairWorld) { w.d.ConflictedPulls = fakeConflictedPulls{err: errors.New("github is down")} }, "", "pullRepairFailed"},
@@ -210,11 +217,80 @@ func TestPollLeavesAPullRequestItMayNotRepair(t *testing.T) {
 }
 
 func TestPollRepairsABranchGitHubUpdated(t *testing.T) {
-	w := newRepairWorld()
-	w.d.ConflictedPulls = fakeConflictedPulls{commits: []PullCommit{ours, {SHA: "m", Login: ours.Login, Committer: "web-flow", Merge: true}}}
-	w.poll(t)
-	if len(w.flow.claims) != 1 {
-		t.Errorf("dispatched %+v, want one repair", w.flow.claims)
+	for _, by := range []string{ours.Login, "octocat"} {
+		w := newRepairWorld()
+		w.d.ConflictedPulls = fakeConflictedPulls{commits: []PullCommit{ours, {SHA: "m", Login: by, Committer: WebFlowLogin, Merge: true, Verified: true}}}
+		w.poll(t)
+		if len(w.flow.claims) != 1 {
+			t.Errorf("an update %s asked for: dispatched %+v, want one repair", by, w.flow.claims)
+		}
+	}
+}
+
+// Each thing that holds a build of the same model and repository holds its repair, and the
+// control shows it is that thing alone.
+func TestPollHoldsARepairOnWhatHoldsABuildOfItsModel(t *testing.T) {
+	const free = "p/free"
+	freeConfig := buildConfig
+	freeConfig.LastResortPlans = [][]string{{free}}
+	run := func(private bool, model string) func(*repairWorld) {
+		return func(w *repairWorld) {
+			r := w.repairs.runs[conflictURL]
+			r.Private, r.Model = private, model
+			w.repairs.runs[conflictURL] = r
+			w.d.Estimator = fakeEstimator{bySize: map[string]Estimate{"S": {Minutes: 30}}}
+		}
+	}
+	for name, tt := range map[string]struct {
+		cfg         Config
+		world       func(*repairWorld)
+		hold, allow func(*repairWorld)
+		want        string
+	}{
+		"a private repository's free model with no opt-in": {cfg: freeConfig, world: run(true, free), want: ConditionPrivateOptIn,
+			allow: func(w *repairWorld) {
+				w.d.ModelPlans = &fakeModelPlans{plans: map[string]providers.Plan{"p": {PrivateOptIn: true}}}
+			}},
+		"a halted provider": {cfg: peakConfig(), world: run(false, ""), want: CeilingProviderHalted,
+			hold: func(w *repairWorld) {
+				w.d.Providers = fakeProviders{halted: map[string]bool{runner.Provider(peakModel): true}}
+			}},
+		"the model's peak hours": {cfg: peakConfig(), world: run(false, ""), want: ConditionPeakHours,
+			hold: func(w *repairWorld) { w.d.Now = func() time.Time { return monday(2, 0) } }},
+		"a spent OpenCode Go window": {cfg: goPollConfig, world: run(false, ""), want: "reason=\"go-usage week",
+			hold: func(w *repairWorld) {
+				w.d.GoUsage = &fakeGoUsage{usage: GoUsage{Windows: []GoUsageWindow{
+					{Name: "5h", Status: goUsageOKStatus, Percent: 40, ResetsAt: pollAt.Add(time.Hour)},
+					{Name: "week", Status: GoUsageRateLimited, Percent: 100, ResetsAt: pollAt.Add(3 * time.Hour)},
+					{Name: "month", Status: goUsageOKStatus, Percent: 60, ResetsAt: pollAt.Add(20 * 24 * time.Hour)},
+				}}}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, held := range []bool{true, false} {
+				w := newRepairWorld()
+				tt.world(w)
+				if change := map[bool]func(*repairWorld){true: tt.hold, false: tt.allow}[held]; change != nil {
+					change(w)
+				}
+				if _, err := Poll(context.Background(), w.d, tt.cfg); err != nil {
+					t.Fatal(err)
+				}
+				if (len(w.repairs.claims) == 0) != held || strings.Contains(w.logs.String(), tt.want) != held {
+					t.Errorf("held = %v: claimed %+v, want %s to decide it\n%s", held, w.repairs.claims, tt.want, w.logs)
+				}
+			}
+		})
+	}
+	for private, want := range map[bool]int64{true: 30, false: 0} {
+		w := newRepairWorld()
+		run(private, "")(w)
+		if _, err := Poll(context.Background(), w.d, buildConfig); err != nil {
+			t.Fatal(err)
+		}
+		if r := w.repairs.reserved; len(r) != 1 || r[0].RunnerMinutes != want {
+			t.Errorf("private %v reserved %+v, want %d minutes", private, r, want)
+		}
 	}
 }
 
@@ -263,8 +339,8 @@ func TestPollFreesTheSlotOfARepairThatEnded(t *testing.T) {
 	w := newRepairWorld()
 	w.pull(ClosedPR{})
 	w.repairs.running = []RunningRepair{{claim("DONE-1"), "u/done"}, {claim("LIVE-1"), "u/live"}, {claim("LOST-1"), "u/lost"}, {claim("MIN-1"), "u/min"}}
-	w.runs.infos = map[string]RunInfo{"u/done": {Status: "completed", Conclusion: "failure"}, "u/live": {Status: "in_progress"},
-		"u/min": {Status: "completed", MinutesRefused: true, RefusedAt: pollAt}}
+	w.runs.infos = map[string]RunInfo{"u/done": {Status: "completed", Conclusion: "failure", RepairRefused: string(runner.FixPushPersonCommit)}, "u/live": {Status: "in_progress"},
+		"u/min": {Status: "completed", MinutesRefused: true, RefusedAt: pollAt, RepairRefused: "anything else"}}
 	w.runs.infoErr = map[string]error{"u/lost": errors.New("github is down")}
 	w.poll(t)
 	var freed []string
@@ -273,6 +349,9 @@ func TestPollFreesTheSlotOfARepairThatEnded(t *testing.T) {
 	}
 	if !slices.Equal(freed, []string{"DONE-1", "MIN-1"}) {
 		t.Errorf("freed %q, want DONE-1 and MIN-1", freed)
+	}
+	if want := []string{string(runner.FixPushPersonCommit), ""}; !slices.Equal(w.repairs.refused, want) {
+		t.Errorf("kept refusals %q, want %q: only a reason the poll knows", w.repairs.refused, want)
 	}
 	if w.minutes.started != 1 {
 		t.Errorf("paused %+v, want the account GitHub refused minutes", w.minutes.pauses)

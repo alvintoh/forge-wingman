@@ -201,7 +201,10 @@ One Go binary entrypoint (`cmd/dispatcher`). Per poll:
    transaction that reserves its slot, so a crash spends the repair instead of
    repeating it. It gives a pull request 2 repairs, leaves one holding a person's
    commit or a change under `.github/` to the owner with a notice, and never
-   writes the run's own row.
+   writes the run's own row. GitHub's own signed update of the branch is not a
+   person's commit. Outside the files that conflicted, the repaired branch must
+   read as a plain merge of main does; auto-merge is withdrawn before the push. A
+   head a repair refused is not tried again.
 6. **Requeue a run stopped on a transient fault** (FRG-132). A run's stop carries a
    class when its recorded detail — or, for a stop that means a job failed outside the
    code (setup, the worktree, the PR job, no readable summary), the failed job's own log

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,7 +60,7 @@ func TestAPullRequestIsGivenTwoRepairsWhateverBecomesOfThem(t *testing.T) {
 		if b := claimRepair(t, q, p, at.Add(time.Minute)); b != dispatcher.ConditionRepairRunning {
 			t.Errorf("a second repair while one runs: %q, want %q", b, dispatcher.ConditionRepairRunning)
 		}
-		if err := q.ReleaseRepair(context.Background(), repairClaim(p, at)); err != nil {
+		if err := q.ReleaseRepair(context.Background(), repairClaim(p, at), ""); err != nil {
 			t.Fatal(err)
 		}
 		at = at.Add(time.Hour)
@@ -135,8 +136,8 @@ func TestARepairLeavesItsRunAsItWas(t *testing.T) {
 	for _, tt := range []struct {
 		after time.Duration
 		held  bool
-	}{{time.Hour, true}, {7 * time.Hour, false}} {
-		if _, err := q.SweepAbandoned(ctx, queueAt.Add(tt.after), dispatcher.AbandonWindows{Plan: 2 * time.Hour, Build: 6 * time.Hour}); err != nil {
+	}{{time.Hour, true}, {3 * time.Hour, false}} {
+		if _, err := q.SweepAbandoned(ctx, queueAt.Add(tt.after), dispatcher.AbandonWindows{Plan: 6 * time.Hour, Build: 6 * time.Hour, Repair: 2 * time.Hour}); err != nil {
 			t.Fatal(err)
 		}
 		if got := holds(t, client, key); got != tt.held {
@@ -224,11 +225,80 @@ func TestReleaseRepairLeavesALaterClaimsSlot(t *testing.T) {
 	if b := claimRepair(t, q, p, queueAt); b != "" {
 		t.Fatalf("withheld by %q", b)
 	}
-	if err := q.ReleaseRepair(context.Background(), repairClaim(p, queueAt.Add(-time.Hour))); err != nil {
+	if err := q.ReleaseRepair(context.Background(), repairClaim(p, queueAt.Add(-time.Hour)), "person-commit"); err != nil {
 		t.Fatal(err)
 	}
 	if !holds(t, client, reservationKey(p.Run.RunID, 1, dispatcher.StageRepair)) {
 		t.Error("an earlier claim released a later one's slot")
+	}
+	if snap, err := q.pullRepairRef(p.Repo, p.Number).Get(context.Background()); err != nil || snap.Data()["refused"] != "" {
+		t.Errorf("an earlier claim's refusal was kept on a later one: %v, %v", snap.Data(), err)
+	}
+}
+
+// A head a repair refused is not tried again; one pushed since is, and its claim forgets the refusal.
+func TestARefusedHeadIsGivenNoOtherRepair(t *testing.T) {
+	q, client := queue(t)
+	resetLedger(t, client, 5)
+	p := openedRun(t, q, client, 510, nil)
+	if b := claimRepair(t, q, p, queueAt); b != "" {
+		t.Fatalf("withheld by %q", b)
+	}
+	if err := q.ReleaseRepair(context.Background(), repairClaim(p, queueAt), "person-commit"); err != nil {
+		t.Fatal(err)
+	}
+	if holds(t, client, reservationKey(p.Run.RunID, 1, dispatcher.StageRepair)) {
+		t.Error("the refused repair kept its slot")
+	}
+	later := queueAt.Add(time.Hour)
+	if b := claimRepair(t, q, p, later); b != dispatcher.ConditionRepairRefused+"person-commit" {
+		t.Errorf("the same head: %q", b)
+	}
+	p.HeadSHA = "h2"
+	if b := claimRepair(t, q, p, later); b != "" {
+		t.Errorf("a new head was withheld by %q", b)
+	}
+	if err := q.ReleaseRepair(context.Background(), repairClaim(p, later), ""); err != nil {
+		t.Fatal(err)
+	}
+	if b := claimRepair(t, q, p, later.Add(time.Hour)); b != dispatcher.ConditionRepairsSpent {
+		t.Errorf("after a repair that refused nothing: %q, want %q", b, dispatcher.ConditionRepairsSpent)
+	}
+}
+
+func TestUnsettledRunsSaysWhichPullRequestsWereRepaired(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	resetLedger(t, client, 5)
+	p := openedRun(t, q, client, 511, nil)
+	// Its recorded address names the pull request its repair is counted under.
+	p.URL = "https://github.com/octo/scratch/pull/511"
+	rows := map[string]string{p.Run.RunID: p.URL, fresh("other"): "https://github.com/octo/scratch/pull/512", fresh("other"): "https://example.com/none"}
+	for id, url := range rows {
+		seedRow(t, client, id, map[string]any{stateField: stateClaimed, ticketIDField: id, repoField: p.Repo, attemptField: int64(1), outcomeField: "pr-opened",
+			prURLField: url, claimedAtField: queueAt})
+	}
+	read := func() map[string]bool {
+		t.Helper()
+		runs, err := NewChecks(client).UnsettledRuns(ctx, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, r := range runs {
+			if _, ours := rows[r.ID]; ours {
+				got[r.ID] = r.Repaired
+			}
+		}
+		return got
+	}
+	for _, want := range []bool{false, true} {
+		if got := read(); len(got) != len(rows) || got[p.Run.RunID] != want || slices.Contains(slices.Collect(maps.Values(got)), true) != want {
+			t.Errorf("repaired = %v, want %v for %s alone", got, want, p.Run.RunID)
+		}
+		if b := claimRepair(t, q, p, queueAt); !want && b != "" {
+			t.Fatalf("withheld by %q", b)
+		}
 	}
 }
 

@@ -70,7 +70,30 @@ func (c *Checks) UnsettledRuns(ctx context.Context, limit int) ([]dispatcher.Uns
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, nil
+	return c.markRepaired(ctx, out)
+}
+
+// markRepaired sets Repaired on each run whose pull request was given a repair.
+func (c *Checks) markRepaired(ctx context.Context, runs []dispatcher.UnsettledRun) ([]dispatcher.UnsettledRun, error) {
+	var refs []*firestore.DocumentRef
+	var of []int
+	for i, run := range runs {
+		// An address that names no pull request is the poll's to report.
+		if repo, number, err := dispatcher.ParsePullURL(run.PRURL); err == nil {
+			refs, of = append(refs, c.client.Collection(pullRepairsCollection).Doc(unfoundDocID(repo, number))), append(of, i)
+		}
+	}
+	if len(refs) == 0 {
+		return runs, nil
+	}
+	snaps, err := c.client.GetAll(ctx, refs)
+	if err != nil {
+		return nil, fmt.Errorf("reading which pull requests were repaired: %w", err)
+	}
+	for i, snap := range snaps {
+		runs[of[i]].Repaired = snap.Exists()
+	}
+	return runs, nil
 }
 
 // RecordChecks writes the checks result onto run id's row, with the agent's

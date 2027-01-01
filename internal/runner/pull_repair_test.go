@@ -9,13 +9,18 @@ import (
 	"testing"
 )
 
-const pullRepairChecks = `{"protected":["locked/"]}`
+const (
+	pullRepairChecks     = `{"protected":["locked/"]}`
+	githubCommitterEmail = "noreply@github.com"
+)
 
 // pullRepairFixture is a pull request that conflicts with main: a checkout of main on
 // origin/main, with the branch pushed to origin at expected.
 type pullRepairFixture struct {
 	origin, work       string
 	fork, main, expect string
+	// unverified is set when GitHub vouches for no commit, whoever it names.
+	unverified bool
 }
 
 // newPullRepairFixture builds the pull request's branch with branch on top of the one commit main left, then moves main.
@@ -27,6 +32,7 @@ func newPullRepairFixture(t *testing.T, branch, onMain func(work string)) pullRe
 	mustGit(t, root, "init", "-q", "-b", "main", f.work)
 	writeRepoFile(t, f.work, "conflict.go", "package a // base\n")
 	writeRepoFile(t, f.work, "other.go", "package a\n")
+	writeRepoFile(t, f.work, "shared.go", "one\n\n\n\n\nlast\n")
 	writeRepoFile(t, f.work, "locked/rule.txt", "one\n\n\n\n\nlast\n")
 	writeRepoFile(t, f.work, ".wingman/checks.json", pullRepairChecks)
 	writeRepoFile(t, f.work, ".github/workflows/ci.yml", "name: ci\n")
@@ -83,9 +89,17 @@ func goodRepair(t *testing.T) func(string) {
 	}
 }
 
+// githubMade is GitHub's answer: what its account committed, which it signed unless f says not.
+func (f pullRepairFixture) githubMade(ctx context.Context, sha string) (bool, error) {
+	email, err := runGit(ctx, "git", f.work, nil, "log", "-1", "--format=%ce", sha)
+	return !f.unverified && strings.TrimSpace(string(email)) == githubCommitterEmail, err
+}
+
 func (f pullRepairFixture) input(bundle string) FixPushInput {
-	return FixPushInput{Repo: f.work, Bundle: bundle, Branch: pushBranch, Expected: f.expect, Remote: "origin",
-		Head: func(context.Context) (FixPushHead, error) { return FixPushHead{Ref: pushBranch, SHA: f.expect}, nil }}
+	return FixPushInput{GitHubMade: f.githubMade, Repo: f.work, Bundle: bundle, Branch: pushBranch, Expected: f.expect, Remote: "origin",
+		Head: func(context.Context) (FixPushHead, error) {
+			return FixPushHead{Ref: pushBranch, Base: "main", SHA: f.expect}, nil
+		}}
 }
 
 func (f pullRepairFixture) wantUnpushed(t *testing.T) {
@@ -101,7 +115,7 @@ func (f pullRepairFixture) wantUnpushed(t *testing.T) {
 func TestPreparePullRepairBundlesTheBranchAndMainARepairStartsFrom(t *testing.T) {
 	f := conflictedPull(t)
 	out := filepath.Join(t.TempDir(), "repair")
-	got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: out})
+	got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: out, GitHubMade: f.githubMade})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +137,7 @@ func TestPreparePullRepairBundlesTheBranchAndMainARepairStartsFrom(t *testing.T)
 func TestPreparePullRepairHasNothingToDoOnceTheConflictIsGone(t *testing.T) {
 	f := newPullRepairFixture(t, featureBranch(t), func(string) {})
 	out := filepath.Join(t.TempDir(), "repair")
-	got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: out})
+	got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: out, GitHubMade: f.githubMade})
 	if err != nil || got.Conflicts {
 		t.Fatalf("prepared = %+v, %v, want no conflict", got, err)
 	}
@@ -135,7 +149,7 @@ func TestPreparePullRepairHasNothingToDoOnceTheConflictIsGone(t *testing.T) {
 func TestPreparePullRepairNamesOnlyARunsBranch(t *testing.T) {
 	f := conflictedPull(t)
 	for _, branch := range []string{"", "feat/x", "wingman/abc-12", "wingman/abc-12-x-1", "other/abc-12-100-1", "wingman/abc-12-100-1\n"} {
-		if got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: branch, Expected: f.expect, OutDir: t.TempDir()}); err == nil {
+		if got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: branch, Expected: f.expect, OutDir: t.TempDir(), GitHubMade: f.githubMade}); err == nil {
 			t.Errorf("branch %q was prepared: %+v", branch, got)
 		}
 	}
@@ -157,78 +171,117 @@ func TestAPullRequestAPersonOrAWorkflowIsInIsNeverRepaired(t *testing.T) {
 		}
 		mustGit(t, work, "-c", "user.name=GitHub", "-c", "user.email="+committer, "commit", "-q", "--author="+author+" <"+email+">", "-m", "update")
 	}
+	side := func(commit func(t *testing.T, work string)) func(*testing.T, string) {
+		return func(t *testing.T, work string) {
+			mustGit(t, work, "checkout", "-q", "-b", "side", "main")
+			edit(work, "other.go")
+			commit(t, work)
+			mustGit(t, work, "checkout", "-q", pushBranch)
+			mustGit(t, work, "-c", "user.name=GitHub", "-c", "user.email="+githubCommitterEmail, "merge", "-q", "--no-ff", "-m", "update", "side")
+		}
+	}
 	for name, tt := range map[string]struct {
 		then func(t *testing.T, work string)
 		want FixPushReason
+		// unverified is GitHub vouching for none of it.
+		unverified bool
 	}{
-		"a person's commit": {func(t *testing.T, work string) {
+		"a person's commit": {then: func(t *testing.T, work string) {
 			edit(work, "feature.go")
 			commitAs(t, work, "the owner", "owner@example.com", "by hand")
-		}, FixPushPersonCommit},
-		"a runner commit a person amended": {func(t *testing.T, work string) {
+		}, want: FixPushPersonCommit},
+		"a runner commit a person amended": {then: func(t *testing.T, work string) {
 			edit(work, "feature.go")
 			mustGit(t, work, "add", "--all")
 			mustGit(t, work, "-c", "user.name=the owner", "-c", "user.email=owner@example.com", "commit", "-q",
 				"--author="+CommitAuthorName+" <"+CommitAuthorEmail+">", "-m", "amended")
-		}, FixPushPersonCommit},
-		"a person's commit, reverted since": {func(t *testing.T, work string) {
+		}, want: FixPushPersonCommit},
+		"a person's commit, reverted since": {then: func(t *testing.T, work string) {
 			edit(work, "feature.go")
 			commitAs(t, work, "the owner", "owner@example.com", "by hand")
 			writeRepoFile(t, work, "feature.go", "package a\n")
 			runnerCommit(t, work, "back")
-		}, FixPushPersonCommit},
-		"a person's merge": {func(t *testing.T, work string) {
-			merge(t, work, "the owner", "owner@example.com", githubCommitterEmail, false)
-		}, FixPushPersonCommit},
-		"a merge made by hand": {func(t *testing.T, work string) {
+		}, want: FixPushPersonCommit},
+		"a merge made by hand": {then: func(t *testing.T, work string) {
 			merge(t, work, CommitAuthorName, CommitAuthorEmail, "owner@example.com", false)
-		}, FixPushPersonCommit},
-		"a branch update with more in it": {func(t *testing.T, work string) {
-			merge(t, work, CommitAuthorName, CommitAuthorEmail, githubCommitterEmail, true)
-		}, FixPushPersonCommit},
-		"a merge of something main never held": {func(t *testing.T, work string) {
-			mustGit(t, work, "checkout", "-q", "-b", "side", "main")
-			edit(work, "other.go")
+		}, want: FixPushPersonCommit},
+		"a merge naming GitHub its committer": {then: func(t *testing.T, work string) {
+			merge(t, work, "the owner", "owner@example.com", githubCommitterEmail, false)
+		}, want: FixPushPersonCommit, unverified: true},
+		"a branch update edited by hand": {then: func(t *testing.T, work string) {
+			merge(t, work, "the owner", "owner@example.com", githubCommitterEmail, true)
+		}, want: FixPushPersonCommit},
+		"a merge of a person's work main never held": {then: side(func(t *testing.T, work string) {
 			commitAs(t, work, "the owner", "owner@example.com", "side")
-			mustGit(t, work, "checkout", "-q", pushBranch)
-			mustGit(t, work, "-c", "user.name=GitHub", "-c", "user.email="+githubCommitterEmail, "merge", "-q", "--no-ff", "--no-commit", "side")
-			mustGit(t, work, "-c", "user.name=GitHub", "-c", "user.email="+githubCommitterEmail, "commit", "-q",
-				"--author="+CommitAuthorName+" <"+CommitAuthorEmail+">", "-m", "update")
-		}, FixPushPersonCommit},
-		"a workflow edit": {func(t *testing.T, work string) { edit(work, ".github/workflows/ci.yml"); runnerCommit(t, work, "ci") }, FixPushProtectedPath},
-		"a workflow edit taken back": {func(t *testing.T, work string) {
+		}), want: FixPushPersonCommit},
+		"a merge of the runner's work main never held": {then: side(func(t *testing.T, work string) {
+			runnerCommit(t, work, "side")
+		}), want: FixPushPersonCommit},
+		"a workflow edit in other letters": {then: func(t *testing.T, work string) {
+			edit(work, ".GitHub/workflows/ci.yml")
+			runnerCommit(t, work, "ci")
+		}, want: FixPushProtectedPath},
+		"a workflow edit": {then: func(t *testing.T, work string) { edit(work, ".github/workflows/ci.yml"); runnerCommit(t, work, "ci") }, want: FixPushProtectedPath},
+		"a workflow edit taken back": {then: func(t *testing.T, work string) {
 			edit(work, ".github/workflows/ci.yml")
 			runnerCommit(t, work, "ci")
 			writeRepoFile(t, work, ".github/workflows/ci.yml", "name: ci\n")
 			runnerCommit(t, work, "back")
-		}, FixPushProtectedPath},
+		}, want: FixPushProtectedPath},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPullRepairFixture(t, func(work string) { featureBranch(t)(work); tt.then(t, work) }, conflictingMain(t))
-			_, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir()})
+			f.unverified = tt.unverified
+			_, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir(), GitHubMade: f.githubMade})
 			wantRefusal(t, err, tt.want)
 			_, err = PullRepairPush(context.Background(), f.input(f.repaired(t, "main", goodRepair(t))))
 			wantRefusal(t, err, tt.want)
 			f.wantUnpushed(t)
 		})
 	}
-	t.Run("GitHub's own branch update is no person's", func(t *testing.T) {
-		f := newPullRepairFixture(t, func(work string) {
-			featureBranch(t)(work)
-			merge(t, work, CommitAuthorName, CommitAuthorEmail, githubCommitterEmail, false)
-		}, conflictingMain(t))
-		got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir()})
-		if err != nil || !got.Conflicts {
-			t.Fatalf("prepared = %+v, %v, want a conflict to repair", got, err)
-		}
+	for name, by := range map[string][2]string{"the bot": {CommitAuthorName, CommitAuthorEmail}, "the owner": {"the owner", "owner@example.com"}} {
+		t.Run("GitHub's branch update asked for by "+name, func(t *testing.T) {
+			f := newPullRepairFixture(t, func(work string) {
+				featureBranch(t)(work)
+				merge(t, work, by[0], by[1], githubCommitterEmail, false)
+			}, conflictingMain(t))
+			got, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir(), GitHubMade: f.githubMade})
+			if err != nil || !got.Conflicts {
+				t.Fatalf("prepared = %+v, %v, want a conflict to repair", got, err)
+			}
+			if _, err := PullRepairPush(context.Background(), f.input(f.repaired(t, "main", goodRepair(t)))); err != nil {
+				t.Errorf("push = %v, want it repaired", err)
+			}
+		})
+	}
+}
+
+// Nothing a repair may not resolve is handed to an agent to try.
+func TestPreparePullRepairRefusesAConflictInAProtectedPath(t *testing.T) {
+	f := newPullRepairFixture(t, func(work string) {
+		writeRepoFile(t, work, "locked/rule.txt", "branch\n")
+		featureBranch(t)(work)
+	}, func(work string) {
+		writeRepoFile(t, work, "locked/rule.txt", "main\n")
+		conflictingMain(t)(work)
 	})
+	out := filepath.Join(t.TempDir(), "repair")
+	_, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: out, GitHubMade: f.githubMade})
+	wantRefusal(t, err, FixPushProtectedPath)
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("bundles were written for it: %v", err)
+	}
 }
 
 func TestPullRepairPushPushesTheRepairedBranchUnderALease(t *testing.T) {
 	f := conflictedPull(t)
-	sha, err := PullRepairPush(context.Background(), f.input(f.repaired(t, "main", goodRepair(t))))
+	pushed, err := PullRepairPush(context.Background(), f.input(f.repaired(t, "main", goodRepair(t))))
 	if err != nil {
 		t.Fatal(err)
+	}
+	sha := pushed.SHA
+	if want := "An agent resolved a conflict with main at " + f.main + " in `conflict.go`."; pushed.Note() != want {
+		t.Errorf("note = %q, want %q", pushed.Note(), want)
 	}
 	if got := rev(t, f.origin, "refs/heads/"+pushBranch); got != sha {
 		t.Errorf("origin at %s, want the pushed %s", got, sha)
@@ -279,20 +332,43 @@ func TestPullRepairPushRefusesWhatThePullRequestDidNotHold(t *testing.T) {
 		"no commit":    {base: "main", build: func(work string) { mustGit(t, work, "reset", "-q", "--hard", "main") }, want: FixPushNotOneCommit},
 		"a secret":     {build: also("feature.go", ""), set: func(in *FixPushInput) { in.Secrets = []string{key} }, want: FixPushSecret},
 		"another ref":  {build: good, set: func(in *FixPushInput) { in.Branch = "wingman/abc-12-100-2" }, want: FixPushWrongBranch},
-		"a moved head": {build: good, set: headAt(FixPushHead{Ref: pushBranch, SHA: strings.Repeat("a", 40)}), want: FixPushHeadMoved},
+		"a moved head": {build: good, set: headAt(FixPushHead{Ref: pushBranch, Base: "main", SHA: strings.Repeat("a", 40)}), want: FixPushHeadMoved},
 		"a merged pull request": {build: good, set: func(in *FixPushInput) {
-			headAt(FixPushHead{Ref: pushBranch, SHA: in.Expected, Merged: true, NotReady: true})(in)
+			headAt(FixPushHead{Ref: pushBranch, Base: "main", SHA: in.Expected, Merged: true, NotReady: true})(in)
 		},
 			want: FixPushMerged},
-		"a draft": {build: good, set: func(in *FixPushInput) { headAt(FixPushHead{Ref: pushBranch, SHA: in.Expected, NotReady: true})(in) }, want: FixPushNotReady},
+		"another base now": {build: good, set: func(in *FixPushInput) {
+			headAt(FixPushHead{Ref: pushBranch, Base: "release", SHA: in.Expected})(in)
+		}, want: FixPushNotReady},
+		"auto-merge requested": {build: good, set: func(in *FixPushInput) {
+			headAt(FixPushHead{Ref: pushBranch, Base: "main", SHA: in.Expected, AutoMerge: true})(in)
+		}, want: FixPushAutoMerge},
+		"a symlink": {build: func(work string) {
+			_ = os.Remove(filepath.Join(work, "conflict.go"))
+			if err := os.Symlink("feature.go", filepath.Join(work, "conflict.go")); err != nil {
+				t.Error(err)
+			}
+			writeRepoFile(t, work, "feature.go", "package a\n")
+			runnerCommit(t, work, "feature")
+		}, want: FixPushAlteredMerge},
+		"a submodule": {build: func(work string) {
+			writeRepoFile(t, work, "feature.go", "package a\n")
+			mustGit(t, work, "add", "feature.go")
+			mustGit(t, work, "update-index", "--cacheinfo", gitlinkMode+","+rev(t, work, "HEAD")+",conflict.go")
+			mustGit(t, work, "-c", "user.name="+CommitAuthorName, "-c", "user.email="+CommitAuthorEmail, "commit", "-qm", "feature")
+			mustGit(t, work, "reset", "-q", "--hard")
+		}, want: FixPushAlteredMerge},
+		"a draft": {build: good, set: func(in *FixPushInput) {
+			headAt(FixPushHead{Ref: pushBranch, Base: "main", SHA: in.Expected, NotReady: true})(in)
+		}, want: FixPushNotReady},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := conflictedPull(t)
 			build := tt.build
 			if name == "a secret" {
 				build = func(work string) {
-					writeRepoFile(t, work, "feature.go", "package a // "+key+"\n")
-					writeRepoFile(t, work, "conflict.go", "package a // both\n")
+					writeRepoFile(t, work, "feature.go", "package a\n")
+					writeRepoFile(t, work, "conflict.go", "package a // "+key+"\n")
 					runnerCommit(t, work, "feature")
 				}
 			}
@@ -324,20 +400,26 @@ func headAt(head FixPushHead) func(*FixPushInput) {
 // The head is read again just before the push, and the lease covers what is left.
 func TestPullRepairPushLeavesAHeadThatMovedDuringTheRepair(t *testing.T) {
 	f := conflictedPull(t)
-	in, reads := f.input(f.repaired(t, "main", goodRepair(t))), 0
-	in.Head = func(context.Context) (FixPushHead, error) {
-		if reads++; reads > 1 {
-			return FixPushHead{Ref: pushBranch, SHA: f.main}, nil
+	for want, then := range map[FixPushReason]FixPushHead{
+		FixPushHeadMoved: {Ref: pushBranch, Base: "main", SHA: f.main},
+		FixPushNotReady:  {Ref: pushBranch, Base: "release", SHA: f.expect},
+		FixPushAutoMerge: {Ref: pushBranch, Base: "main", SHA: f.expect, AutoMerge: true},
+	} {
+		in, reads := f.input(f.repaired(t, "main", goodRepair(t))), 0
+		in.Head = func(context.Context) (FixPushHead, error) {
+			if reads++; reads > 1 {
+				return then, nil
+			}
+			return FixPushHead{Ref: pushBranch, Base: "main", SHA: f.expect}, nil
 		}
-		return FixPushHead{Ref: pushBranch, SHA: f.expect}, nil
+		_, err := PullRepairPush(context.Background(), in)
+		wantRefusal(t, err, want)
+		f.wantUnpushed(t)
 	}
-	_, err := PullRepairPush(context.Background(), in)
-	wantRefusal(t, err, FixPushHeadMoved)
-	f.wantUnpushed(t)
 
-	in = f.input(f.repaired(t, "main", goodRepair(t)))
+	in := f.input(f.repaired(t, "main", goodRepair(t)))
 	mustGit(t, f.origin, "update-ref", "refs/heads/"+pushBranch, f.main)
-	_, err = PullRepairPush(context.Background(), in)
+	_, err := PullRepairPush(context.Background(), in)
 	wantRefusal(t, err, FixPushLeaseLost)
 	if got := rev(t, f.origin, "refs/heads/"+pushBranch); got != f.main {
 		t.Errorf("the other push was overwritten with %s", got)
@@ -380,6 +462,72 @@ func TestPullRepairPushTakesAProtectedPathOnlyAsAMergeGivesIt(t *testing.T) {
 			wantRefusal(t, err, FixPushProtectedPath)
 			f.wantUnpushed(t)
 		})
+	}
+}
+
+// Main's own edit of a file that merges cleanly is not the repair's to undo; a generated file is
+// written again by the gates, as in any repair.
+func TestPullRepairPushLeavesWhatMergesCleanlyAsTheMergeGivesIt(t *testing.T) {
+	const generates = `{"protected":["locked/"],"gates":[{"name":"g","argv":["true"]}],"generate":{"argv":["gen"]},"generated":["shared.go"]}`
+	for name, tt := range map[string]struct {
+		shared, checks string
+		want           FixPushReason
+	}{
+		"as merged":               {shared: "branch\n\n\n\n\nmain\n", checks: pullRepairChecks},
+		"main's edit undone":      {shared: "branch\n\n\n\n\nlast\n", checks: pullRepairChecks, want: FixPushAlteredMerge},
+		"something more in it":    {shared: "branch\n\nmore\n\n\nmain\n", checks: pullRepairChecks, want: FixPushAlteredMerge},
+		"the pull's edit dropped": {shared: "one\n\n\n\n\nmain\n", checks: pullRepairChecks, want: FixPushAlteredMerge},
+		"a generated file":        {shared: "generated\n", checks: generates},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPullRepairFixture(t, func(work string) {
+				writeRepoFile(t, work, "shared.go", "branch\n\n\n\n\nlast\n")
+				featureBranch(t)(work)
+			}, func(work string) {
+				writeRepoFile(t, work, "shared.go", "one\n\n\n\n\nmain\n")
+				writeRepoFile(t, work, ".wingman/checks.json", tt.checks)
+				conflictingMain(t)(work)
+			})
+			_, err := PullRepairPush(context.Background(), f.input(f.repaired(t, "main", func(work string) {
+				writeRepoFile(t, work, "shared.go", tt.shared)
+				goodRepair(t)(work)
+			})))
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			wantRefusal(t, err, tt.want)
+			f.wantUnpushed(t)
+		})
+	}
+}
+
+func TestPullRepairPushKeepsASymlinkThePullRequestHeld(t *testing.T) {
+	link := func(work, to string) {
+		_ = os.Remove(filepath.Join(work, "link"))
+		if err := os.Symlink(to, filepath.Join(work, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newPullRepairFixture(t, func(work string) { link(work, "conflict.go"); featureBranch(t)(work) },
+		func(work string) { link(work, "other.go"); conflictingMain(t)(work) })
+	if _, err := PullRepairPush(context.Background(), f.input(f.repaired(t, "main", func(work string) {
+		link(work, "feature.go")
+		goodRepair(t)(work)
+	}))); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAPushedRepairNamesOnlySoManyFiles(t *testing.T) {
+	if got := (PushedRepair{Main: "m"}).Note(); got != "" {
+		t.Errorf("note = %q with nothing resolved", got)
+	}
+	got := PushedRepair{Main: "m", Resolved: slices.Repeat([]string{"a.go"}, maxResolvedNamed+2)}.Note()
+	if strings.Count(got, "`a.go`") != maxResolvedNamed || !strings.HasSuffix(got, " and 2 more.") {
+		t.Errorf("note = %q", got)
 	}
 }
 
@@ -454,7 +602,7 @@ func TestAConflictingPullRequestIsPreparedResolvedAndPushed(t *testing.T) {
 		writeRepoFile(t, work, "feature.go", "package a // more\n")
 		runnerCommit(t, work, "more")
 	}, conflictingMain(t))
-	prepared, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir()})
+	prepared, err := PreparePullRepair(context.Background(), PullRepairInput{Repo: f.work, Branch: pushBranch, Expected: f.expect, OutDir: t.TempDir(), GitHubMade: f.githubMade})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,13 +617,13 @@ func TestAConflictingPullRequestIsPreparedResolvedAndPushed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha, err := PullRepairPush(context.Background(), f.input(res.Bundle))
+	pushed, err := PullRepairPush(context.Background(), f.input(res.Bundle))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := mustGit(t, f.origin, "log", "--format=%s %ae %ce", f.main+".."+pushBranch); got !=
 		"more "+CommitAuthorEmail+" "+CommitAuthorEmail+"\nfeature "+CommitAuthorEmail+" "+CommitAuthorEmail+"\n" {
-		t.Errorf("the pushed branch %s holds:\n%s", sha, got)
+		t.Errorf("the pushed branch %s holds:\n%s", pushed.SHA, got)
 	}
 	if got := mustGit(t, f.origin, "show", pushBranch+":conflict.go"); got != "package a // main and branch\n" {
 		t.Errorf("conflict.go = %q, want the resolution", got)

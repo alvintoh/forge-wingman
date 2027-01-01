@@ -977,7 +977,7 @@ func TestGitHubListsThePullRequestsCommitsAcrossPages(t *testing.T) {
 		}
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/octo/scratch/pulls/7/commits?per_page=100&page=2>; rel="next"`, srv.URL))
 		_, _ = io.WriteString(w, `[
-			{"sha":"aaaa","author":{"login":"github-actions[bot]"},"committer":{"login":"web-flow"},"commit":{"message":"feat: add","author":{"name":"github-actions[bot]","email":"bot@example.com"}}},
+			{"sha":"aaaa","author":{"login":"github-actions[bot]"},"committer":{"login":"web-flow"},"commit":{"message":"feat: add","author":{"name":"github-actions[bot]","email":"bot@example.com"},"verification":{"verified":true}}},
 			{"sha":"bbbb","author":{"login":"alvintoh"},"commit":{"message":"fix: review","author":{"name":"the owner","email":"owner@example.com"}}}
 		]`)
 	}))
@@ -988,7 +988,7 @@ func TestGitHubListsThePullRequestsCommitsAcrossPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PullCommit{
-		{SHA: "aaaa", Login: "github-actions[bot]", Committer: "web-flow", Name: "github-actions[bot]", Email: "bot@example.com", Message: "feat: add"},
+		{SHA: "aaaa", Login: "github-actions[bot]", Committer: "web-flow", Verified: true, Name: "github-actions[bot]", Email: "bot@example.com", Message: "feat: add"},
 		{SHA: "bbbb", Login: "alvintoh", Name: "the owner", Email: "owner@example.com", Message: "fix: review"},
 		{SHA: "cccc", Name: "the owner", Email: "owner@example.com", Message: "tidy"},
 	}
