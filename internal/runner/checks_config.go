@@ -69,6 +69,9 @@ type ChecksConfig struct {
 	Protected []string `json:"protected,omitempty"`
 	// Migrations is the folder holding the repository's migrations, empty for none.
 	Migrations string `json:"migrations,omitempty"`
+	// HeldWorkflows are the workflow files only the owner may build, nil when the
+	// file has no such list. A run checks the list and acts on none of it.
+	HeldWorkflows []string `json:"held_workflows,omitempty"`
 	// Format runs before Generate and each round of gates, nil for none.
 	Format *FormatCommand `json:"format,omitempty"`
 	// Generate runs before each round of gates, nil for none.
@@ -172,7 +175,14 @@ func loadChecksConfig(ctx context.Context, repo, rev string) (*ChecksConfig, err
 	if err != nil {
 		return nil, fmt.Errorf("reading the starting commit's %s: %s", ChecksConfigPath, detail(err))
 	}
-	return ParseChecksConfig(raw)
+	cfg, err := ParseChecksConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkHeldWorkflowsExist(ctx, bin, repo, rev, cfg.HeldWorkflows); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // ParseChecksConfig validates and parses a checks file's bytes. It enforces
@@ -199,7 +209,7 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 	}
 	for k := range top {
 		switch k {
-		case "gates", "services", "setup", "protected", "migrations", "merge_checks", "format", "generate", "generated":
+		case "gates", "services", "setup", "protected", "migrations", "held_workflows", "merge_checks", "format", "generate", "generated":
 		default:
 			return nil, checksConfigErr("unknown field %q", k)
 		}
@@ -268,6 +278,13 @@ func ParseChecksConfig(raw []byte) (*ChecksConfig, error) {
 			return nil, err
 		}
 		cfg.Migrations = dir
+	}
+	if raw, ok := top["held_workflows"]; ok {
+		held, err := parseHeldWorkflows(raw)
+		if err != nil {
+			return nil, err
+		}
+		cfg.HeldWorkflows = held
 	}
 	if raw, ok := top["merge_checks"]; ok {
 		checks, err := parseMergeChecks(raw)

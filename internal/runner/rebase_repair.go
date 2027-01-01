@@ -338,7 +338,7 @@ func repairGate(ctx context.Context, d BuildDeps, c BuildConfig, in RebaseRepair
 	for round := 1; gate != ""; round++ {
 		if round > gateRepairRounds {
 			return fmt.Errorf("the repair used its %d rounds with the %s gate still failing:\n%s",
-				gateRepairRounds, gate, truncate(output, checkFeedbackLimit))
+				gateRepairRounds, gate, gateOutput(output))
 		}
 		now := d.Now()
 		budget := min(rebaseRepairLimit, limit-now.Sub(began)-reserve)
@@ -469,7 +469,7 @@ func repairGatesWithin(ctx context.Context, d BuildDeps, dir string, limit time.
 			!strings.Contains(output, cause.Error()) {
 			output = cause.Error() + "\n" + output
 		}
-		return rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
+		return rebaseConflictf("the %s gate failed on the resolved branch:\n%s", gate, gateOutput(output))
 	}
 	if gctx.Err() != nil {
 		return rebaseConflictf("running the repair gates: %w", checkGatesStopCause(gctx, gctx.Err()))
@@ -783,7 +783,7 @@ func (g *repairGenerator) run(ctx context.Context, wt Worktree) error {
 		return fmt.Errorf("running the generate command: %w", err)
 	}
 	if gate != "" {
-		return fmt.Errorf("the %s gate failed on the resolved branch:\n%s", gate, truncate(output, checkFeedbackLimit))
+		return fmt.Errorf("the %s gate failed on the resolved branch:\n%s", gate, gateOutput(output))
 	}
 	paths, err := wt.uncommitted(ctx)
 	if err != nil {

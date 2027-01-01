@@ -2763,6 +2763,7 @@ func TestRepairGatesWithinNamesTheGatesLimitWhenItRunsOut(t *testing.T) {
 		{"an error", "", "", true, "running the repair gates:"},
 		{"no failure reported", "", "", false, "running the repair gates:"},
 		{"a gate failing after the limit", "custom", "gate output", false, "the custom gate failed on the resolved branch:\n" + cause + "\ngate output"},
+		{"a long output's end", "custom", strings.Repeat("ok\n", checkFeedbackLimit) + "the failure", false, "\nthe failure"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := BuildDeps{
