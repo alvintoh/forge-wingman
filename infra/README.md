@@ -453,8 +453,8 @@ same value to its Secret Manager secret, which the dispatcher reads.
 
 run.yml's pr job opens the PR with the run's GitHub App installation token
 (`WINGMAN_APP_CLIENT_ID` variable, `WINGMAN_APP_PRIVATE_KEY` secret), set by hand.
-The App must not hold the Workflows permission until the Actions policy and the `owner-paths`
-check below are both in force. With it before then, a build could push a branch whose own
+The App may hold the Workflows permission only while the Actions policy and the required `owner-paths`
+check below are both in force. Without them, a build could push a branch whose own
 workflow reports `go` and `web` as passed, so the branch merges itself, and a workflow on `main`
 reads the keys; the `wingman` environment ([Workflow keys](#workflow-keys)) cannot stop that.
 Unless the checks file's `held_workflows` allows the edit, a run puts its edits under
@@ -469,6 +469,9 @@ checks file lists `held_workflows` and every workflow edit on the branch is one 
 ([README](../README.md)). So a repository without the list needs no such permission. With the list and
 no permission, that step mints nothing and the run stops as `workflow-push-refused` before its push.
 
+The dispatcher reads what the App holds and asks for all of it except Workflows, so its token never
+carries that one.
+
 The App must not hold Administration, Environments or Secrets either: Administration can lift
 the environment's branch rule, and the other two can replace or delete a key.
 
@@ -482,8 +485,8 @@ head the PR already has, with a token that does not ask for Workflows. On a bran
 workflow edit, whether GitHub allows that is not known either; if it does not, the round pushes
 nothing and is named `workflow-push-refused`.
 
-`main` is held by the `protect-main` ruleset: the `go` and `web` checks must pass, and
-`owner-paths` too once the step below is done, and no approval is required. An auto-merge
+`main` is held by the `protect-main` ruleset: the `go`, `web` and
+`owner-paths` checks must pass, and no approval is required. An auto-merge
 request waits on those checks; the runner only requests it and can change none of them.
 Every repository's rule must also require branches to be up to date before merging: a file
 `main` moved into `.github/` after the review would otherwise not be seen as one there.
@@ -520,23 +523,27 @@ grants `actions: read`, `contents: read` and `pull-requests: read`.
 for everything under `.github/`. It only makes GitHub ask for the review: `main` requires no
 approval, so it holds no merge (measured 2026-12-30). Requiring one approval would hold every PR.
 
-**Owner step, not yet switched on: require `owner-paths`.** Until then a red one holds nothing on
-GitHub. Do it only once all of these are true, because a required check that never reports holds
-every PR:
+**Two Actions policies keep a branch's own workflow from starting** (Settings, Actions, Policies).
+GitHub applies both, so a workflow starts only on an event each of them allows:
 
-- `owner-paths.yml` is on `main`.
-- The dispatcher and the surface built from that commit are live. An older dispatcher would wait for
-  `owner-paths` on `main`'s own commits, where it never runs, and would stop reverting a red `main`.
-- One real bot PR that changes a file under `.github/` went red, was approved, was re-run and went
-  green. The runner puts its own workflow edits back, so this one has to be made for the purpose.
-- One owner PR with a red `owner-paths` was closed and reopened, and then merged without a bypass.
+| Policy | Covers | Allows |
+|---|---|---|
+| 19596, Allow this repo's event triggers | every workflow | `pull_request`, `pull_request_target`, `push`, `schedule`, `workflow_dispatch` |
+| 45318, Only the hand-built workflows start from a push or a pull request | every workflow but the four in `held_workflows` (`.wingman/checks.json`) | `pull_request_target`, `schedule`, `workflow_dispatch` |
 
-The runner's App must not get the Workflows permission before the Actions policy that stops a
-branch's own workflows is active, and this check is required. Until that policy is active, a branch
-that can add a workflow can report a check named `owner-paths` itself.
+A new workflow on a branch is therefore refused on `push`, `pull_request` and `create`: each start ends
+as a startup failure with no job. A file that must start on one of those joins both lists, the policy's
+and `held_workflows`, in one change. *(Measured 2027-01-01 on PR 627: refused on all three, and the same
+file ran on `push` and `pull_request` while the policy exempted it.)*
 
-Then open Settings, Rules, Rulesets, `protect-main`, Require status checks to pass, Add checks. Type
-`owner-paths`, choose GitHub Actions as its source, set the same source for `go` and `web`, and
+**`owner-paths` is required** in `protect-main`, since 2027-01-01. A required check that never reports
+holds every PR, so add one only once it is on `main` and has been seen both red and green. *(Measured on
+PR 627: red after a push on top of a commit it had not passed, green after a close and reopen.)*
+
+If either is ever switched off, take the App's Workflows permission away first.
+
+To require it again, open Settings, Rules, Rulesets, `protect-main`, Require status checks to pass,
+Add checks. Type `owner-paths`, choose GitHub Actions as its source, set the same source for `go` and `web`, and
 save. A PR opened before the workflow was on `main` has no such check, and shows it as expected
 until its branch is updated, which the ruleset asks for anyway. Read the rule back. It must list
 `go`, `web` and `owner-paths`, each with `"integration_id": 15368`, which is GitHub Actions; a line
@@ -549,9 +556,11 @@ gh api repos/alvintoh/forge-wingman/rules/branches/main \
 
 To undo it, remove `owner-paths` from the same list.
 
-The check does not stop a branch that sets out to forge it: a workflow the branch adds runs with the
-branch's own copy, and a job there can also be named `owner-paths`. How GitHub settles two checks of
-one name from two workflows is not documented. Read the diff before you approve or merge.
+The check alone does not stop a branch that sets out to forge it: a job in a workflow the branch adds
+can also be named `owner-paths`, and how GitHub settles two checks of one name from two workflows is
+not documented. Policy 45318 keeps such a workflow from starting on a push or a pull request. It
+allows `workflow_dispatch`, which runs the branch's own copy, so never start a workflow on a branch
+whose diff you have not read.
 
 Auto-merge is off for a repository until all three are set:
 

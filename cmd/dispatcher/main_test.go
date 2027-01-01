@@ -783,7 +783,7 @@ func TestGitHubTokenForPoll(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/users/octo/installation":
-				_, _ = io.WriteString(w, `{"id":42}`)
+				_, _ = io.WriteString(w, `{"id":42,"permissions":{"contents":"write","workflows":"write"}}`)
 			case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
 				_, _ = io.WriteString(w, `{"token":"ghs_minted"}`)
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/octo/scratch":

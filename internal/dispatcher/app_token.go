@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -85,8 +86,9 @@ func parseAppPrivateKey(key []byte) (*rsa.PrivateKey, error) {
 
 // InstallationToken signs the App's JWT with key and exchanges it for an
 // installation access token for owner's installation, found with the JWT
-// through GET /users/{owner}/installation. The token expires within the hour;
-// the caller mints a fresh one on the next poll and never stores it.
+// through GET /users/{owner}/installation. The token holds the installation's
+// permissions except Workflows and expires within the hour; the caller mints a
+// fresh one on the next poll and never stores it.
 func (g GitHub) InstallationToken(ctx context.Context, appID, owner string, key []byte) (string, error) {
 	jwt, err := githubAppJWT(appID, key, time.Now())
 	if err != nil {
@@ -99,7 +101,8 @@ func (g GitHub) InstallationToken(ctx context.Context, appID, owner string, key 
 		return "", err
 	}
 	var installation struct {
-		ID int64 `json:"id"`
+		ID          int64             `json:"id"`
+		Permissions map[string]string `json:"permissions"`
 	}
 	err = decodeAppTokenReply(res.Body, &installation)
 	_ = res.Body.Close()
@@ -109,8 +112,16 @@ func (g GitHub) InstallationToken(ctx context.Context, appID, owner string, key 
 	if installation.ID == 0 {
 		return "", fmt.Errorf("the installation of %s names no id", owner)
 	}
+	// A token that names no permissions carries every one the App holds, and only a run's push may
+	// carry Workflows.
+	delete(installation.Permissions, "workflows")
+	if len(installation.Permissions) == 0 {
+		return "", fmt.Errorf("the installation of %s names no permissions", owner)
+	}
+	// A map of strings, so marshalling cannot fail.
+	body, _ := json.Marshal(map[string]any{"permissions": installation.Permissions})
 	tokenURL := fmt.Sprintf("%s/app/installations/%d/access_tokens", g.endpoint(), installation.ID)
-	res, err = g.doWithToken(ctx, jwt, http.MethodPost, tokenURL, nil,
+	res, err = g.doWithToken(ctx, jwt, http.MethodPost, tokenURL, bytes.NewReader(body),
 		fmt.Sprintf("create an installation token for %s", owner))
 	if err != nil {
 		return "", err

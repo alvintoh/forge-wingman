@@ -332,8 +332,8 @@ it changes a protected path, a waiting migration or `.github/`, or left generate
 out of its diff. The specialist
 and risk holds are gone and the rewrite rate is a guideline only. A run's own workflow
 edit is put back and quoted in its PR body, which holds nothing; a run that changed
-nothing else stops with `workflow-change`. Where the checks file lists `held_workflows`, a build
-keeps its edit of any other workflow, and that PR waits like every change under `.github/`. `ci.yml` runs from the PR's own copy, so a PR
+nothing else stops with `workflow-change`. Where the checks file lists `held_workflows`, as this
+repo's does (`ci`, `agent-image` and the two deploys), a build keeps its edit of any other workflow, and that PR waits like every change under `.github/`. `ci.yml` runs from the PR's own copy, so a PR
 that edits it runs its own required checks, which is one reason such a PR waits. GitHub has its
 own check of this, `owner-paths` (`infra/README.md`): the owner approves the newest commit, then
 re-runs it.
@@ -345,7 +345,8 @@ itself.)*
   GitHub enforced its default policy on 2026-12-02 a workflow whose event the repo's policy
   (id 19596, Settings → Actions → Policies) does not allow fails at startup, with the reason
   shown only on the run page. Add any new event to that policy's allowed list in the same
-  change. *(Verified 2026-12-03: pr-review, automerge-withdraw and evidence-cleanup failed at
+  change. A second policy (id 45318) lets only the `held_workflows` files start on a push or a pull
+  request, so a workflow that needs either joins both lists (`infra/README.md`). *(Verified 2026-12-03: pr-review, automerge-withdraw and evidence-cleanup failed at
   startup from 22:45 UTC until the policy allowed `pull_request_target`.)*
 
 ## Hardening has a stopping rule
