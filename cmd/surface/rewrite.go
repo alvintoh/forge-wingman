@@ -137,7 +137,8 @@ type reviewOtherArea struct {
 }
 
 // reviewOthers names the models that review beside the main reviewer: the first
-// model of each specialist area and the first findings re-check model.
+// model of each specialist area, and the first of those that read a build once
+// before its findings are fixed.
 type reviewOthers struct {
 	Areas     []reviewOtherArea `json:"areas"`
 	FixReview string            `json:"fix_review"`
@@ -386,22 +387,20 @@ func renderModels(models dispatcher.PhaseModels) modelsView {
 		Plan:         renderModelRows(models.Plan),
 		Build:        renderModelRows(models.Build),
 		Review:       renderModelRows(models.Review),
-		ReviewOthers: renderReviewOthers(),
+		ReviewOthers: renderReviewOthers(runner.ReviewAreas(), runner.DefaultFixReviewModels()),
 	}
 }
 
-// renderReviewOthers renders the first model of each specialist area and the
-// first findings re-check model, as the runner's own defaults name them.
-func renderReviewOthers() reviewOthers {
-	areas := runner.ReviewAreas()
+// renderReviewOthers renders the first model of each area and the first of fixReview.
+func renderReviewOthers(areas []runner.ReviewArea, fixReview []string) reviewOthers {
 	out := reviewOthers{Areas: make([]reviewOtherArea, 0, len(areas))}
 	for _, a := range areas {
 		if model := a.PrimaryModel(); model != "" {
 			out.Areas = append(out.Areas, reviewOtherArea{Name: a.Name, Model: modelID(model)})
 		}
 	}
-	if fix := runner.DefaultFixReviewModels(); len(fix) > 0 {
-		out.FixReview = modelID(fix[0])
+	if len(fixReview) > 0 {
+		out.FixReview = modelID(fixReview[0])
 	}
 	return out
 }

@@ -130,8 +130,9 @@ export type ModelRow = Group & { model: string };
 // ReviewOtherArea is one specialist area and the first model listed for it.
 export type ReviewOtherArea = { name: string; model: string };
 
-// ReviewOthers names the models that review beside the main reviewer: the area
-// specialists and the findings re-check, by the first model listed for each.
+// ReviewOthers names the models that review beside the main reviewer, by the
+// first model listed for each: the area specialists, and the one that reads each
+// build once before its findings are fixed.
 export type ReviewOthers = {
   areas: ReviewOtherArea[];
   fix_review: string;

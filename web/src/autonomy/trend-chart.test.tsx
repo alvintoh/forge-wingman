@@ -379,18 +379,30 @@ describe("the by-model Review card", () => {
   it("names the models that also review, under the Review card alone", () => {
     const markup = renderByModel(byModelOf(OTHER_MODELS));
     const line =
-      "Main reviewer only. Claude Haiku 5.5 also checks data, infrastructure, cloud and security changes, and fixes.";
+      "Main reviewer only. Claude Haiku 5.5 also reviews each build once, and checks data, infrastructure, cloud and security changes.";
     expect(markup).toContain(line);
     expect(markup.split(line)).toHaveLength(2);
-    const reviewAt = markup.indexOf('data-stage="review"');
-    expect(reviewAt).toBeGreaterThan(-1);
-    expect(markup.indexOf(line)).toBeGreaterThan(reviewAt);
+    const lineAt = markup.indexOf(line);
+    expect(lineAt).toBeGreaterThan(markup.indexOf('data-stage="review"'));
+    expect(lineAt).toBeLessThan(markup.indexOf("Each bar is the model"));
+    const empty = renderByModel({ ...byModelOf(OTHER_MODELS), review: [] });
+    expect(empty).not.toContain("Main reviewer only");
   });
 
-  it("names each model with what it checks when the re-check uses another model", () => {
+  it("names each model with what it does when they differ", () => {
     const markup = renderByModel(byModelOf({ ...OTHER_MODELS, fix_review: "deepseek-v4.1-flash" }));
     expect(markup).toContain(
-      "Main reviewer only. Claude Haiku 5.5 also checks data, infrastructure, cloud and security changes, and DeepSeek V4.1 Flash re-checks fixes.",
+      "Main reviewer only. DeepSeek V4.1 Flash also reviews each build once, and Claude Haiku 5.5 checks data, infrastructure, cloud and security changes.",
+    );
+    const areas = [
+      { name: "data", model: "claude-haiku-5-5" },
+      { name: "infra", model: "glm-5-4" },
+    ];
+    expect(renderByModel(byModelOf({ areas, fix_review: "deepseek-v4.1-flash" }))).toContain(
+      "DeepSeek V4.1 Flash also reviews each build once; Claude Haiku 5.5 checks data changes; and GLM 5.4 checks infrastructure changes.",
+    );
+    expect(renderByModel(byModelOf({ areas: [], fix_review: "" }))).not.toContain(
+      "Main reviewer only",
     );
   });
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alvintoh/forge-wingman/internal/dispatcher"
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // seriesOf is the rolling series the autonomy endpoint served.
@@ -481,8 +482,19 @@ func TestAutonomyServesTheByModelFigures(t *testing.T) {
 	}
 }
 
+func TestRenderReviewOthersKeepsEachModelWithItsJob(t *testing.T) {
+	got := renderReviewOthers([]runner.ReviewArea{
+		{Name: "data", Models: []string{"opencode-go/a", "opencode-go/b"}},
+		{Name: "cloud", Models: []string{"opencode-go/c"}},
+	}, []string{"opencode-go/d", "opencode-go/a"})
+	want := reviewOthers{Areas: []reviewOtherArea{{Name: "data", Model: "a"}, {Name: "cloud", Model: "c"}}, FixReview: "d"}
+	if got.FixReview != want.FixReview || !slices.Equal(got.Areas, want.Areas) {
+		t.Errorf("renderReviewOthers = %+v, want %+v", got, want)
+	}
+}
+
 // TestAutonomyServesTheOtherReviewModels asserts the by-model block names the
-// area specialists' first model and the findings re-check's first model from the
+// area specialists' first model and the fix review's first model from the
 // runner's own defaults, so the page holds no model's name.
 func TestAutonomyServesTheOtherReviewModels(t *testing.T) {
 	rewrite := rewriteFigures(t, nil)
@@ -511,7 +523,7 @@ func TestAutonomyServesTheOtherReviewModels(t *testing.T) {
 		}
 	}
 	if others["fix_review"] != "claude-haiku-5-5" {
-		t.Errorf("fix_review = %v, want the first findings re-check model", others["fix_review"])
+		t.Errorf("fix_review = %v, want the first fix-review model", others["fix_review"])
 	}
 }
 

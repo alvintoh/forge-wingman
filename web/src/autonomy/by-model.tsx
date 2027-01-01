@@ -24,33 +24,24 @@ function joinClauses(clauses: string[]): string {
   return `${clauses.slice(0, -1).join("; ")}; and ${clauses[clauses.length - 1]}`;
 }
 
-// reviewOthersLine words the models that review beside the main reviewer: each
-// area specialist's first model with the areas it checks, and the first
-// findings re-check model with what it checks.
+// reviewOthersLine words the models that review beside the main reviewer: the
+// one that reads each build once, and each area specialist's first model with the
+// areas it checks.
 function reviewOthersLine(others: ReviewOthers | undefined): string | null {
   if (others === undefined) return null;
-  const groups: { model: string; areas: string[] }[] = [];
-  for (const area of others.areas) {
-    if (area.model === "") continue;
-    let group = groups.find((g) => g.model === area.model);
-    if (group === undefined) {
-      group = { model: area.model, areas: [] };
-      groups.push(group);
-    }
-    group.areas.push(area.name);
+  const jobs = new Map<string, string[]>();
+  if (others.fix_review !== "") jobs.set(others.fix_review, ["reviews each build once"]);
+  const areas = new Map<string, string[]>();
+  for (const { name, model } of others.areas) {
+    if (model !== "") areas.set(model, [...(areas.get(model) ?? []), name]);
   }
-  const fix = others.fix_review;
-  const clauses = groups.map((group) => {
-    const name = modelName(group.model);
-    const checked = `${areasWord(group.areas)} changes`;
-    return group.model === fix
-      ? `${name} also checks ${checked}, and fixes`
-      : `${name} also checks ${checked}`;
-  });
-  if (fix !== "" && !groups.some((group) => group.model === fix)) {
-    clauses.push(`${modelName(fix)} re-checks fixes`);
+  for (const [model, names] of areas) {
+    jobs.set(model, [...(jobs.get(model) ?? []), `checks ${areasWord(names)} changes`]);
   }
-  if (clauses.length === 0) return null;
+  if (jobs.size === 0) return null;
+  const clauses = [...jobs].map(
+    ([model, does], i) => `${modelName(model)} ${i === 0 ? "also " : ""}${does.join(", and ")}`,
+  );
   return `Main reviewer only. ${joinClauses(clauses)}.`;
 }
 
