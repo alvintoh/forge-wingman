@@ -444,12 +444,155 @@ func TestALaterClaimOfTheTicketCarriesNoOldRemoval(t *testing.T) {
 
 func TestARemovalMovesWithAClaimBuiltAgain(t *testing.T) {
 	q, client := queue(t)
+	ctx := context.Background()
 	r := askedRun(t, q, client, "remove-rebuilt", dispatcher.StageBuild)
-	if _, err := q.RebuildClaim(context.Background(), r.RunID, 0, "", removeAt); err != nil {
+	must(t, q.RecordRemovalHeld(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelSent(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelled(ctx, r, removeAt))
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if now := listedRemoval(t, q, r.RunID); now.Attempt != 1 || now.Ended {
-		t.Fatalf("removal = %+v, want it on attempt 1 of a run still going", now)
+	now := listedRemoval(t, q, r.RunID)
+	if now.Attempt != 1 || now.Ended || !now.Held || now.CancelSent || now.Cancelled ||
+		now.WorkflowRunURL != "" || !now.RequestedAt.Equal(removeAt) {
+		t.Fatalf("removal = %+v, want it on attempt 1, held, with no cancel sent or address", now)
+	}
+	rem, _ := readRow(t, client, r.RunID)[removalField].(map[string]any)
+	if rem["requested_by"] != removeOwner {
+		t.Fatalf("removal = %v, want its requester kept", rem)
+	}
+	for _, gone := range []string{"run_url", "cancel_sent_at", "cancelled_at"} {
+		if _, has := rem[gone]; has {
+			t.Fatalf("removal still has %s: %v", gone, rem)
+		}
+	}
+	nextURL := "https://github.com/octo/scratch/actions/runs/8"
+	claim := dispatcher.Claim{RunID: r.RunID, Stage: dispatcher.StageBuild, Attempt: 1, ClaimedAt: sweepClaimedAt}
+	must(t, q.RecordStageRunURL(ctx, claim, nextURL))
+	if now := listedRemoval(t, q, r.RunID); now.WorkflowRunURL != nextURL {
+		t.Fatalf("removal = %+v, want the new dispatch's address %s", now, nextURL)
+	}
+}
+
+func TestARequestedOnlyRemovalRebuiltClearsItsAbsentCancelFields(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-rebuilt-requested", dispatcher.StageBuild)
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	now := listedRemoval(t, q, r.RunID)
+	if now.Attempt != 1 || now.Ended || now.Held || now.CancelSent || now.Cancelled ||
+		now.WorkflowRunURL != "" || !now.RequestedAt.Equal(removeAt) {
+		t.Fatalf("removal = %+v, want it requested on attempt 1 with no address or cancel", now)
+	}
+	rem, _ := readRow(t, client, r.RunID)[removalField].(map[string]any)
+	if rem["state"] != removalRequested || rem["requested_by"] != removeOwner {
+		t.Fatalf("removal = %v, want its requested state and requester kept", rem)
+	}
+	for _, gone := range []string{"run_url", "cancel_sent_at", "cancelled_at"} {
+		if _, has := rem[gone]; has {
+			t.Fatalf("removal still has %s: %v", gone, rem)
+		}
+	}
+	entry, ok := readLedgerDoc(t, client).Reservations[reservationKey(r.RunID, 1, dispatcher.StageBuild)]
+	if !ok || entry.StageRunURL != "" {
+		t.Fatalf("reservation = %+v (held %v), want the old address cleared", entry, ok)
+	}
+}
+
+func TestAPlanStageRemovalRebuiltClearsItsDispatchAddress(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-rebuilt-plan", dispatcher.StagePlan)
+	must(t, q.RecordRemovalHeld(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelSent(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelled(ctx, r, removeAt))
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	now := listedRemoval(t, q, r.RunID)
+	if now.Attempt != 1 || now.Ended || !now.Held || now.CancelSent || now.Cancelled ||
+		now.WorkflowRunURL != "" || !now.RequestedAt.Equal(removeAt) {
+		t.Fatalf("removal = %+v, want it held on attempt 1 with no cancel sent or address", now)
+	}
+	ledger := readLedgerDoc(t, client).Reservations
+	if _, ok := ledger[reservationKey(r.RunID, 0, dispatcher.StagePlan)]; ok {
+		t.Fatal("the old plan reservation was not dropped")
+	}
+	entry, ok := ledger[reservationKey(r.RunID, 1, dispatcher.StagePlan)]
+	if !ok || entry.Stage != dispatcher.StagePlan || entry.Attempt != 1 || entry.StageRunURL != "" {
+		t.Fatalf("reservation = %+v (held %v), want the plan claim moved with no address", entry, ok)
+	}
+}
+
+func TestARemovalRebuiltClearsEveryReservationsDispatchAddress(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-rebuilt-multi", dispatcher.StageBuild)
+	ledger := readLedgerDoc(t, client)
+	ledger.Reservations[reservationKey(r.RunID, 0, dispatcher.StagePlan)] = reservationEntry{
+		TicketID: r.RunID, Repo: "octo/scratch", Stage: dispatcher.StagePlan, Attempt: 0,
+		ClaimedAt: sweepClaimedAt, StageRunURL: "https://github.com/octo/scratch/actions/runs/9",
+	}
+	if _, err := client.Collection(settingsCollection).Doc(ledgerDocID).Set(ctx, ledger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	moved := readLedgerDoc(t, client).Reservations
+	for _, stage := range []string{dispatcher.StageBuild, dispatcher.StagePlan} {
+		if _, ok := moved[reservationKey(r.RunID, 0, stage)]; ok {
+			t.Fatalf("the old %s reservation was not dropped", stage)
+		}
+		entry, ok := moved[reservationKey(r.RunID, 1, stage)]
+		if !ok || entry.Stage != stage || entry.Attempt != 1 || entry.StageRunURL != "" {
+			t.Fatalf("%s reservation = %+v (held %v), want it moved with no address", stage, entry, ok)
+		}
+	}
+}
+
+func TestARemovalRebuiltThenEndedByItselfKeepsItsResult(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	r := askedRun(t, q, client, "remove-rebuilt-ended", dispatcher.StageBuild)
+	must(t, q.RecordRemovalHeld(ctx, r, removeAt))
+	must(t, q.RecordRemovalCancelSent(ctx, r, removeAt))
+	if _, err := q.RebuildClaim(ctx, r.RunID, 0, "", removeAt); err != nil {
+		t.Fatal(err)
+	}
+	now := listedRemoval(t, q, r.RunID)
+	nextURL := "https://github.com/octo/scratch/actions/runs/8"
+	claim := dispatcher.Claim{RunID: r.RunID, Stage: dispatcher.StageBuild, Attempt: 1, ClaimedAt: sweepClaimedAt}
+	must(t, q.RecordStageRunURL(ctx, claim, nextURL))
+	writeRow(t, client, r.RunID, map[string]any{outcomeField: "stopped", stopReasonField: "agent-timeout"})
+	end, err := q.CompleteRemoval(ctx, now, dispatcher.RemovalFound{}, removeAt)
+	if err != nil || !end.Kept {
+		t.Fatalf("end = %+v, %v, want the new attempt's own result kept", end, err)
+	}
+	if row := readRow(t, client, r.RunID); cancelledRow(row) || holdsSlot(t, client, r.RunID) {
+		t.Fatalf("row = %v, want the run kept and its slot freed", row)
+	}
+}
+
+func TestARunNotBeingRemovedKeepsItsDispatchAddressWhenBuiltAgain(t *testing.T) {
+	q, client := queue(t)
+	ctx := context.Background()
+	id := fresh("rebuild-not-removed")
+	resetLedger(t, client, 3)
+	claimAt(t, q, client, id, dispatcher.StageBuild)
+	claim := dispatcher.Claim{RunID: id, Stage: dispatcher.StageBuild, ClaimedAt: sweepClaimedAt}
+	must(t, q.RecordStageRunURL(ctx, claim, removeURL))
+	if _, err := q.RebuildClaim(ctx, id, 0, "", removeAt); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := readLedgerDoc(t, client).Reservations[reservationKey(id, 1, dispatcher.StageBuild)]
+	if !ok || entry.StageRunURL != removeURL {
+		t.Fatalf("reservation = %+v (held %v), want the dispatch address kept", entry, ok)
+	}
+	if _, asked := readRow(t, client, id)[removalField]; asked {
+		t.Fatal("a run not being removed gained a removal")
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // checkLoopMaxRounds is FR-28's "at most 3 rounds": the build agent's first
@@ -20,6 +21,29 @@ const checkLoopMaxRounds = 3
 // checkFeedbackLimit bounds how much of a gate's output a rebuild or repair
 // round, or the loop's give-up detail, carries.
 const checkFeedbackLimit = 8 << 10
+
+// gateOutput is a gate's output within checkFeedbackLimit.
+func gateOutput(output string) string { return startAndEnd(output, checkFeedbackLimit) }
+
+// startAndEnd is s within limit bytes: whole, or its first quarter and its end
+// with the cut marked between them. The end gets more, since a test runner
+// prints its failures last.
+func startAndEnd(s string, limit int) string {
+	const cut = "\n\n… the middle of this output is cut …\n\n"
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= limit {
+		return s
+	}
+	head := limit / 4
+	tail := len(s) - (limit - head - len(cut))
+	for !utf8.RuneStart(s[head]) {
+		head--
+	}
+	for tail < len(s) && !utf8.RuneStart(s[tail]) {
+		tail++
+	}
+	return s[:head] + cut + s[tail:]
+}
 
 // maxFixRounds is FR-28's fix-round ceiling for the pre-open review: a fix
 // round and, when its checks still report a gate failing or its re-check a
@@ -199,7 +223,7 @@ func reviewCallError(err error, now, started time.Time, budget time.Duration) er
 // gate's name and output, asking for a fix and nothing else.
 func checkFeedbackPrompt(gate, output string) string {
 	return "The `" + gate + "` check failed. Fix it and make no other change.\n\n```\n" +
-		truncate(output, checkFeedbackLimit) + "\n```"
+		gateOutput(output) + "\n```"
 }
 
 // gateFailure is a gate the checks after a fix round still report failing, with
@@ -222,7 +246,7 @@ func fixPrompt(findings []pendingFinding, failing gateFailure) string {
 	prompt := "A review of this change found the following. Address it and make no unrelated change.\n\n" + findingsText(findings)
 	if failing.gate != "" {
 		prompt += "\n\nThe `" + failing.gate + "` check also failed. Fix it too:\n\n```\n" +
-			truncate(failing.output, checkFeedbackLimit) + "\n```"
+			gateOutput(failing.output) + "\n```"
 	}
 	if slices.ContainsFunc(findings, func(f pendingFinding) bool { return f.ticket }) {
 		prompt += "\n\n" + ticketReadingsInstruction
@@ -233,7 +257,7 @@ func fixPrompt(findings []pendingFinding, failing gateFailure) string {
 // checkGiveUpDetail is the pre-PR loop's report when the checks never
 // passed: the last failing gate and its output, so the PR names it (FR-5).
 func checkGiveUpDetail(gate, output string, rounds int) string {
-	return fmt.Sprintf("checks: %s still failing after %d round(s)\n\n%s", gate, rounds, truncate(output, checkFeedbackLimit))
+	return fmt.Sprintf("checks: %s still failing after %d round(s)\n\n%s", gate, rounds, gateOutput(output))
 }
 
 // reviewFailureDetail is the pre-PR loop's report when the review pass
@@ -500,7 +524,7 @@ func gateNote(failing gateFailure, rounds int, why string) string {
 		noun = "round"
 	}
 	return fmt.Sprintf("checks: %s failing after %d fix %s (%s)\n\n%s", failing.gate, rounds, noun, why,
-		truncate(failing.output, checkFeedbackLimit))
+		gateOutput(failing.output))
 }
 
 // outsideDiff reports whether err stopped on a formatter or the generate command

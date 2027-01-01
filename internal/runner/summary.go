@@ -580,7 +580,7 @@ func ParseSummary(raw, attemptID string, t Ticket, now time.Time) (Summary, erro
 	}
 	s.StopDetail = truncate(s.StopDetail, stopDetailLimit)
 	s.UsageWarning = truncate(s.UsageWarning, stopDetailLimit)
-	s.LoopDetail = truncate(s.LoopDetail, stopDetailLimit)
+	s.LoopDetail = startAndEnd(s.LoopDetail, stopDetailLimit)
 	if s.SecondTry != nil {
 		s.SecondTry.Detail = truncate(s.SecondTry.Detail, secondTryDetailLimit)
 	}

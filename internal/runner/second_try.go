@@ -226,7 +226,7 @@ func secondTryPrompt(prompt string, planFiles []string, diff, stopped, gate, out
 	if gate == "" {
 		return p + "\n\n### The checks\n\nEvery check passes on these edits."
 	}
-	output = truncate(output, checkFeedbackLimit)
+	output = gateOutput(output)
 	return p + "\n\n### The checks\n\nThe " + gate + " check fails on these edits:\n\n" + fence(output) + "\n" + output + "\n" + fence(output)
 }
 

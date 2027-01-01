@@ -360,7 +360,9 @@ type MinuteRunStore interface {
 	// one, recording note.
 	ResumeMinutesStopped(ctx context.Context, runID string, at time.Time, rerunURL, note string) (attempt int, err error)
 	// RebuildClaim moves a claimed run whose rerun was refused to its next
-	// attempt, rebooking its reservation there and recording note.
+	// attempt, rebooking its reservation there and recording note. A removal
+	// under way moves with the claim, keeping its request and hold but losing
+	// its run address and cancel state.
 	RebuildClaim(ctx context.Context, runID string, attempt int, note string, at time.Time) (int, error)
 }
 

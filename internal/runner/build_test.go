@@ -2040,7 +2040,7 @@ func TestPrePRLoopGivesUpAfterThreeRoundsStillFailing(t *testing.T) {
 	agent := &fakeAgent{edit: edit("version.go", "package x\n")}
 	deps, _, reported := testDeps(validObjects(), agent)
 	deps.Checks = func(context.Context, string, []string) (string, string, error) {
-		return checkTest, "still failing", nil
+		return checkTest, strings.Repeat("ok\n", checkFeedbackLimit) + "the failure", nil
 	}
 	c := testConfig(t, initRepo(t))
 
@@ -2054,8 +2054,8 @@ func TestPrePRLoopGivesUpAfterThreeRoundsStillFailing(t *testing.T) {
 	if rec.Ready || !rec.ChecksFailed {
 		t.Fatalf("ready = %v, checks failed = %v, want only the second: the checks never passed", rec.Ready, rec.ChecksFailed)
 	}
-	if !strings.Contains(rec.LoopDetail, checkTest) || !strings.Contains(rec.LoopDetail, "still failing") {
-		t.Fatalf("loop detail = %q, want it to name the failing gate", rec.LoopDetail)
+	if !strings.Contains(rec.LoopDetail, checkTest) || !strings.HasSuffix(rec.LoopDetail, "the failure") {
+		t.Fatalf("loop detail = %q, want it to name the failing gate and hold the end of its output", rec.LoopDetail)
 	}
 	for _, st := range rec.Steps {
 		if st.Phase == PhaseReview {

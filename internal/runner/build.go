@@ -461,7 +461,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		sum.Outcome, sum.StopReason = stop.Outcome, stop.Reason
 		sum.StopDetail = truncate(detail(stop.Err), stopDetailLimit)
 		loopDetail := detailParts(leftOutDetail(sum.leftOut), keptWorkDetail(stop))
-		sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
+		sum.LoopDetail = startAndEnd(loopDetail, stopDetailLimit)
 		d.Logger.Error("runStopped", "reason", string(stop.Reason), "phase", string(sum.Phase),
 			"err", truncate(stop.Err.Error(), logErrorLimit), "keptFiles", len(sum.EditedFiles))
 		return BuildResult{Branch: pushBranch, BundlePath: bundle, Changed: true, LoopDetail: loopDetail}, nil
@@ -508,7 +508,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 	sum.Ready = ready
 	// A build that changed nothing fails its checks with no detail.
 	sum.ChecksFailed = !end.ok && loopDetail != ""
-	sum.LoopDetail = truncate(loopDetail, stopDetailLimit)
+	sum.LoopDetail = startAndEnd(loopDetail, stopDetailLimit)
 	res = BuildResult{Branch: pushBranch, LoopDetail: loopDetail}
 	wt.leaveNested = sum.testsNest
 	if err := timed(PhaseCommit, nil, "", func() error {
@@ -522,7 +522,7 @@ func Build(ctx context.Context, d BuildDeps, c BuildConfig) (res BuildResult, er
 		}
 		res.BundlePath, res.Changed = bundle, true
 		res.LoopDetail = detailParts(leftOutDetail(sum.leftOut), loopDetail)
-		sum.LoopDetail = truncate(res.LoopDetail, stopDetailLimit)
+		sum.LoopDetail = startAndEnd(res.LoopDetail, stopDetailLimit)
 		sum.Outcome = OutcomeBuilt
 		return nil
 	}); err != nil {
