@@ -17,10 +17,11 @@ import { useRead } from "../stats/use-read";
 // the drawn ones: the project card's top is the auto-merge card's top, and the rewrite section is
 // 10px under the card on a phone and 14px under the lower of the two columns on a desktop. The
 // Data section is the last block at every width. The filter card is the desktop's; narrower, the
-// filter is a disclosure above the auto-merge card.
+// filter is a disclosure above the auto-merge card. The filter shares a grid only with the
+// auto-merge card, so it stops with that card instead of covering what follows.
 const COLUMN = "hidden min-w-0 @[51.25rem]:col-start-2 @[51.25rem]:row-start-1 @[51.25rem]:block";
 const STATUS_CELL = "min-w-0 @[51.25rem]:col-start-1 @[51.25rem]:row-start-1";
-const DATA_CELL = "mt-10 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-3 @[51.25rem]:mt-8";
+const DATA_SECTION = "mt-10 min-w-0 @[51.25rem]:mt-8";
 // The Data section's key for the pooled figures, so choosing a project remounts it and its pager
 // returns to the first page. A repository is named owner/name, so this can never be one.
 const POOLED = "all";
@@ -75,7 +76,7 @@ export function Autonomy() {
       )}
       {/* The auto-merge card is 16px under the disclosure, or 24px under the line where none is. */}
       <div
-        className={`${read.status === "error" ? "mt-6" : "mt-4 @[51.25rem]:mt-6"} grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:grid-rows-[auto_auto_auto] @[51.25rem]:gap-x-8`}
+        className={`${read.status === "error" ? "mt-6" : "mt-4 @[51.25rem]:mt-6"} grid grid-cols-1 @[51.25rem]:grid-cols-[minmax(0,1fr)_23rem] @[51.25rem]:gap-x-8`}
       >
         <div className={STATUS_CELL}>
           {!released && (
@@ -90,15 +91,6 @@ export function Autonomy() {
             <MergeStatusCard merge={pooled.auto_merge} project={project} projects={list.projects} />
           )}
         </div>
-        {mounted && (
-          <div className="mt-2.5 min-w-0 @[51.25rem]:col-span-2 @[51.25rem]:row-start-2 @[51.25rem]:mt-3.5">
-            <RewriteFigures
-              figures={shown.figures}
-              scope={scopeOf(shown.repo, pooled.rewrite, list.projects)}
-              busy={busy}
-            />
-          </div>
-        )}
         {read.status !== "error" &&
           (mounted ? (
             <ProjectFilterColumn
@@ -116,10 +108,19 @@ export function Autonomy() {
               </ProjectsPanels>
             </div>
           ))}
-        {mounted && isRewrite(shown.figures) && (
-          <DataSection key={shown.repo ?? POOLED} className={DATA_CELL} rewrite={shown.figures} />
-        )}
       </div>
+      {mounted && (
+        <div className="mt-2.5 min-w-0 flow-root @[51.25rem]:mt-3.5">
+          <RewriteFigures
+            figures={shown.figures}
+            scope={scopeOf(shown.repo, pooled.rewrite, list.projects)}
+            busy={busy}
+          />
+        </div>
+      )}
+      {mounted && isRewrite(shown.figures) && (
+        <DataSection key={shown.repo ?? POOLED} className={DATA_SECTION} rewrite={shown.figures} />
+      )}
     </section>
   );
 }
