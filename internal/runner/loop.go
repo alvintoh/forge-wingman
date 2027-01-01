@@ -286,6 +286,17 @@ func lastFixRoundCost(sum *Summary) *FixRoundCost {
 	return &FixRoundCost{Round: st.Round, Tokens: st.Tokens, DurationMS: st.DurationMS}
 }
 
+// checkLoopEnd is how runCheckLoop ended.
+type checkLoopEnd struct {
+	// ok is whether the checks passed. gate is the one still failing and detail
+	// its report, both empty when they passed or had no change to run on.
+	ok           bool
+	gate, detail string
+	// session is the one to continue, and round the last the build agent ran as.
+	session string
+	round   int
+}
+
 // runCheckLoop runs the build agent, then the repository's own checks,
 // feeding a failing gate's output back to the same session and rebuilding,
 // up to checkLoopMaxRounds attempts in all (FR-28). It starts no round, the
@@ -295,71 +306,72 @@ func lastFixRoundCost(sum *Summary) *FixRoundCost {
 // rebuild; a round already started always finishes. A build that produced no
 // change skips the checks entirely: nothing to review.
 //
-// It returns whether the checks passed, why not when they did not, the
-// session to continue and the round the build agent last ran under. Each
+// Its first agent call is a fresh session on prompt, run as round. Each
 // round's valid commit-message block replaces msg. Every round carries the
 // build projection's rules head, so the resumed session's system prompt stays
 // the same across the loop.
-func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, prompt string, msg *CommitMessage) (ok bool, detail, session string, round int, err error) {
-	round = 1
+func runCheckLoop(ctx context.Context, d BuildDeps, c BuildConfig, wt Worktree, sum *Summary, rules, prompt string, round int, msg *CommitMessage) (end checkLoopEnd, err error) {
+	end.round = round
 	timeout, inBudget := roundTimeout(c.AgentTimeout, sum.StartedAt, d.Now(), nfr1BuildBudget, 0)
 	if !inBudget {
-		return false, "", "", noFixRound, stopWith(OutcomeStopped, StopRunBudget,
+		return end, stopWith(OutcomeStopped, StopRunBudget,
 			errors.New(stageBudgetSpent("build", nfr1BuildBudget)))
 	}
 	var text string
-	text, session, round, err = runAgentInOrder(ctx, d, c, agentCall{Phase: PhaseBuild, Round: round, Model: c.Model, Rules: rules, Timeout: timeout}, buildOrder(c), d.Agent, wt.Dir, withCommitInstruction(prompt), sum, sum.StartedAt, nfr1BuildBudget, 0)
+	text, end.session, end.round, err = runAgentInOrder(ctx, d, c, agentCall{Phase: PhaseBuild, Round: round, Model: c.Model, Rules: rules, Timeout: timeout}, buildOrder(c), d.Agent, wt.Dir, withCommitInstruction(prompt), sum, sum.StartedAt, nfr1BuildBudget, 0)
 	if err != nil {
-		return false, "", "", round, err
+		return end, err
 	}
 	msg.adopt(text, c.Ticket.ID)
 	only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 	if derr != nil {
-		return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
+		return end, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
 	}
 	if only {
-		return false, "", session, round, nil
+		return end, nil
 	}
 
 	dirty, err := wt.Dirty(ctx)
 	if err != nil {
-		return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, err)
+		return end, stopWith(OutcomeInfraFailure, StopChecksRun, err)
 	}
 	if !dirty {
-		return false, "", session, round, nil
+		return end, nil
 	}
 
-	var lastGate, lastOutput string
+	var lastOutput string
 	for rebuildRound := 1; ; rebuildRound++ {
-		gate, output, cerr := checksFormatted(ctx, d, sum, wt, round)
+		gate, output, cerr := checksFormatted(ctx, d, sum, wt, end.round)
 		if cerr != nil {
-			return false, "", session, round, cerr
+			return end, cerr
 		}
 		if gate == "" {
-			return true, "", session, round, nil
+			end.ok = true
+			return end, nil
 		}
-		lastGate, lastOutput = gate, output
+		end.gate, lastOutput = gate, output
 		timeout, inBudget := roundTimeout(c.AgentTimeout, sum.StartedAt, d.Now(), nfr1BuildBudget, 0)
 		if rebuildRound >= checkLoopMaxRounds || !inBudget {
 			break
 		}
-		round++
-		call := agentCall{Phase: PhaseBuild, Round: round, Model: c.Model, Session: session, Rules: rules, Detail: gate,
+		end.gate = ""
+		call := agentCall{Phase: PhaseBuild, Round: end.round + 1, Model: c.Model, Session: end.session, Rules: rules, Detail: gate,
 			Timeout: timeout}
-		text, session, round, err = runAgentInOrder(ctx, d, c, call, buildOrder(c), d.Agent, wt.Dir, withCommitInstruction(checkFeedbackPrompt(gate, output)), sum, sum.StartedAt, nfr1BuildBudget, 0)
+		text, end.session, end.round, err = runAgentInOrder(ctx, d, c, call, buildOrder(c), d.Agent, wt.Dir, withCommitInstruction(checkFeedbackPrompt(gate, output)), sum, sum.StartedAt, nfr1BuildBudget, 0)
 		if err != nil {
-			return false, "", session, round, err
+			return end, err
 		}
 		msg.adopt(text, c.Ticket.ID)
 		only, derr := dropWorkflowChanges(ctx, d, c, wt, sum)
 		if derr != nil {
-			return false, "", session, round, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
+			return end, stopWith(OutcomeInfraFailure, StopChecksRun, derr)
 		}
 		if only {
-			return false, "", session, round, nil
+			return end, nil
 		}
 	}
-	return false, checkGiveUpDetail(lastGate, lastOutput, round), session, round, nil
+	end.detail = checkGiveUpDetail(end.gate, lastOutput, end.round)
+	return end, nil
 }
 
 // timedChecks runs generatedChecks once against the build round's work, adding its

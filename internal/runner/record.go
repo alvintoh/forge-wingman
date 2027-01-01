@@ -390,6 +390,9 @@ type Record struct {
 	// FixRounds is each fix round the runner made on the pull request after it
 	// opened: the findings that drove it, the ones it declined and its counts.
 	FixRounds []ReviewFixRound `firestore:"fix_rounds"`
+	// SecondTry is what became of a stalled build's second try, nil for a build
+	// that needed none; its spend is already in Steps and Tokens.
+	SecondTry *SecondTry `firestore:"second_try"`
 }
 
 // DiffLines is the size of the branch's diff against its base.
@@ -940,6 +943,7 @@ func (s Summary) apply(rec *Record) {
 	rec.ReadFiles = s.ReadFiles
 	rec.PeakContextTokens = s.PeakContextTokens
 	rec.FixRounds = s.FixRounds
+	rec.SecondTry = s.SecondTry
 	rec.DiffLines = s.DiffLines
 	for p, ms := range s.DurationsMS {
 		rec.DurationsMS[p] = ms
