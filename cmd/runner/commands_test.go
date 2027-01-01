@@ -269,7 +269,7 @@ func TestEachSubcommandRequiresItsEnvironment(t *testing.T) {
 		"reset-breaker": project, "ticket": project,
 		"record": run, "record-fix-rounds": run, "record-plan-stage": run,
 		"build": stage, "fix-round": stage, "plan-stage": stage, "rebase-repair": stage,
-		"check-gates": []string{"RUNNER_TEMP"}, "check-repairable": nil, "workflow-push": nil,
+		"check-gates": []string{"RUNNER_TEMP"}, "check-repairable": []string{"GITHUB_OUTPUT"}, "workflow-push": []string{"GITHUB_OUTPUT"},
 	}
 	if len(registry) != len(want) {
 		t.Errorf("%d subcommands registered, want %d", len(registry), len(want))
