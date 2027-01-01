@@ -684,6 +684,44 @@ func TestRenderPRSaysWhyTheRunWasBuiltAgain(t *testing.T) {
 	}
 }
 
+func TestPRMetaTreatsASecondTryByHowItEnded(t *testing.T) {
+	now := time.Now()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tt := range []struct {
+		ended     runner.SecondTryEnd
+		stopped   bool
+		note      string
+		wantMerge bool
+	}{
+		{runner.SecondTryFinished, false, "continued from its edits and finished", true},
+		{runner.SecondTryStopped, true, "stopped too", false},
+		{runner.SecondTryWorse, true, "left them worse", false},
+		{runner.SecondTryNotStarted, true, "no second try started", false},
+		// A summary claiming a merge for a try that never finished is refused whole.
+		{runner.SecondTryStopped, false, "", false},
+	} {
+		raw := encodedSummary(t, "42-1", now, func(s *runner.Summary) {
+			s.SecondTry = &runner.SecondTry{Ended: tt.ended}
+			s.Ready = !tt.stopped
+			if tt.stopped {
+				s.Outcome, s.StopReason, s.Phase = runner.OutcomeAgentFailed, runner.StopAgentNoProgress, runner.PhaseBuild
+			}
+		})
+		sum := buildSummary(logger, raw, "42-1", prRecord.Ticket(), now)
+		check := prCheck{Planned: true}
+		if got := autoMerge(true, prRecord.Ticket(), sum, "", check, autoMergeHold{}); got != tt.wantMerge || draftPR(sum, check) == tt.wantMerge {
+			t.Errorf("%s: merge %v, draft %v, want merge %v", tt.ended, got, draftPR(sum, check), tt.wantMerge)
+		}
+		_, body, err := renderPR(prTemplate(t), prRecord, sum, "", "https://example.test/run", "", check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(body, "**Second try:**") != (tt.note != "") || !strings.Contains(body, tt.note) {
+			t.Errorf("%s: body does not say %q:\n%s", tt.ended, tt.note, body)
+		}
+	}
+}
+
 // The body names what holds auto-merge, so a reader sees why a PR that could
 // have merged itself did not (AC2, AC8). The words themselves are the hold's;
 // prbody escapes punctuation, so this checks the note and its prefix.

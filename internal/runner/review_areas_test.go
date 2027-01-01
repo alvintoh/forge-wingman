@@ -211,6 +211,15 @@ func TestParseReviewAreasDefaultsTheModels(t *testing.T) {
 	}
 }
 
+func TestReviewAreaPrimaryModelIsTheFirstListed(t *testing.T) {
+	if got, want := (ReviewArea{Models: []string{"opencode-go/first", "opencode-go/second"}}).PrimaryModel(), "opencode-go/first"; got != want {
+		t.Errorf("PrimaryModel = %q, want the first model %q", got, want)
+	}
+	if got := (ReviewArea{}).PrimaryModel(); got != "" {
+		t.Errorf("PrimaryModel with no models = %q, want empty", got)
+	}
+}
+
 func TestMatchPath(t *testing.T) {
 	for name, tt := range map[string]struct {
 		pattern, file string

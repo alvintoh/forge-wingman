@@ -4,7 +4,7 @@ import autonomy from "../../fixtures/autonomy.json";
 import { buildAxis, trendSlots } from "./axis";
 import { textWidth } from "./format";
 import { isRewrite } from "./guard";
-import type { OpenPR, RewriteView } from "./types";
+import type { ByModel as ByModelView, Group, OpenPR, ReviewOthers, RewriteView } from "./types";
 
 // The chart is measured by its card, so a test sets the width it draws at.
 let mockWidth = 1280;
@@ -14,6 +14,7 @@ mock.module("./use-width", () => ({
 // Static import cannot work: the mock must be installed before trend-chart loads use-width.
 const { PointCard, TrendCard, TrendPlot } = await import("./trend-chart");
 const { RewriteSection } = await import("./rewrite-section");
+const { ByModel } = await import("./by-model");
 
 if (!isRewrite(autonomy.rewrite)) {
   throw new Error("the Autonomy fixture no longer matches the endpoint's shape");
@@ -327,5 +328,95 @@ describe("a merge point's card", () => {
     const markup = chart(rewrite.open);
     expect(only(markup, 'tabindex="0"')).toHaveLength(1);
     expect(only(markup, 'tabindex="-1"')).toHaveLength(rewrite.series.length - 1);
+  });
+});
+
+const OTHER_MODELS: ReviewOthers = {
+  areas: [
+    { name: "data", model: "claude-haiku-5-5" },
+    { name: "infra", model: "claude-haiku-5-5" },
+    { name: "cloud", model: "claude-haiku-5-5" },
+    { name: "security", model: "claude-haiku-5-5" },
+  ],
+  fix_review: "claude-haiku-5-5",
+};
+
+function groupOf(): Group {
+  return {
+    prs: 14,
+    rate: "50.0%",
+    rate_value: 0.5,
+    median: "40.0%",
+    median_value: 0.4,
+    p90: "60.0%",
+    p90_value: 0.6,
+    agent_lines: 6000,
+    owner_lines: 3000,
+    review_found_lines: 2000,
+    owner_change_lines: 700,
+    unlabelled_lines: 300,
+    no_agent_lines_prs: 0,
+    no_agent_owner_lines: 0,
+  };
+}
+
+function byModelOf(review_others?: ReviewOthers): ByModelView {
+  const row = { ...groupOf(), model: "muse-ember-1.1" };
+  return {
+    plan: [row],
+    build: [row],
+    review: [row],
+    ...(review_others === undefined ? {} : { review_others }),
+  };
+}
+
+function renderByModel(view: ByModelView): string {
+  mockWidth = 1280;
+  return renderToStaticMarkup(<ByModel byModel={view} />).replaceAll("<!-- -->", "");
+}
+
+describe("the by-model Review card", () => {
+  it("names the models that also review, under the Review card alone", () => {
+    const markup = renderByModel(byModelOf(OTHER_MODELS));
+    const line =
+      "Main reviewer only. Claude Haiku 5.5 also reviews each build once, and checks data, infrastructure, cloud and security changes.";
+    expect(markup).toContain(line);
+    expect(markup.split(line)).toHaveLength(2);
+    const lineAt = markup.indexOf(line);
+    expect(lineAt).toBeGreaterThan(markup.indexOf('data-stage="review"'));
+    expect(lineAt).toBeLessThan(markup.indexOf("Each bar is the model"));
+    const empty = renderByModel({ ...byModelOf(OTHER_MODELS), review: [] });
+    expect(empty).not.toContain("Main reviewer only");
+  });
+
+  it("names each model with what it does when they differ", () => {
+    const markup = renderByModel(byModelOf({ ...OTHER_MODELS, fix_review: "deepseek-v4.1-flash" }));
+    expect(markup).toContain(
+      "Main reviewer only. DeepSeek V4.1 Flash also reviews each build once, and Claude Haiku 5.5 checks data, infrastructure, cloud and security changes.",
+    );
+    const areas = [
+      { name: "data", model: "claude-haiku-5-5" },
+      { name: "infra", model: "glm-5-4" },
+    ];
+    expect(renderByModel(byModelOf({ areas, fix_review: "deepseek-v4.1-flash" }))).toContain(
+      "DeepSeek V4.1 Flash also reviews each build once; Claude Haiku 5.5 checks data changes; and GLM 5.4 checks infrastructure changes.",
+    );
+    expect(renderByModel(byModelOf({ areas: [], fix_review: "" }))).not.toContain(
+      "Main reviewer only",
+    );
+  });
+
+  it("draws the card as today with no line from an older server", () => {
+    const markup = renderByModel(byModelOf());
+    expect(markup).toContain('data-stage="review"');
+    expect(markup).not.toContain("Main reviewer only");
+  });
+
+  it("uses the muted caption style and wraps the line", () => {
+    const markup = renderByModel(byModelOf(OTHER_MODELS));
+    const line = /<p class="([^"]*)"[^>]*>Main reviewer only\./.exec(markup)?.[1].split(" ") ?? [];
+    expect(line).toContain("text-cap");
+    expect(line).toContain("text-muted");
+    expect(line).toContain("break-words");
   });
 });

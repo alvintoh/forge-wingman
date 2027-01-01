@@ -1,13 +1,16 @@
 import type {
   AutonomyView,
+  ByModel,
   Group,
   MergeState,
   ModelRow,
   OpenPR,
   PR,
+  Phase,
   Point,
   ProjectMerge,
   RepoRow,
+  ReviewOthers,
   RewriteView,
   SizeRow,
   Tile,
@@ -150,11 +153,25 @@ const isRepoRow = shape<RepoRow>({
 
 const isBars = shape<RewriteView["bars"]>({ guideline: isNumber });
 
-const isByModel = shape<RewriteView["by_model"]>({
+const isReviewOtherArea = shape<ReviewOthers["areas"][number]>({
+  name: isString,
+  model: isString,
+});
+
+const isReviewOthers = shape<ReviewOthers>({
+  areas: listOf(isReviewOtherArea),
+  fix_review: isString,
+});
+
+const isPhaseModels = shape<Record<Phase, ModelRow[]>>({
   plan: listOf(isModelRow),
   build: listOf(isModelRow),
   review: listOf(isModelRow),
 });
+
+const isByModel = (value: unknown): value is ByModel =>
+  isPhaseModels(value) &&
+  (!("review_others" in value) || isReviewOthers(Reflect.get(value, "review_others")));
 
 // isRewrite narrows the rewrite figures to every field a chart or table reads.
 export const isRewrite = shape<RewriteView>({
