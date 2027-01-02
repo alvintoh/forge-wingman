@@ -33,7 +33,8 @@ func pinnedChecksImage(t *testing.T) string {
 // names an argument whose run prints "boom", and DOCKER_FAKE_STDERR to stderr,
 // and exits DOCKER_FAKE_CODE (1 by default); DOCKER_FAKE_LIST makes gofmt list a file; DOCKER_FAKE_HANG names an
 // argument whose run hangs, or is 1 to hang every run; DOCKER_FAKE_FLOOD prints
-// that many bytes to stdout and to stderr; DOCKER_FAKE_LOG is what docker logs
+// that many bytes to stdout and to stderr followed by END, and on a failing run
+// prints them to stderr before DOCKER_FAKE_STDERR; DOCKER_FAKE_LOG is what docker logs
 // prints; DOCKER_FAKE_FAIL_FETCH fails every package fetch;
 // DOCKER_FAKE_SLOW_RM is how many seconds a removal takes; DOCKER_FAKE_NOISE is
 // how many bytes a hanging run prints first; DOCKER_FAKE_REMOVE is a path the go
@@ -53,7 +54,7 @@ env >> "` + logFile + `.env"
 [ "$1" = logs ] && { printf '%s\n' "$DOCKER_FAKE_LOG"; exit 0; }
 case "$DOCKER_FAKE_FAIL_FETCH $*" in 1*"--network wingman-egress-net-"*) echo boom; exit 1;; esac
 for a in "$@"; do
-	if [ -n "$DOCKER_FAKE_FAIL" ] && [ "$a" = "$DOCKER_FAKE_FAIL" ]; then echo boom; printf '%s' "$DOCKER_FAKE_STDERR" >&2; exit "${DOCKER_FAKE_CODE:-1}"; fi
+	if [ -n "$DOCKER_FAKE_FAIL" ] && [ "$a" = "$DOCKER_FAKE_FAIL" ]; then echo boom; [ -n "$DOCKER_FAKE_FLOOD" ] && head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' y >&2; printf '%s' "$DOCKER_FAKE_STDERR" >&2; exit "${DOCKER_FAKE_CODE:-1}"; fi
 	if [ -n "$DOCKER_FAKE_LIST" ] && [ "$a" = gofmt ]; then echo x.go; exit 0; fi
 	if [ -n "$DOCKER_FAKE_HANG" ] && [ "$a" = "$DOCKER_FAKE_HANG" ]; then
 		[ -n "$DOCKER_FAKE_NOISE" ] && head -c "$DOCKER_FAKE_NOISE" /dev/zero | tr '\0' x
@@ -61,7 +62,7 @@ for a in "$@"; do
 	fi
 done
 [ "$DOCKER_FAKE_HANG" = 1 ] && exec sleep 30
-[ -n "$DOCKER_FAKE_FLOOD" ] && { head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' x; head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' y >&2; exit 0; }
+[ -n "$DOCKER_FAKE_FLOOD" ] && { head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' x; printf END; head -c "$DOCKER_FAKE_FLOOD" /dev/zero | tr '\0' y >&2; printf END >&2; exit 0; }
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil {
@@ -1030,7 +1031,7 @@ func TestContainerChecksRunWebReportsANonZeroExitAsFailedAndADockerFailureAsAnEr
 	}
 }
 
-func TestContainerChecksKeepOnlyTheFirstBytesOfAContainersOutput(t *testing.T) {
+func TestContainerChecksKeepOnlyTheLastBytesOfAContainersOutput(t *testing.T) {
 	fakeDocker(t)
 	t.Setenv("DOCKER_FAKE_FLOOD", strconv.Itoa(maxContainerOutput+1000))
 	c := testContainerChecks(t)
@@ -1040,7 +1041,101 @@ func TestContainerChecksKeepOnlyTheFirstBytesOfAContainersOutput(t *testing.T) {
 		t.Fatalf("RunWeb = failed %v, %v, want a clean run", failed, err)
 	}
 	if len(stdout) != maxContainerOutput || len(stderr) != maxContainerOutput {
-		t.Fatalf("kept %d bytes of stdout and %d of stderr, want the first %d of each", len(stdout), len(stderr), maxContainerOutput)
+		t.Fatalf("kept %d bytes of stdout and %d of stderr, want the last %d of each", len(stdout), len(stderr), maxContainerOutput)
+	}
+	suffix := func(s string) string {
+		if len(s) <= 3 {
+			return s
+		}
+		return s[len(s)-3:]
+	}
+	if !strings.HasSuffix(stdout, "END") || !strings.HasSuffix(stderr, "END") {
+		t.Fatalf("stdout ends %q and stderr ends %q, want each to end with the tail marker", suffix(stdout), suffix(stderr))
+	}
+}
+
+func TestCappedBufferKeepsTheLastBytes(t *testing.T) {
+	tests := []struct {
+		name   string
+		limit  int
+		writes []string
+		want   string
+	}{
+		{name: "under the limit", limit: 5, writes: []string{"ab", "c"}, want: "abc"},
+		{name: "at the limit", limit: 5, writes: []string{"ab", "cde"}, want: "abcde"},
+		{name: "over the limit", limit: 5, writes: []string{"abc", "defgh", "ijk"}, want: "ghijk"},
+		{name: "one write larger than the limit", limit: 5, writes: []string{"abcdefghijklmnopqrstuvwxyz"}, want: "vwxyz"},
+		{name: "zero limit", limit: 0, writes: []string{"abc"}, want: ""},
+		{name: "negative limit", limit: -1, writes: []string{"abc"}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := cappedBuffer{limit: tt.limit}
+			for _, chunk := range tt.writes {
+				if n, err := b.Write([]byte(chunk)); n != len(chunk) || err != nil {
+					t.Fatalf("Write(%q) = %d, %v, want the whole chunk reported written", chunk, n, err)
+				}
+			}
+			if got := b.String(); got != tt.want {
+				t.Fatalf("kept %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCappedBufferHoldsAtMostTwiceTheLimitAfterContinuousWrites(t *testing.T) {
+	tests := []struct {
+		name   string
+		limit  int
+		chunk  int
+		writes int
+	}{
+		{name: "one byte at a time", limit: 1000, chunk: 1, writes: 2000},
+		{name: "chunked writes", limit: 1000, chunk: 7, writes: 300},
+		{name: "production size", limit: maxContainerOutput, chunk: 64 << 10, writes: 2*maxContainerOutput/(64<<10) + 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := cappedBuffer{limit: tt.limit}
+			chunk := make([]byte, tt.chunk)
+			for i := range chunk {
+				chunk[i] = byte('a' + i%26)
+			}
+			for i := range tt.writes {
+				if _, err := b.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+				if cap(b.buf) > 2*tt.limit || len(b.buf) > tt.limit {
+					t.Fatalf("after %d writes held len %d, cap %d, want at most %d bytes", i+1, len(b.buf), cap(b.buf), 2*tt.limit)
+				}
+			}
+			if len(b.buf) != tt.limit {
+				t.Fatalf("held %d bytes, want the full limit of %d", len(b.buf), tt.limit)
+			}
+		})
+	}
+}
+
+func TestTruncateTailKeepsTheEndOnACharacterBoundary(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{name: "fits", in: "abc", n: 5, want: "abc"},
+		{name: "keeps the end", in: "abcdef", n: 3, want: "…def"},
+		{name: "skips a split rune", in: "éé", n: 3, want: "…é"},
+		{name: "replaces invalid utf8", in: "a\xffb", n: 2, want: "…b"},
+		{name: "zero limit", in: "abc", n: 0, want: "…"},
+		{name: "negative limit", in: "abc", n: -1, want: "…"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := truncateTail(tt.in, tt.n); got != tt.want {
+				t.Fatalf("truncateTail(%q, %d) = %q, want %q", tt.in, tt.n, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -1360,6 +1455,17 @@ func TestContainerChecksRunConfiguredGatesEndToEnd(t *testing.T) {
 			env:       map[string]string{"DOCKER_FAKE_FAIL": "one-cmd", "DOCKER_FAKE_CODE": "125", "DOCKER_FAKE_STDERR": "time=\"x\" level=error msg=\"error waiting for container: unexpected EOF\"\n"},
 			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
 			wantError: "docker run one",
+		},
+		{
+			name: "docker start failure after a flooded stderr",
+			env: map[string]string{
+				"DOCKER_FAKE_FAIL":   "one-cmd",
+				"DOCKER_FAKE_CODE":   "125",
+				"DOCKER_FAKE_FLOOD":  strconv.Itoa(maxContainerOutput + 1000),
+				"DOCKER_FAKE_STDERR": "docker: Error response from daemon: no such network\n",
+			},
+			gates:     []CheckGate{{Name: "one", Argv: []string{"one-cmd"}, Dir: "."}},
+			wantError: "docker: Error response from daemon: no such network",
 		},
 		{
 			name:       "a gate's own 125",
