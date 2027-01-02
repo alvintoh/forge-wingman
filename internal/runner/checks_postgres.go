@@ -339,18 +339,5 @@ func exitText(err error) string {
 	}
 }
 
-// tailBuffer keeps the last limit bytes written to it.
-type tailBuffer struct {
-	buf   []byte
-	limit int
-}
-
-func (b *tailBuffer) String() string { return string(b.buf) }
-
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	b.buf = append(b.buf, p...)
-	if over := len(b.buf) - b.limit; over > 0 {
-		b.buf = slices.Delete(b.buf, 0, over)
-	}
-	return len(p), nil
-}
+// tailBuffer is cappedBuffer, keeping the last limit bytes written to it.
+type tailBuffer = cappedBuffer

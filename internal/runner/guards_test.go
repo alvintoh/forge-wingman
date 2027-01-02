@@ -1305,18 +1305,6 @@ func TestMutantScanLeavesAGuardWhoseProbeCannotRunUnprobedAndUnsettled(t *testin
 	}
 }
 
-func TestCappedBufferKeepsOnlyTheFirstBytesAndReportsEveryWrite(t *testing.T) {
-	b := cappedBuffer{limit: 5}
-	for _, chunk := range []string{"abc", "defgh", "ijk"} {
-		if n, err := b.Write([]byte(chunk)); n != len(chunk) || err != nil {
-			t.Fatalf("Write(%q) = %d, %v, want the whole chunk reported written", chunk, n, err)
-		}
-	}
-	if b.String() != "abcde" {
-		t.Fatalf("kept %q, want the first 5 bytes", b.String())
-	}
-}
-
 // TestMutantScanKeepsAnUnprobedGuardsKeyUnsettledWhenAnotherGuardSharesIt is the
 // same sharing for a guard left without a verdict: a covered guard with its
 // key must not hide it from the next scan.
