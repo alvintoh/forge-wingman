@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +176,17 @@ func TestAFailedFetchIsNamedAheadOfItsGatesOutput(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a long output keeps the refusal and its own end", func(t *testing.T) {
+		fakeDocker(t)
+		t.Setenv("DOCKER_FAKE_LOG", refusal)
+		t.Setenv("DOCKER_FAKE_FAIL", "download")
+		t.Setenv("DOCKER_FAKE_FLOOD", strconv.Itoa(2*fetchNoteLimit))
+		t.Setenv("DOCKER_FAKE_STDERR", "the last line")
+		note, err := testContainerChecks(t).fetchGoModules(t.Context(), initModule(t))
+		if err != nil || !strings.Contains(note, "refused evil.example.com: ") || !strings.HasSuffix(note, "the last line\n") {
+			t.Fatalf("fetch = %q, %v, want the refused host and the output's last line", note, err)
+		}
+	})
 	t.Run("a gate that needs nothing passes", func(t *testing.T) {
 		fakeDocker(t)
 		t.Setenv("DOCKER_FAKE_LOG", refusal)
