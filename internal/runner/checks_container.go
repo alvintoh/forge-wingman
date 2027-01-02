@@ -28,9 +28,10 @@ const defaultTestGateTimeout = 25 * time.Minute
 // containerKillTimeout bounds the docker kill that stops a timed-out gate.
 const containerKillTimeout = 30 * time.Second
 
-// maxContainerOutput bounds what one gate container's stdout, and its stderr,
-// keep: a run that prints more loses the tail, so one that never stops printing
-// cannot grow the runner's memory.
+// maxContainerOutput bounds what one gate container's stdout keeps, and what its
+// stderr keeps beside it, so one gate can hold twice this: a run that prints more
+// loses the tail, so one that never stops printing cannot grow the runner's memory
+// past that.
 const maxContainerOutput = 8 << 20
 
 // cappedBuffer collects the first limit bytes written to it and discards the
