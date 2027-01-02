@@ -64,7 +64,7 @@ func TestAGateRepairIsJudgedByASecondCheck(t *testing.T) {
 	}
 }
 
-var githubTerm = regexp.MustCompile(`^(needs\.[\w.-]+) (==|!=) '([^']*)'$`)
+var githubTerm = regexp.MustCompile(`^((?:needs|inputs|github)\.[\w.-]+) (==|!=) '([^']*)'$`)
 
 // githubValue evaluates the &&, ||, comparison and string subset of GitHub's expressions that
 // GATE_REPAIR uses, where an empty string is false.

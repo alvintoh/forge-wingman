@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alvintoh/forge-wingman/internal/runner"
 )
 
 // minutesRefusalAnnotation is GitHub's check-run annotation, lower-cased, on a job
@@ -31,6 +34,8 @@ type RunInfo struct {
 	ModelSucceeded bool
 	CheckSkipped   bool
 	PROpened       bool
+	// RepairRefused is why a repair refused its pull request, empty when it did not.
+	RepairRefused string
 }
 
 // RunArtifact is one artifact a workflow run holds.
@@ -111,6 +116,11 @@ func (g GitHub) InspectRun(ctx context.Context, repo, runURL, runID string) (Run
 			info.CheckSkipped = true
 		case name == "pr" && job.Conclusion == "success":
 			info.PROpened = true
+		}
+		if name == "repair-pull" && job.Conclusion == "failure" && len(job.Steps) > 0 {
+			if info.RepairRefused, err = g.repairRefusal(ctx, ref.Repo, job.ID); err != nil {
+				return RunInfo{}, err
+			}
 		}
 		if info.MinutesRefused || run.Status != "completed" || job.Conclusion != "failure" || len(job.Steps) > 0 {
 			continue
@@ -193,24 +203,43 @@ func (g GitHub) workflowJobs(ctx context.Context, ref workflowRunRef) ([]workflo
 // refused to start the job because the account's Actions minutes are used up or a
 // payment failed.
 func (g GitHub) refusedForMinutes(ctx context.Context, repo string, checkRunID int64) (bool, error) {
+	messages, err := g.annotations(ctx, repo, checkRunID)
+	return slices.ContainsFunc(messages, func(m string) bool {
+		return strings.Contains(strings.ToLower(m), minutesRefusalAnnotation)
+	}), err
+}
+
+// repairRefusal is the reason repair-pull's annotation gives for refusing its pull
+// request, empty when it failed for another cause.
+func (g GitHub) repairRefusal(ctx context.Context, repo string, checkRunID int64) (string, error) {
+	messages, err := g.annotations(ctx, repo, checkRunID)
+	for _, m := range messages {
+		if reason, ok := strings.CutPrefix(m, runner.RepairRefusedNote); ok {
+			return reason, nil
+		}
+	}
+	return "", err
+}
+
+// annotations are the messages GitHub shows on a check run.
+func (g GitHub) annotations(ctx context.Context, repo string, checkRunID int64) ([]string, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/check-runs/%d/annotations?per_page=%d", g.endpoint(), repo, checkRunID, checkRunsPerPage)
 	res, err := g.do(ctx, http.MethodGet, endpoint, nil, fmt.Sprintf("read the annotations of check run %d in %s", checkRunID, repo))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	var annotations []struct {
 		Message string `json:"message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxPullsResponseBytes)).Decode(&annotations); err != nil {
-		return false, fmt.Errorf("decoding the annotations of check run %d in %s: %w", checkRunID, repo, err)
+		return nil, fmt.Errorf("decoding the annotations of check run %d in %s: %w", checkRunID, repo, err)
 	}
-	for _, a := range annotations {
-		if strings.Contains(strings.ToLower(a.Message), minutesRefusalAnnotation) {
-			return true, nil
-		}
+	messages := make([]string, len(annotations))
+	for i, a := range annotations {
+		messages[i] = a.Message
 	}
-	return false, nil
+	return messages, nil
 }
 
 // RunArtifacts lists a workflow run's artifacts. More than one page holds is an

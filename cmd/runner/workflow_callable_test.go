@@ -177,7 +177,7 @@ func TestShotsRunInThisRepositoryAloneAndFixRoundsInEveryOne(t *testing.T) {
 		"await-0": "${{ !cancelled() && needs.pr.result == 'success' && needs.pr-meta.outputs.fix_rounds == 'true' && needs.pr.outputs.number != '' }}",
 		// Each runs past a skipped job through !cancelled() or always(), and names what it does need.
 		"pr":                "${{ !cancelled() && inputs.stage != 'plan' && needs.model.result == 'success' && needs.model.outputs.changed == 'true' && needs.pr-meta.result == 'success' }}",
-		"record":            "always() && inputs.stage != 'plan' && github.ref == 'refs/heads/main'",
+		"record":            "always() && inputs.stage != 'plan' && inputs.stage != 'repair' && github.ref == 'refs/heads/main'",
 		"round-1":           "${{ !cancelled() && needs.await-0.outputs.decision == 'continue' }}",
 		"round-2":           "${{ !cancelled() && needs.round-1.outputs.decision == 'continue' }}",
 		"round-3":           "${{ !cancelled() && needs.round-2.outputs.decision == 'continue' }}",

@@ -435,6 +435,22 @@ func TestSettleChecksMarksARunWhoseAgentWroteNoCommitUnresolvedOnce(t *testing.T
 	}
 }
 
+// The repaired head and its checks are not the run's, so neither is ever read for it.
+func TestSettleChecksMarksARunWhosePullRequestWasRepairedUnresolvedOnce(t *testing.T) {
+	d, store, gh, logs := checksFixture(CheckGreen, UnsettledRun{ID: "run-1", PRURL: checksPR, StartedAt: checksAt.Add(-time.Hour), Repaired: true})
+	for range 2 {
+		if err := settleChecks(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []checksRecord{{"run-1", checksPR, "", CheckUnresolved}}; !slices.Equal(store.recorded, want) {
+		t.Fatalf("recorded %+v, want %+v with no head sha", store.recorded, want)
+	}
+	if gh.commitCalls != 0 || len(gh.outcomeCalls) != 0 || strings.Count(logs.String(), "checksPullRepaired") != 1 {
+		t.Fatalf("listed commits %d times and read %d outcomes, want neither; logs = %s", gh.commitCalls, len(gh.outcomeCalls), logs)
+	}
+}
+
 func TestSettleChecksMarksAURLNamingNoPullRequestUnresolvedAndSettlesTheRest(t *testing.T) {
 	d, store, gh, logs := checksFixture(CheckGreen,
 		UnsettledRun{ID: "bad", PRURL: "https://example.com/not-a-pull"},

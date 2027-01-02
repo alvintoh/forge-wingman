@@ -1,5 +1,6 @@
 # One rebase-repair round for a run whose branch conflicts with current main, called by run.yml
-# only when pr-meta's trial rebase found a conflict. `runner rebase-repair` gives the agent one
+# when pr-meta's trial rebase found a conflict, and at run.yml's repair stage for a pull request
+# that came to conflict after it opened, whose own job pushes the result. `runner rebase-repair` gives the agent one
 # bounded round under the model identity, which trusts this file, with no GitHub token (the
 # command refuses one), and runs the resolved branch's gates in the checks image with no network.
 # It bundles the resolved branch only once those gates pass, and pushes nothing. The bundle is
@@ -21,6 +22,10 @@ on:
       runner_sha256:
         type: string
         required: true
+      # The run the branch is named after, when that is an earlier run than this one.
+      branch_run:
+        type: string
+        default: ''
       # The artifact holding the branch, as wingman.bundle.
       bundle:
         type: string
@@ -173,6 +178,7 @@ jobs:
         env:
           GOOGLE_CLOUD_PROJECT: ${{ steps.auth.outputs.project_id }}
           BRANCH: ${{ inputs.branch }}
+          BRANCH_RUN: ${{ inputs.branch_run }}
           MODEL: ${{ inputs.model }}
           GATE: ${{ inputs.gate }}
           AGENT_IMAGE: ${{ vars.WINGMAN_AGENT_IMAGE }}
@@ -187,7 +193,7 @@ jobs:
           if [[ -n "$GATE" ]]; then
             repair=( -remote . -base HEAD -gate "$GATE" -gate-output "$(cat "$RUNNER_TEMP/gate-output.txt")" )
           fi
-          "$RUNNER_TEMP/runner" rebase-repair -bundle "$RUNNER_TEMP/wingman.bundle" -branch "$BRANCH" "${repair[@]}" \
+          "$RUNNER_TEMP/runner" rebase-repair -bundle "$RUNNER_TEMP/wingman.bundle" -branch "$BRANCH" -branch-run "$BRANCH_RUN" "${repair[@]}" \
             -out "$RUNNER_TEMP/rebase-repair" -model "$MODEL" -ticket-file "$RUNNER_TEMP/ticket.json" \
             -agent-image "$AGENT_IMAGE" -checks-image "$CHECKS_IMAGE" -agent-egress "$AGENT_EGRESS"
 

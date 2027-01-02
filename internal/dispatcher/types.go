@@ -96,8 +96,9 @@ type Claim struct {
 	// Verdict is the provider plan's recorded verdict at claim time; empty when none is wired.
 	Verdict providers.Verdict
 	// Stage is the run's stage — plan or build; empty for a single-stage
-	// claim, which plans inside its own job. Dispatch sends it as the
-	// workflow's stage input only for the plan stage.
+	// claim, which plans inside its own job — or repair, for an open pull
+	// request's conflict. Dispatch sends it as the workflow's stage input only
+	// for the plan and repair stages.
 	Stage string
 	// Attempt is the run's attempt the claim booked its reservation under, which the run settles it by.
 	Attempt int

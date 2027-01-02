@@ -12,11 +12,15 @@ import (
 // check or pr. Build: ticket 10 + model 120 + check 45 + gate repair 35 + second
 // check 45 + pr-meta 10 + clash repair 35, which the shots job's 15 runs beside +
 // pr 10 + record 10 = 320. Plan: ticket 10 + model 120 + record-plan-stage 10 =
-// 140. Each adds 30 minutes for Actions queueing; detection lags by up to the gap
-// between scheduled polls on top: at most PollInterval on this schedule.
+// 140. Repair: ticket 10 + repair-pull 10 + clash repair 35 + repair-push 10 = 65,
+// and run.yml's concurrency group keeps a second repair of a pull request from
+// running beside a first that outlived its slot. Each adds 30 minutes for Actions
+// queueing; detection lags by up to the gap between scheduled polls on top: at most
+// PollInterval on this schedule.
 const (
-	buildAbandonWindow = 350 * time.Minute
-	planAbandonWindow  = 170 * time.Minute
+	buildAbandonWindow  = 350 * time.Minute
+	planAbandonWindow   = 170 * time.Minute
+	repairAbandonWindow = 95 * time.Minute
 
 	abandonedClass     = "abandoned:"
 	abandonedNoticeKey = "abandoned-"
@@ -26,14 +30,18 @@ const (
 // sweep abandons it. A single-stage claim, which plans and builds in one job,
 // takes the build window.
 type AbandonWindows struct {
-	Plan  time.Duration
-	Build time.Duration
+	Plan   time.Duration
+	Build  time.Duration
+	Repair time.Duration
 }
 
 // For is the window of a claim at stage.
 func (w AbandonWindows) For(stage string) time.Duration {
-	if stage == StagePlan {
+	switch stage {
+	case StagePlan:
 		return w.Plan
+	case StageRepair:
+		return w.Repair
 	}
 	return w.Build
 }
@@ -67,7 +75,7 @@ type Sweeper interface {
 // abandoned ticket is put back to the state it held before the claim, since the
 // run it was claimed for will not report anything more.
 func sweepAbandoned(ctx context.Context, d Deps) error {
-	abandoned, err := d.Queue.SweepAbandoned(ctx, d.Now(), AbandonWindows{Plan: planAbandonWindow, Build: buildAbandonWindow})
+	abandoned, err := d.Queue.SweepAbandoned(ctx, d.Now(), AbandonWindows{Plan: planAbandonWindow, Build: buildAbandonWindow, Repair: repairAbandonWindow})
 	for _, a := range abandoned {
 		d.Logger.Warn("runAbandoned", "run", a.RunID, "stage", a.Stage, "attempt", a.Attempt)
 		restoreTicket(ctx, d, a.Ticket, a.TicketState)

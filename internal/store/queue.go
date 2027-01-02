@@ -205,6 +205,10 @@ var candidateStates = []string{stateQueued, statePlanned}
 // times, and the build-stage claim must find the run's own key free.
 const planKeySuffix = "#plan"
 
+// repairKeySuffix keys the repair of a run's open pull request beside the run's
+// own reservations, so settling either leaves the other's alone.
+const repairKeySuffix = "#repair"
+
 // attemptKeyMarker joins a run id and its claim's attempt in a ledger key.
 const attemptKeyMarker = "#a"
 
@@ -221,6 +225,7 @@ func reservationKey(runID string, attempt int, stage string) string {
 // reservationRunID is the run a ledger key belongs to, whether it is attempt-keyed or legacy.
 func reservationRunID(key string) string {
 	runID, _ := strings.CutSuffix(key, planKeySuffix)
+	runID, _ = strings.CutSuffix(runID, repairKeySuffix)
 	runID, _, _ = strings.Cut(runID, attemptKeyMarker)
 	return runID
 }
@@ -232,10 +237,13 @@ func legacyReservationKey(runID, stage string) string {
 	return stageKey(runID, stage)
 }
 
-// stageKey places a plan-stage claim's key beside the build's.
+// stageKey places a plan-stage or repair claim's key beside the build's.
 func stageKey(base, stage string) string {
-	if stage == dispatcher.StagePlan {
+	switch stage {
+	case dispatcher.StagePlan:
 		return base + planKeySuffix
+	case dispatcher.StageRepair:
+		return base + repairKeySuffix
 	}
 	return base
 }
@@ -871,7 +879,7 @@ type Running struct {
 	NotRemoved        bool
 }
 
-// Running reads the runs in flight: one entry per reservation, with the title
+// Running reads the runs in flight: one entry per reservation but a repair's, with the title
 // and Linear address its run row records. The entries come in no particular
 // order, so a view that draws them sorts them itself. A reservation whose row
 // is gone, or whose row records no title or address, serves an empty one rather
@@ -898,6 +906,10 @@ func (q *Queue) Running(ctx context.Context) ([]Running, error) {
 		rows[snap.Ref.ID] = snap.Data()
 	}
 	for key, r := range ledger.Reservations {
+		// A repair holds a slot but is no run of its own: its run has ended.
+		if r.Stage == dispatcher.StageRepair {
+			continue
+		}
 		runID := reservationRunID(key)
 		row := rows[runID]
 		run := Running{
@@ -1019,6 +1031,9 @@ func (q *Queue) TicketRuns(ctx context.Context, tickets []string) (map[string]di
 	}
 	stages := map[string]string{}
 	for _, run := range inFlight(ledger) {
+		if run.Stage == dispatcher.StageRepair {
+			continue
+		}
 		stages[run.Ticket] = dispatcher.PhaseStage(run.Stage)
 	}
 	runs := make(map[string]dispatcher.TicketRun, len(snaps))

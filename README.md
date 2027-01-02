@@ -288,6 +288,25 @@ A file may leave `gates` out and hold only `protected`, `migrations`, `held_work
   in one argument. Like a rebase repair, it refuses to start beside a GitHub token and uploads
   each call's transcript, under the `gate-repair` phase; neither adds its agent cost to the
   run record.
+- A pull request that conflicts with `main` after it opened is repaired too. Each poll starts one
+  rebase repair, as `run.yml` at `stage: repair`, of a runner's pull request that is open, not a
+  draft and conflicting, while its ticket is still delegated and not on hold. It waits wherever any
+  other dispatch would: a paused project, the runs in flight, a spent budget or minutes. The branch
+  is replayed onto `main` and pushed only if its head has not moved, so the pull request's checks
+  and review run again; the run's record is not changed.
+  - A pull request gets at most 2 repairs, counted in `pull_repairs/<repository>#<number>` before
+    each is dispatched. A third conflict raises a notice.
+  - A branch holding a commit a person made, or any change under `.github/`, is never pushed to,
+    and a notice says so once. GitHub's own update of the branch from `main`, whoever pressed the
+    button, is not a person's commit: GitHub must have signed it, and it must hold exactly what a
+    clean merge of a commit on `main` gives.
+  - A conflict in a protected path or a migration is refused before an agent runs. That, or a
+    person's commit the repair finds, raises a notice once, and the same head is not tried again.
+  - The push refuses a file the pull request did not already change, and any file that reads
+    differently from a plain merge of `main` unless it conflicted or the checks file generates it. It
+    also refuses a file turned into a symlink or a submodule.
+  - Auto-merge is withdrawn before the push, and nothing is pushed while it is still requested. The
+    pull request then gets a comment naming the files an agent resolved.
 - The gates run in the file's order and stop at the first failure. Each command is a list,
   run without a shell. One round of them may take 22 minutes in all; a gate still running
   then has failed.

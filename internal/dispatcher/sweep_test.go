@@ -18,24 +18,29 @@ import (
 const planChainTimeout = 140 * time.Minute
 
 func TestAbandonWindowsOutlastTheWholeWorkflowChain(t *testing.T) {
-	// The jobs a build with one failing gate and a clash runs one after another.
-	var buildChainTimeout time.Duration
-	for _, job := range []string{"run.yml ticket", "model.yml build", "check.yml gates", "rebase-repair.yml repair", "check.yml gates",
-		"run.yml pr-meta", "rebase-repair.yml repair", "run.yml pr", "run.yml record"} {
-		file, name, _ := strings.Cut(job, " ")
-		yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
-		if err != nil {
-			t.Fatal(err)
+	chainTimeout := func(jobs ...string) (sum time.Duration) {
+		for _, job := range jobs {
+			file, name, _ := strings.Cut(job, " ")
+			yml, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := regexp.MustCompile(`\n  ` + name + `:\n(?:(?:    .*)?\n)*?    timeout-minutes: (\d+)\n`).FindSubmatch(yml)
+			if m == nil {
+				t.Fatalf("%s has no timeout", job)
+			}
+			minutes, _ := strconv.Atoi(string(m[1]))
+			sum += time.Duration(minutes) * time.Minute
 		}
-		m := regexp.MustCompile(`\n  ` + name + `:\n(?:(?:    .*)?\n)*?    timeout-minutes: (\d+)\n`).FindSubmatch(yml)
-		if m == nil {
-			t.Fatalf("%s has no timeout", job)
-		}
-		minutes, _ := strconv.Atoi(string(m[1]))
-		buildChainTimeout += time.Duration(minutes) * time.Minute
+		return sum
 	}
-	if buildAbandonWindow <= buildChainTimeout {
-		t.Fatalf("build window %v must exceed the build chain's %v", buildAbandonWindow, buildChainTimeout)
+	// The jobs a build with one failing gate and a clash runs one after another.
+	if chain := chainTimeout("run.yml ticket", "model.yml build", "check.yml gates", "rebase-repair.yml repair", "check.yml gates",
+		"run.yml pr-meta", "rebase-repair.yml repair", "run.yml pr", "run.yml record"); buildAbandonWindow <= chain {
+		t.Fatalf("build window %v must exceed the build chain's %v", buildAbandonWindow, chain)
+	}
+	if chain := chainTimeout("run.yml ticket", "run.yml repair-pull", "rebase-repair.yml repair", "run.yml repair-push"); repairAbandonWindow <= chain {
+		t.Fatalf("repair window %v must exceed the repair chain's %v", repairAbandonWindow, chain)
 	}
 	if planAbandonWindow <= planChainTimeout {
 		t.Fatalf("plan window %v must exceed the plan chain's %v", planAbandonWindow, planChainTimeout)
@@ -56,7 +61,7 @@ func TestPollSweepsWithTheStageWindowsAndPostsTheNoticeTheSweepRaised(t *testing
 		t.Fatal(err)
 	}
 	if len(q.sweeps) != 1 || q.sweeps[0].at != pollAt ||
-		q.sweeps[0].windows != (AbandonWindows{Plan: planAbandonWindow, Build: buildAbandonWindow}) {
+		q.sweeps[0].windows != (AbandonWindows{Plan: planAbandonWindow, Build: buildAbandonWindow, Repair: repairAbandonWindow}) {
 		t.Fatalf("sweeps = %+v", q.sweeps)
 	}
 	if len(poster.posts) != 1 || poster.posts[0].Text() != "abandoned:run-18 ticket FRG-18 requeue with: runner requeue -run-id run-18 https://github.com/octo/scratch/actions" {

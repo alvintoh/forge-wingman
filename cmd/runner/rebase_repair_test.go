@@ -312,6 +312,16 @@ func TestRebaseRepairHandsTheJobItsRunAndRefs(t *testing.T) {
 	}
 }
 
+// A pull request's repair runs in a later run than the one its branch is named after.
+func TestRebaseRepairChecksTheBranchByTheRunItIsToldOf(t *testing.T) {
+	if in := rebaseRepairInput(t, "-branch-run", "100"); in.RunID != "100" {
+		t.Errorf("run = %q, want the branch's own", in.RunID)
+	}
+	if in := rebaseRepairInput(t, "-branch-run", ""); in.RunID != "7" {
+		t.Errorf("run = %q, want this one", in.RunID)
+	}
+}
+
 func TestRebaseRepairDrawsTheBaseDefaults(t *testing.T) {
 	in := rebaseRepairInput(t)
 	if in.Base != runner.DefaultRepairBase || in.Remote != runner.DefaultRepairRemote {

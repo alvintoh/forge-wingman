@@ -152,9 +152,9 @@ job before its first step when the run's ref is not `main`. A `pull_request` run
 
 | Key | Read by | Where its value is |
 |---|---|---|
-| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr and note-fix-rounds, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
-| `OPENCODE_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `pr-review.yml` review, `plan-smoke.yml`, `review-smoke.yml` | Secret Manager, `opencode-api-key` |
-| `GEMINI_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `plans-refresh.yml` | Google AI Studio; GitHub never shows a stored value |
+| `WINGMAN_APP_PRIVATE_KEY` | `run.yml` pr, note-fix-rounds and repair-push, `fix-round.yml` push, `pr-review.yml` post, `automerge-withdraw.yml` | Secret Manager, `github-app-private-key` |
+| `OPENCODE_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `run.yml` repair-push, `pr-review.yml` review, `plan-smoke.yml`, `review-smoke.yml` | Secret Manager, `opencode-api-key` |
+| `GEMINI_API_KEY` | `model.yml`, `fix-round.yml` round and push, `rebase-repair.yml`, `run.yml` repair-push, `plans-refresh.yml` | Google AI Studio; GitHub never shows a stored value |
 
 No workflow reads `COMMANDCODE_API_KEY` or `LLM_STATS_API_KEY`, so they are deleted, not moved.
 
@@ -483,7 +483,9 @@ the dispatcher logs `pullUpdateRefused` and the PR stays behind; the owner updat
 `gh pr update-branch <number>`. A fix round pushes one commit that changes no workflow file onto the
 head the PR already has, with a token that does not ask for Workflows. On a branch that carries a
 workflow edit, whether GitHub allows that is not known either; if it does not, the round pushes
-nothing and is named `workflow-push-refused`.
+nothing and is named `workflow-push-refused`. A repair of a conflicting pull request (`run.yml`'s
+`repair-push` job) asks for no Workflows either, and never starts on a branch that changes a file
+under `.github/`.
 
 `main` is held by the `protect-main` ruleset: the `go`, `web` and
 `owner-paths` checks must pass, and no approval is required. An auto-merge
@@ -1897,7 +1899,8 @@ off (`runner auto-merge -repo`) until its own `pr-review.yml` has posted a real 
 
 The run's artifacts belong to the second repository and are readable by whoever can read it. Two
 hold its code: `base`, the commit the run started from, and `main-bundle`, the commits `main`
-gained since, uploaded only when the branch conflicts with them. Neither holds a credential, and
+gained since, uploaded only when the branch conflicts with them. A repair of an open pull request
+uploads `bundle` and `main-bundle` too. Neither holds a credential, and
 both are kept for a day. A build whose only problem was a failing gate adds `gate-output`, the end of
 what that gate printed, and `gate-repair`, the repaired branch, kept as long.
 

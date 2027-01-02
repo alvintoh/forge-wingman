@@ -221,6 +221,8 @@ type GitError struct {
 	Subcommand string
 	Err        error
 	Stderr     string
+	// Stdout is what git printed before it failed, which merge-tree answers on.
+	Stdout string
 }
 
 func (e *GitError) Error() string { return "git " + e.Subcommand + ": " + e.Err.Error() }
@@ -250,7 +252,7 @@ func runGit(ctx context.Context, bin, dir string, stdin io.Reader, args ...strin
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, &GitError{Subcommand: subcommand(args), Err: err, Stderr: stderr.String()}
+		return nil, &GitError{Subcommand: subcommand(args), Err: err, Stderr: stderr.String(), Stdout: string(out)}
 	}
 	return out, nil
 }

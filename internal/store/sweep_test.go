@@ -693,7 +693,7 @@ func TestReleaseDropsAReservationOfAnEarlierAttemptButKeepsTheCurrentOnes(t *tes
 }
 
 func TestReservationRunIDInvertsReservationKey(t *testing.T) {
-	for _, stage := range []string{dispatcher.StageBuild, dispatcher.StagePlan} {
+	for _, stage := range []string{dispatcher.StageBuild, dispatcher.StagePlan, dispatcher.StageRepair} {
 		for _, attempt := range []int{0, 1, 12} {
 			if got := reservationRunID(reservationKey("FRG-147", attempt, stage)); got != "FRG-147" {
 				t.Errorf("reservationRunID(%q) = %q, want FRG-147", reservationKey("FRG-147", attempt, stage), got)

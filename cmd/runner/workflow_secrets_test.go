@@ -294,6 +294,7 @@ func TestEveryJobReadingAKeyNamesTheMainOnlyEnvironment(t *testing.T) {
 		"review-smoke.yml/smoke",
 		"run.yml/note-fix-rounds",
 		"run.yml/pr",
+		"run.yml/repair-push",
 	}
 	if !slices.Equal(keyJobs, want) {
 		t.Errorf("the jobs reading a key are\n%s\nwant\n%s", strings.Join(keyJobs, "\n"), strings.Join(want, "\n"))
