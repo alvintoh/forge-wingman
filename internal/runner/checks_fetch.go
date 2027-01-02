@@ -20,7 +20,8 @@ import (
 // fallback, which would run git against a server go.mod chooses.
 const goFetchProxy = "https://proxy.golang.org"
 
-// fetchNoteLimit bounds what a failed fetch adds ahead of a gate's own output.
+// fetchNoteLimit bounds how much of a failed fetch's output is added ahead of a
+// gate's own; the hosts it was refused are named in full.
 const fetchNoteLimit = 1000
 
 // The hosts each fetch may reach, apart from the agents' own list. They narrow
@@ -117,7 +118,7 @@ func (c ContainerChecks) fetch(ctx context.Context, f packageFetch) (note string
 	if hosts := refusedHosts(proxyLog.Bytes()); len(hosts) > 0 {
 		refused = fmt.Sprintf("refused %s: a fetch reaches only %s\n", strings.Join(hosts, ", "), strings.Join(f.hosts, ", "))
 	}
-	return fmt.Sprintf("%s failed before this gate:\n%s\n", f.label, truncateTail(refused+strings.TrimSpace(stdout+stderr), fetchNoteLimit)), nil
+	return fmt.Sprintf("%s failed before this gate:\n%s\n", f.label, refused+truncateTail(strings.TrimSpace(stdout+stderr), fetchNoteLimit)), nil
 }
 
 // refusedHosts is the hosts a relayed proxy log's summary says it refused.
