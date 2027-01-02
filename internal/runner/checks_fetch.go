@@ -117,7 +117,7 @@ func (c ContainerChecks) fetch(ctx context.Context, f packageFetch) (note string
 	if hosts := refusedHosts(proxyLog.Bytes()); len(hosts) > 0 {
 		refused = fmt.Sprintf("refused %s: a fetch reaches only %s\n", strings.Join(hosts, ", "), strings.Join(f.hosts, ", "))
 	}
-	return fmt.Sprintf("%s failed before this gate:\n%s\n", f.label, truncate(refused+strings.TrimSpace(stdout+stderr), fetchNoteLimit)), nil
+	return fmt.Sprintf("%s failed before this gate:\n%s\n", f.label, truncateTail(refused+strings.TrimSpace(stdout+stderr), fetchNoteLimit)), nil
 }
 
 // refusedHosts is the hosts a relayed proxy log's summary says it refused.

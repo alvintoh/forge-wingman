@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -28,27 +27,50 @@ const defaultTestGateTimeout = 25 * time.Minute
 // containerKillTimeout bounds the docker kill that stops a timed-out gate.
 const containerKillTimeout = 30 * time.Second
 
-// maxContainerOutput bounds what one gate container's stdout keeps, and what its
-// stderr keeps beside it, so one gate can hold twice this: a run that prints more
-// loses the tail, so one that never stops printing cannot grow the runner's memory
-// past that.
+// maxContainerOutput bounds what one gate container's stdout, and its stderr,
+// keep: a run that prints more loses the head and keeps the last bytes, so one
+// that never stops printing cannot grow the runner's memory.
 const maxContainerOutput = 8 << 20
 
-// cappedBuffer collects the first limit bytes written to it and discards the
-// rest. It holds its buffer in a field, not by embedding, so io.Copy cannot
-// reach the buffer's own ReadFrom and skip the cap.
+// cappedBuffer keeps the last limit bytes written to it and discards the rest.
+// It holds its buffer in a field, not by embedding, so io.Copy cannot reach the
+// buffer's own ReadFrom and skip the cap.
 type cappedBuffer struct {
-	buf   bytes.Buffer
+	buf   []byte
 	limit int
+	pos   int
 }
 
-func (b *cappedBuffer) String() string { return b.buf.String() }
+func (b *cappedBuffer) String() string {
+	var s strings.Builder
+	s.Write(b.buf[b.pos:])
+	s.Write(b.buf[:b.pos])
+	return s.String()
+}
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - b.buf.Len(); room > 0 {
-		b.buf.Write(p[:min(len(p), room)])
+	n := len(p)
+	if b.limit <= 0 {
+		return n, nil
 	}
-	return len(p), nil
+	if len(b.buf) < b.limit {
+		room := b.limit - len(b.buf)
+		if len(p) <= room {
+			b.buf = append(b.buf, p...)
+			return n, nil
+		}
+		b.buf = append(b.buf, p[:room]...)
+		p = p[room:]
+	}
+	if len(p) >= b.limit {
+		copy(b.buf[:b.limit], p[len(p)-b.limit:])
+		b.pos = 0
+		return n, nil
+	}
+	first := copy(b.buf[b.pos:], p)
+	copy(b.buf, p[first:])
+	b.pos = (b.pos + len(p)) % b.limit
+	return n, nil
 }
 
 // Paths inside the checks container.
@@ -550,15 +572,25 @@ func (c ContainerChecks) runConfigGate(ctx context.Context, dir, cache string, p
 const dockerFailed = 125
 
 // dockerReported reports whether stderr carries docker run's own error: a line
-// it prefixes with its name, the pointer to its help, or the log line it leaves
-// when it loses the daemon mid-run. A gate can print one of them and exit
-// dockerFailed too; that reads as docker's, which
-// ends the branch's own run, where the other reading would spend its rounds on
-// a failure no edit can fix. Neither reading passes the gate.
+// it prefixes with its name, the pointer to its help, the log line it leaves
+// when it loses the daemon mid-run, or one of those error texts at the end
+// after tail-kept output glued it to a partial line. A gate can print one of
+// them and exit dockerFailed too; that reads as docker's, which ends the
+// branch's own run, where the other reading would spend its rounds on a
+// failure no edit can fix. Neither reading passes the gate.
 func dockerReported(stderr string) bool {
-	return strings.HasPrefix(stderr, "docker: ") || strings.Contains(stderr, "\ndocker: ") ||
+	if strings.HasPrefix(stderr, "docker: ") || strings.Contains(stderr, "\ndocker: ") ||
 		strings.Contains(stderr, "'docker run --help'") ||
-		strings.Contains(stderr, `level=error msg="error waiting for container`)
+		strings.Contains(stderr, `level=error msg="error waiting for container`) {
+		return true
+	}
+	// Tail-kept stderr can glue docker's own error to container output that
+	// ended without a newline, so the line-prefix tests above miss it.
+	end := strings.TrimRight(stderr, "\r\n")
+	lastLine := end[strings.LastIndexByte(end, '\n')+1:]
+	return strings.Contains(lastLine, "docker: Error response from daemon") ||
+		strings.Contains(lastLine, "docker: denied") ||
+		strings.Contains(lastLine, "docker: Cannot connect to the Docker daemon")
 }
 
 // containerStartError reports a container whose command never ran properly: an
@@ -570,7 +602,7 @@ type containerStartError struct {
 }
 
 func (e *containerStartError) Error() string {
-	return fmt.Sprintf("docker run %s: exit %d: %s", e.gate, e.code, truncate(e.stderr, logErrorLimit))
+	return fmt.Sprintf("docker run %s: exit %d: %s", e.gate, e.code, truncateTail(e.stderr, logErrorLimit))
 }
 
 // boundedTimeout is limit, or what ctx's own deadline leaves when that is less.
